@@ -486,6 +486,7 @@
       "labelOthers": "What waits for a decision",
       "label": "What waits for you",
       "texts": "Texts",
+      "new": "New in requests",
       "settings": "Settings"
     },
     "settingsEmpty": {
@@ -520,6 +521,7 @@
       "changesSecurity": "Changes to your settings that lower protection go to your company's security team: {{names}}.",
       "changesControllers": "Changes to this API key's settings that lower protection go to the people who control it: {{names}}.",
       "texts": "Your new texts in the Live Reviewer go to your company's security team: {{names}}. They see each text as you do, values included.",
+      "newParts": "New values and field names your agents send go to your security team, who approve them for everyone.",
       "nobody": "nobody can decide yet, ask your Latet administrator",
       "more_one": "one other",
       "more_other": "{{count}} others",
@@ -1906,6 +1908,7 @@
       "newMembers": "New request members",
       "newMembersChecked": "Read and checked",
       "newMembersRefused": "Refused",
+      "newMembersAsked": "Held for your approval",
       "reviewer": "Local reviewer"
     },
     "repo": {
@@ -2043,8 +2046,9 @@
     },
     "newMembers": {
       "title": "New request members",
-      "help": "A field of a request that no request profile names yet, such as one a new version of an agent adds. Read and checked: Latet reads it whole and sends it as it came when nothing in it would be masked and it names no file, address, stored conversation or model; otherwise the request is refused. Refused: the request is refused, as Latet did before; on a request Latet only checks, a field of text alone still passes once checked. A project's settings, and its repository's latet.yaml, may only refuse (`unknown_members: refuse`).",
+      "help": "A field of a request that no request profile names yet, such as one a new version of an agent adds, or a new value. Read and checked: Latet reads it whole and sends it as it came when nothing in it would be masked and it names no file, address, stored conversation or model; otherwise the request is refused. Ask: the request waits until you approve what is new in it. Refused: the request is refused, as Latet did before, a field of text alone on a request Latet only checks included. A project's settings, and its repository's latet.yaml, may only ask or refuse (`unknown_members: ask` or `refuse`).",
       "check": "Read and checked",
+      "ask": "Ask: stop the request until I approve it",
       "refuse": "Refused"
     },
     "ruleStrict": "Strict data mode: {{field}}",
@@ -2609,6 +2613,7 @@
         "images": "Images and PDFs, at least: {{images}}",
         "ocr": "The text in images is always read",
         "unknownMembers": "New request members stay refused (unknown_members: refuse)",
+        "unknownMembersAsk": "New request members and values wait for approval, or are refused if you choose (unknown_members: ask)",
         "project": "Latet stays on in this project"
       }
     },
@@ -3111,10 +3116,10 @@
     },
     "companyApprovals": {
       "title": "Company approvals",
-      "description": "Changes that lower protection, and texts of the Live Reviewer, that you decide on for your company. A change shows what it lowers, never a value; a text shows as the person sees it, values included.",
+      "description": "Changes that lower protection, texts of the Live Reviewer, and what requests carried that Latet does not know yet, which you decide on for your company. A change shows what it lowers, never a value; a text shows as the person sees it, values included; what requests carried shows by kinds, places and counts.",
       "empty": {
         "title": "Nothing waits for your decision",
-        "body": "Changes that lower protection, and the texts your company sends to the security team, show up here. The menu shows how many wait; with notifications on, the browser tells you when one arrives."
+        "body": "Changes that lower protection, the texts your company sends to the security team, and what requests carry that Latet does not know yet show up here. The menu shows how many changes and texts wait; with notifications on, the browser tells you when one arrives."
       },
       "changes": {
         "title": "Changes to settings",
@@ -3159,6 +3164,50 @@
       "companySignInDecide": "A decision for your company needs a session opened with your company account.",
       "textAfterTrial": "The trial has ended: nobody can decide on a text, so none is opened. Whoever sent it can still stop it.",
       "readFailed": "The list could not be read again: what shows here may have changed meanwhile.",
+      "parts": {
+        "title": "New in requests",
+        "label": "What requests carried that Latet does not know yet",
+        "help": "What requests carried that Latet does not know yet. Approved for everyone, it lets every person and API key of the server through, for that destination and request profile. The list shows kinds, places and counts; you open a card's values one card at a time.",
+        "empty": {
+          "title": "Nothing new waits",
+          "body": "When a request carries something Latet does not know yet, its card waits here."
+        },
+        "cardTitle_one": "Requests carried {{count}} thing Latet does not know yet",
+        "cardTitle_other": "Requests carried {{count}} things Latet does not know yet",
+        "forEveryone": "For everyone",
+        "forPerson": "For {{name}} alone, on a destination of their own",
+        "forKey": "For the API key {{name}} alone",
+        "fieldHidden": "Its name and place show with the values.",
+        "requesters": "You met this yourself: another person of your security team decides it, or two other people meet it first.",
+        "nobodyMay": "No one in your security team may approve this: each met it themselves. An administrator can add someone to the role.",
+        "others_one": "And {{count}} more that a detector now stops: it is not shown, nor approved.",
+        "others_other": "And {{count}} more that a detector now stops: they are not shown, nor approved.",
+        "showValues": "Show the values",
+        "opening": "Opening…",
+        "valuesHelp": "Opening them is written to the administration log.",
+        "valuesShown": "Shown as the requests sent them. This opening is written to the administration log.",
+        "companySignIn": "A card's values open only in a session opened with your company account. Without them, you can still decide by kinds, places and counts.",
+        "refuseHelp": "Refused, it stays refused for 30 days: a request that carries it is refused, and its agent is told your security team refused it.",
+        "approved": "Approved: requests that carry it are no longer stopped for this.",
+        "approvedAnyText": "Approved for any text at that field: requests are no longer stopped for what they carry there.",
+        "refused": "Refused. It stays refused for 30 days.",
+        "approvedTitle": "Approved by your security team",
+        "approvedHelp": "Each one lets the same thing through, on one destination's request profile, for 90 days at most. Revoked, it stops at once for everyone it applied to.",
+        "refusedBy_one": "Refused for themselves by {{count}} person",
+        "refusedBy_other": "Refused for themselves by {{count}} people",
+        "revokeHelp": "Revoked, it stops at once for everyone it applied to.",
+        "revoked": "Revoked for everyone: a request that carries it waits for approval again.",
+        "answer": {
+          "requesters": "You met this yourself, so you may not approve it: another person of your security team decides it, or two other people meet it first.",
+          "notYours": "It is not yours to decide on: it waits for someone else.",
+          "notRouted": "Your security team no longer decides these: each person decides their own now, and this card was dropped.",
+          "stale": "It no longer waits as it was listed: it was decided elsewhere, or dropped.",
+          "full": "There is no room for another approved new value: revoke some that are no longer needed first.",
+          "openingUnrecorded": "Opening the values could not be written to the administration log, so they are not shown: try again.",
+          "unread": "The cards cannot be read now: try again.",
+          "unreached": "The API key's space cannot be reached from this instance of the server now: try again."
+        }
+      },
       "answer": {
         "yours": "You asked for it: someone else decides on it. You can withdraw it.",
         "notYours": "It is not yours to decide on any more: who decides on it changed meanwhile.",
@@ -3324,6 +3373,12 @@
       "state": "A state Latet needs to decide could not be read.",
       "settings": "The settings changed while it was prepared, so it was not sent.",
       "masking": "Masking it failed.",
+      "new-value": "It carried something Latet does not know yet: a new value, ID form, cache key form or model.",
+      "waiting": "It carried something Latet does not know yet, which waits for approval.",
+      "part-refused": "It carried something you had refused.",
+      "part-refused-security": "It carried something your security team had refused.",
+      "part-refused-others": "It carried something that had been refused.",
+      "parts-limit": "It carried something Latet does not know yet, and no card could be opened for it: more new things than one request takes, too many new cards in the last hour, or too many waiting already.",
       "other": "Latet's rules do not let it leave."
     },
     "remedy": {
@@ -3336,6 +3391,8 @@
       "websocket": "A WebSocket takes no request exception in this version of Latet.",
       "strict": "`unknown_members: refuse`, in your settings, in this project's or in your company's policy, refuses such members. With `unknown_members: check`, Latet reads such a member whole and sends it when nothing in it would be masked and it names no file, address, stored conversation or model.",
       "strictDocsLink": "What this setting does",
+      "strict-new": "`unknown_members: refuse`, in your settings, in this project's or in your company's policy, refuses what Latet does not know yet. With `unknown_members: ask`, it waits for your approval instead.",
+      "approvals": "Review it in Approvals",
       "none": "No request exception can let this through."
     },
     "outcome": {
@@ -3353,7 +3410,9 @@
       "model-written": "text the model wrote",
       "provider-echo": "a provider's opaque item, which it sent earlier in this conversation, passed unread",
       "provider-encrypted": "allowed by rule: a provider's encrypted field, passed unread",
-      "exception": "a request exception you approved"
+      "exception": "a request exception you approved",
+      "approved": "a new value you approved",
+      "approved-company": "a new value your security team approved"
     },
     "launch": {
       "launched": "Launched by Latet, key verified",
@@ -3458,5 +3517,147 @@
       "lasts_one": "It lasts {{count}} day once approved.",
       "lasts_other": "It lasts {{count}} days once approved."
     }
+  },
+  "newParts": {
+    "label": "What your agents sent that Latet does not know yet",
+    "empty": {
+      "title": "Nothing new waits",
+      "body": "When an agent sends something Latet does not know yet, it waits here for your approval."
+    },
+    "card": {
+      "title_one": "{{agent}} sent {{count}} thing Latet does not know yet",
+      "title_other": "{{agent}} sent {{count}} things Latet does not know yet",
+      "yourAgent": "Your agent",
+      "others_one": "And {{count}} more that only other people's requests carried, which you do not see.",
+      "others_other": "And {{count}} more that only other people's requests carried, which you do not see.",
+      "approveAll": "Approve all",
+      "approve": "Approve",
+      "refuse": "Refuse",
+      "approving": "Approving…",
+      "refusing": "Refusing…",
+      "partlyHelp": "Approve one part alone, and the rest waits again the next time a request carries it.",
+      "approveAnyText": "Approve any text here",
+      "anyTextHelp": "Approve any text here: from now on, whatever text this field carries passes, at this place alone. Latet's detectors still read each value, and what they find still stops the request.",
+      "refuseHelp": "Refused, it stays refused for 30 days: a request that carries it is refused, and nothing waits for you.",
+      "waitingSecurity": "Waiting for your security team",
+      "waitingAdministration": "Waiting for the administration",
+      "waitingControllers": "Waiting for the people who control this API key"
+    },
+    "kind": {
+      "member": "a new field",
+      "value": "a new value",
+      "id": "a new ID form",
+      "cache-key": "a new cache key form",
+      "model": "a new model"
+    },
+    "shown": {
+      "text_one": "a text of {{count}} character, checked, nothing found",
+      "text_other": "a text of {{count}} characters, checked, nothing found",
+      "number": "a number, checked",
+      "example": "for example"
+    },
+    "shape": {
+      "uuid": "{{prefix}} followed by a UUID",
+      "hex": "{{prefix}} followed by {{count}} hexadecimal digits",
+      "alnum": "{{prefix}} followed by {{count}} letters and digits",
+      "bareUuid": "a UUID",
+      "bareHex": "{{count}} hexadecimal digits",
+      "bareAlnum": "{{count}} letters and digits"
+    },
+    "met": "met by {{people}} in {{requests}}",
+    "people_one": "{{count}} person",
+    "people_other": "{{count}} people",
+    "requests_one": "{{count}} request",
+    "requests_other": "{{count}} requests",
+    "alone": "Only one person met this",
+    "unnamedProfile": "a request profile",
+    "refused": {
+      "title": "Refused",
+      "help": "While a refusal lasts, a request that carries what you refused is refused, and nothing waits for you. You can ask again once: the next request that carries it then waits here.",
+      "helpOthers": "While a refusal lasts, a request that carries what was refused is refused, and nothing waits. You can ask again once: the next request that carries it then waits for approval again.",
+      "until": "Refused until {{date}}",
+      "untilSecurity": "Refused by your security team until {{date}}",
+      "untilAdministration": "Refused by the server's administration until {{date}}",
+      "untilControllers": "Refused by the people who control this API key until {{date}}",
+      "askAgain": "Ask again",
+      "asking": "Asking…",
+      "asked": "Asked again: the next request that carries it waits here"
+    },
+    "decided": {
+      "anyText": "Approved for any text at that field. The agent's next tries are no longer stopped for what it sends there.",
+      "approved": "Approved. The agent's next try is no longer stopped for this.",
+      "partly": "Approved in part. What was not approved waits again the next time a request carries it.",
+      "refused": "Refused. It stays refused for 30 days.",
+      "nothingApproved": "Nothing was approved: Latet's detectors now find something in it, so it stays refused.",
+      "askedAgain": "Asked again. The next request that carries it waits here for your approval."
+    },
+    "errors": {
+      "stale": "It no longer waits: it was decided elsewhere, or dropped.",
+      "notYours": "It waits for someone else's decision.",
+      "full": "You hold as many approved new values as you may at once (128). Revoke some under Protected agents first.",
+      "asked": "It was asked about again already."
+    },
+    "exchange": {
+      "waiting": "Waiting for approval",
+      "waitingDetail": "The request carried something Latet does not know yet, and nothing was sent. Once it is approved, the agent's next try is no longer stopped for this.",
+      "refused": "You refused this.",
+      "refusedDetail": "Nothing was sent. To approve it after all, ask again in Approvals: the next request that carries it then waits for your approval.",
+      "refusedSecurity": "Your security team refused this.",
+      "refusedAdministration": "The server's administration refused this.",
+      "refusedControllers": "The people who control this API key refused this.",
+      "refusedOthersDetail": "Nothing was sent. It stays refused for 30 days. To have it approved after all, ask again in Approvals: the next request that carries it then waits for approval.",
+      "limit": "Too many new things are waiting. Decide some first.",
+      "limitDetail": "The request carried something Latet does not know yet, and nothing was sent: there was no room for it in Approvals while so many things wait.",
+      "limitSecurity": "Too many new things are waiting for your security team.",
+      "limitAdministration": "Too many new things are waiting for the server's administration.",
+      "limitControllers": "Too many new things are waiting for the people who control this API key.",
+      "limitOthersDetail": "The request carried something Latet does not know yet, and nothing was sent: no card could be opened for it while so many things wait. Retry once some are decided.",
+      "limitHour": "Too many new things were held for review in the last hour.",
+      "limitHourDetail": "The request carried something Latet does not know yet, and nothing was sent: Latet opens at most 12 new cards an hour for the requests of one person or API key. Retry in an hour; deciding the cards that wait does not change this.",
+      "limitRequest": "This request carried too many new things.",
+      "limitRequestDetail": "It carried more than 64 things Latet does not know yet, more than one card takes, and nothing was sent. Split the work into smaller requests, then retry.",
+      "limitUnknown": "No card could be opened for this request.",
+      "limitUnknownDetail": "It carried something Latet does not know yet, and nothing was sent. One request takes at most 64 new things: split a larger one. At most 12 new cards an hour are opened for the requests of one person or API key: retry in an hour. Otherwise too many were waiting already: retry once some are decided."
+    }
+  },
+  "approvedParts": {
+    "anyText": "Any text",
+    "title": "Approved new values",
+    "help": "Each one lets through what was approved in Approvals, on one destination's request profile, for 90 days at most. It is never written into your settings.",
+    "empty": "Nothing approved yet.",
+    "actions": "Actions",
+    "scope": {
+      "identity": "Your requests",
+      "key": "This API key's requests",
+      "company": "Everyone in your company"
+    },
+    "issuedBy": {
+      "you": "Approved by you",
+      "security": "Approved by your security team",
+      "administration": "Approved by the server's administration",
+      "controllers": "Approved by a person who controls this API key"
+    },
+    "state": {
+      "active": "In use until {{date}}",
+      "suspended": "Needs approval again (profile revised)",
+      "declared": "Now known to Latet",
+      "revoked": "Revoked",
+      "ended": "Ended on {{date}}",
+      "refused-for-you": "Refused for you"
+    },
+    "revoke": "Revoke",
+    "renew": "Renew",
+    "refuseForMe": "Refuse for me",
+    "revoking": "Revoking…",
+    "renewing": "Renewing…",
+    "refusing": "Refusing…",
+    "revokeOne": "Revoke approval {{id}}",
+    "renewOne": "Renew approval {{id}}",
+    "refuseOne": "Refuse approval {{id}} for you",
+    "renewHelp": "Renewed, it lasts 90 days from now.",
+    "revoked": "Revoked. A request that carries it waits for approval again.",
+    "renewed": "Renewed until {{date}}.",
+    "refusedForYou": "Refused for you. Your requests that carry it wait for approval again.",
+    "stale": "It changed meanwhile: the list now shows it as it is."
   }
 }

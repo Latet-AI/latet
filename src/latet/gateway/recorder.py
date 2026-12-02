@@ -1095,7 +1095,7 @@ class _RequestSnapshot:
     # (the plugin's own calls, an exchange refused before its launch was decided).
     launch: str | None = None
     # How it read a member no request profile declares, the rules its decision was made under (``Prepared.
-    # unknown_members``: ``check`` or ``refuse``, design §3); None for what the plugin's bridge only observed.
+    # unknown_members``: ``check``, ``ask`` or ``refuse``, design §3); None for what the plugin's bridge only observed.
     unknown_members: str | None = None
     # What its decision rests on (``Outcome.passes``), its envelope's profile and what was removed of it (D4): fixed
     # categories, a profile's id and counts, never a value.
@@ -1498,7 +1498,8 @@ class Recorder:
             said |= {"off": read.off, "withheld": read.withheld, "history": read.history}
             said |= {"outbound": tuple(read.outbound), "bypass": read.bypass}
             said["launch"] = read.launch if read.launch in LAUNCH_CATEGORIES else None
-            said["unknown_members"] = read.unknown_members if read.unknown_members in ("check", "refuse") else None
+            members = read.unknown_members
+            said["unknown_members"] = members if members in ("check", "ask", "refuse") else None
             said["removed_members"] = len(getattr(read, "body_removed", ()) or ())
             if texts and (read.pending or read.outbound_slots or read.images):
                 blocks, images = _frozen_blocks(read), _frozen_images(read)
@@ -1947,7 +1948,7 @@ class Recorder:
             "block_reason": exchange.block_code,  # its category code: the words stay in the private view below
             "launch": exchange.launch,  # what its launch was decided as, by its fixed category (P2-6a, root's I-5)
             "passes": list(exchange.passes),  # the rules and exceptions it was let through by, by category (P2-7)
-            # The way it read a member no profile declares, which decided it (design §3): check or refuse, nothing more.
+            # The way it read a member no profile declares, which decided it (design §3): check, ask or refuse alone.
             "unknown_members": exchange.unknown_members,
             "profile": exchange.profile,  # its envelope's request profile, by its id
             "removed": {"headers": exchange.removed_headers, "members": exchange.removed_members},

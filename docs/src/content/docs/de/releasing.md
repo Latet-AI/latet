@@ -89,6 +89,24 @@ die Anleitung zur Veröffentlichung und die übrige öffentliche Dokumentation b
 oder Häkchen allein beweist nichts. Ein Bericht belegt nur den angegebenen Quellstand und Prüfumfang; nennen Sie
 unvollständige Kampagnen und ausstehende Veröffentlichungsschritte ausdrücklich.
 
+## Was eine Version deklariert
+
+Eine Version kann Latet etwas beibringen, das es bisher freigeben ließ: einen neuen Wert, eine Form von ID oder
+Cache-Schlüssel, ein Modell oder ein Feld mit seinem Wert. Für jeden solchen Teil ergänzt der Commit der Version:
+
+- einen Eintrag in `DECLARED` in `src/latet/gateway/declared_parts.py`: das Anfrageprofil, den Namen des Ziels, die
+  Art, die Stelle und den Wert oder die Form genau so, wie seine Freigaben sie nennen, dazu die Version, die ihn
+  deklariert;
+- seinen Zeugen in `WITNESSES` in `tests/unit/test_declared_parts.py`: einen Anfragetext, der den Teil an seiner Stelle
+  enthält. Die Tests prüfen, dass jeder Eintrag einen Zeugen hat und dass die Version jeden Zeugen liest, ohne dass
+  etwas freizugeben bleibt, auch mit `refuse`.
+
+Beim ersten Start der Version wird jede Freigabe genau dieses Teils, die nach seinem Wert erteilt wurde, als **Latet
+jetzt bekannt** aufgeführt: Sie lässt nichts mehr durch, weil Latet den Teil selbst kennt, und verschwindet 30 Tage
+später aus der Liste. Auf einem Server hält das Administrationsprotokoll jede als `approval.new_part.declared` fest,
+nach Art und Stelle, nie mit dem Wert. Eine Freigabe, die nur nach Art erteilt wurde, oder eine für eine andere Stelle,
+ein anderes Ziel, ein anderes Anfrageprofil oder einen anderen Wert bleibt, wie sie ist.
+
 ## Getrennte Veröffentlichungen des Clients
 
 Die `sdk-python-v*`-Tags des Python-Clients verwenden `.github/workflows/sdk-python-release.yml` und eine eigene,

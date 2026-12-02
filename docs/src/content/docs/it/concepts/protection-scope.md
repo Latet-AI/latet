@@ -70,21 +70,23 @@ invia niente che non sappia spiegare:
   passa, e un header `x-claude-code-*` nuovo viene tolto.
 - **Il corpo.** I suoi testi vengono mascherati, o verificati dove Latet si limita a verificare la
   richiesta. Ogni altro membro deve avere la sua forma (l'id di un modello, il nome di uno
-  strumento, un'impostazione) e viene letto dal controllo finale dove contiene testo. Un membro che
-  nessun profilo nomina ancora viene letto per intero e controllato: esce così com'è quando nulla al
-  suo interno andrebbe mascherato e non indica file, indirizzi, conversazioni salvate né modelli, e
-  altrimenti la richiesta viene rifiutata, e all'agente viene detto dove si trovava il membro, mai
-  il suo nome ([Nuovi membri delle
-  richieste](../../getting-started/upgrading-to-0-11/#nuovi-membri-delle-richieste)).
-  `unknown_members: refuse` rifiuta membri del genere come prima della 0.15.0: una richiesta che ne
-  ha uno viene rifiutata, a meno che, in una richiesta che Latet si limita a verificare, il membro
-  contenga un testo o un elenco di testi fuori da un elemento del provider, che il controllo finale
-  legge.
+  strumento, un'impostazione) e viene letto dal controllo finale dove contiene testo. Ciò che nessun
+  profilo nomina ancora, un membro nuovo o un nuovo valore di un membro che Latet conosce (un valore
+  di controllo, un ID o una chiave di cache di una forma nuova, un nuovo modello), viene letto per
+  intero e controllato: quando qualcosa al suo interno andrebbe mascherato, contiene un indirizzo o l'ID
+  di una risorsa salvata, o il nome di un membro nuovo rimanda a un file, un indirizzo, una conversazione
+  salvata o un modello, la richiesta viene rifiutata, e all'agente viene
+  detto dove si trovava, mai il suo nome; altrimenti la richiesta attende che tu lo approvi nella
+  dashboard ([Nuovi membri e nuovi valori](../../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)).
+  È `unknown_members: ask`, il valore predefinito. `check` lo invia così com'è una volta controllato,
+  tranne un nuovo modello, che attende la tua approvazione; `refuse` rifiuta una richiesta del genere
+  come prima della 0.15.0, compreso un campo di testo che nessun profilo nomina in una richiesta che
+  Latet si limita a verificare.
 
 Nella dashboard, ogni scambio dice se ogni parte della sua richiesta è stata letta, o cosa ha
 lasciato passare una parte: *solo controllato* (un valore che il controllo finale ha letto senza
-doverlo mascherare), *un campo che nessun profilo di richiesta prevede ancora, letto e controllato*,
-*consentito da una regola* (una delle regole integrate di Latet, come per i
+doverlo mascherare), *un campo che nessun profilo di richiesta prevede ancora, letto e controllato*, *un nuovo valore che hai approvato*
+(o *approvato dal team di sicurezza della tua azienda*), *consentito da una regola* (una delle regole integrate di Latet, come per i
 campi cifrati che il provider stesso restituisce), o
 un'[eccezione](../../getting-started/upgrading-to-0-11/#approvare-uneccezione-esatta) che hai
 approvato. Un rifiuto dice all'agente che non è stato inviato niente. Quando un
@@ -228,8 +230,8 @@ di un server MCP remoto, la posizione di una ricerca web) e le altre impostazion
 devono avere ciascuno la forma che gli dà il suo profilo, e vengono letti dal controllo finale dove
 contengono testo; uno che nessun profilo nomina ancora viene letto per intero e controllato, e ferma
 la richiesta quando qualcosa al suo interno andrebbe mascherato o indica un file, un indirizzo, una
-conversazione salvata o un modello ([Nuovi membri delle
-richieste](../../getting-started/upgrading-to-0-11/#nuovi-membri-delle-richieste)). In Claude Code
+conversazione salvata o un modello, e altrimenti attende la tua approvazione ([Nuovi membri e nuovi
+valori](../../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)). In Claude Code
 il plugin maschera le descrizioni degli strumenti, e il controllo finale legge `metadata`, lo schema
 di un output strutturato e gli schemi dei parametri degli strumenti (vedi sotto). Un client diverso
 da Claude Code su un percorso che Latet si limita a verificare (l'accesso di un abbonamento,

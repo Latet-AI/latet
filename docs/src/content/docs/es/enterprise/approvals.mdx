@@ -1,12 +1,13 @@
 ---
 title: Aprobaciones centrales
-description: En un servidor de Latet, los cambios que reducen la protección y, si tu empresa lo elige, los textos del Revisor en directo, decididos por su equipo de seguridad en lugar de por la persona que los pidió.
+description: En un servidor de Latet, los cambios que reducen la protección, lo que llevan las peticiones y Latet aún no conoce y, si tu empresa lo elige, los textos del Revisor en directo, decididos por su equipo de seguridad en lugar de por la persona que los pidió.
 ---
 
 import Screenshot from '../../../../components/Screenshot.astro';
 
-Sin aprobaciones centrales, un cambio que reduce la protección espera la decisión de la persona cuyos ajustes cambia, y
-el [Revisor en directo](../../concepts/live-review/) le pregunta a esa persona por cada texto nuevo. En un
+Sin aprobaciones centrales, un cambio que reduce la protección espera la decisión de la persona cuyos ajustes cambia,
+cada persona aprueba lo que llevan sus propias peticiones y Latet aún no conoce, y el
+[Revisor en directo](../../concepts/live-review/) le pregunta a esa persona por cada texto nuevo. En un
 [servidor de Latet](../../getting-started/server/) con Latet Enterprise, puede decidir en su lugar el equipo de seguridad
 de tu empresa. Quien espera ve quién decide, y puede retirar lo que pidió, pero no aprobarlo.
 
@@ -17,6 +18,10 @@ de tu empresa. Quien espera ve quién decide, y puede retirar lo que pidió, per
   bajo, el revisor local desactivado, un destino trasladado. En un servidor vienen de lo que la persona guarda en su
   panel, incluida una importación de reglas, y de lo que el servidor encuentra reducido cuando vuelve a aplicar sus
   ajustes o crea su espacio. Lo que añade protección se sigue aplicando al instante.
+- **Lo que llevan las peticiones y Latet aún no conoce** (un valor nuevo, una forma nueva de ID o de clave de caché, un
+  modelo nuevo o un campo nuevo), que espera una aprobación con `unknown_members: ask`, el valor predeterminado: una sola
+  aprobación del equipo de seguridad deja pasar a cada persona y cada clave de API
+  ([Nuevo en las peticiones](#nuevo-en-las-peticiones)).
 - **Los textos del Revisor en directo**, si tu empresa lo elige. El servidor enmascara, así que los textos ya están en
   él.
 
@@ -72,7 +77,9 @@ latet server approvals show
 ```
 
 Mientras no los establezcas, los dos valen `self`: cada persona decide sobre sus propios cambios y textos, y los cambios
-de una clave van a las otras personas que la controlan, como se explica arriba. La licencia debe incluir `approvals`.
+de una clave van a las otras personas que la controlan, como se explica arriba. `--changes security` envía también al
+equipo de seguridad las tarjetas de lo nuevo en las peticiones, y lo mismo hace `exceptions: company` en las
+[reglas bloqueadas](../locked-rules/#excepciones) de la empresa. La licencia debe incluir `approvals`.
 Cada cambio de quién decide se guarda en el registro de administración del servidor (`approvals.changed`, con lo que
 cambió y el token que lo cambió). Se aplica a lo que se abra a partir de entonces: lo que espera mantiene su ruta,
 también cuando se vuelve a pedir. Establécelo cuando todas las instancias ejecuten esta versión con Latet Enterprise: una
@@ -99,12 +106,14 @@ seguridad.
 
 ## Qué ve quien lo pidió
 
-<Screenshot name="approvals-security" alt="La página Aprobaciones de una persona para quien decide el equipo de seguridad de su empresa: una nota que nombra a Daniel Okafor y Mark Ellis para los cambios y para los textos, y un texto en espera con un aviso que dice que lo revisa el equipo de seguridad, y solo el botón No enviar" caption="Aprobaciones, donde decide el equipo de seguridad: la persona puede detener un texto, pero no aprobarlo." />
+<Screenshot name="approvals-security" alt="La página Aprobaciones de una persona para quien decide el equipo de seguridad de su empresa: una nota que nombra a Daniel Okafor y Mark Ellis para los cambios y para los textos, y que dice que los valores nuevos y los nombres de campo van al equipo de seguridad, que los aprueba para todos; y un texto en espera con un aviso que dice que lo revisa el equipo de seguridad, y solo el botón No enviar" caption="Aprobaciones, donde decide el equipo de seguridad: la persona puede detener un texto, pero no aprobarlo." />
 
 - **En el panel,** la página **Aprobaciones** dice qué va al equipo de seguridad y quién lo forma, veinte nombres como
-  mucho y cuántas personas más, o que por ahora nadie puede decidir. Un cambio espera ahí con *Un cambio en tus ajustes
+  mucho y cuántas personas más, o que por ahora nadie puede decidir, y que *Los valores nuevos y los nombres de campo que envían tus agentes van
+  al equipo de seguridad de tu empresa, que los aprueba para todos.* Un cambio espera ahí con *Un cambio en tus ajustes
   espera al equipo de seguridad de tu empresa* y sus nombres; un texto espera con un aviso que dice que el equipo de
-  seguridad lo revisa, y lo ve. La persona puede elegir **Deshacerlo**, o **No enviar** para el texto; aprobar le toca
+  seguridad lo revisa, y lo ve; una tarjeta de cosas nuevas con *A la espera del equipo de seguridad de tu empresa*.
+  La persona puede elegir **Deshacerlo**, o **No enviar** para el texto; aprobar le toca
   al equipo de seguridad.
 - **Lo que se guarda en el panel** y reduce la protección no se aplica: espera como los demás cambios, y la página lo
   dice, con los ajustes en uso en el formulario.
@@ -163,6 +172,104 @@ esperan en él se pierden y salen de la cola como abandonados; los cambios se co
 desactivada o eliminada mientras tanto sale de la cola como *ya no existe*, porque nadie puede llevar a cabo ahí una
 decisión: cuando la cuenta se reactiva, la persona retira un cambio que todavía espera, y vuelve a pedirlo.
 
+## Nuevo en las peticiones
+
+Lo que lleva una petición y Latet aún no conoce, un valor nuevo, una forma nueva de ID o de clave de caché, un modelo
+nuevo o un campo nuevo, espera una aprobación en una tarjeta con `unknown_members: ask`, el valor predeterminado
+([Nuevos miembros y valores](../../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores)). Sin aprobaciones
+centrales, cada persona decide las tarjetas de sus propias peticiones, y su aprobación deja pasar solo sus propias
+peticiones. Con aprobaciones centrales las decide el equipo de seguridad, en la página **Aprobaciones de la empresa**,
+en *Nuevo en las peticiones*, y una sola aprobación vale para todos:
+
+- **Para todos.** Una tarjeta de peticiones hacia un destino integrado o compartido es de la empresa: las peticiones de
+  cada persona y cada clave de API que llevan el mismo conjunto de cosas nuevas se suman a ella, y su aprobación deja
+  pasar a cada persona y cada clave de API del servidor, para ese destino, por su nombre y su dirección a la vez, y ese
+  perfil de petición. Una tarjeta de peticiones hacia un destino propio de una persona va también al equipo de
+  seguridad, y su aprobación deja pasar solo a esa persona; una aprobación de la empresa nunca vale para un destino
+  propio de una persona, ni siquiera uno con el mismo nombre.
+- **Lo que ve cada persona.** Su tarjeta y su intercambio dicen *A la espera del equipo de seguridad de tu empresa*, y a
+  su agente se le dice *Your security team reviews them; you can retry once they approve.* En **Agentes protegidos**,
+  una aprobación de la empresa aparece por su tipo, su lugar y su destino, y su valor, como el lugar de un campo nuevo,
+  solo donde lo llevaron las peticiones de esa persona. *Rechazar para mí* la rechaza solo para esa persona: sus
+  peticiones que la llevan vuelven entonces a esperar al equipo de seguridad. Solo el equipo de seguridad la revoca para
+  todos.
+- **Claves de API.** Con aprobaciones centrales, las peticiones de una clave de API se suman a las tarjetas de la
+  empresa. Sin ellas, con una licencia que incluye `approvals`, las tarjetas de una clave que controlan algunas personas
+  van a esas personas, y las de una clave que nadie más controla a la administración del servidor, que las decide con
+  `latet server new-parts`; sin una licencia así, las tarjetas de cada clave van a la administración. En cualquier caso,
+  una aprobación deja pasar solo a esa clave, y se decide por tipos, lugares y recuentos.
+
+<Screenshot name="company-new-parts" alt="Aprobaciones de la empresa, Nuevo en las peticiones: una tarjeta para todos de peticiones hacia chatgpt con sus valores a la vista, un valor nuevo xhigh en /reasoning/effort y un campo nuevo con plain, cada uno enviado por 14 personas en 52 peticiones, el campo también con Aprobar cualquier texto aquí; una tarjeta con un modelo nuevo cuyos valores no se muestran, que la persona que decide envió también; y debajo las aprobaciones del equipo de seguridad, una de ellas de un campo nuevo para cualquier texto, con Revocar" caption="Nuevo en las peticiones en Aprobaciones de la empresa: una sola aprobación para cada persona y cada clave de API." />
+
+### Quién puede decidir
+
+Una tarjeta va a las personas con el rol Seguridad, y nadie aprueba algo que podría haber creado por su cuenta. Quienes
+pidieron una parte son todas las personas cuyas peticiones la llevaron, y todas las que controlan una clave de API cuyas
+peticiones la llevaron. Una persona del equipo de seguridad que está entre quienes pidieron una parte solo la aprueba
+cuando al menos otras dos personas la enviaron también, ninguna a través de una clave que controle quien decide: una
+nueva versión de un agente llega a muchas personas a la vez, mientras que algo que una persona se inventó solo le llega
+a ella. La tarjeta dice entonces *Lo enviaste tú también: lo decide otra persona de tu equipo de seguridad, o antes lo
+envían otras dos personas.* Quienes pidieron una parte se cuentan a partir de lo que Latet guarda de ella, y eso es un
+límite de la regla. Para un solo valor solo cuentan las tarjetas pendientes: alguien cuya tarjeta de ese valor ya no
+está pendiente (decidida, rechazada, o descartada por ser su más antigua, más allá de sus 16 o mientras las 512 de la
+empresa están llenas) no se cuenta. Para cualquier texto cuentan también los registros de las partes rechazadas y las
+aprobaciones aún listadas en ese campo, el registro de una parte rechazada solo mientras su alcance lo guarda (sus 256
+registros más recientes, durante sus 30 días): alguien cuya tarjeta se descartó, o cuyo registro desplazaron rechazos
+más recientes, no se cuenta. Donde nadie del equipo de seguridad puede aprobar una parte, porque cada uno la envió, la
+tarjeta lo dice, y un administrador puede añadir a alguien al rol. Da el rol al menos a dos personas, como para el resto
+de las aprobaciones centrales.
+
+### Los valores, y sus garantías
+
+La lista muestra cada tarjeta por tipos, lugares y recuentos (*un valor nuevo* en `/reasoning/effort`, *enviado por 14
+personas en 52 peticiones*), nunca un valor, y un campo nuevo sin nombre ni lugar, porque su lugar está hecho de los
+nombres que eligió el cliente: *Su nombre y su lugar se ven con los valores.* Aun así, para decidir sobre un modelo
+nuevo, el equipo de seguridad tiene que ver su nombre. **Mostrar los valores** muestra los valores de una tarjeta de la
+empresa tal como los enviaron las peticiones (un valor, la forma de un ID o de una clave de caché, el nombre de un
+modelo), con las garantías de los textos del Revisor en directo:
+
+- solo a una persona con el rol Seguridad, desde las propias páginas del servidor, en una sesión del panel abierta con
+  la cuenta de la empresa ([inicio de sesión único](../sign-in/#inicio-de-sesión-único)): una sesión abierta con
+  `latet dashboard` lista las tarjetas y no abre ningún valor, y aun así decide por tipos, lugares y recuentos,
+  salvo que los ajustes de inicio de sesión pidan la cuenta de la empresa para lo que se aplica a todos
+  (`company_changes: sso`): entonces no decide nada;
+- cada apertura se escribe en el registro de administración antes de que se muestre nada: `approval.opened`, de tipo
+  `new-parts`, que nombra la tarjeta y nunca un valor, como mucho una vez por hora para cada persona que decide y cada
+  tarjeta. Una tarjeta cuya apertura no se puede escribir allí no muestra nada (503);
+- a cada persona se le dice, en su panel y en la nota de actualización, que los valores nuevos y los nombres de campo
+  que envían sus agentes van al equipo de seguridad, aunque tenga el historial en `off`: este deja esos valores fuera de
+  su propio panel, no de una tarjeta de la empresa que abre el equipo de seguridad.
+
+Los administradores, los auditores y las personas que controlan una clave de API ven solo tipos, lugares y recuentos:
+ninguna tarjeta de una clave de API muestra sus valores. Donde la ley exige un acuerdo antes de usar una herramienta que
+puede vigilar a los empleados (en Italia y en Alemania, por ejemplo), la empresa cierra antes ese acuerdo, como para los
+textos del Revisor en directo.
+
+Cada valor se comprueba de nuevo con las reglas y la caja fuerte de quien lo envió cuando se muestra la tarjeta y cuando
+se decide: una parte que ahora detiene un detector no se muestra ni se aprueba, y la tarjeta la cuenta. *Aprobar* y
+*Aprobar todo* aprueban las partes que se muestran; *Rechazar* rechaza la tarjeta durante 30 días, mientras su registro
+siga entre los 256 más recientes que guarda la empresa (para un destino propio de una persona, esa persona), y a los
+agentes de sus peticiones se les dice que la rechazó el equipo de seguridad. Una persona cuyas peticiones llevan por
+primera vez una parte rechazada después del rechazo, o que llega después de las 64 personas que guarda una tarjeta, ve
+también rechazadas sus peticiones durante el resto de esos 30 días, sin nada en su lista de *Rechazados*; las palabras
+que recibe su agente dicen aun así que la rechazó el equipo de seguridad. Debajo de las tarjetas, *Aprobado por el
+equipo de seguridad* lista las aprobaciones de la empresa: lo que deja pasar cada una, dónde, para quién, cuántas
+personas la rechazaron para sí mismas, y su estado, cada una durante 90 días como máximo: no se renueva desde esta
+lista, y cuando termina, la siguiente petición que la lleva abre una tarjeta nueva. *Revocar* detiene una en el acto
+para todos a quienes se aplicaba, en cada instancia, desde la siguiente petición y la siguiente trama, también con las
+aprobaciones centrales desactivadas. La empresa tiene como máximo 512 aprobaciones, y 512 tarjetas esperan a la vez.
+
+Junto a un campo nuevo cuyo valor es un texto, *Aprobar cualquier texto aquí* aprueba cualquier texto en ese lugar, para
+todos (en un destino propio de una persona, para esa persona; en la tarjeta de una clave de API, solo para esa clave),
+de modo que un campo cuyo valor corto cambia en cada petición ya no espera. Esta aprobación sigue cada regla que sigue
+cualquier otra: la regla de quienes lo enviaron (que cuenta a cualquiera que haya enviado ese campo con cualquier valor
+en una tarjeta pendiente, en el registro de una parte rechazada o en una aprobación aún listada, ya que la aprobación
+los alcanza a todos), los 90 días, la revocación para todos y los estados de la licencia más abajo. Nunca se ofrece para
+un valor nuevo de un campo que Latet conoce, un ID, una clave de caché o un modelo; no guarda ningún valor, y *Aprobado
+por el equipo de seguridad* lo lista como *Cualquier texto*. Cada detector sigue leyendo cada valor en cada petición, y
+lo que encuentra sigue deteniendo la petición; una palabra que ningún detector reconoce sale de ese campo sin que nadie
+la haya visto ([Seguridad](../../security/)).
+
 ## Cuando cambia la licencia
 
 Cuando la licencia vence o está en pausa, lo que espera mantiene su ruta y el equipo de seguridad sigue decidiendo.
@@ -183,6 +290,18 @@ servidor tiene una clave de API, cuyos cambios van entonces a quien los hace en 
 otras personas que la controlan. La página **Licencia**, `latet server license install` y `latet server license remove`
 piden confirmación antes, y la entrada del registro de administración dice que las aprobaciones centrales dejan de
 aplicarse.
+
+Las tarjetas de lo nuevo siguen los mismos estados. Cuando la licencia caduca o se pausa, el equipo de seguridad sigue
+decidiéndolas, y las aprobaciones de la empresa y las de quienes controlan una clave de API siguen valiendo. Cuando
+termina una prueba, nadie las decide: esperan, ningún valor se abre, y las aprobaciones de la empresa y de quienes
+controlan las claves dejan de valer, mostradas como suspendidas, y también dejan de valer mientras el archivo de
+licencia no se puede usar (modificado o ilegible), hasta que se arregle. Cuando la licencia se quita, o ya no incluye
+las aprobaciones, las tarjetas vuelven a cada persona, las de una clave de API a la administración, y esas aprobaciones
+dejan de valer. Si las aprobaciones centrales se desactivan con la licencia aún válida (`--changes self`), las tarjetas
+de la empresa en espera se descartan, la siguiente petición de cada persona abre una tarjeta propia, y las aprobaciones
+de la empresa siguen valiendo hasta que se revoquen, algo que el equipo de seguridad aún puede hacer, o terminen.
+Mientras las tarjetas de una persona van al equipo de seguridad, una aprobación que esa persona se dio antes a sí misma
+no deja pasar nada.
 
 Distinto es el caso de una excepción de petición mientras la licencia aún incluye las reglas bloqueadas y las
 directrices dicen `exceptions: company`: cuando la licencia deja de incluir las aprobaciones, una excepción que se vuelva
@@ -222,6 +341,14 @@ entrada. Una decisión cuya entrada no se puede escribir no se lleva a cabo (503
 texto cuyo registro no se puede escribir cuando se abre no espera: el guardado se rechaza (503) y no se aplica nada, o
 el texto no se envía.
 
+Aprobar cosas nuevas queda en el registro de administración como `approval.new_part`, escrito en la misma transacción:
+el ID de la aprobación, su tipo, su lugar (no el de un campo nuevo, hecho de los nombres del cliente), el nombre de su
+destino, su perfil de petición, su alcance, quién la emitió y la decisión (`approve` o `renew`), nunca un valor; su
+autor es quien decidió, la persona en su propia tarjeta o el token de la administración. Una revocación es
+`approval.new_part.revoked`. Cuando una versión de Latet aprende lo que una aprobación dejaba pasar, su primer arranque
+escribe `approval.new_part.declared`, por `server`, con la versión que lo declaró (`since`): la aprobación ya no deja
+pasar nada. Abrir los valores de una tarjeta es `approval.opened`, de tipo `new-parts`, como arriba.
+
 Abrir el texto de otra persona también queda en el registro de administración, escrito antes de que se muestre nada de
 él: `approval.opened`, una vez por cada persona que decide y cada texto, abra el texto en sí o una de sus imágenes, y
 las veces que sea. La entrada dice quién lo abrió y de quién es el texto, nunca el texto ni una imagen. Un texto cuya
@@ -254,3 +381,7 @@ decidir.
 | `latet server log --action approval.decided` | Las decisiones del equipo de seguridad, quién las tomó y cuándo |
 | `latet server log --action key.approval.decided` | Las decisiones de quienes controlan claves de API |
 | `latet server log --action key.approval.admin-decided` | Las decisiones de los administradores sobre claves que nadie más controla |
+| `latet server log --action 'approval.new_part*'` | Las aprobaciones de cosas nuevas, sus revocaciones y las que declaró una versión |
+| `latet server new-parts list` | Las tarjetas que esperan a la administración (de una clave de API), por tipos, lugares y recuentos |
+| `latet server new-parts approve CARD`, `refuse CARD` | Decidir una, entera o por partes (`--part`), un campo nuevo con un texto para cualquier texto (`--any-text`), solo para esa clave |
+| `latet server new-parts approved`, `revoke ID` | Las partes nuevas aprobadas de las claves, y revocar una en el acto |

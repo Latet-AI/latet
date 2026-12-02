@@ -125,9 +125,10 @@ envoyé en clair.
   profil ne nomme : vos propres `default_headers` dans un SDK, par exemple, tant qu'une [exception
   exacte](../../getting-started/upgrading-to-0-11/#approuver-une-exception-exacte) ne les laisse pas
   passer. Un membre du corps qu'aucun profil ne nomme encore, comme l'un des `extra_body` d'un SDK,
-  est lu en entier et vérifié, et passe tel quel quand rien en lui ne serait masqué et qu'il ne
-  nomme rien sur quoi le fournisseur agit ([Nouveaux membres des
-  requêtes](../../getting-started/upgrading-to-0-11/#nouveaux-membres-des-requêtes)). Les en-têtes
+  est lu en entier et vérifié, et attend votre approbation dans le tableau de bord quand rien en lui ne
+  serait masqué et qu'il ne nomme rien sur quoi le fournisseur agit, ou passe tel quel sous
+  `unknown_members: check` ([Nouveaux membres et nouvelles
+  valeurs](../../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)). Les en-têtes
   de télémétrie et de traçage des SDK eux-mêmes (`x-stainless-*`, `traceparent`...) sont retirés et
   comptés. Ce que Latet lit sur les routes de Google figure dans [Gemini CLI et Google
   GenAI](../gemini/#ce-que-lit-la-passerelle).

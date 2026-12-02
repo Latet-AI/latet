@@ -10,11 +10,12 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable, Iterator
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from hashlib import sha256
 from itertools import chain, product
+from types import MappingProxyType
 from typing import Any, Literal, cast
 
 from latet.engine.response_guard import safe_text
@@ -22,6 +23,16 @@ from latet.engine.wellformed import well_formed
 from latet.gateway import coverage, new_members
 from latet.gateway.body_selectors import BodyGrants, exception_rule, selectable
 from latet.gateway.model_ids import body_model
+from latet.gateway.new_parts import (
+    Leaf,
+    NewPart,
+    PartKind,
+    canonical_place,
+    id_shape,
+    new_model,
+    shown_value,
+    word_like,
+)
 from latet.gateway.routes import Upstream
 from latet.protocols import gemini
 from latet.protocols.anthropic import _PROVIDERS_BLOCKS
@@ -44,8 +55,9 @@ REMOVED = "removed before the send"
 # (``new_members``): the walk's new rule (notes/unknown-members-design.md §1, step 4).
 NEW_MEMBER_RULE = "unknown member read and checked (1)"
 # What the walk does with a member no profile declares that D6's string case and no exception take: reads it by the new
-# rule (``check``), or refuses it, as Latet did before it had the rule (``refuse``).
-UnknownMembers = Literal["check", "refuse"]
+# rule (``check``), holds it for a person's approval (``ask``), or refuses it, as Latet did before it had the rule
+# (``refuse``).
+UnknownMembers = Literal["check", "ask", "refuse"]
 # Codex c1382380 core/src/client.rs:580-603 (prompt_cache_key: the session's ThreadId, or
 # "{InternalSessionSource}:{parent}" or "guardian:{parent}"), as its session-id header.
 _UUID = "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
@@ -57,15 +69,120 @@ _CACHE_KEY = re.compile(
 # Codex's client_metadata (codex-api/src/common.rs:301, a HashMap<String, String>): bounded, then removed.
 _METADATA_ENTRIES = 64
 _METADATA_KEY = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+# An item id Codex makes itself, on the Responses protocol alone: the item's kind, a short lowercase word, and a UUID
+# (Codex 0.172.0 protocol/src/response_item_id.rs, ResponseItemId::with_suffix(kind, Uuid::now_v7()): `at_` for its
+# tools' item, `msg_` for a message, `ctco_` for a freeform tool's output). The kind is a word of eight lowercase
+# letters at most, read as text by the final check as every id is; the UUID carries no text.
+_CODEX_ITEM_ID = re.compile(rf"[a-z]{{1,8}}_{_UUID}\Z")
 # A response id the provider issued (OpenAI's documented resp_ ids; Codex sends back the id it was answered with,
 # core/src/client.rs:1996-2069, from an earlier connection too after a resume or a reconnect): never bound to one.
 _RESPONSE_ID = re.compile(r"resp_[A-Za-z0-9]{1,128}")
-# Anthropic's output_config.effort, at the top level, in a fallback and in a system message of the conversation; xhigh
-# is Claude Code's default since 2.1.323 (its --effort takes these five).
-_ANTHROPIC_EFFORT = frozenset({"low", "medium", "high", "xhigh", "max"})
+# The control values of the members that take one (notes/unknown-values-design.md §1): what changes how much the model
+# works, what of its work comes back, or how a turn is labelled, never what the rest of the body is read by (a
+# discriminator: an item's, a block's or a tool's type, a role) nor how the data is handled (a handling value: a
+# media type, a cache's lifetime, the API's version, an image's detail, a grammar's syntax). Each is ``Known`` at its
+# places by its rule's id here: a value outside it is a new value (``_Body._new_value``), read by the new rule under
+# ``unknown_members: check``, a new part under ``ask``, refused under ``refuse``. A release that declares a value adds
+# it here.
+CONTROL_VALUES: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        # Anthropic's output_config.effort, at the top level, in a fallback and in a system message of the
+        # conversation; xhigh is Claude Code's default since 2.1.323 (its --effort takes these five).
+        "anthropic.output_config.effort": frozenset({"low", "medium", "high", "xhigh", "max"}),
+        # Claude Code 2.1.323's context editing: the thinking of earlier turns kept whole.
+        "anthropic.context_management.keep": frozenset({"all"}),
+        # Why a tool the provider ran gave no result, in its result block.
+        "anthropic.tool_result.error_code": frozenset(
+            {"invalid_input", "unavailable", "max_uses_exceeded", "query_too_long", "too_many_requests"}
+        ),
+        # What of the thinking comes back, as Claude Code sends it ("omitted") and as the Messages API documents it.
+        "anthropic.thinking.display": frozenset({"summarized", "omitted", "updates"}),
+        # The mouse button of a computer action the provider ran.
+        "responses.action.button": frozenset({"left", "right", "wheel", "back", "forward"}),
+        # An input item's status.
+        "responses.item.status": frozenset({"completed", "in_progress", "incomplete", "failed", "searching"}),
+        # The model's own message replayed with its phase, Codex 72532eca's MessagePhase (protocol/src/models.rs:
+        # 1053-1062), as Hermes Agent replays it (issue 17).
+        "responses.message.phase": frozenset({"commentary", "partial_answer", "final_answer"}),
+        # The tier of service a request asks for, on Chat Completions, Responses and Anthropic's Messages alike.
+        "request.service_tier": frozenset({"auto", "default", "flex", "priority"}),
+        "responses.truncation": frozenset({"auto", "disabled"}),
+        "responses.reasoning.effort": frozenset({"none", "minimal", "low", "medium", "high", "xhigh"}),
+        "responses.reasoning.summary": frozenset({"auto", "concise", "detailed"}),
+        # Codex 0.172.0's codex-api/src/common.rs, ReasoningContext.
+        "responses.reasoning.context": frozenset({"auto", "current_turn", "all_turns"}),
+        "responses.text.verbosity": frozenset({"low", "medium", "high"}),
+        "embeddings.encoding_format": frozenset({"float", "base64"}),
+        "gemini.taskType": frozenset(
+            {
+                "RETRIEVAL_QUERY",
+                "RETRIEVAL_DOCUMENT",
+                "SEMANTIC_SIMILARITY",
+                "CLASSIFICATION",
+                "CLUSTERING",
+                "QUESTION_ANSWERING",
+                "FACT_VERIFICATION",
+                "CODE_RETRIEVAL_QUERY",
+            }
+        ),
+    }
+)
 
 
-_SAFE_CODES = frozenset({"coverage-limit", "body-unknown-member", "body-unknown-member-no-exception"})
+@dataclass(frozen=True)
+class Known:
+    """A control member's values as its source names them, and the id of its rule (``CONTROL_VALUES``). One of them is
+    read as a declared value; any other that is a short token (``new_members._TOKEN``, and inside a provider's item
+    within the item's bounds) is a new value: read by the new rule under ``unknown_members: check``, a new part under
+    ``ask``, refused under ``refuse`` (``_Body._new_value``). Anything else is refused as a control value outside its
+    list is."""
+
+    values: frozenset[str]
+    rule: str
+
+
+# The roles a message or an item declares, each a closed set (a discriminator): the fields' rules, and the only roles a
+# part's holder names (``_Body._holding``).
+_MESSAGE_ROLES = frozenset({"system", "developer", "user", "assistant", "tool", "function"})
+_ITEM_ROLES = frozenset({"system", "developer", "user", "assistant"})
+_TOOLS_ITEM_ROLES = frozenset({"system", "developer"})  # Codex 0.172.0's AdditionalTools: the role of instructions
+_GEMINI_ROLES = frozenset({"user", "model", "function", "system"})
+
+
+def _known(rule: str) -> Known:
+    return Known(CONTROL_VALUES[rule], rule)
+
+
+# The control members whose values outside their list 0.15 read as members no profile declares (they were ``Known``
+# then, the others closed lists): there alone a request exception admits such a value, by its kind, as it did then
+# (design §2, review m-5; Ruling R17b). At the others an exception admits nothing, as in 0.15, so that an upgrade
+# widens no exception (design Goal 9) and no body revision is needed (R-100).
+_EXCEPTED_VALUES = frozenset({"anthropic.thinking.display", "responses.reasoning.context"})
+
+
+_ANTHROPIC_EFFORT = _known("anthropic.output_config.effort")
+
+_SAFE_CODES = frozenset(
+    {
+        "coverage-limit",
+        "body-unknown-member",
+        "body-unknown-member-no-exception",
+        "body-new-value",
+        "body-new-id",
+        "body-new-cache-key",
+        "body-new-model",
+        "envelope-new-model",  # the envelope's, beside the body's (request_profiles._model)
+        # A request whose new parts, all read and clean, wait for a person's approval (``outcome.finalize``), one of
+        # them refused by a record that lasts, or none of whose cards could be opened (``cards.CardBook.blocked``).
+        "body-new-parts-waiting",
+        "body-new-part-refused",
+        "body-new-parts-limit",
+    }
+)
+# How a refusal of a new part under ``unknown_members: refuse`` names its kind (``BodyRefused``'s ``new``).
+_NEW_WORDS: Mapping[str, str] = MappingProxyType(
+    {"value": "value", "id": "ID form", "cache-key": "cache key form", "model": "model"}
+)
 
 
 class BodyRefused(ValueError):
@@ -73,17 +190,33 @@ class BodyRefused(ValueError):
     request named). ``unknown``: a member no profile names (D6), under its own safe reason code (``safe_code``), the
     object it was in said by its category alone; ``reachable``: whether an exact request exception could name it, which
     the code says (``body-unknown-member``, or ``body-unknown-member-no-exception`` inside a provider's item or an
-    inline image's source, and in a WebSocket frame, which takes no exception in 0.11.0: P2-7 review I-8)."""
+    inline image's source, and in a WebSocket frame, which takes no exception in 0.11.0: P2-7 review I-8). ``new``: a
+    new part refused under ``unknown_members: refuse`` (a new value, ID form, cache key form or model), by its kind's
+    code (``body-new-value``), never what it was."""
 
-    def __init__(self, category: str, *, limit: bool = False, unknown: bool = False, reachable: bool = True) -> None:
+    def __init__(
+        self,
+        category: str,
+        *,
+        limit: bool = False,
+        unknown: bool = False,
+        reachable: bool = True,
+        new: PartKind | None = None,
+    ) -> None:
+        if new is not None and new not in _NEW_WORDS:
+            raise ValueError("a new member is refused as an unknown one")
         if limit:
             self.code = "coverage-limit"
+        elif new is not None:
+            self.code = "body-new-" + new
         elif unknown:
             self.code = "body-unknown-member" if reachable else "body-unknown-member-no-exception"
         else:
             self.code = "body-" + category
         if limit:
             words = "request coverage limit exceeded"
+        elif new is not None:
+            words = "request body refused (new " + _NEW_WORDS[new] + " in " + category + ")"
         elif unknown:
             words = "request body refused (unknown member in " + category + ")"
         else:
@@ -617,6 +750,14 @@ class BodyInspection:
     # exact exception could name it (``BodyRefused``'s ``reachable``). What refuses it where the final check cannot read
     # its new members in time (``Verifier.verify``'s ``NewMembersUnread``); None for a request with none.
     new_member_refusal: tuple[str, bool] | None = None
+    # What the request carries that Latet does not know yet (``new_parts.NewPart``), each once, in reading order: under
+    # ``unknown_members: ask`` every new value, ID form, cache key form, model, member leaf and D6 string, under
+    # ``check`` a new model alone. Their texts are in ``new_members``, read with the full detection. The client's
+    # text: this class's repr leaves it out, as it leaves out every text it holds.
+    new_parts: list[NewPart] = field(default_factory=list)
+    # Of a new ID form's or cache key form's part, the first ID or key the request sent with it (by ``NewPart.key``):
+    # what a card cuts its one example from (``cards.cut_example``) where the request waits, kept no longer.
+    part_examples: dict[tuple[str, str, str, str, str], str] = field(default_factory=dict)
 
     def refuse_new_members(self) -> BodyRefused:
         """The refusal of a request whose new members the final check could not read: as before the rule."""
@@ -626,8 +767,25 @@ class BodyInspection:
         return BodyRefused(category, unknown=True, reachable=reachable)
 
 
-def cancel_fields(frame: dict[str, Any], ledger: Ledger) -> tuple[str, ...]:
-    """Closed WS-only control declaration; correlation is checked text, never target authority."""
+# The closed rule a cancel frame's new response id is outside of (``cancel_fields``), and its place.
+_CANCEL_RESPONSE_ID = "responses.cancel.response_id"
+_CANCEL_PLACE = canonical_place(("response_id",), frame=True)
+
+
+def cancel_fields(
+    frame: dict[str, Any],
+    ledger: Ledger,
+    *,
+    mode: UnknownMembers,
+    parts: list[NewPart],
+    new_members: list[str],
+) -> tuple[str, ...]:
+    """Closed WS-only control declaration; correlation is checked text, never target authority. A ``response_id``
+    outside the providers' forms (``_ID``) with a shape Latet can name (``new_parts.id_shape``) is a new ID form
+    (notes/unknown-values-design.md §1): under ``mode`` ``check`` it passes, its text in ``new_members`` for the new
+    rule's reading (the full detection); under ``ask`` it is a part in ``parts`` too, of kind ``id`` at
+    ``/response_id``, its shape shown; under ``refuse`` it is refused as ``body-new-id``. One with no such shape is
+    refused as before, in every mode."""
     if frame.get("type") != "response.cancel" or not frame.keys() <= {"type", "event_id", "response_id"}:
         raise BodyRefused("control")
     checked = []
@@ -643,16 +801,26 @@ def cancel_fields(frame: dict[str, Any], ledger: Ledger) -> tuple[str, ...]:
         except UnicodeError:
             raise BodyRefused("control id") from None
         if key == "response_id" and not _ID.fullmatch(value):
-            raise BodyRefused("control id")
+            shape = id_shape(value)
+            if shape is None:
+                raise BodyRefused("control id")
+            if mode == "refuse":
+                raise BodyRefused("control", new="id")
+            if mode == "ask":
+                parts.append(NewPart("id", _CANCEL_PLACE, "", "string", shape, len(value), _CANCEL_RESPONSE_ID))
+            new_members.append(value)
         checked.extend((key, value))
     ledger.account(frame, initial=True)
     ledger.finish()
     return tuple(checked)
 
 
-# Types are versioned code declarations, never user-configurable patterns (model ids: model_ids).
+# Types are versioned code declarations, never user-configurable patterns (model ids: model_ids). ctc_ is OpenAI's id
+# of a freeform tool's call and lsh_ of a local shell call, as Codex 0.172.0 replays them (codex-api/src/sse/
+# responses.rs, core/tests/suite/client.rs at rust-v0.172.0).
 _ID = re.compile(
-    r"(?:call_|toolu_|msg_|resp_|item_|fc_|rs_|comp_|cmp_|srvtoolu_|mcp_|ws_|fs_|ig_|ci_|cu_|ap_|ml_|ar_|ts_)[A-Za-z0-9_-]{1,128}\Z"
+    r"(?:call_|toolu_|msg_|resp_|item_|fc_|rs_|comp_|cmp_|srvtoolu_|mcp_|ws_|fs_|ig_|ci_|cu_|ap_|ml_|ar_|ts_|ctc_|lsh_)"
+    r"[A-Za-z0-9_-]{1,128}\Z"
 )
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]{0,127}\Z")
 # Gemini CLI v0.66.0 packages/core/src/core/turn.ts:470-485 (handlePendingFunctionCall): a call the model sent with no
@@ -688,7 +856,27 @@ def _provider_id(protocol: str, value: str) -> bool:
         return any(grammar.fullmatch(value) for grammar in (_GEMINI_CLI_ID, _GEMINI_CLI_SYNTH, _GEMINI_MODEL_ID))
     if protocol == "chat":
         return any(grammar.fullmatch(value) for grammar in _CHAT_PROVIDER_IDS)
+    if protocol == "responses":
+        return _CODEX_ITEM_ID.fullmatch(value) is not None
     return False
+
+
+def _leaf(value: object) -> Leaf | None:
+    """A leaf's JSON kind, as a new part names it, an empty object or array a leaf of its own (Ruling R15); None for a
+    value of no JSON kind, or a container that holds something (its leaves are the parts)."""
+    if isinstance(value, str):
+        return "string"
+    if value is None:
+        return "null"
+    if type(value) is bool:
+        return "boolean"
+    if type(value) in (int, float):
+        return "number"
+    if type(value) is dict and not value:
+        return "object"
+    if type(value) is list and not value:
+        return "array"
+    return None
 
 
 class _Body:
@@ -709,13 +897,24 @@ class _Body:
         cache_create: bool = False,
         unknown_members: UnknownMembers = "check",
         observe: Callable[[tuple[str | int, ...]], None] | None = None,
+        observe_part: Callable[[NewPart], None] | None = None,
     ) -> None:
-        if unknown_members not in ("check", "refuse"):
+        if unknown_members not in ("check", "ask", "refuse"):
             raise ValueError("not a way to read unknown members")
         self.protocol, self.upstream, self.verify, self.ledger = protocol, upstream, verify, ledger
-        self.unknown_members = unknown_members
+        self.unknown_members: UnknownMembers = unknown_members
         # Told the place of each member no profile declares, before it is read or refused: never by a request.
         self.observe = observe
+        # Told each new part as it is found (``BodyInspection.new_parts``): never by a request.
+        self.observe_part = observe_part
+        self.parts: set[tuple[str, str, str, str, str]] = set()  # the new parts found, each once (``NewPart.key``)
+        # The category of the object the walk is in (``obj``), and the nearest holding item's or message's
+        # "<type>:<role>" (``_holding``): what a refusal and a new part say of where they are.
+        self.category = "top-level"
+        self.holder = ""
+        self.role = ""  # the role of the message the walk is in, which an Anthropic block's holder names
+        # A WebSocket's response.create frame: a part's place is its body's, its leading response folded.
+        self.frame = protocol == "responses" and isinstance(root, dict) and root.get("type") == "response.create"
         # What the unknown members of the provider's item the walk is in hold, as leaves and bytes (``_new_member``).
         self.item_spent = [0, 0]
         # The distinct texts the new rule read in this walk, and their bytes (``new_members.TEXTS``, ``BYTES``).
@@ -771,19 +970,30 @@ class _Body:
                 self.result.problem = "request body refused (semantic name)"
         elif rule == "model":
             self.text(value, semantic=True)
+            model = self._model_id(value)
             if (
                 not self.declarations
-                and not body_model(self.protocol, self.upstream.name, self._model_id(value))
+                and not body_model(self.protocol, self.upstream.name, model)
                 and ("model", value) not in self.upstream.envelope_expected
             ):
-                self.result.problem = "request body refused (model resource)"
+                # Outside the vocabulary: a new model where it keeps a family Latet reads (``new_parts.new_model``),
+                # judged here alone, the vocabulary itself unchanged (design §1); any other stays a resource.
+                if new_model(self.protocol, self.upstream.name, model):
+                    self._new_form(holder, key, model, "model", model, "model." + self._vendor())
+                else:
+                    self.result.problem = "request body refused (model resource)"
         elif rule in {"cache key", "response id"}:
             if not isinstance(value, str):
                 raise BodyRefused(key)
             self.text(value, semantic=True)
             grammar = _CACHE_KEY if rule == "cache key" else _RESPONSE_ID
             if not self.declarations and not grammar.fullmatch(value):
-                self.result.problem = "request body refused (" + key + ")"
+                # A cache key outside the agents' forms, by its shape (never one key); a response id stays closed.
+                shape = id_shape(value, bare=True) if rule == "cache key" else None
+                if shape is None:
+                    self.result.problem = "request body refused (" + key + ")"
+                else:
+                    self._new_form(holder, key, value, "cache-key", shape, "responses.prompt_cache_key")
             elif rule == "response id" and not self.declarations:
                 self.continued = True
         elif rule == "removable":
@@ -806,7 +1016,13 @@ class _Body:
         elif rule in ("id", "reference"):
             self.text(value, semantic=True)
             if not self.declarations and not _provider_id(self.protocol, value):
-                self.result.problem = "request body refused (correlation identifier)"
+                # Outside the providers' and agents' forms, by its shape (never one id), save a stored resource's; a
+                # reference still names an id the body declares, or the response it continues (``request``'s end).
+                shape = id_shape(value)
+                if shape is None:
+                    self.result.problem = "request body refused (correlation identifier)"
+                else:
+                    self._new_form(holder, key, value, "id", shape, self.protocol + ".id")
             if not self.declarations:
                 if rule == "reference":
                     self.references.append(value)
@@ -881,13 +1097,26 @@ class _Body:
         if provider and not self.provider_depth:
             self.item_spent = [0, 0]
         self.provider_depth += int(provider)
+        outer, self.category = self.category, category
         try:
             for key, item in value.items():
                 rule = fields.get(key)
+                if isinstance(rule, Known):
+                    if not isinstance(item, str) or item not in rule.values:
+                        # Where 0.15 let an exception admit it (``_EXCEPTED_VALUES``), an exception at its place admits
+                        # it by its kind, in every mode, before the token grammar and the mode (Rulings R17, R17b).
+                        if rule.rule not in _EXCEPTED_VALUES or not self._granted(value, key, item):
+                            self._read(self._new_value, value, key, rule)
+                        continue
+                    rule = rule.values
                 if rule is None:
                     if self.observe is not None:
                         path = self._path(value)
                         self.observe((*(path if path is not None else ()), key))
+                    # An exception admits what it names in every mode, before D6's string case and before the mode
+                    # (notes/unknown-values-design.md §2, review m-5).
+                    if self._granted(value, key, item):
+                        continue
                     if (
                         (self.verify or self.declarations)
                         and not self.provider_depth
@@ -895,21 +1124,8 @@ class _Body:
                             isinstance(item, str) or (isinstance(item, list) and all(isinstance(x, str) for x in item))
                         )
                     ):
-                        self.text(key)
-                        for text in [item] if isinstance(item, str) else item:
-                            self.text(text)
-                        if not self.declarations:
-                            self.result.rules.add(D6)
-                        elif self.projection and self.unknown_members == "check" and isinstance(item, list):
-                            # A copy no walk reads after this screen: where Latet rewrites, the new rule reads these
-                            # strings joined too, so they are screened joined (a key split across them).
-                            joined = new_members.joined(item)
-                            if joined is not None:
-                                self._made(joined)
-                                self.text(joined)
-                    elif self._granted(value, key, item):
-                        continue
-                    elif self.unknown_members == "check":
+                        self._d6(value, key, item, category)
+                    elif self.unknown_members != "refuse":
                         self._new_member(value, key, item, category)
                     elif not self.declarations:
                         # No exception's selector reaches a provider item or a frame (``_granted``, F-2), nor a
@@ -919,6 +1135,41 @@ class _Body:
                     self._read(self.member, value, key, rule)
         finally:
             self.provider_depth -= int(provider)
+            self.category = outer
+
+    def _d6(self, holder: dict[str, Any], key: str, item: str | list[str], category: str) -> None:
+        """D6's string case: a string, or a flat list of strings, no profile declares, outside every provider item, on
+        a request Latet only checks. Under ``unknown_members: check``, read as today's checked-only texts; under
+        ``ask``, each string a new part (``member``), read with the full detection as the new rule reads; under
+        ``refuse``, refused, so that nothing passes there that ``ask`` stops (the owner, 2026-11-27). The launch-key
+        screen (``declarations``) reads its texts in every mode."""
+        if self.declarations:
+            self.text(key)
+            for text in [item] if isinstance(item, str) else item:
+                self.text(text)
+            if self.projection and self.unknown_members != "refuse" and isinstance(item, list):
+                # A copy no walk reads after this screen: where Latet rewrites, and here under `ask`, the new rule
+                # reads these strings joined too, so they are screened joined (a key split across them).
+                joined = new_members.joined(item)
+                if joined is not None:
+                    self._made(joined)
+                    self.text(joined)
+            return
+        if self.unknown_members == "refuse":
+            raise BodyRefused(category, unknown=True, reachable=self._reachable(holder, key))
+        if self.unknown_members == "check":
+            self.text(key)
+            for text in [item] if isinstance(item, str) else item:
+                self.text(text)
+            self.result.rules.add(D6)
+            return
+        parts = self._member_parts(holder, key, item)
+        if parts is None:
+            raise BodyRefused(category, unknown=True, reachable=self._reachable(holder, key))
+        self._first_new(category, self._reachable(holder, key))
+        self._read_new(key, item)
+        for part in parts:
+            self._part(part)
 
     def _new_member(self, holder: dict[str, Any], key: str, item: Any, category: str) -> None:
         """The new rule: a member no profile declares, which neither D6's string case nor an exception takes, read
@@ -928,12 +1179,15 @@ class _Body:
         texts, its values as their fields and the rule go to the inspection, ``new_members.TEXTS`` distinct texts and
         ``BYTES`` bytes at most in the request's new members together: past them, the request is refused as before the
         rule, at its first new member, as all of it is where the final check cannot read them in time
-        (``new_member_refusal``). The launch-key screen (``declarations``) reads its texts instead, and leaves a member
-        refused here to the walk that refuses it, save in a copy no walk reads after it (a key given twice,
-        ``projection``), whose texts it screens all the same, refused or not, refusing nothing else there."""
-        if not self.declarations and self.result.new_member_refusal is None:
+        (``new_member_refusal``). Under ``unknown_members: ask``, each of its leaves is a new part instead of the rule
+        (``_member_parts``: an empty object or array a leaf of its own, one of a provider item's leaves), its texts
+        read all the same; one whose names a card cannot show is refused as before the rule. The launch-key screen
+        (``declarations``) reads its texts instead, and leaves a member refused here to the walk that refuses it, save
+        in a copy no walk reads after it (a key given twice, ``projection``), whose texts it screens all the same,
+        refused or not, refusing nothing else there."""
+        if not self.declarations:
             # Where the walk refused the request before the rule: here, its first such member (the order is the same).
-            self.result.new_member_refusal = (category, self._reachable(holder, key))
+            self._first_new(category, self._reachable(holder, key))
         refused = new_members.refusal(key, item, provider=bool(self.provider_depth))
         if refused is None and self.provider_depth:
             leaves, size = new_members.measure(key, item)
@@ -945,6 +1199,30 @@ class _Body:
             raise BodyRefused(category, unknown=True, reachable=self._reachable(holder, key))
         if refused is not None and not self.projection:
             return
+        parts = None
+        if self.unknown_members == "ask" and not self.declarations:
+            parts = self._member_parts(holder, key, item)
+            if parts is None:
+                raise BodyRefused(category, unknown=True, reachable=self._reachable(holder, key))
+            if self.provider_depth:
+                # An empty object or array is one more of the item's leaves here, a part as any leaf is (Ruling R15);
+                # under `check` the item's bounds read as before.
+                self.item_spent[0] += sum(1 for part in parts if part.leaf in {"object", "array"})
+                if self.item_spent[0] > new_members.PROVIDER_LEAVES:
+                    raise BodyRefused(category, unknown=True, reachable=self._reachable(holder, key))
+        self._read_new(key, item)
+        if self.declarations:
+            return
+        if parts is None:
+            self.result.rules.add(NEW_MEMBER_RULE)
+        else:
+            for part in parts:
+                self._part(part)
+
+    def _read_new(self, key: str, item: Any) -> None:
+        """What the new rule reads of a member, or of a new value with its key: its texts and its values as their fields
+        into the inspection (the final check's full detection), each charged and counted (``_spend``); the launch-key
+        screen (``declarations``) reads the texts instead."""
         read: list[str] = []
         for text, made in new_members.read(key, item):
             if made:  # a key with its value, an array's strings joined: charged before the next is made
@@ -963,7 +1241,153 @@ class _Body:
             found.append(text)
         self.result.new_members.extend(read)
         self.result.new_member_fields.extend(found)
-        self.result.rules.add(NEW_MEMBER_RULE)
+
+    def _first_new(self, category: str, reachable: bool) -> None:
+        """How the request is refused where its new members' texts cannot be read (``new_member_refusal``): as before
+        the rule, at the first of them."""
+        if self.result.new_member_refusal is None:
+            self.result.new_member_refusal = (category, reachable)
+
+    def _new_value(self, holder: dict[str, Any], key: str, known: Known) -> None:
+        """A control value outside its member's ``Known`` list (notes/unknown-values-design.md §1): a short token
+        (``new_members._TOKEN``), within its provider's item's bounds where it is in one, is a new value; anything else
+        is refused as a control value outside its list always was. Under ``unknown_members: check`` a new value is read
+        by the new rule, as a member no profile declares is, and passes; under ``ask`` it is a new part when a card can
+        show it (``word_like``), and refused otherwise, since a control value is approved by its value alone; under
+        ``refuse`` it is refused. At thinking.display and reasoning.context alone, an exception at its place admits it
+        before any of this (``obj``, ``_EXCEPTED_VALUES``). The launch-key screen (``declarations``) reads it as it
+        reads a declared value."""
+        item = holder[key]
+        if self.declarations:
+            self.text(item)
+            return
+        if not isinstance(item, str) or not new_members._TOKEN.fullmatch(item):
+            raise BodyRefused("control")
+        # Read as a member no profile declares is, before any part is made: a stored resource's id, an account's model
+        # or a URI (``conv_...``, ``ft:...``, ``urn:...``) is no new value, in any mode.
+        if new_members.refusal(key, item, provider=bool(self.provider_depth)) is not None:
+            raise BodyRefused("control")
+        if self.provider_depth:
+            leaves, size = new_members.measure(key, item)
+            self.item_spent[0] += leaves
+            self.item_spent[1] += size
+            if self.item_spent[0] > new_members.PROVIDER_LEAVES or self.item_spent[1] > new_members.PROVIDER_BYTES:
+                raise BodyRefused("control")
+        if self.unknown_members == "refuse":
+            raise BodyRefused(self.category, new="value")
+        part = None
+        if self.unknown_members == "ask":
+            place = self._place(holder, key)
+            if place is None or not word_like(item):
+                raise BodyRefused(self.category, new="value")
+            part = NewPart("value", place, self.holder, "string", item, len(item), known.rule)
+        self._first_new(self.category, False)
+        self._read_new(key, item)
+        if part is None:
+            self.result.rules.add(NEW_MEMBER_RULE)
+        else:
+            self._part(part)
+
+    def _new_form(self, holder: dict[str, Any], key: str, value: str, kind: PartKind, shown: str, rule: str) -> None:
+        """An ID or a cache key outside the forms with a shape Latet can name (``shown``, what an approval names), or a
+        new model (``shown``, its name). Under ``unknown_members: check`` an ID or a cache key passes, read by the new
+        rule, and a model is a part, which waits; under ``ask`` each is a part, its value read with the full detection;
+        under ``refuse`` each is refused by its kind's code."""
+        if self.unknown_members == "refuse":
+            raise BodyRefused(self.category, new=kind)
+        if self.unknown_members == "check" and kind != "model":
+            # It passes, read by the new rule as every new value is (design §1), its pass named.
+            self._first_new(self.category, False)
+            self._spend(value)
+            self.result.new_members.append(value)
+            self.result.rules.add(NEW_MEMBER_RULE)
+            return
+        place = self._place(holder, key)
+        if place is None:  # no place in the body to name: refused, as the mode the walk is in can approve nothing
+            raise BodyRefused(self.category, new=kind)
+        self._first_new(self.category, False)
+        self._spend(value)
+        self.result.new_members.append(value)
+        part = NewPart(kind, place, self.holder, "string", shown, len(value), rule)
+        if kind in ("id", "cache-key"):
+            self.result.part_examples.setdefault(part.key(), value)
+        self._part(part)
+
+    def _member_parts(self, holder: dict[str, Any], key: str, item: Any) -> list[NewPart] | None:
+        """A new member's leaves as new parts, in reading order: each string, number, boolean, null, empty object and
+        empty array at its place (Ruling R15), an array's index written ``*``. None where a card cannot name it: a name
+        that is not a token of ``new_members._TOKEN`` (ASCII letters, digits, ``_``, ``.``, ``:``, ``-``), a value of
+        no JSON kind, or a holder outside the document."""
+        start = self._path(holder)
+        if start is None:
+            return None
+        parts: list[NewPart] = []
+        pending: list[tuple[tuple[str | int, ...], object, Any]] = [(start, key, item)]
+        while pending:
+            path, name, value = pending.pop()
+            if name is None:
+                path = (*path, 0)  # an array's element: ``*`` in its place
+            elif isinstance(name, str) and new_members._TOKEN.fullmatch(name):
+                path = (*path, name)
+            else:
+                return None
+            if isinstance(value, dict) and value:
+                pending.extend((path, child_name, child) for child_name, child in reversed(value.items()))
+            elif isinstance(value, list) and value:
+                pending.extend((path, None, child) for child in reversed(value))
+            else:
+                leaf = _leaf(value)
+                if leaf is None:
+                    return None
+                shown, length = shown_value(value)
+                place = canonical_place(path, frame=self.frame)
+                parts.append(NewPart("member", place, self.holder, leaf, shown, length, "member"))
+        return parts
+
+    def _part(self, part: NewPart) -> None:
+        """A new part found, kept once by what makes it the same part (``NewPart.key``: two strings no card can show,
+        at one place, are one part whatever their lengths), in ``BodyInspection.new_parts``, and told to
+        ``observe_part``."""
+        if part.key() in self.parts:
+            return
+        self.parts.add(part.key())
+        self.result.new_parts.append(part)
+        if self.observe_part is not None:
+            self.observe_part(part)
+
+    def _place(self, holder: Any, key: str) -> str | None:
+        """The canonical place of the member ``key`` of ``holder`` (``new_parts.canonical_place``); None for a holder
+        outside the document."""
+        path = self._path(holder)
+        return None if path is None else canonical_place((*path, key), frame=self.frame)
+
+    @contextmanager
+    def _holding(self, kind: str, value: Any = None, roles: frozenset[str] = frozenset()) -> Iterator[None]:
+        """The walk inside an item, a message or an Anthropic block, whose holder is "<kind>:<role>". ``kind`` is a
+        declared type (the walk has refused any other before it gets here); the role is the holder's (``value``'s)
+        where its kind declares ``roles`` and it is one of them, else nothing, and is what the blocks inside it name.
+        Read before the role is, so a role outside its set, or one where none is declared (a member no profile
+        declares), is never the holder's: a holder carries closed words alone, never the client's text (it is part of
+        a part's key, and kept with its approvals). With no ``value`` (an Anthropic block), the role of the message the
+        walk is in."""
+        outer = self.holder, self.role
+        if value is not None:
+            role = value.get("role") if isinstance(value, dict) else None
+            self.role = role if isinstance(role, str) and role in roles else ""
+        self.holder = f"{kind}:{self.role}"
+        try:
+            yield
+        finally:
+            self.holder, self.role = outer
+
+    def _vendor(self) -> str:
+        """Whose model family a body's model is read by, as ``model_ids.body_model`` chooses its grammar: OpenRouter's,
+        Google's on the Gemini destination or protocol, Anthropic's on its protocol, OpenAI's otherwise."""
+        if self.upstream.name == "openrouter":
+            return "openrouter"
+        if self.upstream.name == "gemini" or self.protocol == "gemini":
+            return "google"
+        return "anthropic" if self.protocol == "anthropic" else "openai"
 
     def _spend(self, text: str) -> None:
         """A text the new rule read, counted once in the request's new members: past ``new_members.TEXTS`` distinct
@@ -1160,7 +1584,7 @@ class _Body:
         context-management-2025-06-27): the thinking of earlier turns kept whole. Any other edit is refused."""
         self.obj(
             value,
-            {"type": frozenset({"clear_thinking_20251015"}), "keep": frozenset({"all"})},
+            {"type": frozenset({"clear_thinking_20251015"}), "keep": _known("anthropic.context_management.keep")},
             "context management",
         )
 
@@ -1238,7 +1662,14 @@ class _Body:
         fields = kinds.get(kind)
         if fields is None:
             raise BodyRefused("provider item" if "tool" in kind or "search" in kind else "message content block")
-        self.obj(value, common | fields, "provider item" if provider else "message content block", provider=provider)
+        category = "provider item" if provider else "message content block"
+        if self.protocol != "anthropic":  # a Chat message's part, a Responses item's block: their message holds them
+            self.obj(value, common | fields, category, provider=provider)
+            return
+        # An Anthropic block is what has a type, as a Responses item does (tool_use, as function_call): its type (one of
+        # ``kinds``: any other is refused above) with the role of the message it is in.
+        with self._holding(kind):
+            self.obj(value, common | fields, category, provider=provider)
 
     def image_source(self, value: Any) -> None:
         self.obj(
@@ -1303,7 +1734,7 @@ class _Body:
 
     def message(self, value: Any) -> None:
         fields: dict[str, Any] = {
-            "role": frozenset({"system", "developer", "user", "assistant", "tool", "function"}),
+            "role": _MESSAGE_ROLES,
             "content": self.content,
             "refusal": "text",
             "name": "name",
@@ -1316,7 +1747,8 @@ class _Body:
             # (the beta per-turn-control-2026-07-01): the effort alone. On any other role or protocol, a member no
             # profile declares.
             fields["output_config"] = lambda x: self.obj(x, {"effort": _ANTHROPIC_EFFORT}, "output settings")
-        self.obj(value, fields, "message")
+        with self._holding("message", value, _MESSAGE_ROLES):
+            self.obj(value, fields, "message")
 
     def function(self, value: Any) -> None:
         self.obj(value, {"name": "name", "arguments": "text", "input": "text"}, "tool input")
@@ -1387,9 +1819,7 @@ class _Body:
             "old_lines": "number",
             "new_start": "number",
             "new_lines": "number",
-            "error_code": frozenset(
-                {"invalid_input", "unavailable", "max_uses_exceeded", "query_too_long", "too_many_requests"}
-            ),
+            "error_code": _known("anthropic.tool_result.error_code"),
             "tool_references": lambda x: self.listed(x, self.block),
         }
         self.obj(value, fields, "provider item", provider=True)
@@ -1445,7 +1875,7 @@ class _Body:
                 "y": "number",
                 "scroll_x": "number",
                 "scroll_y": "number",
-                "button": frozenset({"left", "right", "wheel", "back", "forward"}),
+                "button": _known("responses.action.button"),
                 "path": lambda x: self.listed(
                     x, lambda point: self.obj(point, {"x": "number", "y": "number"}, "action", provider=True)
                 ),
@@ -1471,15 +1901,14 @@ class _Body:
         fields = {
             "type": frozenset({kind}),
             "id": "id",
-            "status": frozenset({"completed", "in_progress", "incomplete", "failed", "searching"}),
+            "status": _known("responses.item.status"),
         }
         if kind == "message":
-            fields |= {"role": frozenset({"system", "developer", "user", "assistant"}), "content": self.content}
+            fields |= {"role": _ITEM_ROLES, "content": self.content}
             if value.get("role") == "assistant":
-                # The model's own message replayed with its phase, Codex 72532eca's MessagePhase
-                # (protocol/src/models.rs:1053-1062), as Hermes Agent replays it (issue 17). On any other role, a
-                # member no profile declares.
-                fields["phase"] = frozenset({"commentary", "partial_answer", "final_answer"})
+                # The model's own message replayed with its phase (``CONTROL_VALUES``). On any other role, a member no
+                # profile declares.
+                fields["phase"] = _known("responses.message.phase")
         elif kind in {"function_call", "custom_tool_call"}:
             fields |= {"call_id": "id", "name": "name", "arguments": "text", "input": "text"}
         elif kind in {
@@ -1495,7 +1924,9 @@ class _Body:
         elif kind == "shell_call_output":
             fields |= {"call_id": "reference", "output": self.shell_output, "max_output_length": "number"}
         elif kind == "additional_tools":
-            fields |= {"tools": lambda x: self.listed(x, self.tool)}
+            # Codex 0.172.0 gives the item the role of instructions (protocol/src/models.rs, AdditionalTools): a role is
+            # a discriminator (what the item's text counts as), closed in every mode.
+            fields |= {"role": _TOOLS_ITEM_ROLES, "tools": lambda x: self.listed(x, self.tool)}
         elif kind == "mcp_call":
             fields |= {
                 "name": "name",
@@ -1548,12 +1979,15 @@ class _Body:
             fields |= {"server_label": "resource", "name": "name", "arguments": "text", "call_id": "id"}
         else:
             raise BodyRefused("provider item")
-        self.obj(
-            value,
-            fields,
-            "provider item" if kind in _PROVIDERS_ITEMS else "input item",
-            provider=kind in _PROVIDERS_ITEMS,
-        )
+        # Its kind is one this walk reads (any other is refused above); its role, where its kind declares one.
+        roles = _ITEM_ROLES if kind == "message" else _TOOLS_ITEM_ROLES if kind == "additional_tools" else frozenset()
+        with self._holding(kind, value, roles):
+            self.obj(
+                value,
+                fields,
+                "provider item" if kind in _PROVIDERS_ITEMS else "input item",
+                provider=kind in _PROVIDERS_ITEMS,
+            )
 
     def output(self, value: Any) -> None:
         if isinstance(value, dict):
@@ -1603,7 +2037,7 @@ class _Body:
             "parallel_tool_calls": "bool",
             "stop": "texts",
             "stop_sequences": "texts",
-            "service_tier": frozenset({"auto", "default", "flex", "priority"}),
+            "service_tier": _known("request.service_tier"),
         }
         if self.protocol in {"chat", "responses"}:
             common |= {"tool_choice": self.tool_choice, "stream_options": self.stream_options}
@@ -1621,7 +2055,12 @@ class _Body:
                 ),
                 "thinking": lambda x: self.obj(
                     x,
-                    {"type": frozenset({"enabled", "disabled", "adaptive"}), "budget_tokens": "number"},
+                    {
+                        # between_tools: Claude Sonnet 5.5's thinking off. The type is a discriminator, closed.
+                        "type": frozenset({"enabled", "disabled", "adaptive", "between_tools"}),
+                        "budget_tokens": "number",
+                        "display": _known("anthropic.thinking.display"),
+                    },
                     "thinking control",
                 ),
                 "fallbacks": lambda x: self.listed(x, self.fallback),
@@ -1664,24 +2103,27 @@ class _Body:
                 "client_metadata": "removable",
                 "include": "texts",
                 "background": "bool",
-                "truncation": frozenset({"auto", "disabled"}),
+                "truncation": _known("responses.truncation"),
                 "reasoning": lambda x: self.obj(
                     x,
                     {
-                        "effort": frozenset({"none", "minimal", "low", "medium", "high", "xhigh"}),
-                        "summary": frozenset({"auto", "concise", "detailed"}),
+                        "effort": _known("responses.reasoning.effort"),
+                        "summary": _known("responses.reasoning.summary"),
+                        "context": _known("responses.reasoning.context"),
                     },
                     "reasoning control",
                 ),
                 "text": lambda x: self.obj(
-                    x, {"format": self.format, "verbosity": frozenset({"low", "medium", "high"})}, "output settings"
+                    x,
+                    {"format": self.format, "verbosity": _known("responses.text.verbosity")},
+                    "output settings",
                 ),
             }
         elif self.protocol == "embeddings":
             common = {
                 "model": "model",
                 "input": "texts",
-                "encoding_format": frozenset({"float", "base64"}),
+                "encoding_format": _known("embeddings.encoding_format"),
                 "dimensions": "number",
                 "user": "text",
             }
@@ -1692,18 +2134,7 @@ class _Body:
                 "content": self.gcontent,
                 "systemInstruction": self.gcontent,
                 "title": "text",
-                "taskType": frozenset(
-                    {
-                        "RETRIEVAL_QUERY",
-                        "RETRIEVAL_DOCUMENT",
-                        "SEMANTIC_SIMILARITY",
-                        "CLASSIFICATION",
-                        "CLUSTERING",
-                        "QUESTION_ANSWERING",
-                        "FACT_VERIFICATION",
-                        "CODE_RETRIEVAL_QUERY",
-                    }
-                ),
+                "taskType": _known("gemini.taskType"),
                 "outputDimensionality": "number",
                 "generateContentRequest": self.request,
                 "requests": lambda x: self.listed(x, self.request),
@@ -1737,11 +2168,15 @@ class _Body:
         return fields | {re.sub(r"(?<!^)(?=[A-Z])", "_", key).lower(): value for key, value in fields.items()}
 
     def gcontent(self, value: Any) -> None:
-        self.obj(
-            value,
-            {"role": frozenset({"user", "model", "function", "system"}), "parts": lambda x: self.listed(x, self.gpart)},
-            "message",
-        )
+        with self._holding("message", value, _GEMINI_ROLES):
+            self.obj(
+                value,
+                {
+                    "role": _GEMINI_ROLES,
+                    "parts": lambda x: self.listed(x, self.gpart),
+                },
+                "message",
+            )
 
     def gpart(self, value: Any) -> None:
         fields = {
@@ -1896,6 +2331,7 @@ def inspect_body(
     cache_create: bool = False,
     unknown_members: UnknownMembers = "check",
     observe: Callable[[tuple[str | int, ...]], None] | None = None,
+    observe_part: Callable[[NewPart], None] | None = None,
 ) -> BodyInspection:
     """Read ``body`` by the closed declaration of its protocol. ``grants`` are the body selectors of the exceptions in
     force for this exact route (``body_selectors``): an undeclared member they name is checked and passes, naming its
@@ -1905,10 +2341,14 @@ def inspect_body(
     inspection's ``shape``): a body of that very shape since, its leaf strings alone changed as masking changes them,
     has the final paths, the active set and the receipts that account made, and is not accounted again (P2-8); any
     other is. ``cache_create``: the body creates a Gemini cache, whose model the GenAI SDK names as ``models/{id}``.
-    ``unknown_members``: an undeclared member that neither D6's string case nor an exception takes is read by the new
-    rule (``check``: its texts in the inspection's ``new_members``, ``NEW_MEMBER_RULE`` in its ``rules``) or refused as
-    before the rule (``refuse``). ``observe``: told the place of each undeclared member (its keys and indexes from the
-    body's top), read or refused, for a check of agents' requests; never given by a request's preparation."""
+    ``unknown_members``: what Latet does not know yet (an undeclared member that no exception takes, a control value
+    outside its list, an ID or a cache key outside the forms with a shape, a model outside the vocabulary in a family
+    Latet reads) is read by the new rule and passes (``check``: its texts in the inspection's ``new_members``,
+    ``NEW_MEMBER_RULE`` in its ``rules``; D6's strings as checked-only texts), save a new model, which is a new part
+    there too; each is a new part (``ask``: the inspection's ``new_parts``, their texts in ``new_members``); or each is
+    refused (``refuse``). ``observe``: told the place of each undeclared member (its keys and indexes from the body's
+    top), read or refused, for a check of agents' requests; ``observe_part``: told each new part as it is found. Neither
+    is ever given by a request's preparation."""
     shape = None
     if accounted is None or not accounted.same_shape(body):
         shape = ledger.account(body, initial=not ledger.initialized)
@@ -1925,6 +2365,7 @@ def inspect_body(
         cache_create=cache_create,
         unknown_members=unknown_members,
         observe=observe,
+        observe_part=observe_part,
     )
     reader.request(body)
     if shape is not None:

@@ -513,3 +513,36 @@ class TestDefaultMachine:
 
         assert any(check.title == "Server settings" and check.status == checks.FAIL for check in found), found
         assert machine[1] == [], found
+
+
+def test_a_server_machine_says_the_upgrade_to_ask_once(machine, monkeypatch):
+    """Design section 8, Rulings R43 and R44: `latet doctor` on a server's machine says once, as a computer's does,
+    that `ask` is the default since 0.16.0 and what its first start did (the administration log's `setting.defaulted`),
+    its marker in the data folder of the account that runs it; then never again for that account."""
+    _select(machine, monkeypatch, {})
+    checks.data_dir().mkdir(parents=True, exist_ok=True)
+
+    found = checks.run_all()
+
+    [told] = _named(found, "the default since 0.16.0")
+    assert told.status == checks.OK and "setting.defaulted" in told.detail
+    assert (checks.data_dir() / checks.NEW_PARTS_TOLD).is_file()
+    assert _named(checks.run_all(), "the default since 0.16.0") == []
+
+
+def test_the_server_doctor_writes_nothing_in_the_service_s_folders(machine, metadata):
+    """Ruling R44: run on the service's own settings (elevated, the only way to read them), the doctor says the upgrade
+    and keeps its marker in the account's own data folder, never in the service's: a file there, with the access its
+    folder gives it, would make a later `latet server service install` refuse the folder (each entry must hold the
+    service's three entries, protected)."""
+    _, _, _, base = metadata
+    (base / "server.yaml").write_text("{}", encoding="utf-8")
+    checks.data_dir().mkdir(parents=True, exist_ok=True)
+    before = sorted(path.relative_to(base) for path in base.rglob("*"))
+
+    found = checks.run_all()
+
+    assert _named(found, "the default since 0.16.0")
+    assert sorted(path.relative_to(base) for path in base.rglob("*")) == before
+    assert list((base / "data").iterdir()) == []
+    assert (checks._data_folder() / checks.NEW_PARTS_TOLD).is_file()

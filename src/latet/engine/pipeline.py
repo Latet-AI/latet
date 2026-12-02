@@ -245,9 +245,9 @@ class Scope:
     review: LlmReview | None = None  # the local reviewer here (None: as the global settings say)
     live: LiveReview | None = None  # the Live Reviewer here (None: as the global settings say)
     ocr: bool = True  # the text in images is read here, when the models are installed
-    # How a request member no request profile declares is read here: `refuse` where the project says so (its rules are
-    # the global ones raised by it: a project may only refuse), `check` otherwise.
-    unknown_members: Literal["check", "refuse"] = "check"
+    # How a request member no request profile declares is read here: the stricter of the global settings' way and the
+    # project's (its rules are the global ones raised by it: a project may only tighten, to `ask` or `refuse`).
+    unknown_members: Literal["check", "ask", "refuse"] = "check"
 
 
 @dataclass(slots=True)

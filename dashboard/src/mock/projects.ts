@@ -1,12 +1,19 @@
 // Mock projects: one with a latet.yaml and settings of your own, one where Latet is off.
 
 import { ApiError, type Method } from '../api/client'
-import type { ConfigView, DataMode, PersonalSettings, Profile, ProjectDetail, ProjectSettings, ProjectSummary, SuggestResult } from '../api/types'
+import type { ConfigView, DataMode, PersonalSettings, Profile, ProjectDetail, ProjectSettings, ProjectSummary, SuggestResult, UnknownMembers } from '../api/types'
 import { REPO_KEYS } from '../lib/projects'
 
 /** Strict data mode as it applies, as the daemon works it out: `data` when set, else max turns it on. */
 export function dataEffective(data: DataMode | null | undefined, profile: Profile): DataMode {
   return data ?? (profile === 'max' ? 'strict' : 'normal')
+}
+
+const MEMBERS_ORDER: UnknownMembers[] = ['check', 'ask', 'refuse']
+
+/** How new request members are read with every layer, as the daemon works it out: the strictest of them. */
+function stricterMembers(global: UnknownMembers, ...layers: (UnknownMembers | null | undefined)[]): UnknownMembers {
+  return layers.reduce<UnknownMembers>((out, mode) => (mode && MEMBERS_ORDER.indexOf(mode) > MEMBERS_ORDER.indexOf(out) ? mode : out), global)
 }
 
 const BILLING = 'a1b2c3d4e5f6'
@@ -170,8 +177,8 @@ function withEffective(p: ProjectDetail, config: ConfigView): ProjectDetail {
       fields: [...(mine.fields ?? []), ...(repo.fields ?? []).filter((f) => f.mask !== false), ...config.fields],
       dump_guard: mine.dump_guard !== undefined ? mine.dump_guard : (repo.dump_guard ?? config.dump_guard),
       images: mine.images ?? (repo.images === 'block' ? 'block' : config.images),
-      // A project, or its repository's file, may only refuse them.
-      unknown_members: repo.unknown_members === 'refuse' || mine.unknown_members === 'refuse' ? 'refuse' : (config.unknown_members ?? 'check'),
+      // A project, or its repository's file, may only tighten it: the strictest of every layer.
+      unknown_members: stricterMembers(config.unknown_members ?? 'ask', repo.unknown_members, mine.unknown_members),
       llm_review: config.llm_review.enabled ? (mine.llm_review ?? repo.llm_review ?? 'inline') : 'off',
     },
     recognizer_status: [...(repo.recognizers ?? []), ...(mine.recognizers ?? [])].map((r) => ({

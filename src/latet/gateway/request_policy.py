@@ -2,13 +2,15 @@
 
 They are built in: the rules a ``Pass`` may name (what the final check alone read, an image's remainder after its text
 was read, a text sent before in the conversation, what the plugin reported as the model's, a provider's opaque echo
-observed or its encrypted field, a member no profile declares read whole and checked), at one revision, the same for
+observed or its encrypted field, a member no profile declares read whole and checked, what a person's or the company's
+approval of a new part admits), at one revision, the same for
 every request, worker and instance. Nothing widens them or turns them off: no setting of ``config.yaml``, no variable of
 the environment, no command's option, no repository file, no header. One setting takes a rule out and adds none:
-``unknown_members: refuse`` (yours, a project's, a company's policy, never a request's) refuses a member no profile
-declares as Latet did before it read them, and its decisions are made under the snapshot that says so (``current``
-takes that mode alone, notes/unknown-members-design.md §3). Phase 1's internal rule that named 0.10's behaviour is gone
-(P2-6): a request is sent with a complete proof, or under one of these rules visibly, or not at all."""
+``unknown_members: ask`` or ``refuse`` (yours, a project's, a company's policy, never a request's) holds a member no
+profile declares for a person's approval, or refuses it as Latet did before it read them, and its decisions are made
+under the snapshot that says so (``current`` takes that mode alone, notes/unknown-members-design.md §3). Phase 1's
+internal rule that named 0.10's behaviour is gone (P2-6): a request is sent with a complete proof, or under one of these
+rules visibly, or not at all."""
 
 from __future__ import annotations
 
@@ -21,6 +23,12 @@ from typing import Any, Literal
 # The rule a member no profile declares is read by where D6's string case and no exception take it
 # (``body_coverage.NEW_MEMBER_RULE``), named here as every rule is: this module imports nothing of the gateway's.
 NEW_MEMBER_RULE = "unknown member read and checked (1)"
+# What a request that carries what Latet does not know yet rests on where approvals admit each of its parts
+# (notes/unknown-values-design.md §5): the requester's own (a person's or an API key's) and the company's. A decision
+# names each approval it used (``approved_parts.approved_rule``), admitted only where the snapshot it is made under
+# lists the rule of its kind: ``ask``'s and ``check``'s do, ``refuse``'s never does.
+APPROVED_RULE = "approved new part (1)"
+COMPANY_APPROVED_RULE = "company approved new part (1)"
 BUILT_IN: frozenset[str] = frozenset(
     {
         "checked only",
@@ -30,11 +38,16 @@ BUILT_IN: frozenset[str] = frozenset(
         "observed opaque provider echo (1)",
         "provider encrypted field (1)",
         NEW_MEMBER_RULE,
+        APPROVED_RULE,
+        COMPANY_APPROVED_RULE,
     }
 )
-REVISION = "phase-2-policy-2"
-# How a member no request profile declares is read (``config.UnknownMembers``): by the new rule, or refused as before.
-UnknownMembers = Literal["check", "refuse"]
+# 0.16.0 moved it to phase-2-policy-3 for the approved new parts' two rules.
+REVISION = "phase-2-policy-3"
+# How a member no request profile declares is read (``config.UnknownMembers``): by the new rule, held for a person's
+# approval, or refused as before.
+UnknownMembers = Literal["check", "ask", "refuse"]
+_MODES: tuple[UnknownMembers, ...] = ("check", "ask", "refuse")
 # What the history and the dashboard say a ``Pass`` rested on (P2-7), one fixed category for each built-in rule, and
 # ``exception`` for a request exception (never its id): the category alone, never what the rule let through.
 PASS_CATEGORIES: dict[str, str] = {
@@ -45,15 +58,18 @@ PASS_CATEGORIES: dict[str, str] = {
     "observed opaque provider echo (1)": "provider-echo",
     "provider encrypted field (1)": "provider-encrypted",
     NEW_MEMBER_RULE: "new-member",
+    APPROVED_RULE: "approved",
+    COMPANY_APPROVED_RULE: "approved-company",
 }
 PASSES: frozenset[str] = frozenset({*PASS_CATEGORIES.values(), "exception"})
+_APPROVED_RULES = frozenset({APPROVED_RULE, COMPANY_APPROVED_RULE})
 
 
 @dataclass(frozen=True, slots=True)
 class PolicySnapshot:
     """The rules one decision is made under, by name, at one revision: built-in rules alone, and how a member no request
-    profile declares is read (``unknown_members``): by the new rule (`check`), or refused as before it (`refuse`, whose
-    rules never name it)."""
+    profile declares is read (``unknown_members``): by the new rule (`check`), held for a person's approval (`ask`), or
+    refused as before it (`refuse`); the rules of the last two never name it."""
 
     rules: tuple[str, ...] = tuple(sorted(BUILT_IN))
     revision: str = REVISION
@@ -66,27 +82,33 @@ class PolicySnapshot:
             raise ValueError("a policy names built-in rules alone")
         if self.revision != REVISION:
             raise ValueError("not a revision of the rules this version has")
-        if self.unknown_members not in ("check", "refuse"):
+        if self.unknown_members not in _MODES:
             raise ValueError("not a way to read unknown members")
-        if self.unknown_members == "refuse" and NEW_MEMBER_RULE in self.rules:
-            raise ValueError("a policy that refuses unknown members never names the rule that reads them")
+        if self.unknown_members != "check" and NEW_MEMBER_RULE in self.rules:
+            raise ValueError("a policy that asks about or refuses unknown members never names the rule that reads them")
+        if self.unknown_members == "refuse" and _APPROVED_RULES & set(self.rules):
+            raise ValueError("a policy that refuses what Latet does not know yet admits no approval of it")
 
     def allows(self, rule: str) -> bool:
         return rule in self.rules
 
 
-# The two snapshots decisions are made under: every built-in rule, or every one but the new rule (``unknown_members:
-# refuse``). The same two objects for every request, worker and instance.
+# The snapshots decisions are made under: every built-in rule (``check``); every one but the new rule (``ask``, whose
+# approvals of new parts admit what they approve); and every one but the new rule and the approvals' (``refuse``). The
+# same objects for every request, worker and instance.
 CHECK_POLICY = PolicySnapshot()
-REFUSE_POLICY = PolicySnapshot(tuple(sorted(BUILT_IN - {NEW_MEMBER_RULE})), unknown_members="refuse")
+ASK_POLICY = PolicySnapshot(tuple(sorted(BUILT_IN - {NEW_MEMBER_RULE})), unknown_members="ask")
+REFUSE_POLICY = PolicySnapshot(tuple(sorted(BUILT_IN - {NEW_MEMBER_RULE, *_APPROVED_RULES})), unknown_members="refuse")
 
 
 def current(unknown_members: UnknownMembers = "check") -> PolicySnapshot:
     """The rules a decision is made under now, as its request reads a member no profile declares (as the settings in use
     and its project say, ``protection.effective_unknown_members``; never as the request says): the built-in ones, the
-    same for every request, worker and instance of that mode."""
+    same for every request, worker and instance of that mode. Each snapshot is read as the module holds it now."""
     if unknown_members == "check":
         return CHECK_POLICY
+    if unknown_members == "ask":
+        return ASK_POLICY
     if unknown_members == "refuse":
         return REFUSE_POLICY
     raise ValueError("not a way to read unknown members")
@@ -96,7 +118,7 @@ def is_current(policy: object) -> bool:
     """Whether ``policy`` is the snapshot in force for its own mode (``current``): the very object, never one equal to
     it, nor one of a mode this version does not have."""
     mode = getattr(policy, "unknown_members", None)
-    return (mode == "check" or mode == "refuse") and policy is current(mode)
+    return isinstance(mode, str) and mode in _MODES and policy is current(mode)
 
 
 def body_protocol(profile: str) -> str | None:
@@ -456,5 +478,6 @@ def _within(row: Any, now: datetime) -> bool:
 
 
 # The scope of an exception's status reference (M1, ``RequestAudit.reference_for``): its reason's fixed category, never
-# its description or what it names. The reference itself is its identity's audit's (minors after 0.11, item 10).
-EXCEPTION_SCOPES = {"destination-credential": 1, "custom-header": 2, "query-parameter": 3, "other": 4}
+# its description or what it names. The reference itself is its identity's audit's (minors after 0.11, item 10). An
+# approved new part's use is kept visible as an exception's is (notes/unknown-values-design.md §5), under ``new-part``.
+EXCEPTION_SCOPES = {"destination-credential": 1, "custom-header": 2, "query-parameter": 3, "other": 4, "new-part": 5}

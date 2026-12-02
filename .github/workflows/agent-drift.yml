@@ -3,13 +3,16 @@ name: Agent drift
 # Daily and by hand (Run workflow): the latest Claude Code (and its next tag, when that names another version) and the
 # latest Codex, each run once against a stand-in of its provider on this runner (scripts/agent_drift/stand_in.py),
 # which streams a scripted turn: a call of a harmless shell command, then a final text. Every request they send is
-# recorded and read by Latet's inspection as the gateway reads it (scripts/agent_drift/report.py), and each member no
-# profile declares is named in the run's summary by its JSON path: the canary's own traffic, never a person's. The run
-# fails when it finds one, when the inspection refuses a body, and when an agent crashed, hung, sent no request or left
-# its turn unfinished; GitHub tells the owner of a failed scheduled run by e-mail. No provider is reached: the agents'
-# base URLs point at the stand-in, their keys are fake, their telemetry is off, and the providers' hosts resolve to
-# this runner. No secret is used. The records stay on the runner: none is uploaded, since they hold the agents' own
-# prompts and tools (a member's values can be seen by running the stand-in and the agent on a computer of one's own).
+# recorded and read by Latet's inspection as the gateway reads it (scripts/agent_drift/report.py), twice: under
+# `unknown_members: check` for its members, as before 0.16.0, and under `ask`, the default, for its new parts, so that
+# a part `ask` refuses hides no member. The run's summary names what no profile declares: each member by its JSON path,
+# each new value of a known member, new ID form and new cache key form at its JSON path (a form by its shape, never an
+# ID or a key), each new model by its name. The canary's own traffic, never a person's. The run fails when it finds
+# any of them, when the inspection refuses a body, and when an agent crashed, hung, sent no request or left its turn
+# unfinished; GitHub tells the owner of a failed scheduled run by e-mail. No provider is reached: the agents' base URLs
+# point at the stand-in, their keys are fake, their telemetry is off, and the providers' hosts resolve to this runner.
+# No secret is used. The records stay on the runner: none is uploaded, since they hold the agents' own prompts and
+# tools (a member's values can be seen by running the stand-in and the agent on a computer of one's own).
 on:
   schedule:
     - cron: "37 5 * * *"
@@ -144,7 +147,7 @@ jobs:
           "$GITHUB_WORKSPACE/.venv/bin/python" "$GITHUB_WORKSPACE/scripts/agent_drift/stand_in.py" --port 18603 \
             --record "$RUNNER_TEMP/drift/codex-latest.jsonl" --timeout 300 -- \
             "$RUNNER_TEMP/agents/codex-latest/node_modules/.bin/codex" exec --sandbox read-only --color never "$PROMPT"
-      - name: The members no profile declares
+      - name: What no profile declares
         if: ${{ !cancelled() }}
         env:
           NEXT: ${{ steps.agents.outputs.next }}

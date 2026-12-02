@@ -10,10 +10,16 @@
 // ?mock-server&mock-sign-in without &mock-security is Emily Carter, an administrator: the page is hers too, as it is every
 // admin's on a server (the API keys nobody else controls), with nothing waiting for her and her own requests decided
 // lately.
+// New in requests (0.16.0): two cards of new parts for the security team, by kinds, places and counts, whose values open
+// one card at a time (403 company-sign-in from &mock-code-session; 403 trial-ended once a trial ended): the company's,
+// a new reasoning effort and a new field Codex sent to ChatGPT, met by many; and a new model Claude Code sent, which
+// Daniel met himself with only one other person, so the requesters' rule lets him refuse it and not approve it. The
+// security team's approvals are listed with their states, each revoked for everyone; the administrator gets 403
+// not-yours for all of it, as the server answers someone who is not of the security team and controls no key.
 
 import { ApiError, type Method } from '../api/client'
 import type { LiveItem } from '../api/types'
-import type { Approver, Asker, CompanyChange, CompanyText, Decided } from '../ee/types'
+import type { Approver, Asker, CompanyApproval, CompanyChange, CompanyText, Decided, DeciderCard } from '../ee/types'
 import { MOCK_DECIDERS } from './approvals'
 import { CC_SESSION } from './fixtures'
 import { SECURITY_MOCK, SIGN_IN_MOCK } from './people'
@@ -42,6 +48,11 @@ const CHANGES_BY_SSO = 'sign in with your company account to change what applies
 const TRIAL = 'the Latet Enterprise trial ended on 2026-10-10: install a license, or remove the trial\'s file to go back to the Community Edition; protection is unchanged'
 const CHANGED = 'it was masked again since you read it: nothing was decided; read it again, then decide'
 const UNVERSIONED = 'an approval of a text names the version of it you read (`version`, as reading it gives it)'
+// The deciders' routes of new parts (ee/new_parts_api.py).
+const NOT_YOURS = 'only the people who decide on it see it and decide on it'
+const REQUESTERS = 'you met this yourself: another person of your security team decides it, or two others meet it first'
+const NO_CARD = 'no card waits for you with that id'
+const ANY_TEXT = 'any_text: the indices of parts it approves, each once, each a new field whose value is a text'
 
 const refused = (status: number, error: string, code: string) => new ApiError(status, error, [], { error, code })
 
@@ -116,12 +127,155 @@ let history: Decided[] = [
   { id: 'ck_mock0', kind: 'change', route: 'security', identity: BILLING, created: now - 7400, decided: now - 7000, state: 'approved', by: MARK, source: 'command', loosened: ['profile: from max to balanced'], keys: ['profile'] },
 ]
 
+const iso = (seconds: number) => new Date(seconds * 1000).toISOString()
+
+/** A company card's values, as `GET …/{card}/values` gives them (the list never holds them), by its parts' indices. */
+const VALUES: Record<string, Record<number, { place: string; shown: string | null }>> = {
+  c4b7d21e9a0: { 0: { place: '/reasoning/effort', shown: 'xhigh' }, 1: { place: '/text/tone_hint', shown: 'plain' } },
+  c9e05f3a6d2: { 0: { place: '/model', shown: 'claude-sonnet-5-2' } },
+}
+let partCards: DeciderCard[] = [
+  {
+    id: 'c4b7d21e9a0',
+    scope_kind: 'company',
+    owner: null,
+    owner_name: null,
+    destination: 'chatgpt',
+    profile_label: 'ChatGPT Codex Responses API',
+    waiting_for: 'security',
+    opened: iso(now - 1500),
+    parts: [
+      { index: 0, kind: 'value', place: '/reasoning/effort', holder: '', leaf: 'string', people: 14, requests: 52, alone: false, may_approve: true, nobody: false, may_any_text: false },
+      // A new field: no place in the list, its name the client's.
+      { index: 1, kind: 'member', place: null, holder: '', leaf: 'string', people: 14, requests: 52, alone: false, may_approve: true, nobody: false, may_any_text: true },
+    ],
+    others: 0,
+    nobody: null,
+    values: false,
+  },
+  {
+    id: 'c9e05f3a6d2',
+    scope_kind: 'company',
+    owner: null,
+    owner_name: null,
+    destination: 'anthropic',
+    profile_label: 'Anthropic Messages API',
+    waiting_for: 'security',
+    opened: iso(now - 420),
+    parts: [{ index: 0, kind: 'model', place: '/model', holder: '', leaf: 'string', people: 2, requests: 3, alone: false, may_approve: false, nobody: false, may_any_text: false }],
+    others: 0,
+    nobody: null,
+    values: false,
+  },
+]
+let companyApproved: CompanyApproval[] = [
+  {
+    id: 'a2d8f0c47e1',
+    scope_kind: 'company',
+    owner: null,
+    owner_name: null,
+    kind: 'value',
+    place: '/reasoning/summary',
+    holder: '',
+    leaf: 'string',
+    destination: 'chatgpt',
+    profile_label: 'ChatGPT Codex Responses API',
+    issued_by: 'security',
+    granted: iso(now - 9 * 86400),
+    ends: iso(now + 81 * 86400),
+    state: 'active',
+    requesters: 23,
+    refused_by: 1,
+    any_text: false,
+  },
+  {
+    id: 'a61b3e9d0c5',
+    scope_kind: 'identity',
+    owner: EMILY.id,
+    owner_name: EMILY.name,
+    kind: 'member',
+    place: null,
+    holder: '',
+    leaf: 'string',
+    destination: 'relay',
+    profile_label: 'Anthropic Messages API',
+    issued_by: 'security',
+    granted: iso(now - 30 * 86400),
+    ends: iso(now + 60 * 86400),
+    state: 'active',
+    requesters: 1,
+    refused_by: 0,
+    any_text: true, // approved with Approve any text here
+  },
+]
+
+/** `/ee/approvals/new-parts…` for Daniel, of the security team: undefined for any other path. */
+function routeNewParts(method: Method, p: string, body: unknown): unknown {
+  if (method === 'GET' && p === '/ee/approvals/new-parts') return structuredClone({ cards: partCards })
+  if (method === 'GET' && p === '/ee/approvals/new-parts/approved') return structuredClone({ approved: companyApproved })
+  const values = p.match(/^[/]ee[/]approvals[/]new-parts[/]([^/]+)[/]values$/)
+  if (method === 'GET' && values) {
+    if (CODE_SESSION) throw refused(403, TEXT_SIGN_IN, 'company-sign-in') // [D6], before anything is read
+    if (TRIAL_ENDED) throw refused(403, TRIAL, 'trial-ended')
+    const card = partCards.find((one) => one.id === decodeURIComponent(values[1] ?? ''))
+    if (!card) throw new ApiError(404, NO_CARD, [], { error: NO_CARD })
+    const shown = VALUES[card.id] ?? {}
+    return structuredClone({ ...card, values: true, parts: card.parts.map((part) => ({ ...part, ...shown[part.index] })) })
+  }
+  const revoking = p.match(/^[/]ee[/]approvals[/]new-parts[/]approved[/]([^/]+)$/)
+  if (method === 'DELETE' && revoking) {
+    if (CODE_SESSION) throw refused(403, CHANGES_BY_SSO, 'company-sign-in')
+    if (TRIAL_ENDED) throw refused(403, TRIAL, 'trial-ended')
+    companyApproved = companyApproved.map((one) => (one.id === revoking[1] ? { ...one, state: 'revoked' } : one))
+    return { ok: true }
+  }
+  const deciding = p.match(/^[/]ee[/]approvals[/]new-parts[/]([^/]+)$/)
+  if (method !== 'POST' || !deciding) return undefined
+  const { action, parts, any_text } = (body ?? {}) as { action?: string; parts?: number[]; any_text?: number[] }
+  if (action !== 'approve' && action !== 'refuse') throw new ApiError(400, 'action is approve or refuse')
+  const wide = new Set(any_text ?? [])
+  if (CODE_SESSION) throw refused(403, CHANGES_BY_SSO, 'company-sign-in') // decision (c): single sign-on is set up
+  if (TRIAL_ENDED) throw refused(403, TRIAL, 'trial-ended')
+  const card = partCards.find((one) => one.id === decodeURIComponent(deciding[1] ?? ''))
+  if (!card) throw new ApiError(404, NO_CARD, [], { error: NO_CARD })
+  const chosen = card.parts.filter((part) => !parts || parts.includes(part.index))
+  const fits = (index: number) => chosen.some((part) => part.index === index && part.kind === 'member' && part.leaf === 'string')
+  if (wide.size > 0 && (action !== 'approve' || ![...wide].every(fits))) throw refused(400, ANY_TEXT, 'any-text')
+  if (chosen.some((part) => wide.has(part.index) && !part.may_any_text)) throw refused(403, REQUESTERS, 'requesters')
+  if (action === 'approve' && chosen.some((part) => !part.may_approve)) throw refused(403, REQUESTERS, 'requesters')
+  partCards = partCards.filter((one) => one !== card)
+  if (action === 'refuse') return { ok: true, state: 'refused', approvals: [] }
+  const granted = Date.now() / 1000
+  const made: CompanyApproval[] = chosen.map((part) => ({
+    id: `a${card.id.slice(1, 9)}${part.index}0`,
+    scope_kind: card.scope_kind,
+    owner: card.owner,
+    owner_name: card.owner_name,
+    kind: part.kind,
+    place: part.kind === 'member' ? null : part.place,
+    holder: part.holder,
+    leaf: part.leaf,
+    destination: card.destination,
+    profile_label: card.profile_label,
+    issued_by: 'security',
+    granted: iso(granted),
+    ends: iso(granted + 90 * 86400),
+    state: 'active',
+    requesters: part.people,
+    refused_by: 0,
+    any_text: wide.has(part.index),
+  }))
+  companyApproved = [...made, ...companyApproved]
+  return { ok: true, state: chosen.length === card.parts.length ? 'approved' : 'partly', approvals: made.map((one) => one.id) }
+}
+
 /** What waits for Daniel to decide: his own requests left out. */
 const waiting = () => changes.filter((c) => !c.mine).length + texts.filter((b) => !b.mine).length
 
 /** `/ee/approvals…` for the administrator (?mock-server&mock-sign-in): no key that nobody else controls has a change
  * waiting, so nothing waits for her; what was decided lately holds her own requests. */
 function routeForAdmin(method: Method, p: string, body: unknown): unknown {
+  if (p.startsWith('/ee/approvals/new-parts')) throw refused(403, NOT_YOURS, 'not-yours') // no key, not security
   if (method === 'GET' && p === '/ee/approvals') return { changes: [], batches: [], more: 0 }
   if (method === 'GET' && p === '/ee/approvals/count') return { waiting: 0 }
   if (method === 'GET' && p === '/ee/approvals/history') return { items: structuredClone(history.filter((row) => row.identity.id === EMILY.id)) }
@@ -139,6 +293,7 @@ export function routeCompanyApprovals(method: Method, path: string, body: unknow
   const p = new URL(path, 'http://mock').pathname
   if (ADMIN_MOCK) return routeForAdmin(method, p, body)
   if (!SECURITY_MOCK) return undefined
+  if (p.startsWith('/ee/approvals/new-parts')) return routeNewParts(method, p, body)
   if (method === 'GET' && p === '/ee/approvals') {
     const rows = texts.map(({ id, agent, items, identity, group, route, created, mine }) => ({
       id, agent, kinds: ['user_text'], items: items.length, identity, group, route, created, mine,

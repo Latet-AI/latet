@@ -496,6 +496,7 @@
       "labelOthers": "Lo que espera una decisión",
       "label": "Lo que te espera",
       "texts": "Textos",
+      "new": "Nuevo en las peticiones",
       "settings": "Ajustes"
     },
     "settingsEmpty": {
@@ -530,6 +531,7 @@
       "changesSecurity": "Los cambios en tus ajustes que reducen la protección van al equipo de seguridad de tu empresa: {{names}}.",
       "changesControllers": "Los cambios en los ajustes de esta clave de API que reducen la protección van a las personas que la controlan: {{names}}.",
       "texts": "Tus textos nuevos en el Revisor en directo van al equipo de seguridad de tu empresa: {{names}}. Ven cada texto como tú, con los valores incluidos.",
+      "newParts": "Los valores nuevos y los nombres de campo que envían tus agentes van al equipo de seguridad de tu empresa, que los aprueba para todos.",
       "nobody": "por ahora nadie puede decidir, pregunta a tu administrador de Latet",
       "more_one": "una persona más",
       "more_many": "{{count}} personas más",
@@ -1976,6 +1978,7 @@
       "newMembers": "Nuevos miembros de las peticiones",
       "newMembersChecked": "Leídos y comprobados",
       "newMembersRefused": "Rechazados",
+      "newMembersAsked": "En espera de tu aprobación",
       "reviewer": "Revisor local"
     },
     "repo": {
@@ -2114,8 +2117,9 @@
     },
     "newMembers": {
       "title": "Nuevos miembros de las peticiones",
-      "help": "Un campo de una petición que ningún perfil de petición prevé todavía, como uno que añade una nueva versión de un agente. Leídos y comprobados: Latet lo lee entero y lo envía tal como llegó cuando nada en él se enmascararía y no nombra ningún archivo, dirección, conversación guardada ni modelo; si no, la petición se rechaza. Rechazados: la petición se rechaza, como hacía Latet hasta ahora; en una petición que Latet solo comprueba, un campo hecho solo de texto sigue pasando una vez comprobado. Los ajustes de un proyecto, y el latet.yaml de su repositorio, solo pueden rechazarlos (`unknown_members: refuse`).",
+      "help": "Un campo de una petición que ningún perfil de petición prevé todavía, como uno que añade una nueva versión de un agente, o un valor nuevo. Leídos y comprobados: Latet lo lee entero y lo envía tal como llegó cuando nada en él se enmascararía y no nombra ningún archivo, dirección, conversación guardada ni modelo; si no, la petición se rechaza. Preguntar: la petición espera hasta que apruebes lo que trae de nuevo. Rechazados: la petición se rechaza, como hacía Latet hasta ahora, también por un campo hecho solo de texto en una petición que Latet solo comprueba. Los ajustes de un proyecto, y el latet.yaml de su repositorio, solo pueden someterlos a tu aprobación o rechazarlos (`unknown_members: ask` o `refuse`).",
       "check": "Leídos y comprobados",
+      "ask": "Preguntar: detener la petición hasta que la apruebe",
       "refuse": "Rechazados"
     },
     "ruleStrict": "Modo de datos estricto: {{field}}",
@@ -2693,6 +2697,7 @@
         "images": "Imágenes y PDF, al menos: {{images}}",
         "ocr": "El texto de las imágenes se lee siempre",
         "unknownMembers": "Los nuevos miembros de las peticiones siguen rechazados (unknown_members: refuse)",
+        "unknownMembersAsk": "Los nuevos miembros y valores de las peticiones esperan una aprobación, o se rechazan si lo eliges (unknown_members: ask)",
         "project": "Latet sigue activado en este proyecto"
       }
     },
@@ -3205,10 +3210,10 @@
     },
     "companyApprovals": {
       "title": "Aprobaciones de la empresa",
-      "description": "Los cambios que reducen la protección, y los textos del Revisor en directo, sobre los que decides para tu empresa. Un cambio muestra lo que reduce, nunca un valor; un texto se ve como lo ve la persona, con los valores incluidos.",
+      "description": "Los cambios que reducen la protección, los textos del Revisor en directo y lo que llevaban las peticiones y Latet aún no conoce, sobre los que decides para tu empresa. Un cambio muestra lo que reduce, nunca un valor; un texto se ve como lo ve la persona, con los valores incluidos; lo que llevaban las peticiones se ve por tipos, lugares y recuentos.",
       "empty": {
         "title": "Nada espera tu decisión",
-        "body": "Aquí aparecen los cambios que reducen la protección y los textos que tu empresa envía al equipo de seguridad. El menú muestra cuántos esperan; con las notificaciones activadas, el navegador te avisa cuando llega uno."
+        "body": "Aquí aparecen los cambios que reducen la protección, los textos que tu empresa envía al equipo de seguridad y lo que llevan las peticiones y Latet aún no conoce. El menú muestra cuántos cambios y textos esperan; con las notificaciones activadas, el navegador te avisa cuando llega uno."
       },
       "changes": {
         "title": "Cambios en los ajustes",
@@ -3255,6 +3260,53 @@
       "companySignInDecide": "Una decisión para tu empresa necesita una sesión abierta con tu cuenta de empresa.",
       "textAfterTrial": "La prueba ha terminado: nadie puede decidir sobre un texto, así que no se abre ninguno. Quien lo envió todavía puede detenerlo.",
       "readFailed": "No se ha podido volver a leer la lista: lo que se ve aquí puede haber cambiado mientras tanto.",
+      "parts": {
+        "title": "Nuevo en las peticiones",
+        "label": "Lo que llevaban las peticiones y Latet aún no conoce",
+        "help": "Lo que llevaban las peticiones y Latet aún no conoce. Aprobado para todos, deja pasar a cada persona y cada clave de API del servidor, para ese destino y ese perfil de petición. La lista muestra tipos, lugares y recuentos; los valores se abren tarjeta por tarjeta.",
+        "empty": {
+          "title": "No hay nada nuevo pendiente",
+          "body": "Cuando una petición lleva algo que Latet aún no conoce, su tarjeta queda aquí pendiente."
+        },
+        "cardTitle_one": "Las peticiones llevaban {{count}} cosa que Latet aún no conoce",
+        "cardTitle_many": "Las peticiones llevaban {{count}} cosas que Latet aún no conoce",
+        "cardTitle_other": "Las peticiones llevaban {{count}} cosas que Latet aún no conoce",
+        "forEveryone": "Para todos",
+        "forPerson": "Solo para {{name}}, en un destino propio",
+        "forKey": "Solo para la clave de API {{name}}",
+        "fieldHidden": "Su nombre y su lugar se ven con los valores.",
+        "requesters": "Lo enviaste tú también: lo decide otra persona de tu equipo de seguridad, o antes lo envían otras dos personas.",
+        "nobodyMay": "Nadie de tu equipo de seguridad puede aprobar esto: cada uno lo envió por su cuenta. Un administrador puede añadir a alguien al rol.",
+        "others_one": "Y {{count}} más que ahora detiene un detector: no se muestra ni se aprueba.",
+        "others_many": "Y {{count}} más que ahora detiene un detector: no se muestran ni se aprueban.",
+        "others_other": "Y {{count}} más que ahora detiene un detector: no se muestran ni se aprueban.",
+        "showValues": "Mostrar los valores",
+        "opening": "Abriendo…",
+        "valuesHelp": "Abrirlos queda escrito en el registro de administración.",
+        "valuesShown": "Se muestran tal como los enviaron las peticiones. Esta apertura queda escrita en el registro de administración.",
+        "companySignIn": "Los valores de una tarjeta solo se abren en una sesión abierta con tu cuenta de empresa. Sin ellos, igualmente puedes decidir por tipos, lugares y recuentos.",
+        "refuseHelp": "Una vez rechazado, sigue rechazado durante 30 días: una petición que lo lleve se rechaza, y a su agente se le dice que lo rechazó el equipo de seguridad.",
+        "approved": "Aprobado: las peticiones que lo llevan ya no se detienen por esto.",
+        "approvedAnyText": "Aprobado cualquier texto en ese campo: las peticiones ya no se detienen por lo que lleven ahí.",
+        "refused": "Rechazado. Sigue rechazado durante 30 días.",
+        "approvedTitle": "Aprobado por el equipo de seguridad",
+        "approvedHelp": "Cada aprobación deja pasar lo mismo, en el perfil de petición de un destino, durante 90 días como máximo. Una vez revocada, deja de valer enseguida para todos a quienes se aplicaba.",
+        "refusedBy_one": "Rechazado por {{count}} persona, solo para sí",
+        "refusedBy_many": "Rechazado por {{count}} personas, cada una solo para sí",
+        "refusedBy_other": "Rechazado por {{count}} personas, cada una solo para sí",
+        "revokeHelp": "Una vez revocada, deja de valer enseguida para todos a quienes se aplicaba.",
+        "revoked": "Revocado para todos: una petición que lo lleve vuelve a quedar a la espera de aprobación.",
+        "answer": {
+          "requesters": "Lo enviaste tú también, así que no puedes aprobarlo: lo decide otra persona de tu equipo de seguridad, o antes lo envían otras dos personas.",
+          "notYours": "No te corresponde decidirlo: espera a otra persona.",
+          "notRouted": "Tu equipo de seguridad ya no decide estas cosas: ahora cada persona decide las suyas, y esta tarjeta se descartó.",
+          "stale": "Ya no está pendiente tal como aparecía en la lista: se decidió en otro sitio, o se descartó.",
+          "full": "No hay sitio para otro valor nuevo aprobado: revoca primero algunos que ya no hagan falta.",
+          "openingUnrecorded": "No se ha podido escribir la apertura de los valores en el registro de administración, así que no se muestran: inténtalo de nuevo.",
+          "unread": "Ahora no se pueden leer las tarjetas: inténtalo de nuevo.",
+          "unreached": "Ahora no se puede llegar al espacio de la clave de API desde esta instancia del servidor: inténtalo de nuevo."
+        }
+      },
       "answer": {
         "yours": "Lo pediste tú: lo decide otra persona. Puedes retirarlo.",
         "notYours": "Ya no te corresponde decidirlo: mientras tanto ha cambiado quién lo decide.",
@@ -3429,6 +3481,12 @@
       "state": "No se pudo leer un estado que Latet necesita para decidir.",
       "settings": "Los ajustes cambiaron mientras se preparaba, así que no se envió.",
       "masking": "El enmascaramiento falló.",
+      "new-value": "Llevaba algo que Latet aún no conoce: un valor nuevo, una forma nueva de ID o de clave de caché, o un modelo nuevo.",
+      "waiting": "Llevaba algo que Latet aún no conoce, a la espera de aprobación.",
+      "part-refused": "Llevaba algo que habías rechazado.",
+      "part-refused-security": "Llevaba algo que el equipo de seguridad había rechazado.",
+      "part-refused-others": "Llevaba algo que se había rechazado.",
+      "parts-limit": "Llevaba algo que Latet aún no conoce, y no se pudo abrir ninguna tarjeta: demasiadas cosas nuevas en una sola petición, demasiadas tarjetas nuevas en la última hora o demasiadas cosas ya pendientes.",
       "other": "Las reglas de Latet no la dejan salir."
     },
     "remedy": {
@@ -3441,6 +3499,8 @@
       "websocket": "En esta versión de Latet, un WebSocket no admite excepciones de petición.",
       "strict": "`unknown_members: refuse`, en tus ajustes, en los de este proyecto o en las directrices de tu empresa, rechaza miembros así. Con `unknown_members: check`, Latet lee un miembro así entero y lo envía cuando nada en él se enmascararía y no nombra ningún archivo, dirección, conversación guardada ni modelo.",
       "strictDocsLink": "Qué hace este ajuste",
+      "strict-new": "`unknown_members: refuse`, en tus ajustes, en los de este proyecto o en las directrices de tu empresa, rechaza lo que Latet aún no conoce. Con `unknown_members: ask`, queda en cambio a la espera de tu aprobación.",
+      "approvals": "Verlo en Aprobaciones",
       "none": "Ninguna excepción puede dejarla pasar."
     },
     "outcome": {
@@ -3458,7 +3518,9 @@
       "model-written": "texto que escribió el modelo",
       "provider-echo": "un elemento opaco del proveedor, que él mismo envió antes en esta conversación, pasado sin leerse",
       "provider-encrypted": "permitida por una regla: un campo cifrado del proveedor, pasado sin leerse",
-      "exception": "una excepción que aprobaste"
+      "exception": "una excepción que aprobaste",
+      "approved": "un valor nuevo que aprobaste",
+      "approved-company": "un valor nuevo que aprobó el equipo de seguridad de tu empresa"
     },
     "launch": {
       "launched": "Iniciado por Latet, clave verificada",
@@ -3570,5 +3632,152 @@
       "lasts_many": "Dura {{count}} días una vez aprobada.",
       "lasts_other": "Dura {{count}} días una vez aprobada."
     }
+  },
+  "newParts": {
+    "label": "Lo que tus agentes enviaron y Latet aún no conoce",
+    "empty": {
+      "title": "No hay nada nuevo pendiente",
+      "body": "Cuando un agente envía algo que Latet aún no conoce, queda aquí a la espera de tu aprobación."
+    },
+    "card": {
+      "title_one": "{{agent}} envió {{count}} cosa que Latet aún no conoce",
+      "title_many": "{{agent}} envió {{count}} cosas que Latet aún no conoce",
+      "title_other": "{{agent}} envió {{count}} cosas que Latet aún no conoce",
+      "yourAgent": "Tu agente",
+      "others_one": "Y {{count}} más, que solo llevaban las peticiones de otras personas y que no ves.",
+      "others_many": "Y {{count}} más, que solo llevaban las peticiones de otras personas y que no ves.",
+      "others_other": "Y {{count}} más, que solo llevaban las peticiones de otras personas y que no ves.",
+      "approveAll": "Aprobar todo",
+      "approve": "Aprobar",
+      "refuse": "Rechazar",
+      "approving": "Aprobando…",
+      "refusing": "Rechazando…",
+      "partlyHelp": "Si apruebas una sola parte, el resto vuelve a quedar pendiente la próxima vez que una petición lo lleve.",
+      "approveAnyText": "Aprobar cualquier texto aquí",
+      "anyTextHelp": "Aprobar cualquier texto aquí: a partir de ahora pasa cualquier texto que lleve este campo, solo en este lugar. Los detectores de Latet siguen leyendo cada valor, y lo que encuentran sigue deteniendo la petición.",
+      "refuseHelp": "Una vez rechazado, sigue rechazado durante 30 días: una petición que lo lleve se rechaza, y nada queda pendiente para ti.",
+      "waitingSecurity": "A la espera del equipo de seguridad de tu empresa",
+      "waitingAdministration": "A la espera de la administración",
+      "waitingControllers": "A la espera de las personas que controlan esta clave de API"
+    },
+    "kind": {
+      "member": "un campo nuevo",
+      "value": "un valor nuevo",
+      "id": "una forma nueva de ID",
+      "cache-key": "una forma nueva de clave de caché",
+      "model": "un modelo nuevo"
+    },
+    "shown": {
+      "text_one": "un texto de {{count}} carácter, comprobado, sin hallazgos",
+      "text_many": "un texto de {{count}} caracteres, comprobado, sin hallazgos",
+      "text_other": "un texto de {{count}} caracteres, comprobado, sin hallazgos",
+      "number": "un número, comprobado",
+      "example": "por ejemplo"
+    },
+    "shape": {
+      "uuid": "{{prefix}} seguido de un UUID",
+      "hex": "{{prefix}} seguido de {{count}} dígitos hexadecimales",
+      "alnum": "{{prefix}} seguido de {{count}} letras y dígitos",
+      "bareUuid": "un UUID",
+      "bareHex": "{{count}} dígitos hexadecimales",
+      "bareAlnum": "{{count}} letras y dígitos"
+    },
+    "met": "enviado por {{people}} en {{requests}}",
+    "people_one": "{{count}} persona",
+    "people_many": "{{count}} personas",
+    "people_other": "{{count}} personas",
+    "requests_one": "{{count}} petición",
+    "requests_many": "{{count}} peticiones",
+    "requests_other": "{{count}} peticiones",
+    "alone": "Solo una persona lo envió",
+    "unnamedProfile": "un perfil de petición",
+    "refused": {
+      "title": "Rechazados",
+      "help": "Mientras dura un rechazo, una petición que lleve lo que rechazaste se rechaza, y nada queda pendiente para ti. Puedes volver a preguntar una vez: la próxima petición que lo lleve quedará entonces pendiente aquí.",
+      "helpOthers": "Mientras dura un rechazo, una petición que lleve lo que se rechazó se rechaza, y nada queda pendiente. Puedes volver a preguntar una vez: la próxima petición que lo lleve quedará entonces de nuevo a la espera de aprobación.",
+      "until": "Rechazado hasta el {{date}}",
+      "untilSecurity": "Rechazado por el equipo de seguridad hasta el {{date}}",
+      "untilAdministration": "Rechazado por la administración del servidor hasta el {{date}}",
+      "untilControllers": "Rechazado por las personas que controlan esta clave de API hasta el {{date}}",
+      "askAgain": "Volver a preguntar",
+      "asking": "Preguntando…",
+      "asked": "Preguntado de nuevo: la próxima petición que lo lleve quedará pendiente aquí"
+    },
+    "decided": {
+      "anyText": "Aprobado cualquier texto en ese campo. Los próximos intentos del agente ya no se detienen por lo que envíe ahí.",
+      "approved": "Aprobado. El próximo intento del agente ya no se detiene por esto.",
+      "partly": "Aprobado en parte. Lo que no se aprobó vuelve a quedar pendiente la próxima vez que una petición lo lleve.",
+      "refused": "Rechazado. Sigue rechazado durante 30 días.",
+      "nothingApproved": "No se aprobó nada: los detectores de Latet ahora encuentran algo en ello, así que sigue rechazado.",
+      "askedAgain": "Preguntado de nuevo. La próxima petición que lo lleve quedará aquí a la espera de tu aprobación."
+    },
+    "errors": {
+      "stale": "Ya no está pendiente: se decidió en otro sitio, o se descartó.",
+      "notYours": "Espera la decisión de otra persona.",
+      "full": "Ya tienes tantos valores nuevos aprobados como puedes tener a la vez (128). Revoca primero algunos en Agentes protegidos.",
+      "asked": "Ya se volvió a preguntar."
+    },
+    "exchange": {
+      "waiting": "A la espera de aprobación",
+      "waitingDetail": "La petición llevaba algo que Latet aún no conoce, y no se envió nada. Una vez aprobado, el próximo intento del agente ya no se detiene por esto.",
+      "refused": "Rechazaste esto.",
+      "refusedDetail": "No se envió nada. Para aprobarlo de todos modos, vuelve a preguntar en Aprobaciones: la próxima petición que lo lleve quedará entonces a la espera de tu aprobación.",
+      "refusedSecurity": "El equipo de seguridad de tu empresa rechazó esto.",
+      "refusedAdministration": "La administración del servidor rechazó esto.",
+      "refusedControllers": "Las personas que controlan esta clave de API rechazaron esto.",
+      "refusedOthersDetail": "No se envió nada. Sigue rechazado durante 30 días. Para que se apruebe de todos modos, vuelve a preguntar en Aprobaciones: la próxima petición que lo lleve quedará entonces a la espera de aprobación.",
+      "limit": "Hay demasiadas cosas nuevas pendientes. Decide primero sobre algunas.",
+      "limitDetail": "La petición llevaba algo que Latet aún no conoce, y no se envió nada: no había sitio en Aprobaciones con tantas cosas ya pendientes.",
+      "limitSecurity": "Hay demasiadas cosas nuevas a la espera del equipo de seguridad de tu empresa.",
+      "limitAdministration": "Hay demasiadas cosas nuevas a la espera de la administración del servidor.",
+      "limitControllers": "Hay demasiadas cosas nuevas a la espera de las personas que controlan esta clave de API.",
+      "limitOthersDetail": "La petición llevaba algo que Latet aún no conoce, y no se envió nada: con tantas cosas ya pendientes, no se pudo abrir ninguna tarjeta. Vuelve a intentarlo cuando se hayan decidido algunas.",
+      "limitHour": "En la última hora se retuvieron para revisar demasiadas cosas nuevas.",
+      "limitHourDetail": "La petición llevaba algo que Latet aún no conoce, y no se envió nada: Latet abre como mucho 12 tarjetas nuevas por hora para las peticiones de una misma persona o clave de API. Vuelve a intentarlo dentro de una hora; decidir sobre las tarjetas pendientes no cambia esto.",
+      "limitRequest": "Esta petición llevaba demasiadas cosas nuevas.",
+      "limitRequestDetail": "Llevaba más de 64 cosas que Latet aún no conoce, más de las que admite una tarjeta, y no se envió nada. Divide el trabajo en peticiones más pequeñas y vuelve a intentarlo.",
+      "limitUnknown": "No se pudo abrir ninguna tarjeta para esta petición.",
+      "limitUnknownDetail": "Llevaba algo que Latet aún no conoce, y no se envió nada. Una petición admite como mucho 64 cosas nuevas: divide las más grandes. Para las peticiones de una misma persona o clave de API se abren como mucho 12 tarjetas nuevas por hora: vuelve a intentarlo dentro de una hora. Si no, ya había demasiadas cosas pendientes: vuelve a intentarlo cuando se hayan decidido algunas."
+    }
+  },
+  "approvedParts": {
+    "anyText": "Cualquier texto",
+    "title": "Valores nuevos aprobados",
+    "help": "Cada uno deja pasar lo que se aprobó en Aprobaciones, en el perfil de petición de un destino, durante 90 días como máximo. Nunca se escribe en tus ajustes.",
+    "empty": "Todavía no hay nada aprobado.",
+    "actions": "Acciones",
+    "scope": {
+      "identity": "Tus peticiones",
+      "key": "Las peticiones de esta clave de API",
+      "company": "Todos en tu empresa"
+    },
+    "issuedBy": {
+      "you": "Aprobado por ti",
+      "security": "Aprobado por el equipo de seguridad de tu empresa",
+      "administration": "Aprobado por la administración del servidor",
+      "controllers": "Aprobado por una de las personas que controlan esta clave de API"
+    },
+    "state": {
+      "active": "En uso hasta el {{date}}",
+      "suspended": "Hay que aprobarlo de nuevo (perfil revisado)",
+      "declared": "Latet ya lo conoce",
+      "revoked": "Revocado",
+      "ended": "Caducó el {{date}}",
+      "refused-for-you": "Rechazado para ti"
+    },
+    "revoke": "Revocar",
+    "renew": "Renovar",
+    "refuseForMe": "Rechazar para mí",
+    "revoking": "Revocando…",
+    "renewing": "Renovando…",
+    "refusing": "Rechazando…",
+    "revokeOne": "Revocar la aprobación {{id}}",
+    "renewOne": "Renovar la aprobación {{id}}",
+    "refuseOne": "Rechazar para ti la aprobación {{id}}",
+    "renewHelp": "Renovado, dura 90 días a partir de ahora.",
+    "revoked": "Revocado. Una petición que lo lleve vuelve a quedar a la espera de aprobación.",
+    "renewed": "Renovado hasta el {{date}}.",
+    "refusedForYou": "Rechazado para ti. Tus peticiones que lo lleven vuelven a quedar a la espera de aprobación.",
+    "stale": "Ha cambiado entretanto: la lista lo muestra ahora tal como está."
   }
 }

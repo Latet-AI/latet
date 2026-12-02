@@ -47,6 +47,7 @@ from latet.gateway.approvals import Approvals, Batch, Change, Decides, Decision,
 from latet.gateway.aws import AwsCredentialStore
 from latet.gateway.launch_keys import LocalLaunchKeys
 from latet.gateway.mediate import Mediator, ReviewRecord
+from latet.gateway.parts_service import NewParts, detectors_recheck
 from latet.gateway.provenance import NoEchoes
 from latet.gateway.recorder import Recorder
 from latet.gateway.request_audit import RequestAudit as AuditOwner
@@ -83,6 +84,7 @@ from latet.server.shared import (
 )
 from latet.state.local import (  # noqa: F401 - REVIEWED_FILE: its old name
     REVIEWED_FILE,
+    LocalParts,
     LocalRepositories,
     LocalSettings,
     local_backends,
@@ -176,8 +178,16 @@ def _untold_later(error: BaseException) -> None:
         )
 
 
+# What a digest leaves out: the revision of the record the settings were read from or will be written to
+# (``protection.move_to_ask``), which names the format they are kept in and no setting.
+_NOT_SETTINGS: Final = {"settings_revision"}
+
+
 def digest(config: Config) -> str:
-    return hashlib.sha256(json.dumps(config.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+    """What names settings (etags, the approvals of a change, an engine's rules): every setting they hold, never the
+    revision of their record, so that settings read back moved are the same settings as those given."""
+    dumped = config.model_dump(mode="json", exclude=_NOT_SETTINGS)
+    return hashlib.sha256(json.dumps(dumped, sort_keys=True).encode()).hexdigest()
 
 
 def rules_digest(config: Config) -> str:
@@ -189,7 +199,8 @@ def rules_digest(config: Config) -> str:
     if not config.locked_terms and not config.carves_terms:
         return digest(config)
     locked = [term.model_dump(mode="json") for term in config.locked_terms]
-    named: dict[str, object] = {"settings": config.model_dump(mode="json"), "locked_terms": locked}
+    settings = config.model_dump(mode="json", exclude=_NOT_SETTINGS)
+    named: dict[str, object] = {"settings": settings, "locked_terms": locked}
     if config.carves_terms:
         named["carves_terms"] = True
     return hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()
@@ -333,13 +344,17 @@ class Runtime:
     # category, never its description. None on a computer. (The index `latet server status` lists from is written with
     # the approved settings themselves: ``PgSettings.index``.)
     exception_log: Callable[[Mapping[str, Any]], None] | None = field(default=None, repr=False)
-    # On a server, the administration log an approval that moves `unknown_members` from `refuse` to `check` is written
-    # to (design §3): the setting, its value, its scope's category and a count of projects, never a folder. None on a
-    # computer.
+    # On a server, the administration log an approval that moves `unknown_members` down its rank (`refuse` to `ask`,
+    # either to `check`) is written to (design §3): the setting, its value, its scope's category and a count of
+    # projects, never a folder. None on a computer.
     setting_log: Callable[[Mapping[str, Any]], None] | None = field(default=None, repr=False)
     # The edition's detectors in every masker of the runtime (the terms a company syncs), its projects' and the
     # Playground's too: none in the Community Edition.
     extra: tuple[Detector, ...] = field(default=(), repr=False)
+    # The approved new parts and their cards (notes/unknown-values-design.md §3 to §5): a computer's, in the vault's
+    # database, decided by you; a server's space has its own from its server (Task 13). None: none kept here, and a
+    # request whose new parts wait opens no card.
+    new_parts: NewParts | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if self.request_audit is None:
@@ -636,9 +651,10 @@ class Runtime:
         return self.effective if self.effective is not None else self.config
 
     def unknown_members(self, project: ProjectSettings | None = None) -> UnknownMembers:
-        """How a request member no request profile names is read here (``protection.effective_unknown_members``): as
-        the settings that protect say (``in_use``: a company's floor forces `refuse` there) or ``project``'s own
-        settings do (a repository's latet.yaml, your settings for the folder), never as a request says."""
+        """How a request member no request profile names is read here (``protection.effective_unknown_members``): the
+        stricter of what the settings that protect say (``in_use``: a company's floor forces `ask` or `refuse` there)
+        and what ``project``'s own settings say (a repository's latet.yaml, your settings for the folder), never as a
+        request says."""
         return effective_unknown_members(self.in_use(), project)
 
     def floor(self) -> Floor | None:
@@ -745,7 +761,7 @@ class Runtime:
                 self.built = Built(self.built.vault, masker, engine, self.mediator.verifier, recognizers)
                 self.mediator.images = image_policy(effective)
                 self.mediator.ocr = effective.ocr == "auto"
-                # A move to `refuse` reads again every body checked while new members were read (its content epoch).
+                # A move up the rank reads again every body checked under the looser way (its content epoch).
                 self.mediator.unknown_members = effective_unknown_members(effective, None)
                 installed = self.mediator.vision or image_masking(
                     self.data,
@@ -1349,12 +1365,12 @@ class Runtime:
                     log.warning("a permanent exception's approval was not logged: %s", type(exc).__name__)
 
     def _log_new_members(self, base: Config, approved: Config, decider: IdentityRef | None = None) -> None:
-        """On a server, an approval that moves ``unknown_members`` from `refuse` to `check` against ``base`` (the
-        settings approved before) written to the administration log (design §3): the setting, its value, its scope's
-        category and how many projects stop refusing (``protection.new_members_checked``), never a folder; and ``by``,
-        the decider of the company's who approved it (Latet Enterprise), the entry's actor then. A log that is not
-        written is said by its type: the approval stands. Nothing on a computer, nor for an approval that moves nothing
-        so."""
+        """On a server, an approval that moves ``unknown_members`` down its rank against ``base`` (the settings approved
+        before: `refuse` to `ask`, either to `check`) written to the administration log (design §3): the setting, the
+        value it moves to, its scope's category and how many projects move down (``protection.new_members_checked``),
+        never a folder; and ``by``, the decider of the company's who approved it (Latet Enterprise), the entry's actor
+        then. A log that is not written is said by its type: the approval stands. Nothing on a computer, nor for an
+        approval that moves nothing so."""
         if self.setting_log is None or (details := new_members_checked(base, approved)) is None:
             return
         if decider is not None:
@@ -1362,7 +1378,7 @@ class Runtime:
         try:
             self.setting_log(details)
         except Exception as exc:
-            log.warning("an approval of new request members read and checked was not logged: %s", type(exc).__name__)
+            log.warning("an approval loosening how new request members are read was not logged: %s", type(exc).__name__)
 
     def _stamped(
         self,
@@ -1814,6 +1830,16 @@ def _started(
     # own is checked again when the server connects to it.
     space = identity is not None
     settings = backends.settings
+    # The upgrade to 0.16.0 (``protection.move_to_ask``): the settings and those approved last, as a release before it
+    # kept them, moved to `ask` together where they are kept, before they are read and compared below. Read so anyway.
+    try:
+        settings.move_to_ask()
+    except (OSError, ValueError) as exc:  # by its type alone: a driver's or a file's words can quote what it holds
+        log.warning(
+            "the settings could not be moved to `unknown_members: ask` where they are kept (%s): they are read so, and "
+            "moved at the next start",
+            type(exc).__name__,
+        )
     config = config or settings.load()
     # A computer's: the repositories it has seen with a latet.yaml of their own, before this start too, each weighed
     # with a change of the settings (a server reads no repository file).
@@ -1955,6 +1981,18 @@ def _started(
         extra=extra,
     )
     runtime.use_reviewer(effective)
+    from latet.storage.db import Store
+
+    if not space and isinstance(store, Store):
+        # Judged by the clock a request exception is (this computer's), and kept apart from the settings and the
+        # routes: a revoke moves the content epoch alone (``live_changed``), an approval nothing (Ruling R28), and
+        # neither ever the rules.
+        runtime.new_parts = gateway.new_parts = NewParts(
+            LocalParts(store, clock=lambda: runtime.exception_clock()),
+            clock=lambda: runtime.exception_clock(),
+            changed=lambda: runtime.mediator.live_changed(),
+            recheck=detectors_recheck(runtime.mediator),
+        )
     projects.on_held_back = runtime._held_back
     projects.raised = runtime.raised
     runtime.start_scan = scan

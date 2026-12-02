@@ -143,13 +143,15 @@ Per installare una versione precisa invece dell'ultima, per tornare a quella che
 latet upgrade --to 0.9.9
 ```
 
-Tornando alla versione con cui è stata fatta una copia, propone di ripristinare quella copia. Dice
-quanti valori la cassaforte ha imparato dopo la copia, che andrebbero persi, e te lo chiede nel tuo
-terminale. La scelta predefinita lascia i tuoi dati come sono: la versione più vecchia li legge
-ancora dove quella più nuova ha solo aggiunto. Se la ripristini, i tuoi file come sono ora vengono
-copiati prima, in una copia a parte; se il ripristino della copia non riesce a metà, i tuoi file
-tornano al loro posto, e lo dice. Una versione più vecchia non ha le correzioni di quelle
-successive: un agente non può eseguire `latet upgrade --to` verso una di esse, lo esegui tu.
+Tornando alla versione con cui è stata fatta una copia, propone di ripristinare quella copia. Dice quanti valori la
+cassaforte ha imparato dopo la copia, che andrebbero persi, e te lo chiede nel tuo terminale. La scelta predefinita
+lascia i tuoi dati come sono: la versione più vecchia li legge ancora dove quella più nuova ha solo aggiunto. Tornando
+dalla 0.16.0 a una versione precedente, imposta prima `unknown_members` a `check` o `refuse`, e porta a `refuse` ogni
+progetto che indica `ask`: le versioni precedenti non si avviano con un `ask` in `config.yaml`, e lasciano fuori quello
+del `latet.yaml` di un repository. Se la ripristini, i tuoi file come sono ora vengono copiati prima, in una copia a
+parte; se il ripristino della copia non riesce a metà, i tuoi file tornano al loro posto, e lo dice. Una versione più
+vecchia non ha le correzioni di quelle successive: un agente non può eseguire `latet upgrade --to` verso una di esse, lo
+esegui tu.
 
 ## Installa con un agente AI
 

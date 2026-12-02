@@ -51,6 +51,10 @@ uv run python scripts/gen_notices.py --check
 In `dashboard/`: `npm run lint`, `npm run check:i18n`, `npm test` and `npm run build`. In `docs/`:
 `npm run build`. For the Claude Code plugin: `claude plugin test` in `src/latet/claude_plugin/`.
 
+In CI, a test still running 15 minutes after it began stops the tests there, and the job fails with
+the test's name and the stack of every thread. Set `LATET_TEST_HANG_SECONDS=900` to get the same on
+your computer.
+
 The documentation each install serves itself, at `/_latet/docs/`, where every link of the dashboard
 opens it: `npm run build:bundle` in `docs/` builds it into `src/latet/docs/`, which the wheel and the
 image carry. Then, from the repository's root:

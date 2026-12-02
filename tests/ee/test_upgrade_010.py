@@ -37,11 +37,13 @@ ADDED = (
     "017_request_exception_index",
     # Latet 0.15.0's: what the administration log is told once (the default for new request members).
     "018_server_notes",
+    # Latet 0.16.0's: each identity's cards, refused parts and approved new parts.
+    "019_new_parts",
 )
 # The Enterprise migrations a server from before 0.10.0 had none of: 0.15.0's renamed accounts (302, in E3's hundred),
-# and the later parts' (E4's from 400, E5's from 500, E6's from 600). It takes them after the Community's (in the order
-# of the packages, as a new server does).
-LATER = ("302_account_renamed", "400_events", "401_siem", "500_approvals", "600_terms")
+# and the later parts' (E4's from 400, E5's from 500, E6's from 600, 0.16.0's new parts 700). It takes them after the
+# Community's (in the order of the packages, as a new server does).
+LATER = ("302_account_renamed", "400_events", "401_siem", "500_approvals", "600_terms", "700_new_parts")
 EMILY, KEY, PLATFORM = "u_emilycarte", "u_billingci2", "g_platform23"
 
 

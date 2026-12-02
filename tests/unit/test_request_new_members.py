@@ -287,16 +287,22 @@ def test_a_provider_item_refuses_free_text_odd_keys_and_oversized_members(place,
         ({"session_token": UUID}, ["session_token", UUID]),
     ],
 )
-@pytest.mark.parametrize("mode", ["check", "refuse"])
-def test_d6_s_string_case_is_unchanged(member, texts, mode):
-    """On a request Latet only checks, a string or a flat list of strings outside every provider item is read as
-    today's D6 reads it: its texts checked as checked-only texts, no ``key: value`` and no join of its strings."""
+def test_d6_s_string_case_is_unchanged(member, texts):
+    """On a request Latet only checks, a string or a flat list of strings outside every provider item is read under
+    ``unknown_members: check`` as today's D6 reads it: its texts checked as checked-only texts, no ``key: value`` and no
+    join of its strings. Under ``refuse`` it is refused (0.16.0: nothing passes there that ``ask`` stops)."""
     protocol, body = _placed("anthropic top level", member)
-    inspection = inspect(protocol, body, verify=True, unknown_members=mode)
+    inspection = inspect(protocol, body, verify=True)
     assert inspection.problem is None
     assert inspection.rules == {D6} and inspection.new_members == []
     assert inspection.checked[-len(texts) :] == texts
     assert not any(": " in text or text == "ghp_abcdef123" for text in inspection.checked)
+    error = refused(protocol, copy.deepcopy(body), verify=True, unknown_members="refuse")
+    assert str(error) == "request body refused (unknown member in top-level)"
+    # A credential's name is never a selector's (``selectable``): no exception can reach that one.
+    assert error.code == (
+        "body-unknown-member-no-exception" if "token" in next(iter(member)) else "body-unknown-member"
+    )
 
 
 # --- what a new member is read as -------------------------------------------------------------------------------------

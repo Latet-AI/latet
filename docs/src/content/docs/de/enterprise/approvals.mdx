@@ -1,12 +1,13 @@
 ---
 title: Zentrale Freigaben
-description: Auf einem Latet-Server entscheidet das Sicherheitsteam des Unternehmens über Änderungen, die den Schutz verringern, und, wenn das Unternehmen es so wählt, über die Texte des Live-Prüfers, statt der Person, die sie angefordert hat.
+description: Auf einem Latet-Server entscheidet das Sicherheitsteam des Unternehmens über Änderungen, die den Schutz verringern, über das, was Anfragen enthalten und Latet noch nicht kennt, und, wenn das Unternehmen es so wählt, über die Texte des Live-Prüfers, statt der Person, die sie angefordert hat.
 ---
 
 import Screenshot from '../../../../components/Screenshot.astro';
 
 Ohne zentrale Freigaben wartet eine Änderung, die den Schutz verringert, auf die Person, deren Einstellungen sie ändert,
-und der [Live-Prüfer](../../concepts/live-review/) fragt diese Person zu jedem neuen Text. Auf einem
+jede Person gibt frei, was ihre eigenen Anfragen enthalten und Latet noch nicht kennt, und der
+[Live-Prüfer](../../concepts/live-review/) fragt diese Person zu jedem neuen Text. Auf einem
 [Latet-Server](../../getting-started/server/) mit Latet Enterprise kann stattdessen das Sicherheitsteam Ihres
 Unternehmens entscheiden. Wer wartet, sieht, wer entscheidet, und kann die eigene Anfrage zurückziehen, sie aber nicht
 freigeben.
@@ -19,6 +20,10 @@ freigeben.
   den eigenen Speicherungen der Person im Dashboard, ein Regelimport eingeschlossen, und aus dem, was der Server
   verringert vorfindet, wenn er ihre Einstellungen erneut anwendet oder ihren Bereich anlegt. Was den Schutz erhöht,
   gilt weiterhin sofort.
+- **Was Anfragen enthalten und Latet noch nicht kennt** (ein neuer Wert, eine neue Form von ID oder Cache-Schlüssel,
+  ein neues Modell oder ein neues Feld), das unter `unknown_members: ask`, der Voreinstellung, auf eine Freigabe wartet:
+  Eine einzige Freigabe des Sicherheitsteams lässt jede Person und jeden API-Schlüssel durch
+  ([Neu in Anfragen](#neu-in-anfragen)).
 - **Die Texte des Live-Prüfers**, wenn Ihr Unternehmen es so wählt. Da der Server maskiert, liegen die Texte ohnehin
   schon auf ihm.
 
@@ -78,7 +83,9 @@ latet server approvals show
 ```
 
 Bis Sie sie festlegen, stehen beide auf `self`: Jede Person entscheidet über ihre eigenen Änderungen und Texte, und die
-Änderungen eines Schlüssels gehen an die anderen Personen, die ihn steuern, wie oben beschrieben. Die Lizenz muss
+Änderungen eines Schlüssels gehen an die anderen Personen, die ihn steuern, wie oben beschrieben. `--changes security`
+schickt auch die Karten mit Neuem in Anfragen an das Sicherheitsteam, und ebenso `exceptions: company` in den
+[gesperrten Regeln](../locked-rules/#ausnahmen) des Unternehmens. Die Lizenz muss
 `approvals` enthalten. Jede Änderung daran, wer entscheidet, wird im Administrationsprotokoll des Servers festgehalten
 (`approvals.changed`, mit dem, was sich geändert hat, und dem Token, das es geändert hat). Sie gilt für alles, was ab
 dann neu eingeht: Was bereits wartet, behält seinen Weg, auch wenn es erneut angefordert wird. Legen Sie es fest, sobald jede Instanz
@@ -106,13 +113,15 @@ auf das Sicherheitsteam.
 
 ## Was die anfragende Person sieht
 
-<Screenshot name="approvals-security" alt="Die Seite Freigaben einer Person, für die das Sicherheitsteam ihres Unternehmens entscheidet: ein Hinweis, der Daniel Okafor und Mark Ellis für Änderungen und für Texte nennt, und ein wartender Text mit einem Hinweis, dass das Sicherheitsteam ihn prüft, und nur der Schaltfläche Nicht senden" caption="Freigaben, wo das Sicherheitsteam entscheidet: Die Person kann einen Text anhalten, aber nicht freigeben." />
+<Screenshot name="approvals-security" alt="Die Seite Freigaben einer Person, für die das Sicherheitsteam ihres Unternehmens entscheidet: ein Hinweis, der Daniel Okafor und Mark Ellis für Änderungen und für Texte nennt und sagt, dass neue Werte und Feldnamen an das Sicherheitsteam gehen, das sie für alle freigibt; und ein wartender Text mit einem Hinweis, dass das Sicherheitsteam ihn prüft, und nur der Schaltfläche Nicht senden" caption="Freigaben, wo das Sicherheitsteam entscheidet: Die Person kann einen Text anhalten, aber nicht freigeben." />
 
 - **Im Dashboard** sagt die Seite **Freigaben**, was an das Sicherheitsteam geht und wer dazugehört, höchstens zwanzig
-  Namen und wie viele weitere Personen, oder dass bisher niemand entscheiden kann. Eine Änderung wartet dort mit *Eine
-  Änderung Ihrer Einstellungen wartet auf das Sicherheitsteam Ihres Unternehmens* und den Namen; ein Text wartet mit
-  einem Hinweis, dass das Sicherheitsteam ihn prüft und sieht. Die Person kann **Rückgängig machen** wählen, oder
-  **Nicht senden** für den Text; das Freigeben ist Sache des Sicherheitsteams.
+  Namen und wie viele weitere Personen, oder dass bisher niemand entscheiden kann, und mit dem Hinweis: *Neue Werte und
+  Feldnamen, die Ihre Agenten senden, gehen an das Sicherheitsteam Ihres Unternehmens, das sie für alle freigibt.* Eine
+  Änderung wartet dort mit *Eine Änderung Ihrer Einstellungen wartet auf das Sicherheitsteam Ihres Unternehmens* und den
+  Namen; ein Text wartet mit einem Hinweis, dass das Sicherheitsteam ihn prüft und sieht; eine Karte mit Neuem mit
+  *Wartet auf das Sicherheitsteam Ihres Unternehmens*. Die Person kann **Rückgängig machen** wählen, oder **Nicht
+  senden** für den Text; das Freigeben ist Sache des Sicherheitsteams.
 - **Eine Speicherung im Dashboard,** die den Schutz verringert, wird nicht angewendet: Sie wartet wie die anderen Änderungen, und
   die Seite sagt das, mit den Einstellungen, die gerade gelten, im Formular.
 - **In Claude Code** zeigt die Statuszeile *waiting for your company's security team to approve it*, und eine Meldung
@@ -176,6 +185,106 @@ erhalten. Eine Anfrage eines Kontos, das inzwischen deaktiviert oder entfernt wu
 *entfallen*, da dort niemand mehr eine Entscheidung ausführen kann: Wird das Konto wieder aktiviert, zieht die Person eine
 Änderung, die noch wartet, zurück und fordert sie erneut an.
 
+## Neu in Anfragen
+
+Was eine Anfrage enthält und Latet noch nicht kennt, ein neuer Wert, eine neue Form von ID oder Cache-Schlüssel, ein
+neues Modell oder ein neues Feld, wartet unter `unknown_members: ask`, der Voreinstellung, auf einer Karte auf eine
+Freigabe ([Neue Elemente und Werte](../../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)). Ohne zentrale
+Freigaben entscheidet jede Person über die Karten ihrer eigenen Anfragen, und ihre Freigabe lässt nur ihre eigenen
+Anfragen durch. Mit zentralen Freigaben entscheidet das Sicherheitsteam über sie, auf der Seite
+**Unternehmensfreigaben** unter *Neu in Anfragen*, und eine einzige Freigabe gilt für alle:
+
+- **Für alle.** Eine Karte mit Anfragen an ein eingebautes oder gemeinsames Ziel gehört dem Unternehmen: Die Anfragen
+  jeder Person und jedes API-Schlüssels, die dieselbe Menge neuer Dinge enthalten, kommen hinzu, und ihre Freigabe lässt
+  jede Person und jeden API-Schlüssel des Servers durch, für dieses Ziel, nach seinem Namen und seiner Adresse
+  zusammen, und dieses Anfrageprofil. Eine Karte mit Anfragen an ein eigenes Ziel einer Person geht ebenfalls an das
+  Sicherheitsteam, und ihre Freigabe lässt nur diese Person durch; eine Freigabe des Unternehmens gilt nie für ein
+  eigenes Ziel einer Person, auch nicht für eines mit demselben Namen.
+- **Was jede Person sieht.** Ihre Karte und ihr Austausch sagen *Wartet auf das Sicherheitsteam Ihres Unternehmens*, und
+  ihrem Agenten wird gesagt *Your security team reviews them; you can retry once they approve.* Unter **Geschützte
+  Agenten** steht eine Freigabe des Unternehmens mit Art, Stelle und Ziel, ihr Wert, wie die Stelle eines neuen Felds,
+  nur dort, wo die eigenen Anfragen der Person ihn enthielten. *Für mich ablehnen* lehnt sie nur für diese Person ab:
+  Ihre Anfragen, die sie enthalten, warten dann wieder auf das Sicherheitsteam. Nur das Sicherheitsteam widerruft sie
+  für alle.
+- **API-Schlüssel.** Mit zentralen Freigaben kommen die Anfragen eines API-Schlüssels zu den Karten des Unternehmens
+  hinzu. Ohne sie, mit einer Lizenz, die `approvals` enthält, gehen die Karten eines Schlüssels, den Personen steuern,
+  an diese Personen, und die Karten eines Schlüssels, den sonst niemand steuert, an die Administration des Servers,
+  die mit `latet server new-parts` darüber entscheidet; ohne eine solche Lizenz gehen die Karten jedes Schlüssels an
+  die Administration. In jedem
+  Fall lässt eine Freigabe nur diesen Schlüssel durch und wird nach Arten, Stellen und Zahlen entschieden.
+
+<Screenshot name="company-new-parts" alt="Unternehmensfreigaben, Neu in Anfragen: eine Karte für alle mit Anfragen an chatgpt und angezeigten Werten, ein neuer Wert xhigh an /reasoning/effort und ein neues Feld mit plain, jeweils von 14 Personen in 52 Anfragen gesendet, das Feld auch mit Jeden Text hier freigeben; eine Karte mit einem neuen Modell ohne angezeigte Werte, das die entscheidende Person selbst gesendet hat; und darunter die Freigaben des Sicherheitsteams, eine davon für jeden Text in einem neuen Feld, mit Widerrufen" caption="Neu in Anfragen unter Unternehmensfreigaben: eine einzige Freigabe für jede Person und jeden API-Schlüssel." />
+
+### Wer entscheiden darf
+
+Eine Karte geht an die Personen der Rolle Sicherheit, und niemand gibt etwas frei, das er selbst hätte erzeugen können.
+Die Anfragenden eines Teils sind alle, deren Anfragen ihn enthielten, und alle, die einen API-Schlüssel steuern, dessen
+Anfragen ihn enthielten. Eine Person des Sicherheitsteams, die zu den Anfragenden eines Teils gehört, gibt ihn nur frei,
+wenn mindestens zwei andere Personen ihn ebenfalls gesendet haben, keine davon über einen Schlüssel, den die
+entscheidende Person steuert: Eine neue Version eines Agenten erreicht viele Personen zugleich, während etwas, das sich
+eine Person ausgedacht hat, nur sie erreicht. Die Karte sagt dann *Sie haben dies selbst gesendet: Darüber entscheidet
+eine andere Person Ihres Sicherheitsteams, oder zuerst senden es zwei weitere Personen.* Die Anfragenden eines Teils
+werden aus dem gezählt, was Latet davon aufbewahrt, und das ist eine Grenze der Regel. Für einen einzelnen Wert zählen
+nur die wartenden Karten: Wer eine Karte dieses Werts hatte, die nicht mehr wartet (entschieden, abgelehnt, oder als
+älteste verworfen, über die eigenen 16 hinaus oder solange die 512 des Unternehmens voll sind), wird nicht gezählt. Für
+jeden Text zählen auch die Einträge abgelehnter Teile und die noch aufgeführten Freigaben in diesem Feld, der Eintrag
+eines abgelehnten Teils nur, solange sein Geltungsbereich ihn aufbewahrt (seine 256 jüngsten Einträge, für ihre 30
+Tage): Wer eine verworfene Karte hatte, oder wessen Eintrag neuere Ablehnungen verdrängt haben, wird nicht gezählt. Wo
+niemand aus dem Sicherheitsteam einen Teil freigeben darf, weil jede Person ihn gesendet hat, sagt die Karte das, und
+ein Administrator kann jemanden zur Rolle hinzufügen. Geben Sie die Rolle mindestens zwei Personen, wie für den Rest der
+zentralen Freigaben.
+
+### Die Werte und ihre Schutzvorkehrungen
+
+Die Liste zeigt jede Karte nach Arten, Stellen und Zahlen (*ein neuer Wert* an `/reasoning/effort`, *von 14 Personen in
+52 Anfragen gesendet*), nie einen Wert, und ein neues Feld ohne Namen und ohne Stelle, da seine Stelle aus den Namen
+besteht, die der Client gewählt hat: *Name und Stelle erscheinen mit den Werten.* Um über ein neues Modell zu
+entscheiden, muss das Sicherheitsteam allerdings seinen Namen sehen. **Werte anzeigen** zeigt die Werte einer Karte des
+Unternehmens so, wie die Anfragen sie gesendet haben (ein Wert, die Form einer ID oder eines Cache-Schlüssels, der Name
+eines Modells), mit den Schutzvorkehrungen der Texte des Live-Prüfers:
+
+- nur einer Person mit der Rolle Sicherheit, von den eigenen Seiten des Servers aus, in einer Dashboard-Sitzung, die mit
+  dem Unternehmenskonto geöffnet wurde ([Single Sign-on](../sign-in/#single-sign-on)): Eine mit `latet dashboard`
+  geöffnete Sitzung listet die Karten auf und öffnet keine Werte, und entscheidet trotzdem nach Arten, Stellen und
+  Zahlen, außer die Anmeldeeinstellungen verlangen für das, was für alle gilt, das Unternehmenskonto
+  (`company_changes: sso`): Dann entscheidet sie nichts;
+- jedes Öffnen wird im Administrationsprotokoll erfasst, bevor etwas angezeigt wird: `approval.opened`, mit der Art
+  `new-parts`, das die Karte nennt und nie einen Wert, höchstens einmal pro Stunde für jede entscheidende Person und
+  jede Karte. Eine Karte, deren Öffnen dort nicht erfasst werden kann, zeigt nichts (503);
+- jeder Person wird in ihrem Dashboard und im Hinweis zum Update gesagt, dass die neuen Werte und Feldnamen, die ihre
+  Agenten senden, an das Sicherheitsteam gehen, auch wenn ihr Verlauf auf `off` steht: Das hält diese Werte aus ihrem
+  eigenen Dashboard heraus, nicht aus einer Karte des Unternehmens, die das Sicherheitsteam öffnet.
+
+Administratoren, Auditoren und die Personen, die einen API-Schlüssel steuern, sehen nur Arten, Stellen und Zahlen: Keine
+Karte eines API-Schlüssels zeigt ihre Werte. Wo das Gesetz eine Vereinbarung verlangt, bevor ein Tool eingesetzt wird,
+das Beschäftigte überwachen kann (zum Beispiel in Italien und in Deutschland), schließt das Unternehmen diese
+Vereinbarung vorher, wie für die Texte des Live-Prüfers.
+
+Jeder Wert wird mit den Regeln und dem Tresor der anfragenden Person erneut geprüft, wenn die Karte angezeigt wird und
+wenn über sie entschieden wird: Ein Teil, den jetzt ein Detektor stoppt, wird weder angezeigt noch freigegeben, und die
+Karte zählt ihn. *Freigeben* und *Alle freigeben* geben die angezeigten Teile frei; *Ablehnen* lehnt die Karte für 30
+Tage ab, solange ihr Eintrag unter den 256 jüngsten bleibt, die das Unternehmen aufbewahrt (für ein eigenes Ziel einer
+Person, diese Person), und den Agenten ihrer Anfragen wird gesagt, dass das Sicherheitsteam sie abgelehnt hat. Eine
+Person, deren Anfragen einen abgelehnten Teil erst nach der Ablehnung enthalten oder die nach den 64 Anfragenden kommt,
+die eine Karte festhält, wird für den Rest dieser 30 Tage ebenfalls abgelehnt, ohne dass unter ihrem *Abgelehnt* etwas
+steht; die Worte an ihren Agenten sagen trotzdem, dass das Sicherheitsteam den Teil abgelehnt hat. Unter den Karten
+führt *Vom Sicherheitsteam freigegeben* die Freigaben des Unternehmens auf: was jede durchlässt, wo, für wen, wie viele
+Personen sie für sich abgelehnt haben, und ihren Zustand, jede höchstens 90 Tage lang: Aus dieser Liste wird keine
+verlängert, und wenn eine endet, öffnet die nächste Anfrage, die sie enthält, eine neue Karte. *Widerrufen* beendet eine
+sofort für alle, für die sie galt, auf jeder Instanz, ab der nächsten Anfrage und dem nächsten Frame, auch bei
+ausgeschalteten zentralen Freigaben. Das Unternehmen hat höchstens 512 Freigaben, und 512 Karten warten gleichzeitig.
+
+Neben einem neuen Feld, dessen Wert ein Text ist, gibt *Jeden Text hier freigeben* jeden Text an dieser Stelle frei, für
+alle (auf einem eigenen Ziel einer Person für diese Person, auf der Karte eines API-Schlüssels nur für diesen
+Schlüssel), sodass ein Feld, dessen kurzer Wert sich mit jeder Anfrage ändert, nicht mehr wartet. Diese Freigabe folgt
+jeder Regel, der jede andere folgt: der Regel für Anfragende (die jeden zählt, der dieses Feld mit irgendeinem Wert auf
+einer wartenden Karte, im Eintrag eines abgelehnten Teils oder in einer noch aufgeführten Freigabe gesendet hat, da die
+Freigabe sie alle erreicht), den 90 Tagen, dem Widerruf für alle und den Zuständen der Lizenz weiter unten. Für einen
+neuen Wert eines Felds, das Latet kennt, eine ID, einen Cache-Schlüssel oder ein Modell wird es nie angeboten; die
+Freigabe bewahrt keinen Wert auf, und *Vom Sicherheitsteam freigegeben* führt es als *Jeder Text*. Jeder Detektor liest
+trotzdem jeden Wert bei jeder Anfrage, und was er findet, hält die Anfrage weiterhin an; ein Wort, das kein Detektor
+erkennt, verlässt dieses Feld, ohne dass jemand es gesehen hat ([Sicherheit](../../security/)).
+
 ## Wenn sich die Lizenz ändert
 
 Wenn die Lizenz abläuft oder pausiert, behält das, was wartet, seinen Weg, und das Sicherheitsteam entscheidet weiter.
@@ -197,6 +306,18 @@ keine Freigaben, solange der Server einen API-Schlüssel hat: Dessen Änderungen
 Bereich des Schlüssels vornimmt, statt an die anderen Personen, die ihn steuern. Die Seite **Lizenz**,
 `latet server license install` und `latet server license remove` fragen vorher nach, und der Eintrag im
 Administrationsprotokoll hält fest, dass die zentralen Freigaben nicht mehr gelten.
+
+Die Karten mit Neuem folgen denselben Zuständen. Wenn die Lizenz abläuft oder pausiert wird, entscheidet das
+Sicherheitsteam weiter über sie, und die Freigaben des Unternehmens und die der Personen, die einen API-Schlüssel
+steuern, gelten weiter. Wenn eine Testphase endet, entscheidet niemand über sie: Sie warten, kein Wert öffnet sich, und
+die Freigaben des Unternehmens und der steuernden Personen gelten nicht mehr, angezeigt als ausgesetzt, und sie gelten
+auch nicht, solange die Lizenzdatei nicht verwendet werden kann (geändert oder unlesbar), bis sie in Ordnung gebracht
+ist. Wenn die Lizenz entfernt wird oder keine Freigaben mehr enthält, gehen die Karten an jede Person zurück, die eines
+API-Schlüssels an die Administration, und diese Freigaben gelten nicht mehr. Werden die zentralen Freigaben bei
+weiterhin gültiger Lizenz ausgeschaltet (`--changes self`), werden die wartenden Karten des Unternehmens verworfen, die
+nächste Anfrage jeder Person öffnet eine eigene Karte, und die Freigaben des Unternehmens gelten weiter, bis sie
+widerrufen werden, was das Sicherheitsteam weiterhin kann, oder enden. Solange die Karten einer Person an das
+Sicherheitsteam gehen, lässt eine Freigabe, die diese Person vorher für sich selbst erteilt hat, nichts durch.
 
 Anders ist es bei einer Anfrageausnahme, solange die Lizenz noch gesperrte Regeln enthält und die Vorgaben
 `exceptions: company` sagen: Enthält die Lizenz keine Freigaben mehr, wartet eine erneut angeforderte auf eine
@@ -236,6 +357,14 @@ erneut, was einen zweiten Eintrag schreibt. Eine Entscheidung, deren Eintrag nic
 ausgeführt (503), und die Seite sagt das. Eine Änderung oder ein Text, deren Aufzeichnung beim Öffnen nicht geschrieben
 werden kann, wartet nicht: Die Speicherung wird abgelehnt (503) und nichts gilt, oder der Text wird nicht gesendet.
 
+Das Freigeben von Neuem steht im Administrationsprotokoll als `approval.new_part`, in derselben Transaktion erfasst: die
+ID der Freigabe, ihre Art, ihre Stelle (nicht die eines neuen Felds, die aus den Namen des Clients besteht), der Name
+ihres Ziels, ihr Anfrageprofil, ihr Geltungsbereich, wer sie erteilt hat, und die Entscheidung (`approve` oder `renew`),
+nie ein Wert; ihr Akteur ist, wer entschieden hat, die Person auf ihrer eigenen Karte oder das Token der Administration.
+Ein Widerruf ist `approval.new_part.revoked`. Wenn eine Version von Latet lernt, was eine Freigabe durchließ, schreibt ihr
+erster Start `approval.new_part.declared`, durch `server`, mit der Version, die es deklariert hat (`since`): Die Freigabe
+lässt nichts mehr durch. Das Öffnen der Werte einer Karte ist `approval.opened`, mit der Art `new-parts`, wie oben.
+
 Auch das Öffnen des Textes einer anderen Person steht im Administrationsprotokoll, erfasst, bevor etwas davon angezeigt
 wird: `approval.opened`, einmal für jede entscheidende Person und jeden Text, gleich ob sie den Text selbst oder eines
 seiner Bilder öffnet, und gleich wie oft. Der Eintrag nennt, wer ihn geöffnet hat und wessen Text es ist, nie den Text
@@ -270,3 +399,7 @@ nach, wer entscheiden konnte.
 | `latet server log --action approval.decided` | Die Entscheidungen des Sicherheitsteams, von wem und wann |
 | `latet server log --action key.approval.decided` | Die Entscheidungen der Personen, die API-Schlüssel steuern |
 | `latet server log --action key.approval.admin-decided` | Die Entscheidungen der Administratoren über Schlüssel, die sonst niemand steuert |
+| `latet server log --action 'approval.new_part*'` | Die Freigaben von Neuem, ihre Widerrufe und die, die eine Version deklariert hat |
+| `latet server new-parts list` | Die Karten, die auf die Administration warten (eines API-Schlüssels), nach Arten, Stellen und Zahlen |
+| `latet server new-parts approve CARD`, `refuse CARD` | Über eine entscheiden, ganz oder nach Teilen (`--part`), ein neues Feld mit einem Text für jeden Text dort (`--any-text`), nur für diesen Schlüssel |
+| `latet server new-parts approved`, `revoke ID` | Die freigegebenen neuen Teile der Schlüssel, und der sofortige Widerruf eines davon |

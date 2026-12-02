@@ -104,6 +104,21 @@ Vedi [Progetti](../concepts/projects/#attendibili-e-dichiarati).
   vengono ciascuno letti, tolti da una regola dichiarata o lasciati passare da un'eccezione che hai
   approvato, altrimenti la richiesta non viene inviata, su un computer come su un server
   ([Ogni parte di una richiesta](../concepts/protection-scope/#ogni-parte-di-una-richiesta)).
+- Qualcosa che una nuova versione di un agente invia e che Latet non conosce ancora (un membro
+  nuovo, un nuovo valore, un ID o una chiave di cache di una forma nuova, un nuovo modello): viene
+  letto da ogni rilevatore, un rilevamento rifiuta la richiesta in ogni modalità, e con
+  `unknown_members: ask`, il valore predefinito, nulla della richiesta esce finché una persona non
+  approva ciò che è nuovo. Approvare richiede la persona: una scheda si decide solo nella sessione
+  della dashboard (su un server, l'accesso della persona), mai con la chiave di avvio di un agente.
+  Su un server con Latet Enterprise e le approvazioni centrali decide il team di sicurezza, per
+  tutti, e nessuno approva ciò che avrebbe potuto creare da sé, a meno che altre due persone non
+  l'abbiano inviato anche loro, come le contano le schede in attesa (per qualsiasi testo, anche i
+  registri delle parti rifiutate e le approvazioni in quel campo). È un limite della regola: per un
+  solo valore, chi ha avuto una scheda di quel valore che non c'è più non viene contato; per
+  qualsiasi testo, il registro di una parte rifiutata conta solo finché l'ambito lo conserva (i suoi
+  256 più recenti, per i loro 30 giorni), quindi chi ha avuto la scheda scartata perché la sua più
+  vecchia, o il registro spinto fuori da rifiuti più recenti, non viene contato ([Nuovi membri e
+  nuovi valori](../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)).
 
 ## Fuori dal perimetro
 
@@ -111,13 +126,39 @@ Vedi [Progetti](../concepts/projects/#attendibili-e-dichiarati).
 - **Un computer compromesso.** Un malware, altri utenti del tuo account, o un plugin o un agente
   malevolo possono leggere direttamente i tuoi file. Latet non è una sandbox.
 - **Un agente deciso a ridurre la protezione di Latet, o indotto con l'inganno a farlo.** Una modifica
-  alle impostazioni che riduce la protezione attende la tua approvazione, e i comandi che disattivano
-  Latet si rifiutano di girare dentro un agente: una barriera contro gli errori, non una serratura. Un
-  agente gira con il tuo utente, quindi uno deciso ad aggirarla, o ingannato da una prompt injection,
-  può leggere quello che legge Latet e approvare la propria modifica attraverso l'interfaccia locale
-  del daemon. Un vero confine richiede che Latet giri come un altro utente, o su un altro computer
-  ([Latet su un server](../concepts/server/)). Vedi
+  alle impostazioni che riduce la protezione attende la tua approvazione, così come una scheda di
+  novità, e i comandi che disattivano Latet si rifiutano di girare dentro un agente: una barriera
+  contro gli errori, non una serratura. Un agente gira con il tuo utente, quindi uno deciso ad
+  aggirarla, o ingannato da una prompt injection, può leggere quello che legge Latet e, attraverso
+  l'interfaccia locale del daemon, aprire una sessione della dashboard e approvare la propria modifica,
+  o la scheda che la sua stessa richiesta ha aperto. Un vero confine richiede che Latet giri come un
+  altro utente, o su un altro computer ([Latet su un server](../concepts/server/)), dove una scheda si
+  approva solo nella sessione con cui la persona ha effettuato l'accesso. Vedi
   [Gli agenti e le tue impostazioni](../concepts/agents-and-settings/).
+- **Qualcosa di nuovo, una volta approvato.** Con `unknown_members: ask`, una persona decide su ciò che
+  una nuova versione di un agente invia e che Latet non conosce ancora, e questi rischi restano:
+  - una parola breve che nessun rilevatore riconosce, come il nome in codice di un progetto dentro un
+    valore, esce una volta che una persona la approva: la persona, o il team di sicurezza, decide su
+    ciò che vede;
+  - una persona che approva senza leggere lo lascia passare: da sola, chi rivede è la persona che
+    lavora; su un server, le approvazioni centrali portano la decisione al team di sicurezza;
+  - un valore che una scheda non può mostrare (tutto ciò che non è fatto di parole minuscole e numeri)
+    viene approvato solo per il suo tipo, senza essere visto: una volta approvato, ogni valore di quel
+    genere passa in quel punto, qualunque sia la sua lunghezza, letto da ogni rilevatore in ogni
+    richiesta;
+  - un campo nuovo approvato per qualsiasi testo (*Approva qualsiasi testo qui*) fa passare
+    qualsiasi testo in quella posizione, letto da ogni rilevatore in ogni richiesta ma visto da
+    nessuno: una parola che nessun rilevatore riconosce, come il nome in codice di un progetto, esce
+    da quel campo, come accade con un'eccezione scritta a mano;
+  - finché qualcuno non approva, l'agente si ferma: è proprio lo scopo;
+  - in una richiesta che Latet si limita a verificare (Claude Code, Bedrock, Vertex), un campo di testo
+    che nessun profilo di richiesta nomina passa con `check` con il solo controllo finale, che lì non
+    cerca nomi e non applica regole di campo; con `ask` uno fatto di parole minuscole si approva per il
+    suo valore, e viene letto da ogni rilevatore in ogni richiesta;
+  - chi può scrivere nel database della cassaforte (su un server, PostgreSQL) può rimettere in vigore
+    un'approvazione revocata nel frattempo, riscrivendone una copia precedente intera, o una riga con la
+    riga del contatore di quel momento: il sigillo impedisce di falsificare un'approvazione o di
+    copiarla per un'altra persona o chiave API.
 - **L'esfiltrazione attraverso gli strumenti.** Gli originali vengono rimessi negli argomenti delle
   chiamate agli strumenti, così il lavoro dell'agente è corretto su disco. Un'istruzione arrivata con
   una prompt injection potrebbe indurre l'agente a passare un valore fittizio a un comando che invia
@@ -203,6 +244,17 @@ Vedi [Progetti](../concepts/projects/#attendibili-e-dichiarati).
   mascherate (quelle bloccate come sarebbero uscite), cifrate con la stessa chiave, per 14 giorni per
   impostazione predefinita. Imposta `history: metadata` (solo conteggi e tempi) o `history: off`
   nella [configurazione](../reference/configuration/) per conservare meno.
+- Una scheda di *Novità nelle richieste*, il registro di una parte rifiutata e un'approvazione data a
+  partire da una scheda conservano i valori e i nomi di campo che la scheda mostra di ciò che una
+  richiesta portava (solo parole minuscole e numeri, la forma di un ID): sono i posti, oltre alle parole
+  dette all'agente, in cui Latet conserva un nome o un valore scelto dal client. Tutti e tre sono
+  sigillati con la chiave della cassaforte (su un server, con la chiave dell'identità, o con la chiave
+  principale del server per quelli aziendali) e limitati. Una scheda viene cancellata una volta decisa o
+  scartata, e il registro di una parte rifiutata dopo i suoi 30 giorni; un'approvazione resta finché
+  dura (90 giorni al massimo), poi altri 30 giorni elencata come scaduta, revocata o *Ora noto a Latet*.
+  **Agenti protetti** mostra il valore di un'approvazione solo dove lo hanno portato le tue richieste,
+  tra le prime 64 persone le cui richieste lo hanno portato, e solo finché la tua cronologia non è
+  `off`. Mai nei log, nella cronologia o nel registro amministrativo.
 
 **Backup**
 

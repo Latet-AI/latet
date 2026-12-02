@@ -12,6 +12,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# A test still running 15 minutes after it began ends its run there, naming the test with the stack of every thread
+# (tests/hang_watch.py), and each job that runs the tests stops after two hours, where GitHub's own limit is six.
+env:
+  LATET_TEST_HANG_SECONDS: "900"
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -32,6 +37,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.12", "3.13", "3.14"]
+    timeout-minutes: 120
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -85,6 +91,7 @@ jobs:
     # The Community Edition alone: the free suite with the Enterprise code removed, so the free code never depends on
     # it, in the processes the tests start too (Latet is installed editable: the folder gone, `latet.ee` is not there).
     # `--without-ee` does the same in one process, for a run on a developer's computer.
+    timeout-minutes: 120
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -107,6 +114,7 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.12", "3.13", "3.14"]
+    timeout-minutes: 120
     runs-on: ubuntu-latest
     services:
       postgres:

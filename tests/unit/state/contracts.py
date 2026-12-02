@@ -926,6 +926,17 @@ class SettingsContract:
         a.save(edited)
         assert b.load() == edited and b.reviewed() == approved  # the approved settings are as they were
 
+    def test_settings_of_a_release_before_0_16_are_read_moved(self, pair):
+        """Settings kept at revision 0 (a release before 0.16.0's, or built so) are read as 0.16.0 reads them
+        (``protection.move_to_ask``): `check` moved to `ask`, at revision 1, nothing else changed."""
+        a, b = pair
+        old = a.prepare(Config(profile=Profile.MAX, unknown_members="check"))
+        a.save(old)
+        a.save_reviewed(old)
+        loaded, approved = b.load(), b.reviewed()
+        assert approved is not None and loaded == approved == old.model_copy(update={"unknown_members": "ask"})
+        assert loaded.settings_revision == approved.settings_revision == 1
+
     def test_preparing_twice_changes_nothing(self, pair):
         a, _ = pair
         once = a.prepare(Config(profile=Profile.SECRETS))

@@ -28,6 +28,7 @@ from latet.api.rest import Dashboard
 from latet.config import APP, Config, config_dir, config_path, data_dir, save_config
 from latet.edition import Community
 from latet.logline import described
+from latet.protection import SETTINGS_REVISION
 from latet.runtime import Runtime, make_runtime
 from latet.tutorial.agent import TutorialAgent
 from latet.tutorial.api import TutorialApi
@@ -47,7 +48,8 @@ log = logging.getLogger(__name__)
 ROOT_KEY: Final = bytes.fromhex("117df8ea0f13060b282aeebc06b7be5920a6358649f26527a79f2a43813213c3")
 # The sandbox's own settings, under each chapter's: nobody's identity (yours would be found, and kept in its vault),
 # no slow detector, the history kept whole (the page shows it), no local reviewer (a chapter with the Tutorial
-# Reviewer turns it on), no Live Reviewer (a chapter turns it on).
+# Reviewer turns it on), no Live Reviewer (a chapter turns it on). This release's settings, at its revision: never moved
+# at a start (``protection.move_to_ask``), nor written back below it by a save of the runtime's.
 BASE: Final[dict[str, Any]] = {
     "identity": {"enabled": False},
     "ner": "off",
@@ -55,6 +57,7 @@ BASE: Final[dict[str, Any]] = {
     "history": "full",
     "llm_review": {"enabled": False},
     "live_review": {"enabled": False},
+    "settings_revision": SETTINGS_REVISION,
 }
 # Its folder: the runtime's data, its settings, the agent's project (a folder per chapter).
 DATA: Final = "data"

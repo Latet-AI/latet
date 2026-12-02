@@ -226,23 +226,71 @@ The part in parentheses says which kind:
   the day. Renew it.
 - `request body refused (unknown member in top-level)`, `(unknown member in message content block)`,
   `(unknown member in tool definition)`...: a member of the body no profile names, and where it is.
-  Since 0.15.0 such a member passes once read and checked when nothing in it would be masked and it
-  names nothing the provider acts on ([New request
-  members](../getting-started/upgrading-to-0-11/#new-request-members)): this refusal says that it
-  names a file, an address, a stored conversation or a model, holds encoded content or carries more
-  than short tokens inside a provider's own item, or that your settings say `unknown_members:
-  refuse`, which the dashboard then names. A sensitive value in such a member stops the request with
+  Since 0.16.0 such a member waits for your approval, or passes once read and checked under
+  `unknown_members: check`, when nothing in it would be masked and it names nothing the provider acts
+  on ([New members and values](../getting-started/upgrading-to-0-11/#new-members-and-values)): this
+  refusal says that it names a file, an address, a stored conversation or a model, holds encoded
+  content or carries more than short tokens inside a provider's own item, that its name is one a card
+  cannot show (under `ask`), or that your settings say `unknown_members: refuse`, which the dashboard
+  then names. Under `refuse`, a text field no profile names on a request Latet only checks (Claude
+  Code, Bedrock, Vertex) is refused this way too. A sensitive value in such a member stops the request with
   the final check's words, as in any other text. An exact exception can name a refused member by its
   JSON pointer: the dashboard records its refusal as `body-unknown-member`. Inside a provider's own
   item (`provider item`: thinking, reasoning) or an image's source (`inline image`), and in any
   WebSocket frame, none can reach it: the refusal is recorded as `body-unknown-member-no-exception`,
   and the dashboard says that no exception can reach it. Such a member is refused until a Latet
   release reads it.
+- `request body refused (new value in reasoning control)`, `(new ID form in input item)`, `(new cache
+  key form ...)`, `(new model ...)`, recorded as `body-new-value`, `body-new-id`, `body-new-cache-key`
+  and `body-new-model`, and `request envelope refused (envelope-new-model)` for a model in the path:
+  something Latet does not know yet, refused under `unknown_members: refuse`. Set `ask` to approve it
+  instead ([Choosing another mode](../getting-started/upgrading-to-0-11/#choosing-another-mode)), or
+  wait for a release of Latet that knows it. Under `ask`, `body-new-value` is a control value a card
+  cannot show as it was sent, such as one with capitals: it is refused in that mode too, and passes
+  once checked under `check`.
 - `Latet cannot read this document, audio or remote media, so it does not send it`: give the agent
   the text instead.
 
 [Upgrading to 0.11](../getting-started/upgrading-to-0-11/) says what to do in each case, and how to
 approve an exception.
+
+### A request waits for approval
+
+A new version of an agent can send something Latet does not know yet: a new value, an ID or a cache
+key of a new form, a new model, or a field no request profile names. Under `unknown_members: ask`,
+the default since 0.16.0, its request waits, and nothing of it is sent, until you approve what is new.
+The agent shows Latet's words, written for you:
+
+```text
+Latet stopped this request: Codex sent 2 things this version of Latet does not know yet, and nothing was sent. You can review them in Latet's dashboard, under Approvals.
+```
+
+Run `latet dashboard` and open **Approvals**, *New in requests*: the card shows each thing, its place
+and what was sent. Approve it if it is what you expect of the agent, then retry: the next try is no
+longer stopped for it ([Approving what is new](../getting-started/upgrading-to-0-11/#approving-what-is-new)).
+`latet doctor` says how many cards wait. The dashboard records these requests as:
+
+- `body-new-parts-waiting`: it waits on its card, under `ask`, or for a new model under `check` too.
+  On a server, the words say whom it waits for: *Your security team reviews them; you can retry once
+  they approve*, the server's administration, or the people who control the API key. Ask them.
+- `body-new-part-refused`: it carried something that was refused, and the refusal lasts 30 days, while
+  its scope keeps the record (its 256 most recent refusals). The agent is told who refused it. If you
+  refused it yourself, **Ask again** under *Refused* has the next request that carries it wait for you
+  again.
+- `body-new-parts-limit`: no card could be opened for it, and the agent's words say why and what
+  helps. *Too many new things have been held for review in the last hour*: its requester opened 12
+  cards in the last hour; retry in an hour, since deciding the cards that wait does not lift it. A
+  new field whose value changes with each request reaches it soon: approve any text there on its
+  card ([Approving what is new](../getting-started/upgrading-to-0-11/#approving-what-is-new)). *Too
+  many new things are waiting*: the company's 512 cards were all waiting and none of them its
+  requester's (Latet Enterprise); retry once some are decided. *One request can hold at most 64 new
+  things for review*: it carried more than 64 new things at once; split the work into smaller
+  requests. Below these bounds a new card opens: once the requester already holds 16, their oldest
+  leaves, and while the company's 512 are full, their oldest leaves even under 16.
+
+Something a detector finds in what is new refuses the request in every mode, with the final check's
+words, and no approval can let it through. To have new things pass once checked, as before 0.16.0,
+set `unknown_members: check`, a change that waits for your approval.
 
 ### Auto mode says its reviewer is temporarily unavailable
 

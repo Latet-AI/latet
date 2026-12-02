@@ -240,10 +240,29 @@ def test_a_replayed_assistant_message_passes_with_its_phase(phase):
     assert _inspect(hermes_body(input=[user, _assistant(phase=phase)])).problem is None
 
 
-@pytest.mark.parametrize("phase", ["final", "Final_Answer", "mario.rossi@example.com", "", None, 1, ["commentary"]])
+@pytest.mark.parametrize("phase", ["mario.rossi@example.com", "", None, 1, ["commentary"]])
 def test_a_phase_outside_codex_s_values_is_refused(phase):
-    with pytest.raises(BodyRefused):
+    with pytest.raises(BodyRefused) as refused:
         _inspect(hermes_body(input=[_assistant(phase=phase)]))
+    assert refused.value.code == "body-control"
+
+
+@pytest.mark.parametrize(("phase", "shown"), [("final", True), ("Final_Answer", False)])
+def test_a_phase_codex_adds_later_is_a_new_value(phase, shown):
+    """A short token outside Codex's three (0.16.0): read by the new rule under ``unknown_members: check``; under
+    ``ask`` a new part where a card can show it, refused where it cannot (capitals); refused under ``refuse``."""
+    body = hermes_body(input=[_assistant(phase=phase)])
+    inspection = _inspect(body)
+    assert inspection.problem is None and NEW_MEMBER_RULE in inspection.rules
+    if shown:
+        asked = inspect_body(body, "responses", CHATGPT, BodyScan(), False, Ledger(), unknown_members="ask")
+        assert [(part.place, part.holder, part.shown) for part in asked.new_parts] == [
+            ("/input/*/phase", "message:assistant", phase)
+        ]
+    for mode in ("refuse",) if shown else ("ask", "refuse"):
+        with pytest.raises(BodyRefused) as refused:
+            inspect_body(body, "responses", CHATGPT, BodyScan(), False, Ledger(), unknown_members=mode)
+        assert refused.value.code == "body-new-value"
 
 
 def _phased(role: str) -> dict:

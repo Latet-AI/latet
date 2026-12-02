@@ -604,7 +604,11 @@ function Effective({ project }: { project: ProjectDetail }) {
       ? [
           [
             t('projects.effective.newMembers'),
-            e.unknown_members === 'refuse' ? t('projects.effective.newMembersRefused') : t('projects.effective.newMembersChecked'),
+            e.unknown_members === 'refuse'
+              ? t('projects.effective.newMembersRefused')
+              : e.unknown_members === 'ask'
+                ? t('projects.effective.newMembersAsked')
+                : t('projects.effective.newMembersChecked'),
           ] satisfies [string, string],
         ]
       : []),

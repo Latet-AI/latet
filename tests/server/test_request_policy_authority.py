@@ -99,9 +99,9 @@ async def test_a_servers_request_exception_is_judged_by_postgresqls_clock(server
 
         read = spaces_module._counts_and_now
 
-        def later(db, owner):
-            now, settings, shared = read(db, owner)
-            return now + timedelta(days=31), settings, shared
+        def later(db, *owners):
+            now, *counts = read(db, *owners)
+            return (now + timedelta(days=31), *counts)
 
         monkeypatch.setattr(spaces_module, "_counts_and_now", later)
         refused = await client.post("/llm-acme/v1/chat/completions", json=body, headers=headers)

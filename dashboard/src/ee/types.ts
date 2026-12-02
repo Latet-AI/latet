@@ -1,4 +1,4 @@
-import type { Batch, ChangeState, LicenseNotice, LicenseState, SettingsChange } from '../api/types'
+import type { ApprovedState, Batch, ChangeState, LicenseNotice, LicenseState, PartKind, PartLeaf, SettingsChange } from '../api/types'
 
 /** A license as its file says it. */
 export interface LicenseDetails {
@@ -460,6 +460,84 @@ export interface Decided {
   agent?: string | null
   kinds?: string[]
   items?: number
+}
+
+// --- One approval for every person (0.16.0): the cards of new parts, for the security team and a key's controllers ---
+
+/**
+ * A part of a card as the deciders' list shows it (GET /ee/approvals/new-parts): its kind, place, holder, leaf and
+ * counts, never a value. A new field has no place there: its place, its parent's too, can be names the client chose.
+ */
+export interface DeciderPart {
+  index: number
+  kind: PartKind
+  /** A JSON pointer, array indices as `*`; null for a new field, unless the card's values are opened. */
+  place: string | null
+  holder: string
+  leaf: PartLeaf
+  people: number
+  requests: number
+  alone: boolean
+  /** Whether you may approve it, by the requesters' rule: you (or a key you control) did not meet it, or two other
+   *  people did too. */
+  may_approve: boolean
+  /** Nobody of the security team may approve it: each met it themselves. */
+  nobody: boolean
+  /** Whether you may approve it as any text at its place: a new field holding a text, by the requesters' rule weighed
+   *  over everyone who met that field with any value (the approval reaches them all). */
+  may_any_text: boolean
+  /** Only on a card whose values you opened (GET …/{card}/values): the value as it was sent, an ID's or a cache key's
+   *  shape, a model's name; null for one no card shows (a text, a number). */
+  shown?: string | null
+}
+
+/** A card that waits for you to decide: the company's (or a person's own destination's) for the security team, an API
+ *  key's for its controllers. */
+export interface DeciderCard {
+  id: string
+  /** `company`: its approval lets every person and API key through; `identity`: a person's own destination, for them
+   *  alone; `key`: an API key's, for that key alone. */
+  scope_kind: 'company' | 'identity' | 'key'
+  owner: string | null
+  owner_name: string | null
+  destination: string
+  profile_label: string
+  waiting_for: 'security' | 'controllers'
+  /** ISO time. */
+  opened: string
+  parts: DeciderPart[]
+  /** Its parts a detector stops now: not shown, nor approved. */
+  others: number
+  /** `nobody-may`: nobody of the security team may approve one of its parts. */
+  nobody: 'nobody-may' | null
+  /** Whether its values are shown: only as GET …/{card}/values answers, to the security team in a session the company's
+   *  sign-in opened, the opening written in the administration log first. */
+  values: boolean
+}
+
+/** An approval of the security team's (GET /ee/approvals/new-parts/approved): never a value. */
+export interface CompanyApproval {
+  id: string
+  scope_kind: 'company' | 'identity' | 'key'
+  owner: string | null
+  owner_name: string | null
+  kind: PartKind
+  /** Null for a new field. */
+  place: string | null
+  holder: string
+  leaf: PartLeaf
+  destination: string
+  profile_label: string
+  issued_by: 'you' | 'security' | 'administration' | 'controllers'
+  /** ISO times. */
+  granted: string
+  ends: string
+  state: ApprovedState
+  /** How many requesters met it, and how many people refused it for themselves. */
+  requesters: number
+  refused_by: number
+  /** It lets any text through at a new field's place (approved with Approve any text here). */
+  any_text: boolean
 }
 
 /** Term sync (E6): a source's last sync. Never a term: `reason` is in Latet's words and codes, never a record's. */

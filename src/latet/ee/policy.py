@@ -59,6 +59,7 @@ from latet.protection import (
     private_ips,
     recognizer_type,
     recognizers_in_force,
+    stricter,
 )
 from latet.transfer import FORMAT, KEYS, MAX_BYTES, VERSION_KEY, RulesError, rules_data, rules_of
 from latet.vision.policy import IMAGES_RANK, image_policy
@@ -806,10 +807,11 @@ class _Raise:
             c.ner = "auto"
         if "ocr" in locks and rules.ocr == "auto":
             c.ocr = "auto"
-        # A project of yours may only refuse too: raised here, every project is. It stays once the license ends, as the
-        # whole floor does (``Licensing.licensed`` weighs no days).
-        if "unknown_members" in locks and rules.unknown_members == "refuse":
-            c.unknown_members = "refuse"
+        # `ask` or `refuse` (a policy's `check` locks nothing: ``transfer.rules_of`` leaves it out), the stricter of it
+        # and yours: a project of yours may only tighten too, so raised here, every project is. It stays once the
+        # license ends, as the whole floor does (``Licensing.licensed`` weighs no days).
+        if "unknown_members" in locks and rules.unknown_members is not None:
+            c.unknown_members = stricter(c.unknown_members, rules.unknown_members)
         if self.terms:  # the company's first, and none of yours it covers: its value is typed as the company wrote it
             c.terms = [*(t.model_copy() for t in self.terms), *self._terms(c.terms)]
         for key in ("data_files", "data_hosts"):

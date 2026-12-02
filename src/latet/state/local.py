@@ -12,31 +12,44 @@ import os
 import secrets
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+import yaml
 
 from latet.config import (
     TERM_TOO_LONG,
     Config,
+    config_path,
     left_out,
     load_config,
+    load_yaml,
+    read_as_0_16,
     save_config,
     upstreams_document,
+    write_atomic,
     write_private_where_allowed,
+    write_settings_file,
 )
 from latet.engine.detectors.terms import TERM_LONGEST
 from latet.engine.pipeline import LRU, Session
 from latet.fileio import own_file  # the list below is read by it; ``projects`` reads a project's file by it
 from latet.logline import described
+from latet.protection import SETTINGS_REVISION, move_to_ask, moves_a_value
 from latet.state.protocols import Left, StateBackends, Timing
 from latet.storage.folders import make_private_folder
 from latet.waiting import shielded
 
 if TYPE_CHECKING:
     from latet.gateway.approvals import Batch, Change, Decision
+    from latet.gateway.approved_parts import ApprovedPart, PartState
+    from latet.gateway.cards import CardsChange, CardsKept
+    from latet.gateway.declared_parts import Declared
     from latet.gateway.sigv4 import AwsCredentials
+    from latet.storage.db import Store
 
 log = logging.getLogger(__name__)
 
@@ -427,7 +440,8 @@ class LocalSettings:
             # approved) are left out and said, so that the settings you approved still count.
             for notice in left_out(data):
                 log.warning("%s: %s", path.name, notice)
-            return Config.model_validate(data)
+            # As 0.16.0 reads them: approved under a release before it, `check` moved to `ask` (the start writes it).
+            return Config.model_validate(read_as_0_16(data) if isinstance(data, dict) else data)
         except FileNotFoundError:
             return None  # none approved yet
         except (OSError, ValueError) as exc:
@@ -448,6 +462,42 @@ class LocalSettings:
         text = json.dumps(document, indent=1)
         write_private_where_allowed(self.data / REVIEWED_FILE, text)
 
+    def move_to_ask(self) -> bool:
+        """The upgrade to 0.16.0's move of config.yaml and config.reviewed.json, each one a release before it wrote,
+        together at the start, before they are compared: so that no change waits for a tightening, and the dashboard's
+        next save cannot carry `check` back (a release before 0.16.0 does not start on `ask`: `check` or `refuse` is set
+        before going back to one). config.yaml below
+        revision 1 is written at revision 1 (``_config_yaml_moved``), whether its value moves or not, so that a `check`
+        written in it by hand later is never moved (Ruling R43); config.reviewed.json only where its value moves
+        (``protection.moves_a_value``: only Latet's saves write it, each at revision 1). Nothing else of either
+        changes (what a read leaves out stays in the file); one that is not there, or not settings (not YAML, not JSON:
+        their reading says so), is left alone. True when either was written. Raises OSError when one cannot be written,
+        or config.yaml read, once the other is moved: the start says so and reads them as moved all the same
+        (``load_config``, ``reviewed``). config.yaml's revision alone that cannot be written is said here, as such."""
+        path = self.config_file or config_path()
+        written = False
+        unwritten: OSError | None = None  # config.yaml's failure, raised once the settings approved are moved too
+        try:
+            if path.exists():
+                text = path.read_text("utf-8")
+                data: Any = None
+                with contextlib.suppress(yaml.YAMLError):
+                    data = load_yaml(text) or {}
+                if isinstance(data, dict):
+                    written = _config_yaml_moved(path, text, data)
+        except OSError as exc:
+            unwritten = exc
+        approved_at = self.data / REVIEWED_FILE
+        approved: Any = None
+        with contextlib.suppress(OSError, ValueError):  # none approved yet, or not readable: none, never written over
+            approved = json.loads(approved_at.read_text("utf-8"))
+        if isinstance(approved, dict) and (moved := moves_a_value(approved)) is not None:
+            write_private_where_allowed(approved_at, json.dumps(moved, indent=1))
+            written = True
+        if unwritten is not None:
+            raise unwritten
+        return written
+
     def prepare(self, config: Config, *, strict: bool = False) -> Config:
         """On a computer the settings apply as they are. Saved (``strict``), they hold no term longer than a term holds
         (``TERM_LONGEST``), which could leave no rule built at all: refused by its places, never quoted, as a change a
@@ -463,6 +513,47 @@ class LocalSettings:
 
                 raise TermsTooLong(places, TERM_TOO_LONG)
         return config
+
+
+# The line that puts a config.yaml at 0.16.0's revision, where nothing else of it moves (``_config_yaml_moved``).
+_REVISION_LINE = f"settings_revision: {SETTINGS_REVISION}\n"
+
+
+def _config_yaml_moved(path: Path, text: str, data: dict[str, Any]) -> bool:
+    """config.yaml (``text``, read as ``data``) of a release before 0.16.0 at revision 1 (``protection.move_to_ask``),
+    so that a file written by hand keeps its comments and a `check` written in it later is a choice, never moved
+    (Rulings R43, R44): where it names no revision and its `unknown_members` is kept (`refuse`, `ask`) or not written
+    at all (the untouched default, which becomes `ask`), the lines it lacks added at its end; else (its `check` moved, a
+    revision named already, a file in flow style whose lines added would not read back as the record moved) written
+    again whole. False for one at revision 1 already, or one whose revision alone could not be written (said in the log:
+    nothing of its settings moves). Raises OSError for any other write."""
+    moved = move_to_ask(data)
+    if moved is None:
+        return False
+    kept = moved.get("unknown_members") == data.get("unknown_members")
+    if "settings_revision" not in data and (kept or "unknown_members" not in data):
+        lines = ("" if kept else f"unknown_members: {moved['unknown_members']}\n") + _REVISION_LINE
+        added = text + ("" if not text or text.endswith("\n") else "\n") + lines
+        readable = False
+        with contextlib.suppress(yaml.YAMLError):
+            readable = load_yaml(added) == moved
+        if readable:
+            try:
+                write_atomic(path, added)
+            except OSError as exc:
+                if not kept:
+                    raise
+                # Nothing of the settings moves: said as what was tried (Ruling R44), by the error's type and the C
+                # library's words for it, never the file's path; tried again at the next start.
+                log.warning(
+                    "config.yaml could not take the revision of its format, which this release adds where nothing of "
+                    "the settings moves (%s): they are read as they are, and it is added at a later start",
+                    described(exc),
+                )
+                return False
+            return True
+    write_settings_file(path, moved)
+    return True
 
 
 # The folders of the repositories this computer has seen with a latet.yaml of their own, the most recent first: a change
@@ -587,6 +678,227 @@ class LocalAwsSessions:
 
     def drop_session(self, session: str) -> bool:
         return self._sessions.pop(session, None) is not None
+
+
+class LocalParts:
+    """The approved new parts on a computer (``gateway.approved_parts``), in the vault's database
+    (``storage.db.Store``): each sealed with the vault's key and bound to its id and to the write that made it, which
+    the counter's own sealed row names, so that a row written back over a later write of it is never read; every write
+    moves the counter in its own transaction. And the cards that wait for you, their parts' tallies and the refused
+    parts' records (``gateway.cards``), each row sealed and bound to its scope, id and counter, the highest counter of
+    each kept sealed beside them. SQLite is reached in a thread: the event loop serves the other requests meanwhile.
+    ``clock``: the store's own time, which a renewal is granted at (this computer's, in UTC)."""
+
+    def __init__(self, store: Store, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+        self._store = store
+        self._clock = clock
+
+    async def load(self) -> tuple[list[ApprovedPart], int]:
+        return await asyncio.to_thread(self._load)
+
+    async def write_approvals(self, rows: Sequence[ApprovedPart], *, card: str | None = None) -> int:
+        # ``card``: the card these approvals decide, ended in the same transaction.
+        return await asyncio.to_thread(self._write_approvals, tuple(rows), card)
+
+    async def load_cards(self) -> CardsKept:
+        return await asyncio.to_thread(self._load_cards)
+
+    async def write_cards(self, change: CardsChange) -> int:
+        return await asyncio.to_thread(self._write_cards, change)
+
+    async def set_state(self, id: str, state: PartState, *, actor: str | None = None) -> int | None:
+        from latet.gateway.approved_parts import end_at
+
+        del actor  # a computer keeps no administration log
+        if state == "declared":
+            raise ValueError("an approval is declared by a release alone (declare)")
+        now = self._clock()
+
+        def moved(row: ApprovedPart) -> ApprovedPart:
+            if row.state == "revoked" and state != "revoked":
+                raise ValueError("a revoked approval stays revoked")
+            if state == "revoked" and row.state != "revoked":  # it ends now: ``prune`` lets it go 30 days later
+                return replace(row, state=state, ends=end_at(row, now))
+            return replace(row, state=state)
+
+        return await asyncio.to_thread(self._change, id, moved)
+
+    async def declare(self, declared: Collection[Declared], *, actor: str | None = None) -> int:
+        from latet.gateway.approved_parts import to_record
+        from latet.gateway.declared_parts import declared_at, declaring
+
+        del actor  # a computer keeps no administration log
+        entries = tuple(declared)
+        now = self._clock()
+
+        def update(current: dict[str, str]) -> dict[str, str | None]:
+            return {
+                part_id: json.dumps(to_record(declared_at(row, now)), ensure_ascii=False)
+                for part_id, row in self._read(current).items()
+                if declaring(row, entries) is not None
+            }
+
+        return await asyncio.to_thread(self._store.write_parts, update)
+
+    async def prune(self, before: datetime) -> int:
+        def update(current: dict[str, str]) -> dict[str, str | None]:
+            return {part_id: None for part_id, row in self._read(current).items() if row.ends < before}
+
+        return await asyncio.to_thread(self._store.write_parts, update)
+
+    async def refuse_for(self, id: str, person: str) -> int | None:
+        return await asyncio.to_thread(self._change, id, lambda row: replace(row, refused_by=row.refused_by | {person}))
+
+    async def renew(self, id: str, ends: datetime, *, actor: str | None = None) -> int | None:
+        from latet.gateway.approved_parts import APPROVAL_DAYS
+
+        del actor  # a computer keeps no administration log
+        if ends.utcoffset() is None:
+            raise ValueError("an approval's end, with its zone")
+        # Granted anew at the store's own time, never one the caller gives (Ruling R25): its days run from the renewal,
+        # as a renewed exception's do, 90 at most.
+        granted = self._clock()
+        if ends > granted + timedelta(days=APPROVAL_DAYS):
+            raise ValueError("an approval is renewed for 90 days at most from now")
+        return await asyncio.to_thread(self._change, id, lambda row: replace(row, granted=granted, ends=ends))
+
+    @staticmethod
+    def _read(opened: Mapping[str, str]) -> dict[str, ApprovedPart]:
+        """Those kept that are approvals this version reads, by id; one that is not (a later version's record, one kept
+        under another id) grants nothing."""
+        from latet.gateway.approved_parts import from_record
+
+        rows: dict[str, ApprovedPart] = {}
+        unread = 0
+        for part_id, text in opened.items():
+            try:
+                row = from_record(json.loads(text))
+            except ValueError:
+                unread += 1
+                continue
+            if row.id != part_id:
+                unread += 1
+                continue
+            rows[part_id] = row
+        if unread:
+            log.warning("%d approved new parts kept are not ones this version reads: they grant nothing", unread)
+        return rows
+
+    def _load(self) -> tuple[list[ApprovedPart], int]:
+        opened, counter = self._store.load_parts()
+        return sorted(self._read(opened).values(), key=lambda row: row.id), counter
+
+    def _approvals_update(self, made: tuple[ApprovedPart, ...]) -> Callable[[dict[str, str]], dict[str, str | None]]:
+        """The store's change that keeps new approvals: an id kept already raises ``ValueError``, and approvals past
+        their scope's bound, as the store counts it in its transaction, ``ApprovalsFull`` (two decisions made from one
+        listing at once both found room); nothing is written then."""
+        from latet.gateway.approved_parts import room, to_record
+
+        if len({row.id for row in made}) != len(made):
+            raise ValueError("two approvals of one id")
+
+        def update(current: dict[str, str]) -> dict[str, str | None]:
+            if any(row.id in current for row in made):
+                raise ValueError("an approval of that id is kept already")
+            kept = self._read(current).values()
+            for scope in {row.scope for row in made}:
+                theirs = [row for row in made if row.scope == scope]
+                room(len(theirs), scope=scope, existing=kept, now=min(row.granted for row in theirs))
+            return {row.id: json.dumps(to_record(row), ensure_ascii=False) for row in made}
+
+        return update
+
+    def _write_approvals(self, made: tuple[ApprovedPart, ...], card: str | None = None) -> int:
+        """New approvals kept, in one transaction with the end of ``card`` (the card they decide) where one is named."""
+        update = self._approvals_update(made)
+        if card is None:
+            return self._store.write_parts(update)
+        return self._store.write_cards((), now=int(self._clock().timestamp()), parts=update, end_cards=(card,))
+
+    def _load_cards(self) -> CardsKept:
+        """The cards, tallies and refused parts kept that are records this version reads, each under the id and the
+        scope its row names; any other (a later version's record, one kept under another id) counts for nothing."""
+        from latet.gateway.cards import (
+            CardsKept,
+            card_from_record,
+            refused_from_record,
+            scope_text,
+            tally_from_record,
+        )
+
+        found = self._store.load_cards()
+        unread = 0
+
+        def read(table: str, parse: Callable[..., Any]) -> list[Any]:
+            nonlocal unread
+            rows = []
+            for row_id, (scope, counter, text) in found.get(table, {}).items():
+                try:
+                    row = parse(json.loads(text), counter=counter)
+                except ValueError:
+                    unread += 1
+                    continue
+                if row.id != row_id or scope_text(row.scope) != scope:
+                    unread += 1
+                    continue
+                rows.append(row)
+            return sorted(rows, key=lambda row: row.id)
+
+        kept = CardsKept(
+            tuple(read("cards", card_from_record)),
+            tuple(read("part_tally", tally_from_record)),
+            tuple(read("refused_parts", refused_from_record)),
+        )
+        if unread:
+            log.warning("%d cards, tallies or refused parts kept are not ones this version reads", unread)
+        return kept
+
+    def _write_cards(self, change: CardsChange) -> int:
+        """One write of the cards, tallies and refused parts, with the approvals a decision makes, in one transaction:
+        the approved parts' counter after it. A row not at the write it was read at raises ``CardStale``, approvals
+        past their bound ``ApprovalsFull``: nothing is written then."""
+        from latet.gateway.cards import CardStale, card_record, refused_record, scope_text, tally_record
+        from latet.storage.db import CardRow, RowStale
+
+        def kept(table: str, row: Any, record: Callable[[Any], dict[str, Any]]) -> CardRow:
+            text = json.dumps(record(row), ensure_ascii=False)
+            return CardRow(table, row.id, scope_text(row.scope), row.counter, text)
+
+        def gone(table: str, row: Any) -> CardRow:
+            return CardRow(table, row.id, scope_text(row.scope), row.counter, None)
+
+        rows = [
+            *(kept("cards", card, card_record) for card in change.cards),
+            *(gone("cards", card) for card in change.ended),
+            *(kept("part_tally", tally, tally_record) for tally in change.tallies),
+            *(gone("part_tally", tally) for tally in change.tallies_gone),
+            *(kept("refused_parts", record, refused_record) for record in change.refused),
+            *(gone("refused_parts", record) for record in change.refused_gone),
+        ]
+        update = self._approvals_update(tuple(change.approvals)) if change.approvals else None
+        try:
+            return self._store.write_cards(rows, now=int(change.now.timestamp()), parts=update)
+        except RowStale:
+            raise CardStale() from None
+
+    def _change(self, approval: str, change: Callable[[ApprovedPart], ApprovedPart]) -> int | None:
+        """One approval changed by ``change``: the counter after it (as it was where nothing changed), None where no
+        approval of that id is kept."""
+        from latet.gateway.approved_parts import to_record
+
+        found = False
+
+        def update(current: dict[str, str]) -> dict[str, str | None]:
+            nonlocal found
+            row = self._read({approval: current[approval]}).get(approval) if approval in current else None
+            if row is None:
+                return {}
+            found = True
+            changed = change(row)
+            return {} if changed == row else {approval: json.dumps(to_record(changed), ensure_ascii=False)}
+
+        counter = self._store.write_parts(update)
+        return counter if found else None
 
 
 def local_backends(data: Path, config_file: Path | None, root_key: bytes, *, record: bool = True) -> StateBackends:

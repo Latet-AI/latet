@@ -1170,6 +1170,7 @@ OWN = [
     "latet.server.migrations:016_plugin_identity_quota",
     "latet.server.migrations:017_request_exception_index",
     "latet.server.migrations:018_server_notes",
+    "latet.server.migrations:019_new_parts",
 ]
 
 

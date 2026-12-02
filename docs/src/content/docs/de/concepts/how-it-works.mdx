@@ -176,9 +176,9 @@ verschlüsselten Felder des Anbieters selbst durch eine eingebaute Regel durch, 
 Modells und nur an die Adresse des Anbieters. Jeder andere Teil der Anfrage, auch Adresse, Query und
 Header, wird gelesen, bevor er hinausgeht, und ein Teil, den Latet nicht kennt, stoppt die Anfrage
 ([Jeder Teil einer Anfrage](../protection-scope/#jeder-teil-einer-anfrage)), außer einem Element des
-Bodys, das noch kein Profil nennt: Es wird ganz gelesen und geprüft und geht durch, wenn darin
-nichts maskiert werden müsste und es nichts nennt, worauf der Anbieter handelt ([Neue Elemente in
-Anfragen](../../getting-started/upgrading-to-0-11/#neue-elemente-in-anfragen)).
+Bodys, das noch kein Profil nennt, oder einem neuen Wert: Es wird ganz gelesen und geprüft und wartet
+auf Ihre Freigabe, wenn darin nichts maskiert werden müsste und es nichts nennt, worauf der Anbieter
+handelt ([Neue Elemente und Werte](../../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)).
 
 Eine abschließende Prüfung liest dann die Texte jeder Anfrage, bevor sie hinausgeht, die Texte,
 die Latet maskiert, wie im Client-Modus, und stoppt eine, die einen Wert im Klartext hinauslassen

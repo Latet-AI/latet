@@ -11,6 +11,7 @@ import logging
 import re
 import threading
 from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -120,6 +121,8 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(pool_owner, "shared_pool", lambda *args: pool)
     monkeypatch.setattr(spaces_module, "_read_counts", lambda db, owners: dict.fromkeys(owners, 0))
     monkeypatch.setattr(spaces_module, "root_key", lambda *args, **kwargs: ROOT_KEY)
+    # The database's clock a space's new parts are seeded with (Task 13), here the test's own.
+    monkeypatch.setattr(spaces_module, "database_now", lambda db: datetime.fromtimestamp(now[0], UTC))
     made, registries, builders = [], [], []
 
     def backends(server, *args, **kwargs):

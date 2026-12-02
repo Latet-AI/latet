@@ -125,9 +125,9 @@ herramienta. Mantén esas herramientas en tu equipo, o da por enviado en claro l
   perfil nombra: tus propios `default_headers` en un SDK, por ejemplo, hasta que una [excepción
   exacta](../../getting-started/upgrading-to-0-11/#aprobar-una-excepción-exacta) los deje pasar. Un
   miembro del cuerpo que ningún perfil nombra todavía, como uno de los `extra_body` de un SDK, se
-  lee entero y se comprueba, y pasa tal como llegó cuando nada en él se enmascararía y no nombra
-  nada sobre lo que actúe el proveedor ([Nuevos miembros de las
-  peticiones](../../getting-started/upgrading-to-0-11/#nuevos-miembros-de-las-peticiones)). Las
+  lee entero y se comprueba, y espera tu aprobación en el panel cuando nada en él se enmascararía y no
+  nombra nada sobre lo que actúe el proveedor, o pasa tal como llegó con `unknown_members: check`
+  ([Nuevos miembros y valores](../../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores)). Las
   cabeceras de telemetría y de trazado de los propios SDK (`x-stainless-*`, `traceparent`...) se
   quitan y se cuentan. Lo que Latet lee en las rutas de Google está en [Gemini CLI y Google
   GenAI](../gemini/#qué-lee-la-puerta-de-enlace).

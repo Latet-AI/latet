@@ -163,6 +163,9 @@ class RecordingSettings:
         self.asked.append("save_reviewed")
         self.inner.save_reviewed(config)
 
+    def move_to_ask(self):  # the upgrade to 0.16.0's move, once, before a start reads them: not recorded here
+        return self.inner.move_to_ask()
+
     def prepare(self, config, *, strict=False):
         self.asked.append("prepare strict" if strict else "prepare")
         return self.inner.prepare(config, strict=strict)

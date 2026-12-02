@@ -97,6 +97,8 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config):
+    # A test still running LATET_TEST_HANG_SECONDS after it began is named with every thread's stack (CI sets it).
+    config.pluginmanager.import_plugin("tests.hang_watch")
     if config.getoption("--without-ee"):
         sys.modules["latet.ee"] = None  # `import latet.ee` fails as if src/latet/ee/ were not there
         # A conftest of the files named on the command line (tests/server/'s) may have imported the server's database

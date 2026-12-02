@@ -577,3 +577,19 @@ def test_a_pass_under_an_exception_is_kept_in_the_safe_record_by_its_category():
     events = [json.loads(entry.payload) for entry in audit._events.values() if entry.payload is not None]
     assert [sorted(code for code, _ in event[16]) for event in events] == [[1, 8], [8]]
     assert not module._valid(module.SafeDecisionRecord(source=1, outcome=2, rules=((7, 1),)))
+
+
+def test_the_policy_snapshot_carries_ask():
+    """`ask` has a snapshot of its own (Latet 0.16.0): `refuse`'s rules and those of the approved new parts, never the
+    rule that reads a new member whole, the same object for every request of that mode."""
+    asked = request_policy.current("ask")
+    assert asked is request_policy.ASK_POLICY and asked.unknown_members == "ask"
+    approved = {request_policy.APPROVED_RULE, request_policy.COMPANY_APPROVED_RULE}
+    assert request_policy.is_current(asked) and set(asked.rules) == {*request_policy.REFUSE_POLICY.rules, *approved}
+    assert not asked.allows(request_policy.NEW_MEMBER_RULE)
+    assert {request_policy.current(mode).unknown_members for mode in ("check", "ask", "refuse")} == {
+        "check", "ask", "refuse"
+    }  # fmt: skip
+    assert not request_policy.is_current(request_policy.PolicySnapshot(asked.rules, unknown_members="ask"))
+    with pytest.raises(ValueError, match="never names the rule that reads them"):
+        request_policy.PolicySnapshot(unknown_members="ask")

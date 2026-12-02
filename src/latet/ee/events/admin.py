@@ -94,6 +94,11 @@ PERMISSIONS: Final[Mapping[str, str]] = MappingProxyType(
         "approvals.changed": "approvals.decide",
         # An admin deciding a key's change nobody else controls decides as an administrator (R47): named.
         "key.approval.admin-decided": "keys.manage",
+        # 0.16.0's new parts (/ee/approvals/new-parts): an approval for everyone, and its revoke, are the security
+        # role's acts, named as its decisions are; a person's own in their space, and an API key's controllers', are
+        # their own (``_own``: the person their own target, or an issuer that is not the security team).
+        "approval.new_part": "approvals.decide",
+        "approval.new_part.revoked": "approvals.decide",
         # E6's synced terms (/ee/term-sync, `latet server terms`): the security role's matter, named (Decision 1 (d)).
         "terms.source.changed": "terms.manage",
         "terms.secret.changed": "terms.manage",
@@ -246,11 +251,14 @@ def _own(action: str, actor: str, target: str | None, member: str | None, detail
     are its target), a membership the identity provider names for them (they are the member), a group their sign-in
     made (E3's `oidc.py`, `sign_in_api.py`), a request of their own withdrawn on Company approvals (E5's
     `approvals_api.py` marks it `withdrawn`: whoever asked takes no decision of the security role's, the whole-branch
-    security review's L2)."""
+    security review's L2), a new part approved or revoked by a person in their own space or by a key's controllers
+    (0.16.0: only the security team's issue names who took it)."""
     if action in ("person.added", "person.linked", "person.code.made"):
         return target == actor
     if action == "approval.decided":
         return details.get("withdrawn") is True
+    if action in ("approval.new_part", "approval.new_part.revoked"):  # 0.16.0: the security team's alone names who
+        return target == actor or details.get("issuer") != "security"
     if action in MEMBER_ACTIONS:  # only a sign-in records one's own (an administrator's by hand: source local)
         return member == actor and details.get("source") == "oidc"
     if action == "group.added":

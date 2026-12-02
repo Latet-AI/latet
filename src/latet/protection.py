@@ -264,45 +264,102 @@ def _live(old: LiveReview, new: LiveReview) -> list[str]:
     return out
 
 
-NEW_MEMBERS_CHECKED = "new request members: passed after a check instead of refused"
+# How strict each way of reading a request member no profile names, or a new value, is (``unknown_members``): a move
+# up the rank is a tightening, applied at once; a move down is a loosening, which waits for approval.
+MODE_RANK: dict[UnknownMembers, int] = {"check": 0, "ask": 1, "refuse": 2}
+# A loosening's reason (never a value): to `check`, from `ask` or `refuse` (what `check` lets through, new values and ID
+# forms included: design §2, review m-6); from `refuse` to `ask`.
+NEW_MEMBERS_CHECKED = "new request members, values, ID forms and cache key forms pass after the check, with no approval"
+NEW_MEMBERS_ASKED = (
+    "new request members, values, ID forms, cache key forms and models can be approved instead of refused"
+)
+
+
+def stricter(a: UnknownMembers, b: UnknownMembers) -> UnknownMembers:
+    """The stricter of two ways of reading a request member no profile names (``MODE_RANK``)."""
+    return a if MODE_RANK[a] >= MODE_RANK[b] else b
+
+
+# The revision of a settings record's format (``Config.settings_revision``) that 0.16.0 writes: a record below it was
+# written by a release before 0.16.0, whose `unknown_members` defaulted to `check`.
+SETTINGS_REVISION = 1
+
+
+def move_to_ask(data: dict[str, Any]) -> dict[str, Any] | None:
+    """The upgrade to 0.16.0's move of one settings record as it is kept (config.yaml, the settings approved last, a
+    server identity's own part or approved snapshot), design §8: one below ``SETTINGS_REVISION`` was written by a
+    release before 0.16.0, and since a `check` chosen there and the untouched default cannot be told apart, both move to
+    `ask` (the owner's "Si, predefinito"); `refuse` is kept, and so is anything else (a value that is no mode is refused
+    where the record is read). Its projects are not touched: a project never sets `check`. The record moved, a copy at
+    ``SETTINGS_REVISION``: a tightening, which waits for no approval. None for one at that revision already, whose
+    `check` was chosen since and stays. A release before 0.16.0 cannot read `ask`, so `check` or `refuse` is set before
+    going back to one; it ignores the revision, a key its settings do not know, and its save drops it: what it saves
+    comes back below it, its `refuse` kept and its `check` moved to `ask` again."""
+    revision = data.get("settings_revision")
+    if type(revision) is int and revision >= SETTINGS_REVISION:
+        return None
+    moved = dict(data)
+    if moved.get("unknown_members", "check") == "check":
+        moved["unknown_members"] = "ask"
+    moved["settings_revision"] = SETTINGS_REVISION
+    return moved
+
+
+def moves_a_value(data: dict[str, Any]) -> dict[str, Any] | None:
+    """``move_to_ask(data)`` where it changes a setting, the record's `unknown_members` (`check`, or none, to `ask`):
+    what the upgrade writes where the record is kept. None where it changes none: a record at revision 1, or below it
+    on `ask` or `refuse`, reads the same moved or not, and its next save writes it at revision 1 (what Latet saves is
+    read moved first), so it is not written over for its revision alone."""
+    moved = move_to_ask(data)
+    return moved if moved is not None and moved.get("unknown_members") != data.get("unknown_members") else None
 
 
 def _new_members(old: Config, new: Config) -> list[str]:
-    """A request member no request profile names, refused before and read and checked now (``unknown_members``): a
-    project may set it too. Settings that do not say it are `check`: an installation upgraded to 0.15.0 moves there with
-    no approval (the owner's choice), and only a `refuse` written and then taken away lowers protection."""
-    return [NEW_MEMBERS_CHECKED] if old.unknown_members == "refuse" and new.unknown_members == "check" else []
+    """A request member no request profile names, or a new value, read more loosely than before (``unknown_members``,
+    down ``MODE_RANK``): a project may set it too. Settings that do not say it are `ask`, the default since 0.16.0,
+    whose upgrade moves settings on `check` there with no approval (``move_to_ask``)."""
+    if MODE_RANK[new.unknown_members] >= MODE_RANK[old.unknown_members]:
+        return []
+    return [NEW_MEMBERS_CHECKED if new.unknown_members == "check" else NEW_MEMBERS_ASKED]
 
 
 def effective_unknown_members(config: Config, project: ProjectSettings | None) -> UnknownMembers:
-    """How a request member no request profile names is read: `refuse` when the settings in use say so (a company's
-    floor raises them to it: ``floor.raised_to``, which stays after its license ends) or the project's own settings do
-    (a repository's latet.yaml, your settings for the folder: they may only tighten it), `check` otherwise. Never a
-    request's word: no header, no launch claim."""
-    if config.unknown_members == "refuse" or (project is not None and project.unknown_members == "refuse"):
-        return "refuse"
-    return "check"
+    """How a request member no request profile names, or a new value, is read: the stricter (``stricter``) of what the
+    settings in use say (a company's floor raises them to its own: ``floor.raised_to``, which stays after its license
+    ends) and what the project's own settings say (a repository's latet.yaml, your settings for the folder: they may
+    only tighten it, `ask` or `refuse`). Never a request's word: no header, no launch claim."""
+    own = project.unknown_members if project is not None else None
+    return stricter(config.unknown_members, own) if own is not None else config.unknown_members
 
 
 def new_members_checked(old: Config, new: Config) -> dict[str, Any] | None:
-    """What an approval from ``old`` to ``new`` moves of ``unknown_members`` from `refuse` to `check`, as a server's
-    administration log says it (design §3), never a folder: ``scope`` ``identity`` when the settings themselves move,
-    else ``project``; and ``projects``, how many of their projects stop refusing (an entry's `refuse` taken away, the
-    settings at `check`) when any does. None when it moves nothing so (a move to `refuse` among them)."""
+    """What an approval from ``old`` to ``new`` moves of ``unknown_members`` down ``MODE_RANK`` (`refuse` to `ask`,
+    either to `check`), as a server's administration log says it (design §3), never a folder: ``scope`` ``identity``
+    when the settings themselves move, else ``project``; ``projects``, how many of their projects an entry's own change
+    moves down (its value taken away or lowered, under the new settings), when any does; and ``value``, the loosest way
+    the move reaches (the settings' new one, else the projects' loosest). None when it moves nothing so (a move up the
+    rank among them)."""
     from latet.projects import norm_path
 
-    top = old.unknown_members == "refuse" and new.unknown_members == "check"
+    reached: list[UnknownMembers] = []
+    top = MODE_RANK[new.unknown_members] < MODE_RANK[old.unknown_members]
+    if top:
+        reached.append(new.unknown_members)
     after = {norm_path(entry.path): entry for entry in new.projects}
-    projects = sum(
-        1
-        for entry in old.projects
-        if entry.unknown_members == "refuse"
-        and effective_unknown_members(new, after.get(norm_path(entry.path))) == "check"
-    )
-    if not top and not projects:
+    projects = 0
+    for entry in old.projects:
+        if entry.unknown_members is None:
+            continue
+        held = stricter(new.unknown_members, entry.unknown_members)  # what the entry kept would hold now
+        now = effective_unknown_members(new, after.get(norm_path(entry.path)))
+        if MODE_RANK[now] < MODE_RANK[held]:
+            projects += 1
+            reached.append(now)
+    if not reached:
         return None
     scope = "identity" if top else "project"
-    details: dict[str, Any] = {"setting": "unknown_members", "value": "check", "scope": scope}
+    value = min(reached, key=MODE_RANK.__getitem__)
+    details: dict[str, Any] = {"setting": "unknown_members", "value": value, "scope": scope}
     if projects:
         details["projects"] = projects
     return details
@@ -1061,6 +1118,6 @@ def loosened(old: Config, new: Config, repositories: Collection[tuple[str, Proje
 
 
 def changed_keys(old: Config, new: Config) -> list[str]:
-    """The top-level keys whose values differ."""
+    """The top-level keys whose values differ: settings alone, never the revision of their record (``move_to_ask``)."""
     a, b = old.model_dump(mode="json"), new.model_dump(mode="json")
-    return [key for key in b if a.get(key) != b.get(key)]
+    return [key for key in b if key != "settings_revision" and a.get(key) != b.get(key)]

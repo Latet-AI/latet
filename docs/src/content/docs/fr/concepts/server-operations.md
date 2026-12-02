@@ -523,16 +523,21 @@ un serveur](../../applications/#mettre-à-jour-un-serveur)).
 Latet lit chaque requête selon le profil de sa route, qui nomme chaque champ, en-tête et paramètre de
 requête qu'elle porte. À chaque version de Latet, et au moins toutes les deux semaines, les versions les
 plus récentes des agents que Latet prend en charge passent par les requêtes que ces profils décrivent.
-Un nouveau membre du corps est lu en entier et vérifié, et passe tel quel quand rien en lui ne serait
-masqué et qu'il ne nomme rien sur quoi le fournisseur agit ([Nouveaux membres des
-requêtes](../../getting-started/upgrading-to-0-11/#nouveaux-membres-des-requêtes)). Sur une requête que
+Un nouveau membre du corps, ou une nouvelle valeur d'un membre que Latet connaît (une valeur de contrôle, un
+identifiant ou une clé de cache d'une forme nouvelle, un nouveau modèle), est lu en entier et vérifié et, quand rien en
+lui ne serait masqué et qu'il ne nomme rien sur quoi le fournisseur agit, attend une approbation sur une carte : celle
+de la personne, celle de l'équipe de sécurité avec Latet Enterprise et les approbations centralisées, ou pour une clé
+d'API celle des personnes qui la contrôlent ou de l'administration (`latet server new-parts`). Sous
+`unknown_members: check`, il passe plutôt tel quel, sauf un nouveau modèle ([Nouveaux membres et nouvelles
+valeurs](../../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)). Sur une requête que
 Latet ne fait que vérifier (Claude Code, Bedrock, Vertex), un nouvel en-tête `anthropic-*` ou une
 nouvelle valeur d'`anthropic-beta` passe une fois lu par la vérification finale, et un nouvel en-tête
 `x-claude-code-*` est retiré. Quand la mise à jour d'un agent envoie autre chose qu'aucun profil ne
 nomme, comme un autre en-tête ou un membre du corps qui nomme une ressource, la nouvelle révision du
 profil sort dans une version corrective ; tant que vous ne l'avez pas installée, cette requête est
-refusée, en nommant sa catégorie, et rien n'en part. Gardez les instances sur la dernière version
-corrective de leur version.
+refusée, en nommant sa catégorie, et rien n'en part. Une version qui apprend ce qui avait été approuvé avant met fin
+à ces approbations à son premier démarrage, chacune écrite dans le journal d'administration sous
+`approval.new_part.declared`. Gardez les instances sur la dernière version corrective de leur version.
 
 Les instances partagent les mêmes tables, et une instance ne démarre que sur des tables de sa version. C'est
 à vous de conserver la base de données : Latet n'en copie rien. Avant de récupérer une nouvelle image et de
@@ -570,6 +575,24 @@ latet server migrate --check
   la fois, de personnes comme de clés, si bien que plusieurs grandes clés construites ensemble après un
   redémarrage retiennent les premiers appels de tous les autres espaces de cette instance : envoyez un appel à
   chaque grande clé, une clé après l'autre, avant que le trafic ne revienne.
+
+**Vers la 0.16.0.** Latet 0.16.0 écrit `unknown_members: ask` dans les réglages de chaque identité dont la valeur était
+`check`, et dans les réglages partagés, et une version antérieure ne sait pas lire `ask` : elle arrête l'espace de
+chaque identité dont les réglages le disent. La 0.16.0 change aussi les tables, si bien que les instances y passent
+ensemble : arrêtez chaque instance, lancez une fois `latet server migrate` avec la 0.16.0, et démarrez-les toutes avec
+elle. `latet server status` indique *stop it and start it with 0.16.0* sur la ligne de chaque instance active qui
+exécute une version antérieure. À son premier démarrage, la 0.16.0 écrit une entrée `setting.defaulted` dans le journal
+d'administration, et les réglages de chaque identité passent à `ask` quand son espace est créé pour la première fois.
+Avec Latet Enterprise et les approbations centralisées, prévenez d'abord les personnes : ce que leurs agents envoient et
+que Latet ne connaît pas encore va à l'équipe de sécurité, valeurs comprises
+([Approbations centralisées](../../enterprise/approvals/#nouveau-dans-les-requêtes)). Pour revenir à une version
+antérieure à la 0.16.0, restaurez la copie faite avant la mise à jour, comme pour toute version qui change les tables :
+elle contient les réglages tels qu'ils étaient avant le passage à `ask`, et une version antérieure sait les lire.
+
+**Une version qui déclare quelque chose approuvé auparavant** (son journal des modifications le dit) : remplacez toutes
+les instances ensemble. Une instance de la version antérieure tient encore une telle partie pour à approuver, alors que
+la nouvelle a fait passer son approbation à *Désormais connue de Latet* ; l'ancienne n'en trouve donc aucune, et ses
+requêtes qui portent la partie attendent.
 
 Avec Latet Enterprise, les [directives](../../enterprise/locked-rules/) du serveur s'appliquent sur chaque instance au
 fur et à mesure de sa mise à jour : une instance d'une version antérieure, ou sans l'édition Enterprise, n'en applique

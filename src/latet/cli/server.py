@@ -955,20 +955,61 @@ def _whole(value: Any) -> int | None:
 
 # The editions an instance's beat can name (``Edition.name``), as the status says them.
 _EDITIONS = {"community": "Community Edition", "enterprise": "Enterprise Edition"}
-# How the server reads a request member no request profile names (0.15.0), as its status says it: for every identity,
-# the shared settings raised to the company's policy; an identity's own settings may refuse it too.
+# How the server reads a request member no request profile names (0.15.0), or a new value, as its status says it: for
+# every identity, the shared settings raised to the company's policy; an identity's own settings may tighten it too.
 _NEW_MEMBERS = {
-    "check": "read and checked (`unknown_members: check`; an identity's own settings may set `refuse`)",
+    "check": "read and checked (`unknown_members: check`; an identity's own settings may set `ask` or `refuse`)",
+    "ask": "ask (blocked until approved: `unknown_members: ask`; an identity's own settings may set `refuse`)",
     "refuse": "refused for every identity (`unknown_members: refuse`, set for everyone)",
     None: "cannot be said now",
 }
+
+
+def _cards_waiting(counts: Any) -> str:
+    """How many cards wait on the server, and of them for the administration and for the people who control an API
+    key (a server of a release before them says none), as `status` says it: counts alone."""
+    waiting, ours, theirs = (
+        (_count(counts.get("waiting")), _count(counts.get("administration")), _count(counts.get("controllers", 0)))
+        if isinstance(counts, dict)
+        else ("?", "?", "?")
+    )
+    if not isinstance(waiting, int) or not isinstance(ours, int) or not isinstance(theirs, int):
+        return "the cards that wait cannot be counted now"
+    if waiting == 0:
+        return "no card waits"
+    if waiting == 1:
+        said = "1 card waits" + (
+            ", for the administration" if ours == 1 else ", for the people who control an API key" if theirs else ""
+        )
+    else:
+        said = f"{waiting} cards wait, {ours} of them for the administration"
+        if theirs:
+            said += f", {theirs} for the people who control an API key"
+    return said + (" (`latet server new-parts list`)" if ours else "")
+
+
+# The first release that reads `unknown_members: ask`, which it writes into the settings (design §8): one before it
+# stops the space of each identity whose settings it meets with `ask`. 0.16.0 changes the tables, so every instance is
+# stopped, the tables migrated once, and every instance started with it: after that they all run one release.
+_READS_ASK = (0, 16, 0)
+_START_WITH_0_16 = "stop it and start it with 0.16.0"
+
+
+def _before_ask(row: dict[str, Any]) -> bool:
+    """Whether an instance's beat names a release before 0.16.0 (``_READS_ASK``): one of 0.10 or older, which says no
+    version, too. One whose version cannot be read is not said to be."""
+    if row.get("older") is True:
+        return True
+    found = re.match(r"(\d+)\.(\d+)\.(\d+)", row["version"]) if isinstance(row.get("version"), str) else None
+    return found is not None and tuple(int(part) for part in found.groups()) < _READS_ASK
 
 
 def _instance_line(row: Any) -> str:
     """An instance alive, as the status lists it (Task 10): its id, its worker's number, its readiness, its memory, its
     spaces, its vaults' indexes, its version and its edition (in Latet's own words, ``_EDITIONS``, for a name Latet
     gives one: the merge review of 0.11.0's M4); what it did not say, not said (or unknown); one of Latet 0.10 or older,
-    which says nothing of itself, said so; every text escaped."""
+    which says nothing of itself, said so; every text escaped. One of a release before 0.16.0 is told to be stopped and
+    started with 0.16.0 (``_before_ask``)."""
     row = row if isinstance(row, dict) else {}
     parts = []
     if (worker := _whole(row.get("worker"))) is not None:
@@ -988,7 +1029,8 @@ def _instance_line(row: Any) -> str:
     edition = row.get("edition")
     if isinstance(edition, str) and edition in _EDITIONS:
         parts.append(_EDITIONS[edition])
-    return f"instance {_text(row.get('instance'), 64)}: " + ", ".join(parts)
+    upgrade = f"; {_START_WITH_0_16}" if _before_ask(row) else ""
+    return f"instance {_text(row.get('instance'), 64)}: " + ", ".join(parts) + upgrade
 
 
 @server_app.command("status")
@@ -1065,7 +1107,9 @@ def server_status() -> None:
         typer.echo("  no check in the last two hours")
     if "unknown_members" in answer:  # 0.15.0's: an older server says nothing of it
         mode = answer["unknown_members"]
-        typer.echo(f"  new request members: {_NEW_MEMBERS[mode if mode in ('check', 'refuse') else None]}")
+        typer.echo(f"  new request members: {_NEW_MEMBERS[mode if mode in ('check', 'ask', 'refuse') else None]}")
+    if "new_parts" in answer:  # 0.16.0's: an older server says nothing of it
+        typer.echo(f"  new parts: {_cards_waiting(answer['new_parts'])}")
     edition = answer.get("edition", [])
     if not isinstance(edition, list):
         _stop("The server's edition is not a list: ?", 1)
@@ -1652,6 +1696,205 @@ def keys_remove(key: Key, yes: Yes = False) -> None:
     _remove("key", key, yes)
 
 
+new_parts_cli = typer.Typer(
+    help="What API keys' requests carried that Latet does not know yet: the cards that wait for the administration.",
+    no_args_is_help=True,
+)
+server_app.add_typer(new_parts_cli, name="new-parts")
+CARD_ID = re.compile(r"c[0-9a-f]{10}")
+# What each kind of new part is called in the list, Latet's words.
+_PART_KINDS = {
+    "value": "a new value",
+    "id": "a new ID form",
+    "cache-key": "a new cache key form",
+    "model": "a new model",
+    "member": "a new field",
+}
+Card = Annotated[str, typer.Argument(help="The card: its id, as `latet server new-parts list` prints it.")]
+Parts = Annotated[
+    list[int] | None,
+    typer.Option(
+        "--part", help="One of its parts, by the number the list prints (#0, #1...), again for each; all if none."
+    ),
+]
+AnyText = Annotated[
+    list[int] | None,
+    typer.Option(
+        "--any-text",
+        help="One of the parts it approves, a new field holding a text, approved for any text there: the key's next "
+        "requests pass whatever text that field carries, each value still read by every detector. Again for each.",
+    ),
+]
+
+
+def _part_line(part: dict[str, Any], *, key: bool = True) -> str:
+    """One part of a card as the list says it: its number, kind, place (none for a new field: its name is the
+    client's), holder and counts, never a value, and of a new field holding a text that it does (what `--any-text`
+    approves); of an approval (``key`` False), no number and no requests, and *any text* for one that lets any text
+    through at its place (design §4a)."""
+    kind = _PART_KINDS.get(part.get("kind"), "a new part")  # type: ignore[arg-type]
+    if part.get("kind") == "member":
+        if not key and part.get("any_text") is True:
+            kind += ", any text"
+        elif key and part.get("leaf") == "string":
+            kind += ", a text"
+    place = part.get("place")
+    where = f" at {_text(place)}" if isinstance(place, str) else ""
+    holder = part.get("holder")
+    if isinstance(holder, str) and holder:
+        where += f" (in {_text(holder)})"
+    people = _count(part.get("people"))
+    if not key:
+        return f"{kind}{where}, met by {people} requester{'' if people == 1 else 's'}"
+    requests = _count(part.get("requests"))
+    met = f"met by {people} key{'' if people == 1 else 's'} in {requests} request{'' if requests == 1 else 's'}"
+    return f"#{_count(part.get('index'))} {kind}{where}, {met}"
+
+
+@new_parts_cli.command("list")
+def new_parts_list(
+    key: Annotated[str | None, typer.Option("--key", help="Only this API key's cards: its id or name.")] = None,
+) -> None:
+    """The cards that wait for the administration: what each API key's request carried, by kind, place and counts
+    alone (never a value, nor a new field's name)."""
+    query: dict[str, Any] = {}
+    names = {row["id"]: row.get("name") for row in _identities("key")}
+    if key is not None:
+        query["key"] = _find("key", key)["id"]
+    answer = _ask("GET", "new-parts", query=query)
+    cards = _rows(answer, "cards")
+    if not cards:
+        typer.echo("No card waits for the administration.")
+        return
+    texts = False  # whether a part listed is a new field holding a text, which --any-text approves
+    for card in cards:
+        card_id, owner = card.get("id"), card.get("key")
+        if not isinstance(card_id, str) or not CARD_ID.fullmatch(card_id):
+            typer.echo("The server lists a card whose id is not one: left out", err=True)
+            continue
+        who = f"{_text(names.get(owner)) if owner in names else '?'} ({_text(owner)})"
+        opened = _text(card.get("opened"))[:16].replace("T", " ")
+        typer.echo(
+            f"{card_id}  {who}: to {_text(card.get('destination'))}, {_text(card.get('profile_label'))}, "
+            f"opened {opened}"
+        )
+        for part in _rows(card, "parts"):
+            typer.echo(f"  {_part_line(part)}")
+            texts = texts or (part.get("kind") == "member" and part.get("leaf") == "string")
+    typer.echo("Approve with `latet server new-parts approve <card>` (--part N for one part), or refuse with `refuse`.")
+    if texts:
+        typer.echo("A new field holding a text can be approved for any text there: add --any-text N.")
+
+
+def _decide(card: str, approve: bool, parts: list[int] | None, any_text: list[int] | None = None) -> None:
+    """A card decided by the administration: it refuses to run inside an agent before anything else (``_mutation``),
+    since what it approves leaves the key's requests unasked from then on. ``any_text``: the parts approved for any
+    text there (design §4a), among those it approves."""
+    _mutation("POST")
+    _not_secret(card)
+    if not CARD_ID.fullmatch(card):
+        _stop("Not a card id: use the id `latet server new-parts list` prints.")
+    body: dict[str, Any] = {"action": "approve" if approve else "refuse"}
+    if parts:
+        if len(set(parts)) != len(parts) or any(part < 0 for part in parts):
+            _stop("Each --part once, a number the list prints.")
+        body["parts"] = sorted(parts)
+    if any_text:
+        if len(set(any_text)) != len(any_text) or any(part < 0 for part in any_text):
+            _stop("Each --any-text once, a number the list prints.")
+        if parts and not set(any_text) <= set(parts):
+            _stop("Each --any-text is one of the parts you approve: name it with --part too.")
+        body["any_text"] = sorted(any_text)
+    answer = _ask("POST", f"new-parts/{card}", body, recovery="new-parts list")
+    state = answer.get("state")
+    approvals = answer.get("approvals")
+    if state == "approved":
+        typer.echo(f"{card} is approved, for this key alone.")
+    elif state == "partly":
+        typer.echo(f"{card} is approved in part: the parts left wait on a card of their own at the key's next request.")
+    elif state == "refused" and approve:
+        typer.echo(f"{card} could not be approved: what it carried is now found by a detector, and stays refused.")
+    else:
+        typer.echo(f"{card} is refused: the key's requests that carry it are refused for 30 days.")
+    if any_text and state == "approved":
+        named = ", ".join(f"#{one}" for one in sorted(any_text))
+        typer.echo(f"At {named}, any text now passes for this key, each value still read by every detector.")
+    if isinstance(approvals, list) and approvals:
+        typer.echo(f"Approvals: {', '.join(_text(one) for one in approvals)}, in the administration log.")
+
+
+@new_parts_cli.command("approve")
+def new_parts_approve(card: Card, part: Parts = None, any_text: AnyText = None) -> None:
+    """Approve a card that waits for the administration, whole or by its parts (--part): for that API key alone. A new
+    field holding a text may be approved for any text there (--any-text)."""
+    _decide(card, True, part, any_text)
+
+
+@new_parts_cli.command("refuse")
+def new_parts_refuse(card: Card, part: Parts = None) -> None:
+    """Refuse a card that waits for the administration, whole or by its parts (--part): the key's requests that carry
+    them are refused for 30 days."""
+    _decide(card, False, part)
+
+
+APPROVAL_ID = re.compile(r"a[0-9a-f]{10}")
+Approval = Annotated[str, typer.Argument(help="The approval: its id, as `latet server new-parts approved` prints it.")]
+# What each state of an approval is called in the list, Latet's words (the dashboard's).
+_APPROVAL_STATES = {
+    "active": "in use",
+    "suspended": "needs approval again",
+    "declared": "now known to Latet",
+    "revoked": "revoked",
+    "ended": "ended",
+}
+_ISSUERS = {"administration": "the administration", "you": "a person", "controllers": "its controllers",
+            "security": "the security team"}  # fmt: skip
+
+
+@new_parts_cli.command("approved")
+def new_parts_approved(
+    key: Annotated[str | None, typer.Option("--key", help="Only this API key's approvals: its id or name.")] = None,
+) -> None:
+    """The API keys' approved new parts: by kind, place, state and end alone (never a value, nor a new field's
+    name), newest first."""
+    query: dict[str, Any] = {}
+    names = {row["id"]: row.get("name") for row in _identities("key")}
+    if key is not None:
+        query["key"] = _find("key", key)["id"]
+    rows = _rows(_ask("GET", "approved-parts", query=query), "approved")
+    if not rows:
+        typer.echo("No API key has an approved new part.")
+        return
+    for row in rows:
+        approval, owner = row.get("id"), row.get("key")
+        if not isinstance(approval, str) or not APPROVAL_ID.fullmatch(approval):
+            typer.echo("The server lists an approval whose id is not one: left out", err=True)
+            continue
+        who = f"{_text(names.get(owner)) if owner in names else '?'} ({_text(owner)})"
+        state = _APPROVAL_STATES.get(row.get("state"), "?")  # type: ignore[arg-type]
+        issuer = _ISSUERS.get(row.get("issued_by"), "?")  # type: ignore[arg-type]
+        ends = _text(row.get("ends"))[:16].replace("T", " ")
+        typer.echo(
+            f"{approval}  {who}: {_part_line({**row, 'index': None, 'people': row.get('requesters')}, key=False)}"
+        )
+        typer.echo(
+            f"  to {_text(row.get('destination'))}, {_text(row.get('profile_label'))}; approved by {issuer}, until "
+            f"{ends}: {state}"
+        )
+    typer.echo("Revoke one with `latet server new-parts revoke <approval>`.")
+
+
+@new_parts_cli.command("revoke")
+def new_parts_revoke(approval: Approval) -> None:
+    """Revoke an API key's approved new part, at once: what it let through waits for the administration again."""
+    _mutation("DELETE")
+    _not_secret(approval)
+    if not APPROVAL_ID.fullmatch(approval):
+        _stop("Not an approval id: use the id `latet server new-parts approved` prints.")
+    _ask("DELETE", f"approved-parts/{approval}", recovery="new-parts approved")
+    typer.echo(f"{approval} is revoked: what it let through waits for the administration again.")
+
+
 config_cli = typer.Typer(
     help="The settings the server shares: destinations, the reviewer, text recognition, history, retention (--key: an "
     "API key's own settings and rules, the keys of `latet config`).",
@@ -1798,7 +2041,10 @@ def _write_shared(data: dict[str, Any], etag: str) -> None:
         raise typer.Exit(ERRORS)
     path, name = _place()
     recovery = "config get" if path == "shared" else f"config --key {_whose['found']['id']} get"
-    _ask("PUT", path, {**data, "etag": etag}, recovery=recovery)  # settings and the etag they were read with
+    # Settings and the etag they were read with. Never the revision of their record: a server of 0.16.0 keeps its own,
+    # and one of an earlier release (not upgraded yet, or gone back) refuses a key that is no setting.
+    sent = {key: value for key, value in data.items() if key != "settings_revision"}
+    _ask("PUT", path, {**sent, "etag": etag}, recovery=recovery)
     whose = "every space applies" if path == "shared" else "its space applies"
     typer.echo(f"{name} changed: {whose} them at once.")
 

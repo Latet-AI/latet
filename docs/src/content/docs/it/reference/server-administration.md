@@ -17,12 +17,16 @@ latet server --server https://latet.acme.lan status
 `status` elenca ogni istanza attiva del server, ogni worker di ogni macchina su una riga a sé: il suo
 id, il numero del worker, se è pronta, la sua memoria e gli indici delle sue casseforti in MiB, i suoi
 spazi e la sua versione; ciò che un'istanza non ha detto viene mostrato come sconosciuto o lasciato
-fuori. Una riga a sé, `new request members:`, dice come viene letto per ogni identità un membro di una
-richiesta che nessun profilo di richiesta nomina ancora: `read and checked` (`unknown_members: check`,
-dove le impostazioni proprie di un'identità possono indicare `refuse`), `refused for every identity`
-dove le direttive dell'azienda bloccano `refuse`, oppure `cannot be said now` quando il server non
-riesce a leggere in quel momento le sue impostazioni condivise o le direttive ([Nuovi membri delle
-richieste](../../getting-started/upgrading-to-0-11/#nuovi-membri-delle-richieste)). Un'istanza di Latet
+fuori, e a un'istanza di una versione precedente alla 0.16.0, che non sa leggere `unknown_members: ask`, viene detto
+`stop it and start it with 0.16.0`. Una riga a sé, `new request members:`, dice come vengono letti per ogni identità
+un membro di una richiesta che nessun
+profilo di richiesta nomina ancora, o un nuovo valore: `ask` (`unknown_members: ask`, dove le impostazioni proprie di
+un'identità possono indicare `refuse`), `read and checked` (`unknown_members: check`, dove le impostazioni proprie di
+un'identità possono indicare `ask` o `refuse`), `refused for every identity` dove le direttive dell'azienda bloccano
+`refuse`, oppure `cannot be said now` quando il server non riesce a leggere in quel momento le sue impostazioni
+condivise o le direttive ([Nuovi membri e nuovi valori](../../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)).
+Un'altra, `new parts:`, dice quante schede attendono, e di queste quante attendono l'amministrazione (quelle di una
+chiave API, che mostra `latet server new-parts list`) e le persone che controllano una chiave API. Un'istanza di Latet
 0.10 o precedente non dice nulla di sé: quando risponde un'istanza della 0.11, elenca con il suo id una
 della 0.10 ancora attiva, come Latet 0.10 o precedente; un server ancora alla 0.10 risponde con la sola
 istanza che ha risposto. Prima di un aggiornamento la verifica è `latet server migrate`: non cambia
@@ -145,6 +149,33 @@ cassaforte, mai un valore. Funziona anche su una chiave disattivata. Un'applicaz
 token a cui hai dato `--forget` (`keys add-token "Shop" erasure --forget`), che nessun altro permesso
 comprende: vedi [dimenticare dei valori](../../applications/forget/).
 
+## Le novità di una chiave API
+
+Un programma con una chiave API non può approvare ciò che le sue richieste portano e che Latet non conosce ancora
+([Nuovi membri e nuovi valori](../../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)). Senza una licenza
+che elenca `approvals` (Latet Enterprise), e per una chiave che nessuno controlla, le sue schede attendono
+l'amministrazione, che le decide da qualsiasi computer:
+
+```sh
+latet server --server https://latet.acme.lan new-parts list --key "Shop"
+latet server --server https://latet.acme.lan new-parts approve c3f1a9e2b70 --part 0
+latet server --server https://latet.acme.lan new-parts approve c08d4b6a1e2 --any-text 1
+latet server --server https://latet.acme.lan new-parts approved --key "Shop"
+latet server --server https://latet.acme.lan new-parts revoke a7c2e91f0b3
+```
+
+`list` mostra ogni scheda per tipo, posizione e conteggi, mai un valore né il nome di un campo nuovo: l'amministrazione
+decide solo in base a questi. `approve` e `refuse` decidono una scheda intera, o una parte per ogni `--part`;
+un'approvazione fa passare solo quella chiave, per 90 giorni al massimo, e un rifiuto rifiuta per 30 giorni le richieste
+della chiave che la portano. `--any-text` approva un campo nuovo che contiene un testo (l'elenco dice *a new field, a
+text*) per qualsiasi testo: da quel momento passa qualunque testo la chiave invii in quella posizione, ogni valore
+sempre letto da ogni rilevatore; l'approvazione non conserva alcun valore, e viene elencata come *any text*. `approved`
+elenca le approvazioni delle chiavi, dalla più recente, con il loro stato (`in use`, o `now known to Latet` quando una
+versione di Latet conosce la parte), e `revoke` ne toglie una subito, su ogni istanza. Decidere e revocare rifiutano un
+agente, e ciascuna azione è nel registro amministrativo (`approval.new_part`, `approval.new_part.revoked`). Con una
+licenza che elenca `approvals`, una chiave che alcune persone controllano manda le sue schede a loro, e con le
+approvazioni centrali al team di sicurezza.
+
 ## Leggere il registro amministrativo
 
 `latet server log --limit 100000 --json` legge pagine successive, prima le voci con data e ora
@@ -160,15 +191,26 @@ con `*`. Le azioni indicano che cosa è cambiato (`person.added`, `code.issued`,
 `admin-token.revoked`), e le letture sono registrate con il nome della chiamata (`status.read`, `log.read`):
 `--action 'admin-token.*'` seleziona ogni modifica dei token amministrativi.
 
-Due azioni registrano come viene letto un membro di una richiesta che nessun profilo di richiesta
-nomina ancora (`unknown_members`), mai una cartella o il nome di un membro. `setting.defaulted` viene
-scritta una sola volta per il server, da `server`, al primo avvio della 0.15.0: il suo bersaglio
-`unknown_members`, il valore `check` a cui è passata ogni identità, e la versione. `setting.loosened`
-è un'approvazione che porta le impostazioni di una persona o di una chiave API da `refuse` a `check`:
-l'impostazione, il valore, il tipo del suo ambito (`identity` quando cambiano le impostazioni stesse,
-`project` quando un progetto smette di rifiutarli) e quanti progetti; il suo autore è l'identità di
-cui è la modifica, o la persona che l'ha decisa per lei. Il salvataggio delle impostazioni di una
-chiave API da parte dell'amministrazione resta `settings.changed`, come prima.
+Due azioni registrano come vengono letti un membro di una richiesta che nessun profilo di richiesta nomina ancora, o un
+nuovo valore (`unknown_members`), mai una cartella o il nome di un membro. `setting.defaulted` viene scritta una sola
+volta per il server, da `server`, al primo avvio di una versione che ha cambiato il valore predefinito: il suo bersaglio
+`unknown_members`, il valore a cui è passata ogni identità, e la versione (`check` per la 0.15.0,
+`{"value": "ask", "version": "0.16.0"}` per la 0.16.0). `setting.loosened` è un'approvazione che porta le impostazioni
+di una persona o di una chiave API verso il basso, da `refuse` ad `ask`, o a `check`: l'impostazione, il valore, il tipo
+del suo ambito (`identity` quando cambiano le impostazioni stesse, `project` quando un progetto smette di rifiutare o
+di chiedere) e quanti progetti; il suo autore è l'identità di cui è la modifica, o la persona che l'ha decisa per lei.
+Il salvataggio delle impostazioni di una chiave API da parte dell'amministrazione resta `settings.changed`, come prima.
+
+Quattro azioni registrano ciò che le richieste portavano e che Latet non conosceva ancora, solo per tipi e posizioni,
+mai un valore né il nome o la posizione di un campo nuovo. `approval.new_part` è l'approvazione di una parte di una
+scheda, o il suo rinnovo: l'id dell'approvazione, il suo tipo, la sua posizione, il nome della sua destinazione, il suo
+profilo di richiesta, il suo ambito, chi l'ha data, la decisione (`approve`, `renew`) e `any_text` per un'approvazione
+di qualsiasi testo nella posizione di un campo nuovo; il suo autore è chi ha deciso (una persona, o il token
+dell'amministrazione per la scheda di una chiave API). `approval.new_part.revoked` è una revoca, da parte di chi l'ha
+revocata. `approval.new_part.declared` è un'approvazione che una versione di Latet ha reso superflua, scritta al suo
+primo avvio da `server`, con la versione che l'ha dichiarata (`since`). `approval.opened`, di tipo `new-parts`, è una
+persona del team di sicurezza che apre i valori di una scheda aziendale (Latet Enterprise): la scheda (`item`) e il
+percorso, al massimo una volta all'ora per ogni persona che decide e per ogni scheda.
 
 I token di una chiave API sono indicati dal loro id, mai dal segreto o dal nome: `token.added` riporta
 il nuovo token e i suoi permessi, `key.rotated` il token che resta (`token`) e quello che ha

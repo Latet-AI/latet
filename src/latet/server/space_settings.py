@@ -67,6 +67,7 @@ import psycopg
 from cryptography.exceptions import InvalidTag
 
 from latet.config import Config
+from latet.protection import move_to_ask, moves_a_value
 from latet.server.db import DatabaseError
 from latet.server.sealing import Sealer
 from latet.server.shared import (
@@ -101,6 +102,7 @@ _KINDS = {
 }
 
 _READ: Final = "SELECT data FROM settings WHERE owner = %s AND kind = %s"
+_READ_LOCKED: Final = _READ + " FOR UPDATE"  # a row read in the transaction that writes over it (``move_to_ask``)
 _OWN: Final = "SELECT data, version FROM settings WHERE owner = %s AND kind = 'own'"
 # The own part as kept, read in the transaction that writes over it, and locked until it ends: the compare-and-set.
 _LOCKED: Final = _OWN + " FOR UPDATE"
@@ -143,6 +145,34 @@ def _parts(found: Any) -> tuple[Any, Any, bool] | None:
     if set(found) == {"settings", "own"}:
         return found["settings"], found["own"], False
     return None
+
+
+def _read_as_0_16(found: dict[str, Any]) -> dict[str, Any]:
+    """An own part as kept, as 0.16.0 reads it (``protection.move_to_ask``): one a release before it kept moved to
+    `ask`, nothing written."""
+    return move_to_ask(found) or found
+
+
+def _moved_snapshot(
+    found: Any, kind: str, move: Callable[[dict[str, Any]], dict[str, Any] | None] = move_to_ask
+) -> Any | None:
+    """An approved snapshot as kept, moved (``move``: ``protection.move_to_ask`` as it is read, ``moves_a_value`` as
+    it is written): an API key's, which is its own part; a person's settings and, beside them, the own part approved
+    with them, each by its own revision, in the shape it is kept in (E5's, the settings alone kept before it, or the
+    pair E5's branch wrote before its review). None when nothing of it moves, or it is no snapshot."""
+    if not isinstance(found, dict):
+        return None
+    parts = _parts(found) if kind != "key" else None
+    if parts is None:
+        return move(found)
+    settings, own, beside = parts
+    moved_settings = move(settings) if isinstance(settings, dict) else None
+    moved_own = move(own) if isinstance(own, dict) else None
+    if moved_settings is None and moved_own is None:
+        return None
+    settings = moved_settings if moved_settings is not None else settings
+    own = moved_own if moved_own is not None else own
+    return {**settings, APPROVED_OWN: own} if beside else {"settings": settings, "own": own}
 
 
 def settings_owner(identity_id: str) -> str:
@@ -301,12 +331,13 @@ class PgSettings(OwnSettings):
     # --- the own part ---------------------------------------------------------------------------------------------
 
     def _own_row(self) -> tuple[dict[str, Any], int]:
-        """The own part as kept, and the version it was written at (0: none is kept)."""
+        """The own part as kept, read as 0.16.0 reads it (``_read_as_0_16``: one a release before it kept, or none,
+        moved to `ask`, which a save then keeps), and the version it was written at (0: none is kept)."""
         row = self._db(lambda conn: conn.execute(_OWN, (self.identity,)).fetchone())
         if row is None:
-            return {}, 0
+            return _read_as_0_16({}), 0
         found = self._opened("own", row[0])
-        return (found if isinstance(found, dict) else {}), int(row[1])
+        return _read_as_0_16(found if isinstance(found, dict) else {}), int(row[1])
 
     def _own(self) -> dict[str, Any]:
         return self._own_row()[0]
@@ -429,6 +460,7 @@ class PgSettings(OwnSettings):
             self._approved = repinned(read[1], shared)
             return self._approved
         found = self._opened("reviewed", sealed)
+        found = _moved_snapshot(found, self.kind) or found  # as 0.16.0 reads it: approved before it, moved
         paired = False
         try:
             if self.kind == "key":
@@ -454,6 +486,7 @@ class PgSettings(OwnSettings):
         one written while a change waited, until it is written again), an API key's snapshot itself, which is its own
         part. None when none is kept, or it does not open."""
         found = self._snapshot()
+        found = _moved_snapshot(found, self.kind) or found  # as 0.16.0 reads it: approved before it, moved
         if self.kind == "key":
             return found if isinstance(found, dict) else None
         parts = _parts(found)
@@ -519,13 +552,66 @@ class PgSettings(OwnSettings):
             try:
                 own = self._kept_own(config)
                 if own is None:  # a composition is in use: the own part approved stays as the snapshot kept it
-                    parts = _parts(kept)
+                    parts = _parts(_moved_snapshot(kept, self.kind) or kept)  # as 0.16.0 reads it
                     own = parts[1] if parts is not None else None
             except ValueError:  # an own part that does not open is never approved, nor is an older one in its place
                 own = None  # (the review of Task 2, m3): ``own_lowers`` then answers True, until a good write
             return {**config.model_dump(mode="json"), APPROVED_OWN: own}
         before = kept if isinstance(kept, dict) else self._own()
         return own_part(self._laid_over or self._shared(), config, before=before)
+
+    def move_to_ask(self) -> bool:
+        """The upgrade to 0.16.0's move (``protection.moves_a_value``) of the identity's own part and its approved
+        snapshot as kept, before its space reads and compares them, written together, as R71 writes a snapshot again:
+        each one a release before 0.16.0 kept whose `unknown_members` moves (`check` and the untouched default to
+        `ask`, at revision 1), so that the dashboard's next save cannot carry `check` back (a release before 0.16.0
+        never reads them: it does not start on the tables of 0.16.0, and going back restores the copy of the database
+        taken before the upgrade). One on `refuse` (or `ask`) reads the same moved or not, and is left as it is
+        until its next save. An own part none kept stays none: it reads as moved (``_own_row``), and its first save
+        keeps it so. Both rows read first with no lock, as every build of a space reads them; only where a value moves,
+        one transaction, the own part locked as a save locks it and both read again, one change count for both, told as
+        a change of the snapshot is (``changed``), so that every instance reads them again; nothing when neither moves
+        (False). Raises OSError as ``_db`` does, SettingsTooLarge for a row moved past its limit, and ValueError for a
+        row that does not open, nothing written: the space reads both as moved all the same, or stops on the row that
+        does not open."""
+
+        def moving(conn: Connection[Any], locked: bool = False) -> tuple[Any, Any, Any, Any]:
+            """The own part's row and what of it moves, the snapshot's and what of it moves, both locked when
+            ``locked``."""
+            own_row = conn.execute((_LOCKED if locked else _OWN), (self.identity,)).fetchone()
+            kept = conn.execute((_READ_LOCKED if locked else _READ), (self.identity, "reviewed")).fetchone()
+            own = self._opened("own", own_row[0]) if own_row is not None else None
+            found = self._opened("reviewed", kept[0]) if kept is not None else None
+            moved_own = moves_a_value(own) if isinstance(own, dict) else None
+            return own_row, moved_own, kept, _moved_snapshot(found, self.kind, moves_a_value)
+
+        _, moved_own, _, moved = self._db(moving)
+        if moved_own is None and moved is None:
+            return False
+
+        def write(conn: Connection[Any]) -> int | None:
+            own_row, moved_own, _, moved = moving(conn, locked=True)
+            if moved_own is None and moved is None:  # another instance moved them meanwhile
+                return None
+            now = time.time()
+            if own_row is not None and moved_own is not None:
+                sealed = self._sealer.seal_json(moved_own, f"{self.identity}:own")
+                self._fits(sealed, "settings")
+                conn.execute(_NEXT, (sealed, now, self.identity, self.identity, int(own_row[1])))
+            if moved is not None:
+                sealed = self._sealer.seal_json(moved, f"{self.identity}:reviewed")
+                self._fits(sealed, "approved settings", self._snapshot_limit())
+                conn.execute(_REVIEWED, (self.identity, self.identity, sealed, now, self.identity))
+            return self._count(conn)
+
+        counter = self._db(write, transaction=True)
+        if counter is None:
+            return False
+        # Read again by the space, as written: the version the next save names, the snapshot as it is now.
+        self._version, self._snapshot_read, self._approved = None, None, None
+        self._counted(counter)
+        self._changed(counter)
+        return True
 
     def save_reviewed(self, config: Config) -> None:
         """Keep ``config`` as the settings approved last; when it differs from the snapshot kept, written in one

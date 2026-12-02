@@ -592,9 +592,10 @@ def safe_summary(summary: dict[str, Any]) -> dict[str, Any]:
             # What it was let through by besides a complete reading (P2-7): built-in rules and exceptions by category,
             # its envelope's profile by id, and the counts of what its profile removed. Never a value.
             "passes": _history_passes(summary.get("passes")),
-            # How it read a member no request profile declares, which mode decided it (``check`` or ``refuse``,
-            # notes/unknown-members-design.md §3): None for an exchange recorded before 0.15.0 or only observed.
-            "unknown_members": _history_code(summary.get("unknown_members"), ("check", "refuse")),
+            # How it read a member no request profile declares, which mode decided it (``check``, ``ask`` or
+            # ``refuse``, notes/unknown-members-design.md §3): None for an exchange recorded before 0.15.0 or only
+            # observed.
+            "unknown_members": _history_code(summary.get("unknown_members"), ("check", "ask", "refuse")),
             "profile": _history_profile(summary.get("profile")),
             "removed": _history_removed(summary.get("removed")),
             "coverage": "unknown",

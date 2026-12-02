@@ -124,9 +124,9 @@ sent in clear.
   your own, say, until an [exact
   exception](../../getting-started/upgrading-to-0-11/#approving-an-exact-exception) lets it through.
   A body member no profile names yet, such as one in an SDK's `extra_body`, is read whole and
-  checked, and passes as it came when nothing in it would be masked and it names nothing the
-  provider acts on ([New request
-  members](../../getting-started/upgrading-to-0-11/#new-request-members)). The SDKs' own telemetry
+  checked, and waits for your approval in the dashboard when nothing in it would be masked and it
+  names nothing the provider acts on, or passes as it came under `unknown_members: check` ([New
+  members and values](../../getting-started/upgrading-to-0-11/#new-members-and-values)). The SDKs' own telemetry
   and tracing headers (`x-stainless-*`, `traceparent`...) are taken off and counted. What Latet
   reads on Google's routes is listed in [Gemini CLI and Google
   GenAI](../gemini/#what-the-gateway-reads).

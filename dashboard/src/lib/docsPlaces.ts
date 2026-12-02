@@ -52,6 +52,7 @@ export const BLOCK_DOCS: Record<Exclude<BlockKind, 'live'>, DocsTarget> = {
   leak: 'why.blocked',
   toolInput: 'why.toolInput',
   outbound: 'why.outbound',
+  newParts: 'why.newParts',
   other: 'why.blocked',
 }
 

@@ -75,8 +75,17 @@ async def socket_case(
     terminal: bool = False,
     own: bool = True,
     pin: Any = None,
+    name: str = "relay",
+    prefix: str = "/relay",
+    path: str | None = None,
+    keep_prefix: bool = False,
+    exceptions: tuple[Any, ...] = (),
+    relay: dict[str, Any] | None = None,
 ) -> AsyncIterator[SocketCase]:
-    """One server owns port0 until context close; relay and all handler tasks are awaited."""
+    """One server owns port0 until context close; relay and all handler tasks are awaited. ``name``, ``prefix``,
+    ``keep_prefix`` and ``path``: the route the socket is opened on (by default ``relay``'s, at ``/relay/v1/responses``),
+    its destination the loopback server; ``exceptions``: the request exceptions its route table binds; ``relay``: what
+    else ``ws.relay`` is given (its approved new parts and their clock, say)."""
     handshakes: list[Any] = []
     sent: list[str | bytes] = []
     closed: list[int | None] = []
@@ -114,20 +123,23 @@ async def socket_case(
         client.socket.scope["extensions"] = {"websocket.http.response": {}}
         client.socket.scope["query_string"] = query
         client.socket.scope["headers"] += list(extra)
+        if path is not None:
+            client.socket.scope["path"], client.socket.scope["raw_path"] = path, path.encode()
         route = Upstream(
-            "relay",
-            "/relay",
+            name,
+            prefix,
             f"http://127.0.0.1:{port}",
+            keep_prefix=keep_prefix,
             own=own,
             envelope_expected=frozenset({("model", "m")}),
         )
-        routes = RouteTable([route])
+        routes = RouteTable([route], (), exceptions)
         if own and pin is None:
 
             async def pin(url):
                 return url, "127.0.0.1", {"sni_hostname": "127.0.0.1"}
 
-        task = asyncio.create_task(ws.relay(client.socket, routes, Capture(None), med, pin=pin))
+        task = asyncio.create_task(ws.relay(client.socket, routes, Capture(None), med, pin=pin, **(relay or {})))
         case = SocketCase(med, client, routes, task, handshakes, sent, port, closed)
         try:
             await _until(lambda: bool(client.sent) or task.done(), seconds=4)
@@ -459,6 +471,101 @@ async def test_cancel_response_id_observed_on_another_socket_does_not_authorize(
         assert (await first.frame(create()))["type"] == "response.created"
         event = await second.frame('{"type":"response.cancel","response_id":"resp_p24_1"}')
         assert event["type"] == "error" and second.sent == []
+
+
+# A response id outside the providers' forms (body_coverage._ID), with a shape Latet can name: rsp_<alnum:24>.
+NEW_RESPONSE_ID = "rsp_Ab3dE5fG7hI9jK1lM3nO5pQ7"
+
+
+def test_a_cancel_frame_s_new_response_id(monkeypatch):
+    """notes/unknown-values-design.md §1, correlation ids (``cancel_fields``): under ``unknown_members: check`` it passes,
+    read by the new rule (its text given to the final check as a new member's, ``NEW_MEMBER_RULE`` named); under
+    ``ask`` it is a part of kind ``id`` at ``/response_id``, its shape shown, its text read the same way, and the frame
+    waits (its decision blocks it, nothing refusing it as it is read); under ``refuse`` it is ``body-new-id``, and so under a
+    project's ``refuse`` over the settings' ``check``. One with no shape, or a stored resource's prefix, is refused as
+    before, in every mode. No refusal names it."""
+    from latet.engine.pipeline import Scope
+    from latet.gateway.body_coverage import NEW_MEMBER_RULE, BodyRefused, Ledger, cancel_fields
+    from latet.gateway.new_parts import NewPart
+
+    frame = {"type": "response.cancel", "response_id": NEW_RESPONSE_ID}
+    part = NewPart("id", "/response_id", "", "string", "rsp_<alnum:24>", 28, "responses.cancel.response_id")
+    for mode, made in (("check", []), ("ask", [part])):
+        parts: list[NewPart] = []
+        new: list[str] = []
+        checked = cancel_fields(frame, Ledger(), mode=mode, parts=parts, new_members=new)
+        assert checked == ("response_id", NEW_RESPONSE_ID) and parts == made and new == [NEW_RESPONSE_ID]
+    with pytest.raises(BodyRefused) as refused:
+        cancel_fields(frame, Ledger(), mode="refuse", parts=[], new_members=[])
+    assert refused.value.code == "body-new-id" and NEW_RESPONSE_ID not in str(refused.value)
+    for value in ("file_Ab3dE5fG7hI9jK1lM3nO5pQ7", "rsp_short", "not an id"):
+        for mode in ("check", "ask", "refuse"):
+            with pytest.raises(BodyRefused) as refused:
+                cancel_fields(
+                    {"type": "response.cancel", "response_id": value}, Ledger(), mode=mode, parts=[], new_members=[]
+                )
+            assert str(refused.value) == "request body refused (control id)"
+
+    text = json.dumps(frame)
+    mediator = _mediator()
+    read: list[tuple[str, ...]] = []
+    verify = mediator.verifier.verify
+
+    def reading(*args, **kwargs):
+        read.append(tuple(kwargs.get("new_members", ())))
+        return verify(*args, **kwargs)
+
+    monkeypatch.setattr(mediator.verifier, "verify", reading)
+    try:
+        session = mediator.engine.session("session-id:p24-cancel")
+        found = {}
+        for mode in ("check", "ask", "refuse"):
+            mediator.unknown_members = mode
+            read.clear()
+            _, prepared = mediator.mask_ws_frame(text, session)
+            assert prepared is not None
+            found[mode] = (
+                prepared.block_reason,
+                prepared.envelope_refusal,
+                prepared.new_parts,
+                prepared.unknown_members,
+            )
+            assert read == ([(NEW_RESPONSE_ID,)] if mode != "refuse" else [])
+            if mode == "check":
+                assert NEW_MEMBER_RULE in prepared.body_rules and prepared.control_target == NEW_RESPONSE_ID
+        assert found == {
+            "check": (None, None, (), "check"),
+            "ask": (None, None, (part,), "ask"),
+            "refuse": ("request body refused (new ID form in control)", "body-new-id", (), "refuse"),
+        }
+        mediator.unknown_members = "check"
+        stricter = Scope("p24-cancel-refuse", "p24-cancel-refuse", mediator.engine.masker, unknown_members="refuse")
+        monkeypatch.setattr(mediator.engine, "scope", lambda session: stricter)
+        _, prepared = mediator.mask_ws_frame(text, session)
+        assert prepared is not None and prepared.envelope_refusal == "body-new-id"
+        assert prepared.unknown_members == "refuse"
+    finally:
+        mediator.close()
+
+
+@pytest.mark.parametrize("mode", ["check", "ask", "refuse"])
+async def test_a_new_response_id_is_never_sent_through_the_relay(mode):
+    """However its mode reads it, a cancel of a response id outside the providers' forms is not sent: under ``refuse``
+    it is refused as a new ID form; under ``check`` and ``ask`` the connection's target binding refuses it, since the
+    relay takes a response's id as the current one only in the providers' forms (``_observe_target``)."""
+    mediator = _mediator()
+    mediator.unknown_members = mode
+    try:
+        async with socket_case(mediator=mediator) as case:
+            assert (await case.frame(create()))["type"] == "response.created"
+            before = len(case.sent)
+            event = await case.frame(json.dumps({"type": "response.cancel", "response_id": NEW_RESPONSE_ID}))
+            assert event["type"] == "error" and len(case.sent) == before
+            message = event["error"]["message"]
+            expected = "new ID form" if mode == "refuse" else "cancel target is not the current response"
+            assert expected in message and NEW_RESPONSE_ID not in message
+    finally:
+        mediator.close()
 
 
 @pytest.mark.parametrize("change", ["rules", "route"])

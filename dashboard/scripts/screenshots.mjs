@@ -48,8 +48,23 @@ const SCREENS = {
     await open(page, '/company-approvals?mock-server&mock-sign-in&mock-security') // the person holds the security role
     await page.locator('[data-company-change]').first().waitFor()
     await page.locator('[data-company-text] article').first().waitFor() // the text, read as it opens
-    await page.locator('table.data-table').waitFor()
+    await page.locator('[data-company-parts-card]').first().waitFor() // New in requests, below the text
+    await page.locator('[data-company-approved] table.data-table').waitFor() // the security team's approvals
+    await page.locator('section[aria-labelledby="company-history"] table.data-table').waitFor() // what it decided
     await settle(page)
+  },
+  // Company approvals' New in requests (Enterprise, 0.16.0): the cards of what requests carried that Latet does not
+  // know yet, by kinds, places and counts, the first opened to show its values (the security team's, in a session of the
+  // company's sign-in, the opening written to the administration log), and the security team's approvals below.
+  'company-new-parts': async (page) => {
+    await open(page, '/company-approvals?mock-server&mock-sign-in&mock-security')
+    const first = page.locator('[data-company-parts-card]').first()
+    await first.waitFor()
+    await first.locator('footer button').first().click() // Show the values
+    await page.locator('[data-company-parts-card][data-values="true"]').first().waitFor()
+    await page.locator('[data-company-approved] table').waitFor()
+    await settle(page)
+    await top(page, '[data-company-new-parts]')
   },
   // Term sync (Enterprise): the sources, and the terms no longer in their source.
   'term-sync': async (page) => {
@@ -66,10 +81,20 @@ const SCREENS = {
     await page.locator('article').first().waitFor() // the text the team reviews, with its banner
     await settle(page)
   },
-  // Every request as it happens.
+  // Every request as it happens. The page reads more after its first exchange shows (the badge's count, the projects,
+  // the daemon's state): the picture waits until it stops growing.
   live: async (page) => {
     await open(page, '/live')
     await page.locator('a[href*="/exchanges/"]').first().waitFor()
+    await settle(page)
+  },
+  // A request that carried something Latet does not know yet (0.16.0): it waits for approval on its card, nothing of it
+  // was sent, and its coverage says it was stopped before it was sent, with the way to its card.
+  'exchange-waiting': async (page, ids) => {
+    await open(page, `/exchanges/${ids.waiting}`)
+    await page.locator('[data-parts="waiting"]').waitFor()
+    await page.locator('[data-coverage]').waitFor()
+    await settle(page)
   },
   // An exchange side by side: the fixture the agent wrote, with a customer's record in it.
   exchange: async (page, ids) => {
@@ -109,6 +134,23 @@ const SCREENS = {
     await suggested.waitFor()
     await suggested.click()
     await page.locator('mark.mask-pending').first().waitFor()
+  },
+  // What requests carried that Latet does not know yet, on Approvals' New in requests: two cards that wait for you,
+  // part by part (a value as it was sent, an ID's shape in words, a text and a number that are not shown), and a refused
+  // part that lasts, which can be asked about again.
+  'new-parts': async (page) => {
+    await open(page, '/approvals#new')
+    await page.locator('[data-new-parts-card]').first().waitFor()
+    await page.locator('[data-refused-parts]').waitFor()
+    await settle(page)
+  },
+  // The approved new values, on the Integrations page: what each lets through, where, who approved it, each state once,
+  // and what can be done to each.
+  'approved-parts': async (page) => {
+    await open(page, '/integrations')
+    await page.locator('#approved tbody tr').first().waitFor()
+    await settle(page)
+    await top(page, '#approved')
   },
   // Your request exceptions, on the Integrations page: what each lets through, where, for whom and its state, one
   // ending within 7 days warned of, a permanent one marked, one waiting for approval.
@@ -166,7 +208,8 @@ const SCREENS = {
 
 /**
  * What the screens open, read once from the mock's own modules: the exchange whose new blocks are the fixture the
- * agent writes (`customer.json`), and Claude Code's project.
+ * agent writes (`customer.json`), the one that passed a provider's echo, the one that waits for approval, and Claude
+ * Code's project.
  */
 async function lookups(browser, origin) {
   const page = await browser.newPage()
@@ -184,7 +227,14 @@ async function lookups(browser, origin) {
       if (!write) throw new Error('no exchange writes customer.json in the mock')
       const opaque = initialExchanges.find((exchange) => (exchange.summary.passes ?? []).includes('provider-echo'))
       if (!opaque) throw new Error('no exchange passes a provider echo in the mock')
-      return { exchange: write.summary.id, coverage: opaque.summary.id, project: projectOfAgent('claude-code').id }
+      const waiting = initialExchanges.find((exchange) => exchange.summary.block_reason === 'body-new-parts-waiting')
+      if (!waiting) throw new Error('no exchange waits for approval in the mock')
+      return {
+        exchange: write.summary.id,
+        coverage: opaque.summary.id,
+        waiting: waiting.summary.id,
+        project: projectOfAgent('claude-code').id,
+      }
     }, BASE)
   } finally {
     await page.close()

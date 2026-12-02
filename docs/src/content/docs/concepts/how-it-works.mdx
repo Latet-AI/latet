@@ -161,9 +161,9 @@ through by a built-in rule, only in the model's turns and only to the provider's
 other part of the request, its address, query and headers included, is read before it leaves, and a
 part Latet does not know stops the request ([Every part of a
 request](../protection-scope/#every-part-of-a-request)), save a member of the body no profile names
-yet, which is read whole and checked, and passes when nothing in it would be masked and it names
-nothing the provider acts on ([New request
-members](../../getting-started/upgrading-to-0-11/#new-request-members)).
+yet, or a new value, which is read whole and checked, and waits for your approval when nothing in it
+would be masked and it names nothing the provider acts on ([New members and
+values](../../getting-started/upgrading-to-0-11/#new-members-and-values)).
 
 A final check then reads the texts of every request before it leaves, those Latet masks, as in
 client mode, and stops one that would let a value out in clear, saying why. When the daemon cannot

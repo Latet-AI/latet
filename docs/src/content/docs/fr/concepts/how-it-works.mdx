@@ -181,9 +181,9 @@ intégrée, seulement dans les tours du modèle et seulement vers l'adresse du f
 partie de la requête, son adresse, ses paramètres de requête et ses en-têtes compris, est lue avant
 de partir, et une partie que Latet ne connaît pas arrête la requête ([Chaque partie d'une
 requête](../protection-scope/#chaque-partie-dune-requête)), sauf un membre du corps qu'aucun profil
-ne nomme encore, qui est lu en entier et vérifié, et passe quand rien en lui ne serait masqué et
-qu'il ne nomme rien sur quoi le fournisseur agit ([Nouveaux membres des
-requêtes](../../getting-started/upgrading-to-0-11/#nouveaux-membres-des-requêtes)).
+ne nomme encore, ou une nouvelle valeur, qui est lu en entier et vérifié, et attend votre approbation
+quand rien en lui ne serait masqué et qu'il ne nomme rien sur quoi le fournisseur agit ([Nouveaux
+membres et nouvelles valeurs](../../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)).
 
 Une vérification finale lit ensuite les textes de chaque requête avant son départ, ceux que Latet
 masque, comme en mode client, et arrête celle qui laisserait sortir une valeur en clair, en disant

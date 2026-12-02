@@ -19,7 +19,7 @@ from ..test_upgrade_010 import _catalog
 
 TABLE = "latet.ee.migrations:500_approvals"  # the record's table: E5's hundred, after E4's 401_siem
 ENTERPRISE = "latet.ee.migrations:"
-AFTER_E5 = (f"{ENTERPRISE}600_terms",)  # each later part's, after E5's table, in order (E6's synced terms)
+AFTER_E5 = (f"{ENTERPRISE}600_terms", f"{ENTERPRISE}700_new_parts")  # each later part's, in order (E6, 0.16.0)
 MARK = IdentityRef("u_markellisa", "Mark Ellis", "person")
 EMILY = ("u_emilycarte", "Emily Carter", "person")
 KEY = ("u_billingcia", "Billing CI", "key")

@@ -68,8 +68,9 @@ content block`, `tool definition`...), never its name or value:
 Latet: request body refused (unknown member in top-level). Nothing was sent; run `latet dashboard` to see where it was
 ```
 
-Since 0.15.0 such a member is read whole and checked, and passes as it came when nothing in it would
-be masked and it names nothing the provider acts on: see [New request members](#new-request-members).
+Since 0.15.0 such a member is read whole and checked, and since 0.16.0 the request then waits until
+you approve the member, or passes as it came under `unknown_members: check`, when nothing in it would
+be masked and it names nothing the provider acts on: see [New members and values](#new-members-and-values).
 It is still refused, with the same words, when it names a file, an address, a stored conversation or
 a model, holds encoded content, or carries more than short tokens inside a provider's own item; and
 with `unknown_members: refuse` it is refused as in 0.11.
@@ -82,9 +83,10 @@ the dashboard records the refusal as `body-unknown-member-no-exception` instead 
 exception can reach it (inside a provider's item, an image's source, or a WebSocket turn).*
 
 A request Latet only checks (Claude Code, Bedrock, Vertex) is never rewritten, so one more rule
-applies there: a new member whose value is a text or a list of texts passes once the final check has
-read its name and its text, and the dashboard shows it as *checked only*. A nested or other new
-member is read as [New request members](#new-request-members) says. Codex's `client_metadata`, which
+applies there: under `unknown_members: check`, a new member whose value is a text or a list of texts
+passes once the final check has read its name and its text, and the dashboard shows it as *checked
+only*; under `ask` it waits for your approval, and under `refuse` it is refused. A nested or other new
+member is read as [New members and values](#new-members-and-values) says. Codex's `client_metadata`, which
 repeats the repository's path and remotes, is taken out of the request before it is masked.
 
 **What the provider gave back.** The model's thinking signatures, encrypted reasoning, compactions
@@ -138,22 +140,33 @@ says the header may be one the provider needs:
 Latet: the provider answered 401 after Latet removed 2 SDK/tracing headers
 ```
 
-## New request members
+## New members and values
 
-A new version of an agent often adds a member to its requests: a mode, a flag, a setting of its own.
-Before 0.15.0 Latet refused a request with a member no request profile names, unless, on a request it
-only checks, the member held text alone: the agent stopped until a release of Latet named it. Since
-0.15.0 Latet reads such a member whole, every name and every value inside it, checks it as strictly
-as a text it masks, and sends it as it came when nothing in it would be masked and it names nothing
-the provider acts on. This is `unknown_members: check`, the default, on every request: those Latet
-only checks (Claude Code, Bedrock, Vertex) and those it rewrites (Codex, OpenCode, Gemini CLI,
-Hermes Agent, the SDKs). Such a member is never masked: it leaves as it came, or the request stops.
+A new version of an agent often sends something Latet does not know yet: a member of its requests that
+no request profile names (a mode, a flag, a setting of its own), or a new value of a member Latet
+knows: a control value outside its list (`"effort": "ultra"`), an ID or a cache key of a new form
+(`at_` followed by a UUID), or a model Latet does not know yet in a family it reads (`gpt-6.3-sol`).
+Before 0.15.0 Latet refused such a request until a release of Latet named what was new; 0.15.0 read a
+new member and sent it once checked. Since 0.16.0 a request that carries something new is read as
+before, then waits until you approve what is new in it: `unknown_members: ask`, the default.
 
-**What passes:** a member of control values, such as `{"mode": "compact", "level": 2, "on": true}`:
-a mode, a flag, a number, a short token, or an object or a list of them.
+Under `ask` and `check`, Latet reads a new member whole, every name and every value inside it, and a
+new value with its key, and checks them as strictly as a text it masks, on every request: those Latet
+only checks (Claude Code, Bedrock, Vertex) and those it rewrites (Codex, OpenCode, Gemini CLI, Hermes
+Agent, the SDKs). What is new is never masked: it leaves as it came, or the request stops. Then:
 
-**What still stops the request,** with the words and the codes of 0.11, wherever it is in the
-member:
+| Mode | Something new, read and found clean |
+| --- | --- |
+| `ask`, the default | The request waits, and nothing of it is sent, until you approve what is new in it. Approved, it passes, read and checked on every request. |
+| `check` | It passes once read and checked, as in 0.15.0, save a new model, which waits for your approval as under `ask`. |
+| `refuse` | The request is refused, and nothing waits for an approval. |
+
+**What can be approved, or passes under `check`:** a member of control values, such as
+`{"mode": "compact", "level": 2, "on": true}`: a mode, a flag, a number, a short token, or an object or
+a list of them; a new control value, ID form, cache key form or model.
+
+**What still stops the request,** in every mode and with no approval that can let it through, with
+the words and the codes of 0.11, wherever it is in the member:
 
 - a web address or any other URI, a `data:` one included, or the id of a file, a conversation, a
   stored response or another resource the provider keeps (`file-…`, `conv_…`, `resp_…`, `gs://…`);
@@ -176,50 +189,153 @@ member:
   dashboard names the value's kind, *New request member*, never the member's name.
 
 A text of such a member that left once passes again in the same conversation, as text sent before
-does, even after Latet learns a value it holds: a conversation is never stuck on it. In the
-dashboard, an exchange that passed one lists *a field no request profile names yet, read and
-checked* among what let it through. A member's name is never recorded, logged or shown.
+does, even after Latet learns a value it holds: a conversation is never stuck on it. That never ends
+the wait of something no longer approved. In the dashboard, an exchange lists among what let it
+through *a field no request profile names yet, read and checked* (under `check`), *a new value you
+approved* or *a new value your security team approved*. A member's name is never recorded, logged or
+shown, save on its card.
 
-### Refusing them again
+### Approving what is new
 
-`unknown_members: refuse` refuses such a member as Latet did before 0.15.0: a request that has one is
-refused, unless, on a request Latet only checks, the member holds text alone. In `config.yaml`:
+A request that waits tells the agent so, in words written for you, not for the agent, with a count
+alone, never a name or a value:
 
-```yaml
-unknown_members: refuse
+```text
+Latet stopped this request: Codex sent 2 things this version of Latet does not know yet, and nothing was sent. You can review them in Latet's dashboard, under Approvals.
 ```
 
-or in the dashboard, under *New request members* in the production data of **Rules**. A move to
-`refuse` applies at once. A move back to `check` lowers protection: made in `config.yaml`, or by an
-agent, it waits for your approval on **Approvals**; made in the dashboard, the save is your
-approval. On a Latet server whose [central approvals](../../enterprise/approvals/) (Latet
-Enterprise) send such changes to your company's security team, it waits for them instead, a save in
-the dashboard included. Where your company's policy locks `unknown_members: refuse`, `refuse` stays
-in force whatever your settings say, and the dashboard offers it alone. A request refused under
-`refuse` says in the dashboard that `unknown_members: refuse`, in your settings, in the project's or
-in your company's policy, refuses such members, and what `check` would do, with a link to this
-section; where an exact exception can reach the member, it still says how to approve one, since an
-exception is read before this setting.
+Its card waits on **Approvals**, under *New in requests*. A card is the exact set of new things one
+request carried, to one destination with one request profile; the requests that carry the same set
+join it, and the card says how many people and requests met each thing. For each one it shows its
+kind (*a new value*, *a new ID form*, *a new cache key form*, *a new model*, *a new field*), its
+place in the request (`/reasoning/effort`) and what was sent:
 
-- **A project may only refuse.** `unknown_members: refuse` in your settings for a project (its entry
-  under `projects` in `config.yaml`) or in its repository's `latet.yaml` refuses them in that project
-  alone. `check` is your settings' alone: a project's entry in `config.yaml` takes `refuse` only (a
-  `check` written there by hand is left out, and `latet reload` and the daemon's log say which
-  entry), and a `latet.yaml` that says `check` is listed under *What is not applied*.
-- **A repository's `refuse` binds a trusted or claimed project.** Like every rule of a project that
+- a value made of lowercase words and numbers (`ultra`, `gpt-6.3-sol`), as it is;
+- an ID or a cache key by its form (`trc_` followed by 24 letters and digits), with an example cut
+  short;
+- anything else by its kind and length (*a text of 41 characters, checked, nothing found*), and a
+  number as *a number, checked*.
+
+Each value is checked again with your rules and your vault when the card is shown and when you
+decide: one a detector stops now leaves the card, and its request stays refused. With
+`history: off`, a card shows kinds and places alone. Under `ask`, a new field whose name is anything
+but letters, digits, `_`, `.`, `:` and `-` gets no card: its request is refused, as a new member was
+before 0.15.0, and only an [exact exception](#approving-an-exact-exception) written by hand lets it
+through, where one can reach it.
+
+- **Approve all**, or **Approve** one part: the agent's next try is no longer stopped for it. What
+  you did not approve waits again the next time a request carries it.
+- **Approve any text here**, beside a new field whose value is a text: any text at that place passes
+  from then on, as under an exception typed `string` written by hand, and every detector still reads
+  each value on every request. A field whose short value changes with each request is approved once
+  this way. A new value of a field Latet knows, an ID, a cache key and a model are approved by their
+  value alone.
+- **Refuse:** for 30 days, a request that carries it is refused, its agent told it was refused, and
+  nothing waits for you. Under *Refused*, **Ask again**, once, has the next request that carries it
+  wait for you again.
+
+An approval lets through exactly what its card showed: a value by its value, an ID or a cache key by
+its form, a model by its name, a new field by its place, the kind of its value and its value where
+the card showed one, a value the card could not show (a long text, a number) by its kind alone, and
+any text at a new field's place where you chose **Approve any text here**, which keeps no value;
+every detector reads each value on every request. A new field whose value changes with each request
+therefore waits again at each new value, unless you approve any text there ([What it does not
+cover](#what-it-does-not-cover)). It applies to one
+destination and one request profile, in every project of yours, over HTTP and in a Codex turn over a
+WebSocket alike, for 90 days at most, and it is never written into your settings. **Protected
+agents** lists the approvals under *Approved new values*, where **Revoke** takes one away from the
+next request on, and **Renew** makes one last 90 days from then. When a release of Latet learns what
+an approval let through, the approval says *Now known to Latet*: it lets nothing through any more,
+since Latet knows the thing itself, and it leaves the list 30 days later. An approval whose place a
+new revision of the request profile moved says *Needs approval again (profile revised)*, and a
+request that carries it waits again. You hold 128 approvals at most: past them, revoke some first.
+
+Approving needs you: a card is decided only in the dashboard, which a computer opens with
+`latet dashboard` and a server with your sign-in, never with an agent's launch key, and the agent's
+words name no command it could run. On a computer an agent runs as you, though, and could open the
+dashboard through Latet's local interface: see [Security](../../security/#out-of-scope).
+
+Cards are bounded, so that an agent that sends something new in every request cannot fill the page:
+16 of your cards wait at once, the oldest leaving when another opens, and you open 12 new ones an hour
+at most; with Latet Enterprise, the company holds 512, and while they are full your oldest leaves even
+before you hold 16. Past these bounds the request is refused, and its agent is told why: past the
+hour's 12, *Too many new things have been held for review in the last hour*, so retry in an hour,
+since deciding the cards that wait does not lift it; with the company's cards full of other people's,
+*Too many new things are waiting*, until some are decided; with more than 64 new things in one
+request, *One request can hold at most 64 new things for review*, so split the work into smaller
+requests. `latet doctor` says how many cards wait, with a warning while one does.
+
+On a Latet server each person decides their own cards in their dashboard, for their own requests. With
+Latet Enterprise and [central approvals](../../enterprise/approvals/#new-in-requests), the security
+team decides them instead, and one approval lets every person and API key of the server through. An
+API key's cards wait for the people who control it, or for the server's administration, which
+decides them with `latet server new-parts`.
+
+### Choosing another mode
+
+In `config.yaml`:
+
+```yaml
+unknown_members: check
+```
+
+or in the dashboard, under *New request members* in the production data of **Rules**: *Read and
+checked*, *Ask: stop the request until I approve it*, or *Refused*. A move towards `refuse` (`check` to
+`ask`, `ask` to `refuse`) applies at once. A move the other way lowers protection: made in
+`config.yaml`, or by an agent, it waits for your approval on **Approvals**; made in the dashboard, the
+save is your approval. On a Latet server whose [central approvals](../../enterprise/approvals/) (Latet
+Enterprise) send such changes to your company's security team, it waits for them instead, a save in
+the dashboard included. Where your company's policy locks `ask` or `refuse`, that value stays in force
+whatever your settings say, and the dashboard offers it and the stricter ones alone.
+
+A `config.yaml` written outside Latet, such as a template or a file a container mounts, that sets
+`unknown_members: check` also sets `settings_revision: 1`: without it Latet reads the file as one a
+release before 0.16.0 wrote, whose `check` was only the default then, and moves it to `ask` as it
+starts. Latet writes `settings_revision` itself whenever it saves the file.
+
+**`refuse` refuses Claude Code's new text fields.** On a request Latet only checks (Claude Code,
+Bedrock, Vertex), a text field no request profile names waits for your approval under `ask`, like
+anything new, and passes once the final check has read it under `check`. Under `refuse` it is refused,
+so that `refuse` lets through nothing that `ask` stops: Claude Code stops at its next new text field
+until a release of Latet names it. Set `ask` to approve such fields instead.
+
+A request refused under `refuse` says in the dashboard that `unknown_members: refuse`, in your
+settings, in the project's or in your company's policy, refuses what Latet does not know yet, and what
+`check` or `ask` would do, with a link to this section; where an exact exception can reach a member,
+it still says how to approve one, since an exception is read before this setting.
+
+- **A project may only ask or refuse.** `ask` or `refuse` in your settings for a project (its entry
+  under `projects` in `config.yaml`) or in its repository's `latet.yaml` applies in that project
+  alone, where the stricter of it and your own value is in force. `check` is your settings' alone: a
+  project's entry in `config.yaml` never takes it (a `check` written there by hand is left out, and
+  `latet reload` and the daemon's log say which entry), and a `latet.yaml` that says `check` is listed
+  under *What is not applied*.
+- **A repository's value binds a trusted or claimed project.** Like every rule of a project that
   adds protection, it applies to the requests Latet places in that project, whether it trusts the
   project or a request claims it: a client that names another folder is not bound by it, unless its
   launch key binds it to the project (see [Folders a request names](#folders-a-request-names)).
-- **On a Latet server**, each person and each API key has a value of their own, `check` unless they
-  set `refuse`, and `latet server status` says the value in force (`new request members: …`). With
-  Latet Enterprise, the company's policy can lock `unknown_members: refuse` for every person and API
-  key ([Locked rules](../../enterprise/locked-rules/)); like every locked rule, it stays in force once
-  the license ends.
-- **`latet doctor`** says the value in force, under *New request members*, and, while `config.yaml`
-  has no `unknown_members`, that `check` is the default and how to refuse again.
+- **On a Latet server**, each person and each API key has a value of their own, `ask` unless they set
+  another, and `latet server status` says the value in force (`new request members: …`) and how many
+  cards wait. With Latet Enterprise, the company's policy can lock `ask` or `refuse` for every person
+  and API key ([Locked rules](../../enterprise/locked-rules/)); like every locked rule, it stays in
+  force once the license ends.
+- **`latet doctor`** says the value in force, under *New request members*, and how many cards wait.
 
 ### What it does not cover
 
+- **What stays closed in every mode,** refused until a release of Latet reads it, as before: the
+  type of an item or a block (`type`) and the role of a message (`role`), which say how the rest is
+  read; the values that change how the data is handled or read (a media type, a cache's lifetime,
+  the API version, an image's detail, a grammar's syntax); the IDs of resources a provider stores
+  (`file-…`, `conv_…`, `resp_…`); a new family or vendor of models; and the models of an account or
+  a project (`ft:` models, Bedrock ARNs, Vertex projects), which go in `request_resources`. So are
+  an ID or a cache key with no form Latet can name, such as a cache key Codex makes of a new word, a
+  colon and a UUID (as its `guardian:` keys are) or a new dated form like Hermes Agent's session IDs
+  (`20261112_143005_a1b2c3`), and a control value that is not a short token.
+- **A value a card cannot show,** such as one with capitals, is refused under `ask` when it is a
+  control value, since such a value is approved by its value alone: Gemini's `taskType` values are
+  all capitals, so a new one is refused under `ask` and `refuse`, and passes once checked under
+  `check`.
 - **The local reviewer**, the language model that reads texts for categories, does not read these
   members: Latet's detectors and your vault do.
 - **Strict data mode** does not read these members: it covers the tool outputs, files and hosts it
@@ -231,13 +347,25 @@ exception is read before this setting.
   leaving as a fake, each time it is sent again, unless it left before in that conversation. A client
   that copies the values Latet restored into a new member stops until a release of Latet names that
   member.
-- **On a request Latet only checks,** a new member whose value is a text or a list of texts, outside
-  a provider's item, keeps the rule of 0.11 (*checked only*): the final check stops secrets, your
-  terms, your identity and personal data in it, but looks for no names and applies neither your field
-  rules nor strict data mode there, so that nothing sent before 0.15.0 is refused now.
-- **A repository's `refuse`** binds only the requests Latet places in its project, as above.
-- **The upgrade moved every installation to `check`**, servers included, without an approval: if you
-  relied on the refusal, set `unknown_members: refuse`.
+- **On a request Latet only checks,** under `check`, a new member whose value is a text or a list of
+  texts, outside a provider's item, keeps the rule of 0.11 (*checked only*): the final check stops
+  secrets, your terms, your identity and personal data in it, but looks for no names and applies
+  neither your field rules nor strict data mode there. Under `ask` such a text is read as every new
+  member is before it waits for your approval, and on each request an approval lets through.
+- **A long conversation** whose every item carries an ID of a new form counts each one among what
+  Latet reads of one request: past those bounds the request is refused, as one whose new members
+  Latet cannot read whole.
+- **A new field whose value changes with each request,** such as a short ID of lowercase letters and
+  digits (`"ab12cd34"`), a date or a turn's number (`"turn-12"`), is something new each time while it
+  is approved by its value: each value waits for an approval of its own, and an agent that sends a new
+  one in every request soon reaches the 12 new cards of an hour. **Approve any text here**, on its
+  card, approves any text at that place once ([Approving what is new](#approving-what-is-new)); a word
+  no detector recognizes, such as a project's code name, then leaves from that field without anyone
+  having seen it, as under an [exact exception](#approving-an-exact-exception) written by hand.
+- **A repository's value** binds only the requests Latet places in its project, as above.
+- **The upgrade to 0.16.0 moved every installation on `check` to `ask`**, servers included, without
+  an approval, as 0.15.0 had moved every installation to `check`: if you want new members to pass once
+  checked again, set `unknown_members: check`, a change that waits for your approval.
 
 ## What `latet doctor` checks
 
@@ -470,7 +598,7 @@ all: a change to `config.yaml` would then apply without waiting for your approva
 put back the copy the upgrade to 0.11 took, which holds both files as they were before it:
 `latet upgrade --to` offers it as it goes back (it is in the data folder, in
 `backups/before-<version>-<time>`, named after the version installed, for example
-`before-0.15.2-…`). Without that copy (0.11 installed by the installer, which takes
+`before-0.16.0-…`). Without that copy (0.11 installed by the installer, which takes
 none), take the key out of both files before you go back: the `request_profile:` lines in
 `config.yaml`, and each `"request_profile": "…"` member in `config.reviewed.json`, keeping it valid
 JSON.

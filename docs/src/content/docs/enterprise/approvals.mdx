@@ -1,11 +1,12 @@
 ---
 title: Central approvals
-description: On a Latet server, changes that lower protection, and, if your company chooses, the Live Reviewer's texts, decided by its security team instead of the person who asked.
+description: On a Latet server, changes that lower protection, what requests carry that Latet does not know yet, and, if your company chooses, the Live Reviewer's texts, decided by its security team instead of the person who asked.
 ---
 
 import Screenshot from '../../../components/Screenshot.astro';
 
-Without central approvals, a change that lowers protection waits for whoever's settings it changes, and the
+Without central approvals, a change that lowers protection waits for whoever's settings it changes, each person
+approves what their own requests carry that Latet does not know yet, and the
 [Live Reviewer](../../concepts/live-review/) asks that person about each new text. On a
 [Latet server](../../getting-started/server/) with Latet Enterprise, your company's security team can decide instead.
 Whoever waits sees who decides, and can withdraw what they asked for, but not approve it.
@@ -17,6 +18,9 @@ Whoever waits sees who decides, and can withdraw what they asked for, but not ap
   the local reviewer turned off, a destination moved. On a server they come from the person's own saves in the
   dashboard, an import of rules included, and from what the server finds lowered when it applies their settings again
   or makes their space. What adds protection still applies at once.
+- **What requests carry that Latet does not know yet** (a new value, ID form, cache key form, model or field), which
+  waits for an approval under `unknown_members: ask`, the default: one approval of the security team lets every person
+  and API key through ([New in requests](#new-in-requests)).
 - **The Live Reviewer's texts**, if your company chooses so. The server masks, so the texts are on it already.
 
 When an administrator lowers the server's shared settings (`latet server config set`), each person still decides on
@@ -67,7 +71,8 @@ latet server approvals show
 ```
 
 Both are `self` until set: each person decides on their own changes and texts, and a key's changes go to its other
-controllers, as above. The license must list `approvals`. Each change of who decides is kept in the server's
+controllers, as above. `--changes security` sends the cards of new parts to the security team too, and so does
+`exceptions: company` in the company's [locked rules](../locked-rules/#exceptions). The license must list `approvals`. Each change of who decides is kept in the server's
 administration log (`approvals.changed`, with what changed and the token that changed it). It applies to what opens
 from then on: what waits keeps its route, also when it is asked again. Set it once every instance runs this release
 with Latet Enterprise: an instance of an earlier release routes nothing, and lets a person approve their own change on
@@ -90,12 +95,14 @@ command reminds you. The texts wait only while the Live Reviewer is on, and a pe
 
 ## What the person who asked sees
 
-<Screenshot name="approvals-security" alt="The Approvals page of a person whose company's security team decides: a note naming Daniel Okafor and Mark Ellis for changes and for texts, and a text waiting with a banner that says the security team reviews it, and only the Don't send button" caption="Approvals, where the security team decides: the person can stop a text, not approve it." />
+<Screenshot name="approvals-security" alt="The Approvals page of a person whose company's security team decides: a note naming Daniel Okafor and Mark Ellis for changes and for texts, and saying that new values and field names go to the security team, who approve them for everyone; and a text waiting with a banner that says the security team reviews it, and only the Don't send button" caption="Approvals, where the security team decides: the person can stop a text, not approve it." />
 
 - **In the dashboard,** the **Approvals** page says what goes to the security team and who is in it, twenty names at
-  most and how many others, or that nobody can decide yet. A change waits there with *waits for your company's
-  security team* and their names; a text waits with a note saying the security team reviews it, and sees it. The
-  person can **Undo it**, or **Don't send** the text; approving is the security team's.
+  most and how many others, or that nobody can decide yet, and that *New values and field names your agents send go to
+  your security team, who approve them for everyone.* A change waits there with *waits for your company's security
+  team* and their names; a text waits with a note saying the security team reviews it, and sees it; a card of new
+  parts with *Waiting for your security team*. The person can **Undo it**, or **Don't send** the text; approving is the
+  security team's.
 - **A save in the dashboard** that lowers protection does not apply: it waits like the others, and the page says so,
   with the settings in use in the form.
 - **In Claude Code,** the status line says *waiting for your company's security team to approve it*, and a message
@@ -153,6 +160,94 @@ lost and leave the queue as given up; the changes are kept. A request of an acco
 meanwhile leaves the queue as *gone*, since nobody can carry a decision out there: enabled again, the person withdraws a
 change that still waits, and asks again.
 
+## New in requests
+
+What a request carries that Latet does not know yet, a new value, ID form, cache key form, model or field, waits for
+an approval on a card under `unknown_members: ask`, the default
+([New members and values](../../getting-started/upgrading-to-0-11/#new-members-and-values)). Without central
+approvals, each person decides the cards of their own requests, and their approval lets their own requests through.
+With central approvals, the security team decides them, on the **Company approvals** page, under *New in requests*,
+and one approval applies to everyone:
+
+- **For everyone.** A card of requests to a built-in or shared destination is the company's: the requests of every
+  person and API key that carry the same set of new things join it, and its approval lets every person and API key of
+  the server through, for that destination, by its name and its address together, and that request profile. A card of
+  requests to a person's own destination goes to the security team too, and its approval lets that person alone
+  through; a company approval never applies to a destination of a person's own, even one of the same name.
+- **What each person sees.** Their card and their exchange say *Waiting for your security team*, and their agent is told
+  *Your security team reviews them; you can retry once they approve.* On **Protected agents**, a company approval is
+  listed by its kind, place and destination, its value, and a new field's place, only where their own requests carried
+  it. *Refuse for me* refuses it for them alone: their requests that carry it then wait for the security team again.
+  Only the security team revokes it for everyone.
+- **API keys.** Under central approvals, an API key's requests join the company's cards. Without them, with a
+  license that lists `approvals`, the cards of a key that people control go to those people, and the cards of a key
+  nobody else controls to the server's administration, which decides them with `latet server new-parts`; without such
+  a license, every key's cards go to the administration. Either way, an approval lets that key alone through, and is
+  decided by kinds, places and counts.
+
+<Screenshot name="company-new-parts" alt="Company approvals, New in requests: a card for everyone of requests to chatgpt with its values shown, a new value xhigh at /reasoning/effort and a new field holding plain, each met by 14 people in 52 requests, the field with Approve any text here too; a card with a new model whose values are not shown, which the decider met themselves; and the approvals of the security team below, one of a new field for any text, with Revoke" caption="New in requests on Company approvals: one approval for every person and API key." />
+
+### Who may decide
+
+A card goes to the people of the security role, and nobody approves something they could have made themselves. A part's
+requesters are everyone whose requests carried it, and everyone who controls an API key whose requests carried it.
+Someone of the security team who is among a part's requesters approves it only when at least two other people, none of
+them through a key the decider controls, met it too: a new version of an agent meets many people at once, while
+something one person made up meets only them. The card then says *You met this yourself: another person of your security
+team decides it, or two other people meet it first.* A part's requesters are counted from what Latet keeps of it, which
+is a limit of the rule. For one value, only the cards that wait count: someone whose card of that value has ended
+(decided, refused, or dropped as their oldest, past 16 of theirs or while the company's 512 are full) is not counted.
+For any text, the refused parts' records and the approvals still listed at that field count too, a refused part's record
+only while the scope keeps it (its 256 most recent records, for their 30 days): someone whose card was dropped, or whose
+record newer refusals pushed out, is not counted. Where nobody of the security team may approve a part, since each met
+it, the card says so, and an administrator can add someone to the role. Give the role to two people at least, as for the
+rest of central approvals.
+
+### The values, and their safeguards
+
+The list shows each card by kinds, places and counts (*a new value* at `/reasoning/effort`, *met by 14 people in 52
+requests*), never a value, and a new field with no name and no place, since its place is made of the names the client
+chose: *Its name and place show with the values.* To decide on a new model, though, the security team has to see its
+name. **Show the values** shows a company card's values as the requests sent them (a value, an ID's or a cache key's
+form, a model's name), with the safeguards of the Live Reviewer's texts:
+
+- only to someone of the security role, from the server's own pages, in a dashboard session opened with the company
+  account ([single sign-on](../sign-in/#single-sign-on)): a session opened with `latet dashboard` lists the cards and
+  opens no values, and still decides by kinds, places and counts, unless the sign-in settings ask for the company
+  account for what applies to everyone (`company_changes: sso`), where it decides nothing;
+- each opening is written to the administration log before anything is shown: `approval.opened`, of kind `new-parts`,
+  naming the card and never a value, once an hour at most for each decider and card. A card whose opening cannot be
+  written there shows nothing (503);
+- each person is told, in their dashboard and in the upgrade note, that the new values and field names their agents send
+  go to the security team, even with their `history: off`: it keeps those values out of their own dashboard, not out of
+  a company card the security team opens.
+
+Administrators, auditors and an API key's controllers see kinds, places and counts alone: no API key's card shows its
+values. Where the law asks for an agreement before a tool that can monitor employees is used (in Italy and in Germany,
+for example), the company makes that agreement first, as for the Live Reviewer's texts.
+
+Each value is checked again with the requester's rules and vault when the card is shown and when it is decided: a part a
+detector stops now is not shown, nor approved, and the card counts it. *Approve* and *Approve all* approve the parts
+shown; *Refuse* refuses the card for 30 days, while its record stays among the 256 most recent the company keeps (for a
+person's own destination, that person), and its requests' agents are told the security team refused it. Someone whose
+requests first carry a refused part after the refusal, or who came after the 64 requesters a card keeps, is refused too
+for the rest of those 30 days, with nothing listed under their *Refused*; their agent's words still say that the
+security team refused it. Below the cards, *Approved by your security team* lists the company's approvals: what each
+lets through, where, for whom, how many people refused it for themselves, and its state, each lasting 90 days at most:
+it is not renewed from this list, and once it ends, the next request that carries it opens a new card. *Revoke* stops
+one at once for everyone it applied to, on every instance, from the next request and the next frame, with central
+approvals turned off too. The company holds 512 approvals at most, and 512 cards wait at once.
+
+Beside a new field whose value is a text, *Approve any text here* approves any text at that place, for everyone (on a
+person's own destination, for that person; on an API key's card, for that key alone), so that a field whose short value
+changes with each request waits no more. Such an approval follows every rule another follows: the requesters' rule
+(which counts everyone who met that field with any value on a card that waits, in a refused part's record or in an
+approval still listed, since the approval reaches them all), 90 days, a revoke for everyone, and the license's states
+below. It is never offered for a new value of a field Latet knows, an ID, a cache key or a model. The approval keeps no
+value, and *Approved by your security team* lists it as *Any text*. Every detector still reads each value on every
+request, and what it finds still stops the request; a word no detector recognizes leaves from that field without anyone
+having seen it ([Security](../../security/)).
+
 ## When the license changes
 
 When the license expires or is paused, what waits keeps its route and the security team keeps deciding. When a trial
@@ -170,6 +265,16 @@ hands the decision back to whoever asks for the approval; so does installing one
 while the server has an API key, whose changes then go to whoever makes them in the key's space instead of its other
 controllers. The **License** page, `latet server license install` and `latet server license remove` ask first, and the
 entry in the administration log says that central approvals stop.
+
+The cards of new parts follow the same states. When the license expires or is paused, the security team keeps deciding
+them, and the company's approvals and those of an API key's controllers keep applying. When a trial ends, nobody decides
+them: they wait, no value opens, and the company's approvals and the controllers' stop applying, shown as suspended, and
+they stop too while the license file cannot be used (changed or unreadable), until it is put right. When the license is
+removed, or no longer lists approvals, the cards go back to each person, an API key's to the administration, and those
+approvals stop applying. Central approvals turned off with the license still valid (`--changes self`) drop the company's
+cards that wait, each person's next request opening a card of their own, and the company's approvals keep applying until
+they are revoked, which the security team still does, or end. While a person's cards go to the security team, an
+approval that person made for themselves before lets nothing through.
 
 This is different for a request exception while the license still lists locked rules and the policy says
 `exceptions: company`: once the license no longer lists approvals, one asked for again waits for an approval that can
@@ -206,6 +311,14 @@ the server's last check and the decision. The decider is told, and decides again
 decision whose entry cannot be written is not carried out (503), and the page says so. A change or a text whose record
 cannot be written when it opens does not wait: the save is refused (503) and nothing applies, or the text is not sent.
 
+Approving new parts is in the administration log as `approval.new_part`, written in the same transaction: the
+approval's id, its kind, its place (not a new field's, which is the client's names), its destination's name, its
+request profile, its scope, who issued it and the decision (`approve`, or `renew`), never a value; its actor is whoever
+decided, the person on their own card, or the administration's token. A revoke is `approval.new_part.revoked`. When a
+release of Latet learns what an approval let through, its first start writes `approval.new_part.declared`, by `server`,
+with the release that declared it (`since`): the approval lets nothing through any more. Opening a card's values is
+`approval.opened`, of kind `new-parts`, as above.
+
 Opening another person's text is in the administration log too, written before anything of it is shown:
 `approval.opened`, once for each decider and each text, whether they open the text itself or one of its images, and
 however often. The entry names who opened it and whose text it is, never the text or an image. A text whose opening
@@ -236,3 +349,7 @@ license. Each of these acts is in the administration log, which is where to look
 | `latet server log --action approval.decided` | The security team's decisions, by whom and when |
 | `latet server log --action key.approval.decided` | The decisions of API keys' controllers |
 | `latet server log --action key.approval.admin-decided` | The admins' decisions on keys nobody else controls |
+| `latet server log --action 'approval.new_part*'` | The approvals of new parts, their revokes, and those a release declared |
+| `latet server new-parts list` | The cards that wait for the administration (an API key's), by kinds, places and counts |
+| `latet server new-parts approve CARD`, `refuse CARD` | Decide one, whole or by its parts (`--part`), a new field holding a text for any text there (`--any-text`), for that key alone |
+| `latet server new-parts approved`, `revoke ID` | The keys' approved new parts, and revoking one at once |

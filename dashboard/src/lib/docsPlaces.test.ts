@@ -14,7 +14,7 @@ describe('the documentation of each place', () => {
 
   it('explains every way a request is stopped, the Live Reviewer’s four included', () => {
     expect(Object.keys(BLOCK_DOCS).sort()).toEqual(
-      ['history', 'imagesMask', 'imagesSetting', 'leak', 'localReviewer', 'other', 'outbound', 'plugin', 'review', 'toolInput', 'uninspected'],
+      ['history', 'imagesMask', 'imagesSetting', 'leak', 'localReviewer', 'newParts', 'other', 'outbound', 'plugin', 'review', 'toolInput', 'uninspected'],
     )
     // `changed`: approved by your company's security team, withheld as it left (Latet Enterprise), which the page of
     // central approvals explains.

@@ -52,6 +52,7 @@ from latet.gateway import body_selectors, outbound
 from latet.gateway.approvals import APPROVED_CHANGED, Approvals, ApprovedChanged, Batch, Decision, batch_version
 from latet.gateway.body_coverage import (
     M3,
+    NEW_MEMBER_RULE,
     PROTECTED_LAUNCH,
     BodyFreeze,
     BodyInspection,
@@ -71,6 +72,7 @@ from latet.gateway.frozen import FrozenText, freeze_text
 from latet.gateway.image_coverage import NO_OCR, UnreadImage, inspect_image
 from latet.gateway.launch_authority import RequestLaunch
 from latet.gateway.lease import ExchangeLease
+from latet.gateway.new_parts import NewPart, waiting
 from latet.gateway.provenance import (
     _BATCH_BYTES,
     _NAME_BYTES,
@@ -96,6 +98,7 @@ from latet.gateway.recorder import (
 from latet.gateway.request_profiles import opaque_scope
 from latet.gateway.routes import Upstream
 from latet.gateway.written import Written
+from latet.protection import MODE_RANK, stricter
 from latet.protocols import anthropic, codec, gemini, openai_chat, openai_responses, sse
 from latet.protocols.base import (
     BodyScan,
@@ -355,6 +358,29 @@ def _open_refused(
     prepared = Prepared(VERIFY, protocol, b"", shape=shape, block_reason=reason, envelope_refusal=refusal.code)
     prepared.open_refusal = refusal
     return prepared
+
+
+def _launched_scope() -> Scope | None:
+    """The rules of the project a call with no body was launched in: the project its launch named (``_launch_scope``:
+    a verified launch key or the plugin's binding), which such a call, having no conversation, has no session to give;
+    None for any other (no launch, a launch that names no project, a call with a conversation). Its preparation sets
+    the selection anew, so a project an earlier preparation selected is never this one's."""
+    selected = request_scope.get()
+    if selected is None or selected.session is not None or selected.project is None:
+        return None
+    return selected.scope
+
+
+def _refused_by_its_project(prepared: Prepared) -> None:
+    """A new model in its path that its envelope's admission read under the settings' way (a part there under ``check``
+    and ``ask``), its project's ``refuse`` known only at its preparation: refused as its admission refuses one under
+    ``refuse``. Never over another refusal: a finding of its body or its envelope, or anything else that stopped it, is
+    said first. (A frame's part, a body's, is refused as it is read under ``refuse``; ``outcome.finalize`` refuses one
+    a final check run again under a project moved to ``refuse`` left.)"""
+    if prepared.block_reason or not prepared.envelope_parts or prepared.unknown_members != "refuse":
+        return
+    prepared.envelope_refusal = "envelope-new-model"
+    prepared.block_reason = "request envelope refused (envelope-new-model)"
 
 
 def _json_document(value: str) -> bool:
@@ -646,8 +672,8 @@ class Prepared:
     envelope_checked: tuple[str, ...] = field(default=(), repr=False)
     body_checked: tuple[str, ...] = field(default=(), repr=False)
     # How it read a member no request profile declares (``Mediator.unknown_members``, refined by its project): by the
-    # new rule or refused. Its decision is made under that mode's rules (``outcome.policy_for``). Read once, as it was
-    # prepared, never from the request.
+    # new rule, held for a person's approval, or refused. Its decision is made under that mode's rules
+    # (``outcome.policy_for``). Read once, as it was prepared, never from the request.
     unknown_members: UnknownMembers = "check"
     # The texts the new rule read of those members as it leaves (``BodyInspection.new_members``, its final check's): a
     # request Latet rewrote records them as left with its slots' (``record_left``). Never checked-only texts.
@@ -685,6 +711,32 @@ class Prepared:
     # it, which its forwarder answers (its name to the agent alone), nothing of the request masked or learnt.
     envelope_open: tuple[str, ...] = field(default=(), repr=False)
     open_refusal: EnvelopeRefused | None = field(default=None, repr=False)
+    # What it carries that Latet does not know yet (``new_parts.NewPart``), each once, in reading order: its envelope's
+    # (``envelope_parts``: a new model in its path, ``request_profiles.Admission.new_parts``), then its body's as it
+    # leaves (its final check's reading: ``BodyInspection.new_parts``; a cancel frame's new response id). Each read with
+    # every detector; its decision blocks it while one waits for a person's approval (``outcome.finalize``). Its
+    # envelope's from its construction on (``__post_init__``), so that a path that never carries its body's still
+    # holds them (fails closed); set whole by ``carry``. The client's text: never in its repr.
+    new_parts: tuple[NewPart, ...] = field(default=(), repr=False)
+    envelope_parts: tuple[NewPart, ...] = field(default=(), repr=False)
+    # Of its parts that wait under its way, those approvals admitted before its reviewers were asked (by
+    # ``NewParts.admission``'s reading, each by ``NewPart.key``): set on the event loop by its sender, so that a request
+    # every part of which is approved is read by its reviewers as any other (``waiting``), and one any part of which
+    # still waits is shown to none. Empty until then.
+    parts_admitted: frozenset[tuple[str, str, str, str, str]] = field(default=frozenset(), repr=False)
+    # The IDs and cache keys as its body sent them, by part (``BodyInspection.part_examples``): what a card's example
+    # is cut from where it waits (``CardBook.blocked``), and dropped by its sender once its decision is made. The
+    # client's text: never in its repr.
+    part_examples: dict[tuple[str, str, str, str, str], str] = field(default_factory=dict, repr=False, compare=False)
+    # Whether the approvals its decision used are still in force as they are held now (its sender's, vetted again as
+    # it leaves: ``outcome.sendable``), None for a decision that used none.
+    parts_current: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
+    # A request Latet only checks whose texts were not kept as sent by its check because parts of it waited: the
+    # conversation's scope they are kept in once it leaves (``Mediator.left``), its new members' texts never.
+    record_scope: str | None = field(default=None, repr=False, compare=False)
+    # The request profile its WebSocket's handshake was admitted by (a turn's), which its words are told by when it
+    # waits (``profile_ids.agent_label``). A request over HTTP has its envelope proof's.
+    profile: str | None = None
     # A decider of the company's approval of its texts (Latet Enterprise, ``live_prepared``), not taken yet: taken in
     # its conversation once it leaves (``Mediator.approval_given``), never before.
     decider_approval: DeciderApproval | None = field(default=None, repr=False, compare=False)
@@ -721,6 +773,25 @@ class Prepared:
     # (``_mark_outbound``, ``mask_ws_frame``, ``discard_unadmitted_content``): not refreshed as it is built too (P2-8).
     recorded_later: InitVar[bool] = False
 
+    def carry(
+        self, parts: Sequence[NewPart], examples: Mapping[tuple[str, str, str, str, str], str] | None = None
+    ) -> None:
+        """``parts``, what its body carries that Latet does not know yet as it leaves, after its envelope's: its
+        ``new_parts``; ``examples``, its IDs and cache keys as sent, by part. A new model among them is recorded by its
+        category alone (design §1): the name the client chose is no longer the model it is recorded with."""
+        self.new_parts = (*self.envelope_parts, *parts)
+        self.part_examples = dict(examples or {})
+        if any(part.kind == "model" for part in self.new_parts):
+            self.model = None
+
+    def waiting(self) -> tuple[NewPart, ...]:
+        """Its parts that wait for a person's approval under its way (``new_parts.waiting``) and that no approval
+        admitted before its reviewers were asked (``parts_admitted``): while any does, its decision blocks it, and no
+        reviewer is asked about it first."""
+        return tuple(
+            part for part in waiting(self.unknown_members, self.new_parts) if part.key() not in self.parts_admitted
+        )
+
     def discard_unadmitted_content(self, reason: str, code: str | None = None) -> None:
         """Keep the exchange's categorical refusal and its release owner."""
         self.block_reason = reason
@@ -738,6 +809,7 @@ class Prepared:
         self.body_checked = self.body_semantic = self.body_metadata = self.body_new_members = ()
         self.body_new_member_fields = ()
         self.body_new_member_refusal = None
+        self.part_examples = {}
         self.body_rules = self.body_authority = ()
         self.leaks = []
         self.close_receipt()
@@ -750,6 +822,8 @@ class Prepared:
         self.refresh_recording()
 
     def __post_init__(self, recorded_later: bool) -> None:
+        if self.envelope_parts and not self.new_parts:  # a new model in its path waits even if nothing carries more
+            self.new_parts = self.envelope_parts
         if not recorded_later:
             self.refresh_recording(logical=bool(self.block_reason and any(w.state == WITHHELD for w in self.images)))
 
@@ -1087,6 +1161,13 @@ def _unread_body(method: str) -> str:
 _UNREAD_FRAME = (
     "Latet reads the turns of a WebSocket (response.create frames), and this is {what}, so it does not send it"
 )
+# Why Latet refuses a turn whose new parts would wait when it was read with no destination (``mask_ws_frame`` given no
+# upstream): an approval is looked up by the destination its connection was opened to, and it names none, so nothing
+# is looked up and nothing could approve it (notes/unknown-values-design.md §4). Latet's words, never the turn's.
+NO_DESTINATION = (
+    "this turn carries something this version of Latet does not know yet, and it was read with no destination an "
+    "approval could name, so it is not sent"
+)
 # The frames a client may send that the protocol defines with no content, and the fields they hold: a server passes
 # them as they came (cancelling a turn), and refuses one that holds anything else.
 _CONTENTLESS = frozenset({"response.cancel"})
@@ -1161,7 +1242,8 @@ class Mediator:
         self._refresh_asked = False  # by a thread, and not taken by the loop yet
         self._content_epoch = ContentEpoch()
         # How a member no request profile declares is read here: the settings in use say it, raised to the company's
-        # floor (``Runtime.apply_config``); a project may only refuse (``_reads_new_members``). Never a request's word.
+        # floor (``Runtime.apply_config``); a project may only tighten it (``_reads_new_members``). Never a request's
+        # word.
         self._unknown_members: UnknownMembers = "check"
         engine.vault.on_change = self.live_changed
         # Claude Code's auto mode reviewer is sent the OS user name and paths, which no plugin can
@@ -1257,27 +1339,29 @@ class Mediator:
     @property
     def unknown_members(self) -> UnknownMembers:
         """How a member no request profile declares is read here, as the settings in use say (``protection.
-        effective_unknown_members`` of them, raised to the company's floor): by the new rule (`check`), or refused as
-        before it (`refuse`). Set by the runtime as settings apply, never by a request."""
+        effective_unknown_members`` of them, raised to the company's floor): by the new rule (`check`), held for a
+        person's approval (`ask`), or refused as before it (`refuse`). Set by the runtime as settings apply, never by a
+        request."""
         return self._unknown_members
 
     @unknown_members.setter
     def unknown_members(self, mode: UnknownMembers) -> None:
-        """Moving to `refuse` is a tightening, at once (design §3): every body checked while new members were read is
-        read again before it can leave (the content epoch moves, as when the rules or the vault change)."""
-        if mode not in ("check", "refuse"):
+        """A move up ``protection.MODE_RANK`` (`check` to `ask`, `ask` to `refuse`) is a tightening, at once (design
+        §2): every body checked under the looser way is read again before it can leave (the content epoch moves, as
+        when the rules or the vault change). A move down, once approved, moves nothing."""
+        if mode not in MODE_RANK:
             raise ValueError("not a way to read unknown members")
-        tightened = mode == "refuse" and self._unknown_members != "refuse"
+        tightened = MODE_RANK[mode] > MODE_RANK[self._unknown_members]
         self._unknown_members = mode
         if tightened:
             self._content_epoch.token = object()
 
     def _reads_new_members(self, settings: UnknownMembers, scope: Scope | None) -> UnknownMembers:
-        """How one request reads a member no request profile declares: `refuse` when ``settings`` (the settings in use,
-        read once for the request) or its project's rules do (``scope``: a repository's latet.yaml, your settings for
-        the folder, which may only refuse), `check` otherwise (``protection.effective_unknown_members``)."""
-        refused = settings == "refuse" or (scope is not None and scope.unknown_members == "refuse")
-        return "refuse" if refused else "check"
+        """How one request reads a member no request profile declares: the stricter (``protection.stricter``) of
+        ``settings`` (the settings in use, read once for the request) and its project's rules (``scope``: a repository's
+        latet.yaml, your settings for the folder, which may only tighten), as ``protection.effective_unknown_members``
+        weighs them."""
+        return settings if scope is None else stricter(settings, scope.unknown_members)
 
     # --- requests --------------------------------------------------------------------------------
 
@@ -1355,6 +1439,7 @@ class Mediator:
         *,
         envelope_open: Sequence[tuple[str, EnvelopeRefused]] = (),
         envelope_family: str | None = None,
+        envelope_parts: Sequence[NewPart] = (),
     ) -> Prepared:
         """One HTTP worker call and lookup allowance for body preparation and envelope verification together.
         ``body_grants``: the body selectors of the exceptions of the request's profile (``request_policy.body_grants``),
@@ -1362,8 +1447,12 @@ class Mediator:
         bodyless GET) has nothing a value could be found in: it holds no vault call, whose outermost hold asks an API
         key's store what other instances learnt since (P2-8); any text to check takes it, on both machines.
         ``envelope_open``: what D4 (b)'s open list let through at the envelope, its profile's ``envelope_family``,
-        refused unless the request is one Latet only checks (``_prepare``)."""
-        if not raw and not envelope_checked:
+        refused unless the request is one Latet only checks (``_prepare``). ``envelope_parts``: what its envelope
+        carries that Latet does not know yet (its admission's ``new_parts``: a new model in its path), carried in
+        ``Prepared.new_parts`` before its body's and read as they are, with every detector (design §1), within the time
+        masking gives a document: past it, refused as such a model was before the rule (``envelope-resource``)."""
+        parts = tuple(envelope_parts)
+        if not raw and not envelope_checked and not parts:
             prepared = self.prepare(
                 upstream, method, path, headers, raw, envelope_occurrences=envelope_occurrences, query=query,
                 launch=launch, body_grants=body_grants, envelope_open=envelope_open, envelope_family=envelope_family,
@@ -1386,22 +1475,35 @@ class Mediator:
                 body_grants=body_grants,
                 envelope_open=envelope_open,
                 envelope_family=envelope_family,
+                envelope_parts=parts,
             )
             try:
                 prepared.envelope_checked = envelope_checked
                 prepared.envelope_open = tuple(name for name, _ in envelope_open)
                 if not prepared.block_reason:
                     key = prepared.session.key if prepared.session is not None else f"route|{upstream.name}|{method}"
-                    scope = self.engine.scope(prepared.session) if prepared.session is not None else None
-                    result = self.verifier.verify(
-                        ((text, SlotKind.OTHER, False) for text in envelope_checked),
-                        key,
-                        scope=scope,
-                        record=False,
-                    )
-                    if result.blocking:
-                        prepared.envelope_refusal = "envelope-sensitive"
-                        prepared.block_reason = "request envelope refused (envelope-sensitive)"
+                    # A call with no body has no conversation: its rules are those of the project its launch named.
+                    scope = self.engine.scope(prepared.session) if prepared.session is not None else _launched_scope()
+                    if scope is not None and not scope.enabled:  # its project's rules read it even where Latet is off
+                        scope = replace(scope, enabled=True)
+                    try:
+                        result = self.verifier.verify(
+                            ((text, SlotKind.OTHER, False) for text in envelope_checked),
+                            key,
+                            scope=scope,
+                            record=False,
+                            # Its new model's name, read as masking reads a person's text (a model part shows it).
+                            new_members=[part.shown for part in prepared.envelope_parts if part.shown],
+                            deadline=time.monotonic() + DOCUMENT_READ_SECONDS,
+                        )
+                    except NewMembersUnread:  # fails closed, as before the rule
+                        prepared.envelope_refusal = "envelope-resource"
+                        prepared.block_reason = "request envelope refused (envelope-resource)"
+                    else:
+                        if result.blocking:
+                            prepared.envelope_refusal = "envelope-sensitive"
+                            prepared.block_reason = "request envelope refused (envelope-sensitive)"
+                _refused_by_its_project(prepared)  # after every finding of its body and its envelope
                 if prepared.block_reason:
                     prepared.close_receipt()
                 return prepared
@@ -1425,12 +1527,13 @@ class Mediator:
         body_grants: ProfileGrants | None = None,
         envelope_open: Sequence[tuple[str, EnvelopeRefused]] = (),
         envelope_family: str | None = None,
+        envelope_parts: Sequence[NewPart] = (),
     ) -> Prepared:
         from latet.gateway.request_policy import LocalAuthority, session_facts
 
         authority = LocalAuthority.capture(self.engine, upstream)
         # How the settings in use read a member no profile declares, read once for this request: its project may only
-        # refuse (``_reads_new_members``, its way told back in ``modes``), and what is decided before its project is
+        # tighten it (``_reads_new_members``, its way told back in ``modes``), and what is decided before its project is
         # known is decided under them.
         settings = self.unknown_members
         modes: list[UnknownMembers] = []
@@ -1453,11 +1556,13 @@ class Mediator:
                 body_grants=body_grants,
                 envelope_open=envelope_open,
                 envelope_family=envelope_family,
+                envelope_parts=envelope_parts,
                 unknown_members=settings,
                 modes=modes,
             )
-            if (modes[-1] if modes else settings) == "refuse":  # only ever a tightening (``_check`` may make one)
-                prepared.unknown_members = "refuse"
+            # Only ever a tightening (``_check`` may have made one): a preparation that returned before its project was
+            # known is decided under the settings' way at least.
+            prepared.unknown_members = stricter(prepared.unknown_members, modes[-1] if modes else settings)
             if selection is not None and selection.protected_current is not None:
                 prepared.protected_current = selection.protected_current
             if selection is not None:
@@ -1495,11 +1600,14 @@ class Mediator:
         body_grants: ProfileGrants | None = None,
         envelope_open: Sequence[tuple[str, EnvelopeRefused]] = (),
         envelope_family: str | None = None,
+        envelope_parts: Sequence[NewPart] = (),
         unknown_members: UnknownMembers = "check",
         modes: list[UnknownMembers] | None = None,
     ) -> Prepared:
-        """``unknown_members``: how the settings in use read a member no profile declares, which the request's project
-        may only make `refuse` once it is known (``_reads_new_members``: the request's own way, told in ``modes``). The
+        """``envelope_parts``: what its envelope carries that Latet does not know yet, carried before its body's
+        (``Prepared.carry``) by a request this does not refuse. ``unknown_members``: how the settings in use read a
+        member no profile declares, which the request's project may only make stricter once it is known
+        (``_reads_new_members``: the request's own way, told in ``modes``, a call with no body's too). The
         launch-key screen is made before then, under the settings' way: where they read new members it reads them too,
         in the copy the walk reads and in each copy of a key given twice that no walk reads (``shadow_projections``).
         A project's `refuse` refuses them in the copy read, whose walk comes after the screen; a copy no walk reads is
@@ -1513,9 +1621,19 @@ class Mediator:
             reason = "a model request requires a JSON body" if protocol is not None else None
             if reason is None and envelope_open and not _bodyless_checked_only(envelope_family, headers):
                 return _open_refused(envelope_open, protocol, shape)  # D4 (b): a call with no body Latet rewrites
-            prepared = Prepared(PASSTHROUGH, protocol, raw, block_reason=reason)
-            if launch is not None and launch.presented is not None and reason is None:
-                prepared.block_reason, prepared.protected_unavailable = self._launch_scope(launch, None, None)
+            prepared = Prepared(PASSTHROUGH, protocol, raw, block_reason=reason, envelope_parts=tuple(envelope_parts))
+            prepared.carry(())
+            scope = None
+            # A new model in its path is read by the way of the project its launch names, or, with no launch, of the
+            # one its header claims (``x-latet-project``), whose rules only tighten (D7): an approval never admits a
+            # new model a project's ``refuse`` refuses.
+            claimed = (headers.get("x-latet-project", "").strip() or None) if envelope_parts else None
+            if launch is not None and reason is None and (launch.presented is not None or claimed is not None):
+                folder = None if launch.presented is not None else claimed
+                prepared.block_reason, prepared.protected_unavailable = self._launch_scope(launch, None, folder)
+                scope = _launched_scope() if prepared.block_reason is None else None
+            if modes is not None:  # how it reads its envelope's new model, its project known
+                modes.append(self._reads_new_members(unknown_members, scope))
             return prepared
         if protocol is None:  # a body Latet does not read: refused, on a computer as on a server
             refused = _unread_body(method)
@@ -1764,6 +1882,7 @@ class Mediator:
             written = partial(self.verifier.written_source, session.key) if claude_code else None
             # A clean text check cannot publish sent-history authority for a refused body.
             # Keep the same check/budget path, including its blocking and source evidence.
+            waits = waiting(mode, (*envelope_parts, *inspected.new_parts))
             try:
                 result = self.verifier.verify(
                     slots,
@@ -1777,7 +1896,10 @@ class Mediator:
                     new_members=inspected.new_members,
                     new_member_fields=inspected.new_member_fields,
                     deadline=time.monotonic() + DOCUMENT_READ_SECONDS,
-                    record=inspected.problem is None,
+                    # Recorded as sent only where it may leave: never one that waits, which is not sent here. One its
+                    # parts' approvals let through has its slots' texts kept as sent once it leaves (``left``), its new
+                    # members' never: what they hold is read by every detector at each request an approval admits.
+                    record=inspected.problem is None and not waits,
                 )
             except NewMembersUnread:  # fails closed, as before the rule
                 error = inspected.refuse_new_members()
@@ -1798,8 +1920,10 @@ class Mediator:
                 body_verified=not result.blocking, body_verified_payload=raw,
                 body_authority=tuple(sorted(result.authority)),
                 body_epoch=self._content_epoch, body_verified_token=self._content_epoch.token,
-                body_structure=freeze_body(body),
+                body_structure=freeze_body(body), envelope_parts=tuple(envelope_parts),
+                record_scope=sent_scope if inspected.problem is None and waits else None,
             )  # fmt: skip
+            prepared.carry(inspected.new_parts, inspected.part_examples)
             if result.blocking:
                 what = ", ".join(sorted({leak.preview for leak in result.blocking}))
                 prepared.block_reason = f"sensitive values would leave in clear: {what}"
@@ -1837,10 +1961,10 @@ class Mediator:
                 body_input=raw, body_ledger=ledger, body_shape=inspected.shape,
                 body_upstream=upstream, body_scan=scan, body_epoch=self._content_epoch, body_grants=grants,
                 body_cache_create=cache_create, opaque_check=echo_check, body_removed=removed, recorded_later=True,
-                unknown_members=mode,
+                unknown_members=mode, envelope_parts=tuple(envelope_parts),
             )  # fmt: skip
-            self._check(prepared)  # one stopped here is shown to no reviewer, nor to you
-            if prepared.block_reason is None:
+            self._check(prepared)  # one stopped here, or one that waits, is shown to no reviewer, nor to you
+            if prepared.block_reason is None and not prepared.waiting():
                 prepared.reviews = self._review_items(session, scan.slots, done_slots)
         except MaskingError as exc:  # a vault at its limit says so: a MaskingError's words name no value
             log.error("masking failed: %s", exc)
@@ -1879,11 +2003,12 @@ class Mediator:
         session = prepared.session
         if session is None or prepared.mode != REWRITE or prepared.off:
             return
-        # Run again after a reviewer, under the rules of now: a move to `refuse` since it was prepared (the settings',
-        # its project's latet.yaml or entry) refuses its new members here, and its decision is then made under that
-        # mode's rules. Only a tightening: a request prepared under `refuse` never reads them here.
-        if prepared.unknown_members == "check":
-            prepared.unknown_members = self._reads_new_members(self.unknown_members, self.engine.scope(session))
+        # Run again after a reviewer, under the rules of now: a move up the rank since it was prepared (the settings',
+        # its project's latet.yaml or entry) reads its new members here as that way does, and its decision is then made
+        # under that mode's rules. Only a tightening: a request prepared under `refuse` never reads them here.
+        prepared.unknown_members = stricter(
+            prepared.unknown_members, self._reads_new_members(self.unknown_members, self.engine.scope(session))
+        )
         ledger, scan = prepared.body_ledger, prepared.body_scan
         if ledger is not None and scan is not None and prepared.body_upstream is not None:
             # What leaves: its slots, as masked, screened here; every other text the declaration reads is screened as
@@ -1948,6 +2073,8 @@ class Mediator:
                 if inspection.problem is not None:
                     prepared.discard_unadmitted_content(inspection.problem)
                     return
+                # What it carries that Latet does not know yet, as it leaves.
+                prepared.carry(inspection.new_parts, inspection.part_examples)
             except UnreadImage as error:
                 prepared.discard_unadmitted_content(str(error))
                 return
@@ -2010,7 +2137,17 @@ class Mediator:
         it left is recorded in its conversation (``record_left``), so that sent again there it may leave as it left
         (``_leaves_as_it_left``): nothing else stands between the gateway and the provider to record it. Handed to the
         engine's thread, after what it was given before (the conversation's next request is masked after it); called on
-        the event loop. A failure is said in the log by its type, and the texts are then masked anew when sent again."""
+        the event loop. A failure is said in the log by its type, and the texts are then masked anew when sent again.
+        A request Latet only checks whose check did not keep its texts as sent because parts of it waited, its parts'
+        approvals having let it through since (``Prepared.record_scope``), has its slots' texts kept so here, never its
+        new members'."""
+        if prepared.session is not None and prepared.mode == VERIFY and prepared.record_scope and not prepared.off:
+            texts = [text for slot, _, _ in prepared.pending if isinstance(text := slot.get(), str) and text]
+            loop = self.loop = asyncio.get_running_loop()
+            with contextlib.suppress(RuntimeError):  # the engine's thread has ended (the space closes)
+                record = partial(self.verifier.left, prepared.record_scope, texts)
+                loop.run_in_executor(self.executor, record).add_done_callback(_left_failure)
+            return
         if prepared.session is None or prepared.mode != REWRITE or prepared.off:
             return
         if prepared.body_removed:
@@ -2026,7 +2163,11 @@ class Mediator:
         if prepared.session is not None:
             texts = [text for slot, _, _ in prepared.pending if isinstance(text := slot.get(), str) and text]
             # A new member's texts as they left too: sent again there, they pass as sent before (design §1, step 6).
-            texts.extend(text for text in chain(prepared.body_new_members, prepared.body_new_member_fields) if text)
+            # Never those of a request whose parts waited under its way, approvals having let it through: a value
+            # approved is read by every detector at each request, and one a detector stops later is refused despite
+            # its approval (the plan's Review Focus 5, notes/unknown-values-plan.md).
+            if not waiting(prepared.unknown_members, prepared.new_parts):
+                texts.extend(text for text in chain(prepared.body_new_members, prepared.body_new_member_fields) if text)
             self.verifier.left(prepared.session.key, texts)
 
     def written(
@@ -2876,12 +3017,25 @@ class Mediator:
         while self.retired:
             await self.retired.pop().aclose()
 
+    def approved_reviews(self, prepared: Prepared) -> None:
+        """The texts the local reviewer reads of a request its preparation gave it none of because parts of it waited,
+        every one of them approved since (``Prepared.parts_admitted``): made as its preparation makes them, so that a
+        request its approvals let through is reviewed as any other. In the engine's thread, before it is reviewed."""
+        session = prepared.session
+        if session is None or prepared.mode != REWRITE or prepared.block_reason or prepared.reviews:
+            return
+        if not waiting(prepared.unknown_members, prepared.new_parts) or prepared.waiting():
+            return  # reviewed as its preparation said; or still waiting, shown to no reviewer
+        prepared.reviews = self._review_items(session, [slot for slot, _, _ in prepared.pending], prepared.masked)
+
     async def review_prepared(self, prepared: Prepared) -> Prepared:
         """The local reviewer on a masked request: inline items before it leaves, the rest after."""
         await self.close_retired()
         session = prepared.session
-        config = self.review_config(session) if session is not None else None
-        if config is None or session is None or not prepared.reviews:
+        if session is None or not prepared.reviews or prepared.waiting():  # what waits is shown to no reviewer
+            return prepared
+        config = self.review_config(session)
+        if config is None:
             return prepared
         answers = {i.index: i.answer for i in prepared.reviews if i.answer is not None}
         answers |= await self.review_inline(config, prepared.reviews)
@@ -3375,7 +3529,7 @@ class Mediator:
     ) -> Prepared:
         """The Live Reviewer on a masked request: its new texts wait for you, then it leaves as you said."""
         session = prepared.session
-        if session is None or prepared.mode != REWRITE or prepared.off or prepared.block_reason:
+        if session is None or prepared.mode != REWRITE or prepared.off or prepared.block_reason or prepared.waiting():
             return prepared
         config = self.live_config(session)
         if config is None or not prepared.masked:
@@ -3617,8 +3771,7 @@ class Mediator:
                 unknown_members=settings,
             )
             if prepared is not None:
-                if settings == "refuse":
-                    prepared.unknown_members = "refuse"
+                prepared.unknown_members = stricter(prepared.unknown_members, settings)  # only ever a tightening
                 prepared.protected_current = selection.protected_current if selection is not None else None
                 if selection is not None:
                     prepared.project, prepared.binding, prepared.launch = (
@@ -3664,9 +3817,11 @@ class Mediator:
         unknown_members: UnknownMembers = "check",
     ) -> tuple[str, Prepared | None]:
         """A client WebSocket frame: a ``response.create`` is masked like a Responses request body (one that gives a key
-        twice leaves written anew from what was read, as it does). Another frame is sent as it came on a computer, and
-        refused on a server (``unread_frame``), but a frame the protocol defines with no content (``_contentless``).
-        ``unknown_members``: how the settings in use read a member no profile declares, as ``_prepare`` takes it."""
+        twice leaves written anew from what was read, as it does). Another frame is refused, on a computer as on a
+        server (``unread_frame``), but a frame the protocol defines with no content (``_contentless``).
+        ``unknown_members``: how the settings in use read a member no profile declares, as ``_prepare`` takes it.
+        With no ``upstream`` (read as OpenAI's), a turn whose new parts would wait is refused (``NO_DESTINATION``): its
+        approvals are looked up by the destination its connection was opened to, which it names none of."""
         ledger = Ledger()
         try:
             limit = min(self.body_limit, sse.MAX_DECODED)
@@ -3694,8 +3849,10 @@ class Mediator:
                 from latet.gateway.body_coverage import cancel_fields
 
                 prepared = Prepared(PASSTHROUGH, "ws-cancel", b"", session, document=frame)
+                parts: list[NewPart] = []
+                new: list[str] = []  # a new ID form's text, read by the new rule (``cancel_fields``)
                 try:
-                    checked = cancel_fields(frame, ledger)
+                    checked = cancel_fields(frame, ledger, mode=unknown_members, parts=parts, new_members=new)
                     if any(not safe_text(value) for value in checked):
                         return "", Prepared(VERIFY, "ws-cancel", b"", session, block_reason=PROTECTED_LAUNCH)
                     reason, unavailable = self._ws_launch_scope(session, headers, BodyScan(), launch)
@@ -3704,18 +3861,32 @@ class Mediator:
                             VERIFY, "ws-cancel", b"", session, block_reason=reason, protected_unavailable=unavailable
                         )
                     scope = self.engine.scope(session)
+                    # How it reads a new ID form, its project known (once for the frame, as a create's): read again
+                    # only where its project makes that stricter than the settings' way it was read by above.
+                    mode = prepared.unknown_members = self._reads_new_members(unknown_members, scope)
+                    if mode != unknown_members:
+                        parts, new = [], []
+                        checked = cancel_fields(frame, ledger, mode=mode, parts=parts, new_members=new)
                     if scope is not None and not scope.enabled:
                         scope = replace(scope, enabled=True)  # controls retain the project's rules even when off
                     with self.engine.vault.holding():
-                        result = self.verifier.verify(
-                            (),
-                            session.key,
-                            scope=scope,
-                            record=False,
-                            checked_only=checked,
-                        )
+                        try:
+                            result = self.verifier.verify(
+                                (),
+                                session.key,
+                                scope=scope,
+                                record=False,
+                                checked_only=checked,
+                                # A new ID form's text, read as masking reads a person's text (design §1).
+                                new_members=new,
+                                deadline=time.monotonic() + DOCUMENT_READ_SECONDS,
+                            )
+                        except NewMembersUnread:  # fails closed, as before the rule
+                            raise BodyRefused("control id") from None
                     prepared.leaks = result.leaks
-                    prepared.body_rules = tuple(sorted(result.rules))
+                    # Its pass named where the new rule read a new ID form that is no part (``check``).
+                    named = {NEW_MEMBER_RULE} if new and not parts else set()
+                    prepared.body_rules = tuple(sorted(result.rules | named))
                     prepared.body_authority = tuple(sorted(result.authority))
                     if result.blocking:
                         raise BodyRefused("control sensitive")
@@ -3728,8 +3899,11 @@ class Mediator:
                     prepared.body_structure = freeze_body(frame)
                     prepared.body_verified = True
                     prepared.body_verified_payload = prepared.body
+                    prepared.carry(parts)
                 except BodyRefused as error:
                     prepared.block_reason = str(error)
+                    if error.safe_code is not None:
+                        prepared.envelope_refusal = error.safe_code
                 return text, prepared
             return text, self.unread_frame("a frame of another type", session)
         scan = openai_responses.scan_turn(frame)
@@ -3851,7 +4025,11 @@ class Mediator:
             prepared.masked = done_slots
             prepared.degraded = report.degraded
             self._check(prepared)  # as a request over HTTP is, before anyone is asked about it
-            if prepared.block_reason is None:
+            if upstream is None and prepared.block_reason is None and prepared.waiting():
+                # Read with no destination (OpenAI's by default): its parts would wait for an approval none could
+                # name, so it is refused, and nothing of it is looked up (design §4).
+                prepared.block_reason = NO_DESTINATION
+            if prepared.block_reason is None and not prepared.waiting():
                 prepared.reviews = self._review_items(session, scan.slots, done_slots)
         except MaskingError as exc:  # as a request over HTTP: never sent unmasked, and the agent is told why
             log.error("masking failed: %s", exc)

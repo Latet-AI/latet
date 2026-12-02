@@ -38,6 +38,7 @@ class Status:
     waiting: int = 0  # batches waiting for you in the Live Reviewer
     viewers: int = 0  # dashboards watching them
     unreadable: int = 0  # vault values the daemon's root key cannot open
+    cards: int | None = None  # cards that wait for your approval; None: the daemon does not say (older than 0.16.0)
 
 
 def _url(port: int, path: str) -> str:
@@ -77,10 +78,13 @@ def status(port: int | None = None) -> Status:
     except (urllib.error.URLError, OSError, ValueError):
         return Status(False, pid=pid, port=port)
     live = data.get("live") or {}
+    parts = data.get("new_parts")
+    cards = parts.get("waiting") if isinstance(parts, dict) else None
     return Status(
         True, data.get("version"), pid, port, bool(data.get("masking")),
         waiting=int(live.get("waiting") or 0), viewers=int(live.get("viewers") or 0),
         unreadable=int((data.get("vault") or {}).get("unreadable") or 0),
+        cards=cards if type(cards) is int and cards >= 0 else None,
     )  # fmt: skip
 
 

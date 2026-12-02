@@ -189,6 +189,66 @@ def test_the_command_is_given_as_the_tools_schema_asks(tool, arguments):
     assert found is not None and found[0] == tool["name"] and found[1] == arguments
 
 
+# Codex 0.172.0 gives its tools in the input's first item, its shell a function of the JavaScript `exec` tool.
+CODE_MODE_TOOLS = {
+    "type": "additional_tools",
+    "id": "at_01a213d2-676f-7e70-ab6a-36e7d3007472",
+    "role": "developer",
+    "tools": [
+        {
+            "type": "namespace",
+            "name": "functions",
+            "description": "",
+            "tools": [
+                {
+                    "type": "custom",
+                    "name": "exec",
+                    "description": "Run JavaScript code to orchestrate tool calls.",
+                    "format": {"type": "grammar", "syntax": "lark", "definition": "start: /[\\s\\S]+/"},
+                }
+            ],
+        }
+    ],
+}
+
+
+def test_a_namespace_s_tools_are_offered_too():
+    found = stand_in.shell_tool([{"type": "namespace", "name": "functions", "tools": [EXEC]}])
+    assert found == ("exec_command", {"cmd": "echo latet-canary"})
+
+
+def test_codex_0_172_s_exec_in_its_tools_item_is_called_with_the_code_that_runs_the_command():
+    found = stand_in.shell_tool(stand_in.offered_tools({"input": [CODE_MODE_TOOLS]}))
+    assert found == ("exec", stand_in.CODE)
+    assert 'await tools.exec_command({cmd: "echo latet-canary"})' in stand_in.CODE
+
+
+def test_the_responses_stand_in_streams_a_freeform_call_of_exec_then_a_final_text(served):
+    port, _, _ = served
+    headers = CODEX | {"authorization": f"Bearer {OPENAI_KEY}"}
+    ask = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "run it"}]}
+    body = {"model": "gpt-6.2-sol", "stream": True, "input": [CODE_MODE_TOOLS, ask]}
+    _, _, stream = _post(port, "/openai/v1/responses", body, headers)
+    events = _events(stream)
+    assert [name for name, _ in events] == [
+        "response.created",
+        "response.in_progress",
+        "response.output_item.added",
+        "response.custom_tool_call_input.delta",
+        "response.custom_tool_call_input.done",
+        "response.output_item.done",
+        "response.completed",
+    ]
+    assert events[2][1]["item"]["input"] == "" and events[2][1]["item"]["status"] == "in_progress"
+    call = events[5][1]["item"]
+    assert call["type"] == "custom_tool_call" and call["name"] == "exec" and call["input"] == stand_in.CODE
+    assert call["id"].startswith("ctc_") and call["call_id"].startswith("call_")
+    assert events[3][1]["delta"] == events[4][1]["input"] == stand_in.CODE
+    output = {"type": "custom_tool_call_output", "call_id": call["call_id"], "output": "latet-canary"}
+    _, _, stream = _post(port, "/openai/v1/responses", body | {"input": [CODE_MODE_TOOLS, ask, call, output]}, headers)
+    assert _events(stream)[-1][1]["response"]["output"][0]["content"][0]["text"] == stand_in.FINAL
+
+
 def test_a_request_without_a_shell_tool_is_answered_with_text(served):
     port, path, _ = served
     body = _first_claude()

@@ -8,6 +8,7 @@ import { hasFlag } from '../lib/flags'
 import { dayRange } from '../lib/stats'
 import { hasLetterOrDigit, TERM_LONGEST, termTooLong } from '../lib/terms'
 import { mockRequestStatus, routeExceptions } from './exceptions'
+import { routeNewParts } from './new-parts'
 import { addBatch, addChange, onDecided, resetQueue, routeApprovals, startApprovals, subscribeApprovals } from './approvals'
 import {
   detailOf,
@@ -337,7 +338,7 @@ function route(method: Method, path: string, body: unknown): unknown {
 
   if (method === 'GET' && p === '/me') {
     const me: Me = {
-      version: '0.15.2',
+      version: '0.16.0',
       profile: config.profile,
       port: 5283,
       data_dir: 'C:\\Users\\dhayes\\AppData\\Local\\latet',
@@ -609,6 +610,10 @@ function route(method: Method, path: string, body: unknown): unknown {
   }
   if (p.startsWith('/approvals') || p.startsWith('/changes')) {
     const answer = routeApprovals(method, p, body)
+    if (answer !== undefined) return json(answer)
+  }
+  if (p.startsWith('/new-parts') || p.startsWith('/refused-parts') || p.startsWith('/approved-parts')) {
+    const answer = routeNewParts(method, p, body)
     if (answer !== undefined) return json(answer)
   }
   if (p.startsWith('/projects')) {

@@ -160,9 +160,10 @@ With `ANTHROPIC_BASE_URL` pointing at it, every request passes through the daemo
   ([Every part of a request](../../concepts/protection-scope/#every-part-of-a-request)), except a
   new `anthropic-*` header or a new `anthropic-beta` value, which pass once the final check has read
   them, and a new `x-claude-code-*` header, which it takes off and counts; a member of the body that
-  no profile names yet is read whole and checked, and passes as it came when nothing in it would be
-  masked and it names nothing the provider acts on ([New request
-  members](../../getting-started/upgrading-to-0-11/#new-request-members));
+  no profile names yet, or a new value, is read whole and checked, and waits for your approval in the
+  dashboard when nothing in it would be masked and it names nothing the provider acts on, or passes as
+  it came under `unknown_members: check` ([New members and
+  values](../../getting-started/upgrading-to-0-11/#new-members-and-values));
 - otherwise forwards the body byte for byte, and the headers less those it takes off and counts
   ([Headers Latet takes off](../../getting-started/upgrading-to-0-11/#headers-latet-takes-off));
 - records the exchange for the [dashboard](../../dashboard/), without its credentials.

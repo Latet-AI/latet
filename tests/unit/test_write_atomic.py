@@ -9,9 +9,11 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from latet import config
 from latet.config import write_atomic, write_private_where_allowed
 
 TEXT = "terms: [Mercury Labs]\n"
@@ -146,6 +148,32 @@ def test_a_write_that_is_not_private_is_as_before_the_umask_decides_and_chmod_is
     target = tmp_path / "settings.json"
     write_atomic(target, TEXT)
     assert seen == {"when replaced": 0o644} and stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+# A replaced file's bits and the bits the new one keeps (Ruling R49 (4)): never group or other write.
+KEPT = ((0o600, 0o600), (0o640, 0o640), (0o644, 0o644), (0o664, 0o644), (0o666, 0o644), (0o777, 0o755))
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize("umask", [0o000], indirect=True)
+def test_a_replaced_file_keeps_its_bits_but_never_group_or_other_write(tmp_path, umask):
+    """A config.yaml made 0600 (it holds your terms) stays 0600 when Latet writes it again; one made 0666 comes back
+    0644: its bits are kept, never write for its group or others. The umask is 0, so that the kept bits alone decide."""
+    target = tmp_path / "config.yaml"
+    for before, after in KEPT:
+        target.write_text("old", "utf-8")
+        target.chmod(before)
+        write_atomic(target, TEXT)
+        assert stat.S_IMODE(target.stat().st_mode) == after, oct(before)
+        assert target.read_text("utf-8") == TEXT and list(tmp_path.iterdir()) == [target]
+
+
+def test_the_kept_bits_never_give_group_or_other_write(monkeypatch):
+    """The same on every system, by the bits ``_kept_mode`` reads of the file a write replaces (a stand-in of each)."""
+    monkeypatch.setattr(config, "os", SimpleNamespace(name="posix"))
+    for before, after in KEPT:
+        replaced = SimpleNamespace(stat=lambda before=before: SimpleNamespace(st_mode=stat.S_IFREG | before))
+        assert config._kept_mode(replaced) == after, oct(before)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("private", [False, True])

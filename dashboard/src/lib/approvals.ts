@@ -77,10 +77,11 @@ export function withoutChange(state: QueueState, id: string): QueueState {
   return { ...state, changes: state.changes.filter((c) => c.id !== id) }
 }
 
-/** What waits for you to decide: the batches and the change to your settings (the menu's count, the tab title); not what
- * someone else decides on. */
-export function waitingCount(state: Pick<QueueState, 'batches' | 'changes'>): number {
-  return state.batches.filter((b) => !othersDecide(b)).length + state.changes.filter((c) => !othersDecide(c)).length
+/** What waits for your own decision (the menu's count, the tab title): the texts and the changes to your settings, and
+ * the cards of what requests carried that Latet does not know yet (`cards`, those that wait for you:
+ * `GET /new-parts/count`); not what someone else decides on. */
+export function waitingCount(state: Pick<QueueState, 'batches' | 'changes'>, cards = 0): number {
+  return state.batches.filter((b) => !othersDecide(b)).length + state.changes.filter((c) => !othersDecide(c)).length + cards
 }
 
 /** Whether someone else decides on it (Latet Enterprise): you may stop or undo it, not approve it. */

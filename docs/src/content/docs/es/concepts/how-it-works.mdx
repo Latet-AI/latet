@@ -175,9 +175,9 @@ cifrados del propio proveedor con una regla integrada, solo en los turnos del mo
 dirección del proveedor. Todas las demás partes de la petición, incluidas la dirección, la consulta
 y las cabeceras, se lee antes de salir, y una parte que Latet no conoce detiene la petición ([Cada
 parte de una petición](../protection-scope/#cada-parte-de-una-petición)), salvo un miembro del
-cuerpo que ningún perfil nombra todavía, que se lee entero y se comprueba, y pasa cuando nada en él
-se enmascararía y no nombra nada sobre lo que actúe el proveedor ([Nuevos miembros de las
-peticiones](../../getting-started/upgrading-to-0-11/#nuevos-miembros-de-las-peticiones)).
+cuerpo que ningún perfil nombra todavía, o un valor nuevo, que se lee entero y se comprueba, y espera
+tu aprobación cuando nada en él se enmascararía y no nombra nada sobre lo que actúe el proveedor
+([Nuevos miembros y valores](../../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores)).
 
 Después, una comprobación final lee los textos de cada petición antes de que salga, los que Latet
 enmascara, como en el modo cliente, y detiene la que dejaría salir un valor en claro, diciendo por

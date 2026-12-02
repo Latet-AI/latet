@@ -227,6 +227,14 @@ def test_each_route_the_server_mounts_is_under_the_rule_its_page_needs(cluster):
         ("/approvals/changes/{id}", ("POST",)),
         ("/approvals/batches/{id}", ("POST",)),
     }
+    new_parts = {  # 0.16.0's (ee/new_parts_api.py): under E5's one rule, the routes check who decides (the values: the
+        # security role alone, from the server's own pages in a session the company's sign-in opened)
+        ("/approvals/new-parts", ("GET", "HEAD")),
+        ("/approvals/new-parts/approved", ("GET", "HEAD")),
+        ("/approvals/new-parts/{card}/values", ("GET", "HEAD")),
+        ("/approvals/new-parts/{card}", ("POST",)),
+        ("/approvals/new-parts/approved/{approval}", ("DELETE",)),
+    }
     term_sync = {  # E6's (ee/sync/api.py, Task 12): one row, terms.manage's, its sources and their secrets with it
         ("/term-sync", ("GET", "HEAD")),
         ("/term-sync/gone", ("GET", "HEAD")),
@@ -250,6 +258,7 @@ def test_each_route_the_server_mounts_is_under_the_rule_its_page_needs(cluster):
         **{(f"{API}/ee{path}", methods): rule for (path, methods), rule in sign_in.items()},
         **{(f"{API}/ee{path}", methods): rule for (path, methods), rule in events.items()},
         **{(f"{API}/ee{path}", methods): "/ee/approvals" for path, methods in approvals},
+        **{(f"{API}/ee{path}", methods): "/ee/approvals" for path, methods in new_parts},
         **{(f"{API}/ee{path}", methods): "/ee/term-sync" for path, methods in term_sync},
     }
     assert len(cluster.server.edition.dashboard_routes(dashboard)) == len(ruled)  # every one of them behind the gate

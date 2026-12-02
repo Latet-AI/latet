@@ -142,13 +142,14 @@ Para instalar una versión concreta en lugar de la última, por ejemplo, para vo
 latet upgrade --to 0.9.9
 ```
 
-Al volver a la versión con la que se hizo una copia, ofrece restaurar esa copia. Dice cuántos valores
-ha aprendido la caja fuerte desde la copia, que se perderían, y te lo pregunta en tu terminal. Por
-defecto tus datos se quedan como están: la versión más antigua los sigue leyendo donde la más nueva
-solo añadió. Si la restauras, tus archivos tal como están ahora se copian antes, en una copia propia;
-si la restauración falla a medias, tus archivos vuelven a su sitio, y lo dice. Una versión más antigua
-no tiene las correcciones de las siguientes: un agente no puede ejecutar `latet upgrade --to` hacia
-una de ellas, lo ejecutas tú.
+Al volver a la versión con la que se hizo una copia, ofrece restaurar esa copia. Dice cuántos valores ha aprendido la
+caja fuerte desde la copia, que se perderían, y te lo pregunta en tu terminal. Por defecto tus datos se quedan como
+están: la versión más antigua los sigue leyendo donde la más nueva solo añadió. Al volver de la 0.16.0 a una versión
+anterior, pon antes `unknown_members` en `check` o `refuse`, y cada proyecto que indique `ask` en `refuse`: las
+versiones anteriores no arrancan con un `ask` en `config.yaml`, y omiten el del `latet.yaml` de un repositorio. Si la
+restauras, tus archivos tal como están ahora se copian antes, en una copia propia; si la restauración falla a medias,
+tus archivos vuelven a su sitio, y lo dice. Una versión más antigua no tiene las correcciones de las siguientes: un
+agente no puede ejecutar `latet upgrade --to` hacia una de ellas, lo ejecutas tú.
 
 ## Instalar con un agente de IA
 

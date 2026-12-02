@@ -174,9 +174,10 @@ Con `ANTHROPIC_BASE_URL` apuntando a él, cada petición pasa por el daemon, que
   petición](../../concepts/protection-scope/#cada-parte-de-una-petición)), salvo una cabecera
   `anthropic-*` nueva o un valor nuevo de `anthropic-beta`, que pasan una vez que la comprobación
   final los ha leído, y una cabecera `x-claude-code-*` nueva, que quita y cuenta; un miembro del
-  cuerpo que ningún perfil nombra todavía se lee entero y se comprueba, y pasa tal como llegó cuando
-  nada en él se enmascararía y no nombra nada sobre lo que actúe el proveedor ([Nuevos miembros de
-  las peticiones](../../getting-started/upgrading-to-0-11/#nuevos-miembros-de-las-peticiones));
+  cuerpo que ningún perfil nombra todavía, o un valor nuevo, se lee entero y se comprueba, y espera tu
+  aprobación en el panel cuando nada en él se enmascararía y no nombra nada sobre lo que actúe el
+  proveedor, o pasa tal como llegó con `unknown_members: check` ([Nuevos miembros y
+  valores](../../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores));
 - si no, reenvía el cuerpo byte a byte, y las cabeceras salvo las que quita y cuenta
   ([Las cabeceras que quita Latet](../../getting-started/upgrading-to-0-11/#las-cabeceras-que-quita-latet));
 - registra el intercambio para el [panel](../../dashboard/), sin sus credenciales.

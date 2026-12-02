@@ -1,8 +1,10 @@
 import type {
   ApprovalDecision,
   ApprovalEvent,
+  ApprovedView,
   Batch,
   BatchState,
+  CardView,
   ChangeState,
   ColumnOpinions,
   ConfigUpdate,
@@ -25,6 +27,7 @@ import type {
   RecognizerDraft,
   RecognizerEntry,
   RecognizerReport,
+  RefusedView,
   RequestException,
   ReviewerKey,
   ReviewerPrompt,
@@ -503,6 +506,29 @@ export const api = {
   /** Take an approved exception away: it raises protection, so it applies at once. 404 when none has that id. */
   revokeException: (id: string) =>
     send<{ ok: true; rules_version: number | string }>('DELETE', `/exceptions/${encodeURIComponent(id)}`),
+  /**
+   * The cards that wait and the refused parts that last (0.16.0): each value and name read again with every detector
+   * as it is listed, so it is read when the page needs it, never polled tightly (lib/newParts: NEW_PARTS_POLL_MS).
+   */
+  newParts: (signal?: AbortSignal) => get<{ cards: CardView[]; refused: RefusedView[] }>('/new-parts', signal),
+  /** How many cards wait for your own decision, the menu's badge: read with no detector, so it can be read often. */
+  newPartsCount: (signal?: AbortSignal) => get<{ waiting: number }>('/new-parts/count', signal),
+  /** A card approved or refused, whole, or the parts of those indices alone: either way the card ends. */
+  decideCard: (id: string, action: 'approve' | 'refuse', parts?: readonly number[], anyText?: readonly number[]) =>
+    send<{ ok: true; state: 'approved' | 'refused' | 'partly' }>('POST', `/new-parts/${encodeURIComponent(id)}`, {
+      action,
+      ...(parts === undefined ? {} : { parts }),
+      // Of the parts approved, those approved for any text at their place (a new field holding a text).
+      ...(anyText === undefined || anyText.length === 0 ? {} : { any_text: anyText }),
+    }),
+  /** A refused part asked about again, once: its next request opens a card. */
+  askAgain: (id: string) => send<{ ok: true }>('POST', `/refused-parts/${encodeURIComponent(id)}/ask-again`),
+  /** Your approved new parts and your company's, each with its state now. */
+  approvedParts: (signal?: AbortSignal) => get<{ approved: ApprovedView[] }>('/approved-parts', signal),
+  /** Yours revoked, or your company's refused for you alone: at once. */
+  revokeApprovedPart: (id: string) => send<{ ok: true }>('DELETE', `/approved-parts/${encodeURIComponent(id)}`),
+  /** One you approved, for 90 days from now. */
+  renewApprovedPart: (id: string) => send<{ ok: true; ends: string }>('POST', `/approved-parts/${encodeURIComponent(id)}/renew`),
   /** The batches waiting for your approval (works with the history off). */
   approvals: (signal?: AbortSignal) => get<{ batches: Batch[]; viewers: number }>('/approvals', signal),
   /** Approve a batch (with the values you masked in it) or stop it: 409 when it no longer waits, 422 for a mask refused. */

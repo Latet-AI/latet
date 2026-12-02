@@ -44,11 +44,13 @@ stricter values of their own. To lock a setting at Latet's default, write it in 
 - **Guidance for the local reviewer** in the policy is always given to it, before the person's own.
 - **In every project too:** Latet stays on in every project, and a project's own settings never take it below the
   floor.
-- **New request members:** `unknown_members: refuse` refuses, for every person and API key, a request member no request
-  profile names yet, as Latet did before 0.15.0, a text or a list of texts outside a provider's item still passing on a
-  request Latet only checks (Claude Code, Bedrock, Vertex) once the final check has read it ([New request
-  members](../../getting-started/upgrading-to-0-11/#new-request-members)); `unknown_members: check` locks nothing, since
-  anyone may refuse them.
+- **New members and values:** `unknown_members: ask` has, for every person and API key, a request that carries
+  something Latet does not know yet (a member no request profile names, a new value, ID form, cache key form or model)
+  wait for an approval, and nobody can set `check`; `unknown_members: refuse` refuses such a request for everyone, as
+  Latet did before 0.15.0, a text field no profile names on a request Latet only checks (Claude Code, Bedrock, Vertex)
+  included ([New members and values](../../getting-started/upgrading-to-0-11/#new-members-and-values)).
+  `unknown_members: check` locks nothing, since anyone may ask or refuse. With central approvals, the security team
+  decides what waits, for everyone ([New in requests](../approvals/#new-in-requests)).
 
 `latet policy check policy.yaml` reads a file before it is put in place: what it locks, what it leaves to each person,
 whose exceptions count, and what in it could not be read. A setting with a mistake in it, or written with no value
@@ -110,6 +112,10 @@ under `company`, the license needs `approvals`; without it, `company` still lock
 administration's save of an API key's settings still approves the exceptions it adds. Under either value an exception
 that waits grants nothing and is never refused as going below the policy: what the policy judges is its approval, when
 it comes.
+
+With `company`, and a license that lists `approvals`, what requests carry that Latet does not know yet goes to the
+security team too, as under `--changes security`, and one approval of theirs lets every person and API key through
+([New in requests](../approvals/#new-in-requests)); a person's own approvals of such parts then let nothing through.
 
 ## On a Latet server
 

@@ -1,14 +1,21 @@
 """The daily check's report (`.github/workflows/agent-drift.yml`): every request an agent sent to the stand-in of its
-provider (`stand_in.py`'s record, one JSON line each), read by Latet's inspection as the gateway reads it, and each
-member no profile declares named by its JSON path, the member's name last.
+provider (`stand_in.py`'s record, one JSON line each), read by Latet's inspection as the gateway reads it, each member
+no profile declares named by its JSON path, the member's name last, and each new value, ID form, cache key form and
+model by what a card shows of it.
 
 A request is read as the gateway reads it: its route from its path (``RouteTable``), its protocol (``protocol_for``),
 whether Latet only checks it (``verify_only``: Claude Code's, by its headers), the body scan of its protocol; and its
-body by ``inspect_body`` under ``unknown_members: check``, told the place of each member no profile declares
-(``observe``). A body the inspection refuses all the same (a dedicated reader's member, as ``stream_options``, which the
-walk's new rule never reaches) is listed by its category. A run fails too when it did not start, crashed, hung, sent no
-request, or did not finish its scripted turn (the shell tool called, its result brought back): a canary that sees
-nothing says so.
+body by ``inspect_body`` twice, so that neither reading hides what the other finds: under ``unknown_members: check``,
+as before 0.16.0, told the place of each member no profile declares (``observe``), and under ``ask``, the default, told
+each new part (``observe_part``). Under ``ask`` the walk stops at the first part it refuses (a control value a card
+cannot show), where under ``check`` it reads that value by the new rule and goes on to the members after it. A new part
+is named by its kind, its place and what a card shows of it (``NewPart.shown``), never by the request's own text: a
+known member's new value as it is (a short word, never a text), an ID form or a cache key form by its shape, never an
+ID or a key, a model by its name; a member's leaves, parts too under ``ask``, are left to the member's path. A body
+either reading refuses (a dedicated reader's member, as ``stream_options``, which the walk's new rule never reaches; a
+value a card cannot show, under ``ask``) is listed by its category, the reading under ``check`` first. A run fails too
+when it did not start, crashed, hung, sent no request, or did not finish its scripted turn (the shell tool called, its
+result brought back): a canary that sees nothing says so.
 
 The names are the canary's own traffic, never a person's. The summary goes to ``--summary`` (by default the file
 ``$GITHUB_STEP_SUMMARY`` names) and to the standard output; the status is 1 when anything was found, 0 otherwise.
@@ -24,15 +31,18 @@ import os
 import re
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from latet.gateway.body_coverage import BodyRefused, Ledger, inspect_body
+from latet.gateway.body_coverage import _NEW_WORDS, BodyRefused, Ledger, UnknownMembers, inspect_body
 from latet.gateway.cloud import shape_of
 from latet.gateway.mediate import _scan, protocol_for, verify_only  # the gateway's own reading of a request
-from latet.gateway.routes import RouteTable
+from latet.gateway.new_parts import NewPart
+from latet.gateway.routes import RouteTable, Upstream
 from latet.protocols import codec
+from latet.protocols.base import BodyScan
 
 ROUTES = RouteTable()
 # Where the stand-in takes each protocol (the routes of Latet's own), for a body read without its path.
@@ -48,13 +58,17 @@ _BACKTICK = "`"
 @dataclass(frozen=True)
 class Reading:
     """One request as the inspection read it: ``paths``, each member no profile declares, by its JSON path (once each,
-    in the order it was met), and ``names``, its name, the path's last step; ``refused``, the category of the refusal
-    of its body, None when it passes; and whether Latet only checks it (``checked_only``), as Claude Code's."""
+    in the order it was met), and ``names``, its name, the path's last step (both as the reading under ``check`` finds
+    them); ``refused``, the category of the refusal of its body (under ``check``, else under ``ask``), None when both
+    readings pass; whether Latet only checks it (``checked_only``), as Claude Code's; and ``parts``, each new value, ID
+    form, cache key form and model as (kind, JSON path, shown), once each, in the order the reading under ``ask`` met
+    them."""
 
     paths: tuple[str, ...] = ()
     refused: str | None = None
     checked_only: bool = False
     names: tuple[str, ...] = ()
+    parts: tuple[tuple[str, str, str], ...] = ()
 
 
 def _quoted(name: str) -> str:
@@ -62,22 +76,63 @@ def _quoted(name: str) -> str:
     return json.dumps(name, ensure_ascii=True).replace(_BACKTICK, "\\u0060")
 
 
+def _key(name: str) -> str:
+    return "." + name if _NAME.match(name) else "[" + _quoted(name) + "]"
+
+
 def json_path(place: tuple[str | int, ...]) -> str:
     """A member's place (its keys and indexes from the body's top) as a JSON path, any key no plain name quoted."""
-    steps = ["$"]
-    for step in place:
-        if isinstance(step, int):
-            steps.append(f"[{step}]")
-        elif _NAME.match(step):
-            steps.append("." + step)
-        else:
-            steps.append("[" + _quoted(step) + "]")
-    return "".join(steps)
+    return "$" + "".join(f"[{step}]" if isinstance(step, int) else _key(step) for step in place)
+
+
+def part_path(place: str) -> str:
+    """A new part's place (``NewPart.place``: a JSON pointer whose every index is ``*``) as a JSON path."""
+    segments = place.split("/")[1:]
+    return "$" + "".join(
+        "[*]" if segment == "*" else _key(segment.replace("~1", "/").replace("~0", "~")) for segment in segments
+    )
+
+
+def _named(part: NewPart) -> tuple[str, str, str] | None:
+    """A new part as the summary names it, (kind, JSON path, shown); None for a member's leaf, which its member's path
+    names. What a card shows of a value, an ID form, a cache key form or a model is always something (``NewPart``)."""
+    if part.kind == "member":
+        return None
+    return part.kind, part_path(part.place), part.shown or ""
 
 
 def _name(place: tuple[str | int, ...]) -> str:
     last = str(place[-1]) if place else ""
     return last if _NAME.match(last) else _quoted(last)
+
+
+def _refusal(
+    body: dict[str, Any],
+    protocol: str,
+    upstream: Upstream,
+    scan: BodyScan,
+    checked_only: bool,
+    mode: UnknownMembers,
+    *,
+    observe: Callable[[tuple[str | int, ...]], None] | None = None,
+    observe_part: Callable[[NewPart], None] | None = None,
+) -> str | None:
+    """One reading of ``body`` under ``mode``: the category of its refusal, None when it passes."""
+    try:
+        inspection = inspect_body(
+            body,
+            protocol,
+            upstream,
+            scan,
+            checked_only,
+            Ledger(),
+            unknown_members=mode,
+            observe=observe,
+            observe_part=observe_part,
+        )
+    except BodyRefused as error:
+        return error.code
+    return inspection.problem
 
 
 def read(
@@ -106,16 +161,15 @@ def read(
         return Reading(refused="body-shape", checked_only=checked_only)
     refused = "unreadable: " + ", ".join(scan.unreadable) if scan.unreadable else None
     places: list[tuple[str | int, ...]] = []
-    try:
-        inspection = inspect_body(
-            body, protocol, upstream, scan, checked_only, Ledger(), unknown_members="check", observe=places.append
-        )
-    except BodyRefused as error:
-        refused = refused or error.code
-    else:
-        refused = refused or inspection.problem
+    parts: list[NewPart] = []
+    # Both readings, whatever the first finds: the members as before 0.16.0, the new parts as the default reads them.
+    checked = _refusal(body, protocol, upstream, scan, checked_only, "check", observe=places.append)
+    asked = _refusal(body, protocol, upstream, scan, checked_only, "ask", observe_part=parts.append)
+    refused = refused or checked or asked
     found = {json_path(place): _name(place) for place in places}  # once each, in the order met
-    return Reading(tuple(found), refused, checked_only, tuple(found.values()))
+    # Once each too: the walk tells a part once by its holder as well, which the summary does not name.
+    named = dict.fromkeys(filter(None, map(_named, parts)))
+    return Reading(tuple(found), refused, checked_only, tuple(found.values()), tuple(named))
 
 
 def undeclared(body: Any, protocol: str, **selection: Any) -> list[str]:
@@ -135,10 +189,12 @@ class Run:
     names: dict[str, str] = field(default_factory=dict)  # each one's name, by its path
     refused: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    # Each new value, ID form, cache key form and model, as (kind, JSON path, shown): in how many requests.
+    parts: Counter[tuple[str, str, str]] = field(default_factory=Counter)
 
     @property
     def failed(self) -> bool:
-        return bool(self.paths or self.refused or self.problems)
+        return bool(self.paths or self.parts or self.refused or self.problems)
 
 
 def _ending(agent: dict[str, Any]) -> str | None:
@@ -188,6 +244,7 @@ def run(record: Path) -> Run:
         reading = read(body, protocol, method=method, path=path, headers=headers)
         found.paths.update(reading.paths)
         found.names.update(zip(reading.paths, reading.names, strict=True))
+        found.parts.update(reading.parts)
         if reading.refused is not None:
             found.refused.append(f"{where}: refused ({reading.refused})")
     endings = [entry["agent"] for entry in entries if "agent" in entry]
@@ -205,31 +262,44 @@ def run(record: Path) -> Run:
     return found
 
 
+def _part_line(part: tuple[str, str, str], count: int, requests: int) -> str:
+    """``- new value `ultra` at `$.reasoning.effort`, in 3 of 4 requests``; a model by its name alone."""
+    kind, path, shown = part
+    named = f"new {_NEW_WORDS[kind]}" + (f" `{shown}`" if shown else "")
+    where = "" if kind == "model" else f" at `{path}`"
+    return f"- {named}{where}, in {count} of {requests} requests"
+
+
 def summary(runs: list[Run]) -> str:
     lines = ["## Agent drift", ""]
     if not runs:
         lines.append("Nothing was read: no run was recorded.")
     elif not any(found.failed for found in runs):
-        lines.append("Every request of every run was read with no member no profile declares.")
+        lines.append("Every request of every run was read, and each held only what a profile declares.")
     else:
         lines.append(
-            "What the runs found is listed below, each member no profile declares by its JSON path, the member's name"
-            " last."
+            "What the runs found is listed below: each member no profile declares by its JSON path, the member's name"
+            " last; each new value, ID form and cache key form at its JSON path, a form by its shape; each new model by"
+            " its name."
         )
     for found in runs:
         lines += ["", f"### {found.name}" + (f": `{found.agent.replace(_BACKTICK, '')}`" if found.agent else "")]
         if not found.failed:
-            lines.append(f"{found.requests} requests, each read with no member no profile declares.")
+            lines.append(f"{found.requests} requests, each holding only what a profile declares.")
             continue
         for path, count in found.paths.items():
             lines.append(f"- `{found.names[path]}` at `{path}`, in {count} of {found.requests} requests")
+        lines += [_part_line(part, count, found.requests) for part, count in found.parts.items()]
         lines += [f"- {refused}" for refused in found.refused]
         lines += [f"- {problem}" for problem in found.problems]
     return "\n".join(lines) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Name each member no profile declares in the agents' requests.")
+    parser = argparse.ArgumentParser(
+        description="Name what no profile declares in the agents' requests: each member, new value, ID form, cache key"
+        " form and model."
+    )
     parser.add_argument("records", nargs="*", type=Path, help="the stand-in's record of each run")
     parser.add_argument("--summary", type=Path, help="where the summary goes (default: $GITHUB_STEP_SUMMARY)")
     arguments = parser.parse_args(argv)

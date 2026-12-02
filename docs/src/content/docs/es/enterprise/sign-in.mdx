@@ -462,15 +462,19 @@ sus roles, y los pierden cuando lo dejan.
 | --- | --- | --- |
 | usuario | sus propios datos, y las claves de API que controla | sus ajustes, por encima del mínimo de la empresa; los de una clave controlada |
 | responsable de grupo | los informes de sus grupos | nada |
-| seguridad | todos los informes | las directrices, los términos, las aprobaciones, el SIEM |
+| seguridad | todos los informes; con aprobaciones centrales, los textos de las personas y los valores de una tarjeta de la empresa, en una sesión del inicio de sesión de la empresa | las directrices, los términos, las aprobaciones, el SIEM |
 | auditor | los informes, el historial de las directrices y el registro de administración, en solo lectura | nada |
 | administrador | personas, grupos y claves de API | el inicio de sesión, los roles, la licencia, las claves de API y quién las controla |
 
 En la línea de comandos los roles son `group-lead`, `security`, `auditor` y `admin`. Un responsable de grupo ve los
-informes de cada grupo del que forma parte. Ningún rol da acceso a los valores, los textos ni el historial de otra
-persona. Un administrador que crea un código para alguien y se conecta como esa persona queda anotado en el registro de
-administración y se le muestra a esa persona: en un aviso durante 14 días, y siempre en la lista de sus equipos
-(consulta [Conectar un equipo](#conectar-un-equipo)).
+informes de cada grupo del que forma parte. Ningún rol da acceso a la caja fuerte ni al historial de otra persona. Con
+[aprobaciones centrales](../approvals/), el rol Seguridad abre los textos de otra persona en el Revisor en directo y los
+valores de una tarjeta de la empresa de Nuevo en las peticiones, solo en una sesión abierta con el inicio de sesión de
+la empresa, y no se muestra nada antes de que la apertura se escriba en el registro de administración: la primera
+apertura de un texto por cada persona del rol, los valores de una tarjeta de la empresa como mucho una vez por hora para
+cada persona y tarjeta. Un administrador que crea un código para alguien y se conecta como esa persona queda anotado en
+el registro de administración y se le muestra a esa persona: en un aviso durante 14 días, y siempre en la lista de sus
+equipos (consulta [Conectar un equipo](#conectar-un-equipo)).
 
 Un rol dado a un grupo que envía SCIM lo recibe también quien tenga un token SCIM, porque un token puede poner personas
 en ese grupo: la página **Personas y grupos** lo dice. Donde esto importe, asigna los roles a grupos creados a mano.

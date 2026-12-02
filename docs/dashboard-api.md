@@ -463,6 +463,54 @@ type CompanyBatchRow = Asked & { agent: string; kinds: string[]; items: number }
 //   not expect: 500 unexpected. Every refusal and every decision not taken is {error, code}: the page words it by its code.
 // /me's edition.approvals: {changes: 'self' | 'security' | 'controllers', live_review: 'self' | 'security',
 //   deciders: string[], deciders_more: number, text_deciders: string[], text_deciders_more: number}
+
+// One approval for every person (0.16.0, src/latet/ee/new_parts_api.py): the company's cards of new parts, for the
+// security team, and an API key's, for its controllers. The lists say kinds, places and counts alone: never a value, a
+// shape, an example, a length, nor a new field's place (a new member's leaf sits at or below the member the client
+// named, so its place, its parent's too, can be the client's names). Lists: in every standing of a license that lists
+// approvals; a card's values, a decision and a revoke: refused once a trial ended (403 trial-ended); a decision and a
+// revoke from a session the company's sign-in did not open while company_changes says sso (403 company-sign-in).
+type DeciderPart = { index: number; kind: 'member' | 'value' | 'id' | 'cache-key' | 'model'; place: string | null
+                     // place: null for a new field, but on a card whose values are opened
+                     holder: string; leaf: string; people: number; requests: number; alone: boolean
+                     may_approve: boolean       // you, by the requesters' rule: not among those who met it (nor a key
+                                                // you control), or two other people met it too, none standing for a
+                                                // key you control (a key counts as the people who control it, itself
+                                                // where nobody does: a key and its controller are one requester)
+                     nobody: boolean            // nobody of the security team may approve it
+                     shown?: string | null }    // only on a card whose values are opened: the value as it was sent,
+                                                // an ID's or a cache key's shape, a model's name; null where the card
+                                                // shows none (a text, a number); never one requester's example or length
+type DeciderCard = { id: string; scope_kind: 'company' | 'identity' | 'key'; owner: string | null  // whose own, if any
+                     owner_name: string | null                              // and their name
+                     destination: string; profile_label: string; waiting_for: 'security' | 'controllers'
+                     opened: string; parts: DeciderPart[]; others: number   // parts a detector stops now: not shown
+                     nobody: 'nobody-may' | null    // a code, when nobody of the team may approve a part: the page
+                                                    // words it
+                     values: boolean }              // whether its values are in it: only as GET …/values answers
+// GET /ee/approvals/new-parts → {cards: DeciderCard[]}   (oldest first; 403 not-yours to whoever decides none; values
+//   false in every session)
+// GET /ee/approvals/new-parts/{card}/values → DeciderCard (values true): a company card's values, under the Live
+//   Reviewer's safeguards (design §6): from the server's own pages (403 not-our-page) and a session the company's
+//   sign-in opened (403 company-sign-in, whatever company_changes says), both before anything is read; for a person of
+//   the security role alone (403 not-yours to anyone else, administrators and a key's controllers included: an API
+//   key's card shows no values); while the company's cards go to the security team (403 not-routed); each part read
+//   again with every detector by its opener's rules. Its opening is written to the administration log before anything
+//   of it is answered: approval.opened {kind: "new-parts", item: <card id>, route: "security"}, target whose own the card
+//   is (none for the company's), never a value, a field's name or a place, once an hour at most for each decider and
+//   card; one that cannot be written answers 503 opening-unrecorded with nothing of the card. 404 for no company card
+//   that waits with that id
+// POST /ee/approvals/new-parts/{card} {action: "approve" | "refuse", parts?: number[]} → {ok, state, approvals}
+//   (a company card: the security team, issuer security; a key's: one of its controllers, issuer controllers); an
+//   approval with parts left out approves the parts the list shows you, never another; 403 requesters (a part you met
+//   yourself, which two others have not), not-yours, not-routed (central approvals turned off since it opened: the
+//   card goes at the list's next read); 404; 409 stale, full
+// GET /ee/approvals/new-parts/approved → {approved: [{id, scope_kind, owner, owner_name, kind, place (null for a new
+//   field), holder, leaf, destination, profile_label, issued_by, granted, ends, state, requesters: number,
+//   refused_by: number}]}   (the security team's;
+//   newest first; state by the database's clock and the license: suspended while the company's approvals do not apply)
+// DELETE /ee/approvals/new-parts/approved/{id} → {ok}: revoked for everyone (the security team alone: 403 not-yours to
+//   anyone else, who refuses one for themselves with DELETE /approved-parts/{id}); 404
 ```
 
 ## Term sync (Latet Enterprise, on a server, src/latet/ee/sync/api.py)
@@ -724,6 +772,9 @@ type SettingsChange = {
 //   text_deciders: string[]; text_deciders_more: number
 //                                                   // who decides on the texts, 20 at most, and how many more
 // }                                                // the lists are [] for 'self', and when nobody can decide yet
+// /me's edition.new_parts_to_security: boolean (0.16.0; present where edition.approvals is): whether what this identity's
+//   agents send that Latet does not know yet goes to the security team, who see its values and approve it for everyone
+//   (central approvals); the dashboard tells the person, beside who decides
 ```
 
 ## Request exceptions (P2-7, D3, D4, R-75)
@@ -757,6 +808,106 @@ type RequestException = {
 // "renewed") and the fields above, so that the page says before you approve what it lets through, and that one for the
 // whole identity covers every request of yours (R-75).
 ```
+
+## New parts: cards, refused parts and approvals (notes/unknown-values-design.md §3 to §7, src/latet/api/rest.py)
+
+What a request carries that Latet does not know yet (a new value, ID form, cache key form, model or field), under
+`unknown_members: ask` (and a new model under `check`), stops the request and opens a **card** (or joins the one of the
+same set); approving it makes an **approved new part**, looked up when a request is judged, never written into the
+settings or the routes. On a computer you decide your own cards; on a server each person decides their own, in their
+space, and an API key's wait for the administration, which decides them with an administration token
+(`/_latet/server/v1/admin/new-parts`, `latet server new-parts`). Where no new parts are kept (a dashboard whose runtime
+has none), `GET /new-parts` and `GET /approved-parts` answer empty lists and the four writes answer `404 {error}`, with
+no `code`.
+
+```ts
+type PartView = {
+  index: number                // the part's place on its card: what deciding it part by part names
+  kind: "member" | "value" | "id" | "cache-key" | "model"
+  place: string; holder: string  // JSON pointer (indices as `*`); the holding item's "<type>:<role>", or ""
+  leaf: "string" | "number" | "boolean" | "null" | "object" | "array"  // its value's JSON kind, with your history
+                               // off too; "object" and "array": an empty one
+  shown: string | null         // the value, an ID's or a cache key's shape (`at_<uuid>`), a model's name; null with
+                               // your history off, and for a field's value no card shows (a text, a number)
+  example: string | null       // of an ID or a cache key, one your own requests sent, cut (`at_0193…`); null otherwise
+  length: number | null        // the length of your own value; null where it is not kept, and with your history
+                               // off (a short word's length nearly gives it away)
+  people: number; requests: number; alone: boolean  // who met it and how often; alone: one requester only
+}
+type CardView = {
+  id: string                   // `c` and 10 hexadecimal characters
+  label: string                // the agent, in Latet's words: "Your agent" unless a `latet <agent>` launch named it
+  destination: string; profile_label: string  // the destination's name; the request profile in Latet's words
+                               // ("ChatGPT Codex Responses API"), never the client's
+  scope_kind: "identity" | "key" | "company"
+  waiting_for: "you" | "security" | "administration" | "controllers"
+  parts: PartView[]            // only the parts your own requests met
+  others: number               // the parts of the card you do not see
+  opened: string               // ISO time
+}
+type RefusedView = {           // a refused part's record: while it lasts its requests are refused, and no card opens
+  id: string                   // `r` and 10 hexadecimal characters
+  kind: PartView["kind"]; place: string; holder: string
+  shown: string | null         // null with your history off
+  destination: string; profile_label: string
+  refused: string; until: string  // ISO times: refused, and when the record goes (30 days later)
+  asked_again: boolean         // asked about again already (once per record)
+  refused_by: "you" | "security" | "administration" | "controllers"  // who refused it: whom the viewer's cards go
+                               // to (on a computer, always "you"; on a server with central approvals, the company's
+                               // records, refused by its security team)
+}
+type ApprovedView = {
+  id: string                   // `a` and 10 hexadecimal characters
+  kind: PartView["kind"]; place: string; holder: string
+  shown: string | null         // only where your own requests met it, with your history on
+  destination: string; profile_label: string
+  scope_kind: "identity" | "key" | "company"
+  issued_by: "you" | "security" | "administration" | "controllers"
+  granted: string; ends: string  // ISO times; 90 days at most
+  state: "active" | "suspended" | "declared" | "revoked" | "ended" | "refused-for-you"
+                               // suspended: a later version reads its place otherwise (R-100), it needs approval
+                               // again, and so is one that grants you nothing now (one you issued while your cards
+                               // go to someone else; the company's once its approvals stop applying, after a trial
+                               // or a removal of the license); declared: now known to Latet; ended: past its
+                               // end, listed 30 days more; refused-for-you: the company's, refused for you alone
+}
+// GET /new-parts → {cards: CardView[], refused: RefusedView[]}   (oldest first). Each value and field name shown is
+//   read again with every detector, with your rules and vault as they are now: a part a detector now stops is not
+//   shown (and stays refused: its request's finding refuses it), and a card with nothing left to show is not listed.
+// GET /new-parts/count → {waiting: number}: how many cards wait for your own decision (waiting_for "you"), the menu's
+//   badge: counted from the cards as kept, no value read and no detector run (a card all of whose parts a detector now
+//   stops still counts, though GET /new-parts lists it no more, until it is decided or dropped); 0 where no new parts
+//   are kept.
+// POST /new-parts/{card} {action: "approve" | "refuse", parts?: number[]} → {ok: true, state: "approved" | "refused"
+//   | "partly"}: the card whole, or the parts of those indices; either way the card ends, and a part neither approved
+//   nor refused comes back on a card of its own at its next request. Each part is read again with every detector before
+//   it is approved: one a detector stops is approved by nothing ("refused" when none is left). A refusal keeps a
+//   record of each part for 30 days. 400 for another action or parts that are not indices of the card's, each once;
+//   403 {code: "not-yours"} for a card that waits for someone else; 409 {code: "stale"} for one that no longer waits
+//   (decided, dropped, unknown); 409 {code: "full"} past the approvals you may hold at once (128): nothing written. 404
+//   {error} only where no new parts are kept.
+// POST /refused-parts/{id}/ask-again → {ok: true}: its next request opens a card again; 404 for no record of yours that
+//   lasts and that GET /new-parts lists (one whose part a detector now stops is asked about no more); 409
+//   {code: "already-asked"} once it was asked about.
+// GET /approved-parts → {approved: ApprovedView[]}   (yours and the company's, newest first; states by the clock
+//   approvals are judged by: a server's database clock, as the space last read it)
+// DELETE /approved-parts/{id} → {ok: true}: yours revoked, or the company's refused for you alone (your requests ask
+//   again), at once, on the next request and the next frame, on every instance of a server; again {ok: true} for one
+//   already revoked or refused; 404 for no approval of that id among yours and the company's (someone else's is
+//   answered so, saying nothing of it); 409 {code: "stale"} when its write found it gone.
+// POST /approved-parts/{id}/renew → {ok: true, ends}: yours, one you issued, for 90 days from now; 403
+//   {code: "not-yours"} for one you did not issue (the company's, your security team's); 409 {code: "stale"} for one
+//   revoked or now known to Latet; 404 for no approval of that id among yours and the company's.
+```
+
+- **Only your signed-in session decides.** The four writes are `_guarded` (the session cookie and `X-Latet-UI: 1`), and
+  also come from the dashboard's own pages: a `Sec-Fetch-Site` other than `same-origin` (another site, the same site on
+  another port, `none` for a link opened from outside the page) answers `403 {code: "not-our-page"}`; a client that
+  sends no fetch metadata is let through. The bridge's token opens no session (401), a launch key is none either, and
+  no route under `/_latet/admin/` decides a card (404).
+- **What is said elsewhere.** Every message is Latet's fixed words with a `code`, never a part. `GET /_latet/health`
+  says `new_parts: {waiting}`, the count of cards that wait (null where none are kept, and always in a server's space,
+  whose cards `latet server status` counts), which `latet doctor` says beside the mode.
 
 ## Company endpoints (src/latet/integrations/routes.py, gateway/cloud.py)
 

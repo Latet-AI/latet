@@ -63,17 +63,21 @@ nothing it did not account for:
   is read by the final check and passes, and a new `x-claude-code-*` header is taken off.
 - **The body.** Its texts are masked, or checked where Latet only checks the request. Every other
   member is held to its form (a model's id, a tool's name, a setting) and read by the final check
-  where it holds text. A member no profile names yet is read whole and checked: it leaves as it came
-  when nothing in it would be masked and it names no file, address, stored conversation or model,
-  and the request is refused otherwise, the agent told where the member was, never its name ([New
-  request members](../../getting-started/upgrading-to-0-11/#new-request-members)). `unknown_members:
-  refuse` refuses such members as before 0.15.0: a request that has one is refused, unless, on a
-  request Latet only checks, the member holds a text or a list of texts outside a provider's item,
-  which the final check reads.
+  where it holds text. Something no profile names yet, a new member or a new value of a member Latet
+  knows (a control value, an ID or a cache key of a new form, a new model), is read whole and checked:
+  when something in it would be masked, it holds an address or the ID of a stored resource, or a new
+  member's name points at a file, an address, a stored conversation or a model, the request is
+  refused, the agent told where it was, never its name; otherwise the request waits until you approve
+  it in the dashboard ([New members and
+  values](../../getting-started/upgrading-to-0-11/#new-members-and-values)). This is
+  `unknown_members: ask`, the default. `check` sends it as it came once checked, save a new model,
+  which waits for your approval; `refuse` refuses such a request as before 0.15.0, a text field no
+  profile names on a request Latet only checks included.
 
 In the dashboard, each exchange says whether every part of its request was read, or what let a
 part through: *checked only* (a value the final check read and did not need to mask), *a field no
-request profile names yet, read and checked*, *allowed by rule* (one of Latet's built-in rules, such
+request profile names yet, read and checked*, *a new value you approved* (or *your security team
+approved*), *allowed by rule* (one of Latet's built-in rules, such
 as the provider's own encrypted fields given back), or an
 [exception](../../getting-started/upgrading-to-0-11/#approving-an-exact-exception) you approved. A refusal tells the agent that nothing was sent. When a second attempt is refused
 after a first one reached the provider (a Bedrock request signed again once its AWS login had
@@ -198,8 +202,9 @@ schema of a structured output, a predicted output, and what a request says of wh
 its own (a remote MCP server's address and headers, a web search's location) and the other request
 settings are each held to the form their profile gives them, and read by the final check where they
 hold text; one no profile names yet is read whole and checked, and stops the request when something
-in it would be masked or it names a file, an address, a stored conversation or a model ([New request
-members](../../getting-started/upgrading-to-0-11/#new-request-members)). In Claude Code, the plugin
+in it would be masked or it names a file, an address, a stored conversation or a model, and waits for
+your approval otherwise ([New members and
+values](../../getting-started/upgrading-to-0-11/#new-members-and-values)). In Claude Code, the plugin
 masks the tools' descriptions, and the final check reads `metadata`, the schema of a structured
 output and the schemas of the tools' parameters (see below). A client other than Claude Code on a
 route Latet only checks (a subscription's sign-in, Bedrock, Vertex) has no plugin: the final check

@@ -104,6 +104,23 @@ Voir [Projets](../concepts/projects/#de-confiance-et-déclarés).
   et le corps sont chacun lus, retirés par une règle déclarée ou admis par une exception que vous avez
   approuvée, sinon la requête n'est pas envoyée, sur une machine comme sur un serveur
   ([Chaque partie d'une requête](../concepts/protection-scope/#chaque-partie-dune-requête)).
+- Ce qu'une nouvelle version d'un agent envoie et que Latet ne connaît pas encore (un nouveau
+  membre, une nouvelle valeur, un identifiant ou une clé de cache d'une forme nouvelle, un nouveau
+  modèle) : chaque détecteur le lit, une détection refuse la requête dans tous les modes, et sous
+  `unknown_members: ask`, la valeur par défaut, rien de la requête ne part tant qu'une personne n'a
+  pas approuvé ce qui est nouveau. Approuver demande la présence de la personne : une carte ne se
+  décide que dans la session du tableau de bord (sur un serveur, la connexion de la personne),
+  jamais avec la clé de lancement d'un agent. Sur un serveur avec Latet Enterprise et les
+  approbations centralisées, l'équipe de sécurité décide, pour tout le monde, et personne n'approuve
+  ce qu'il aurait pu produire lui-même, sauf si deux autres personnes l'ont aussi envoyé, comme les
+  comptent les cartes en attente (pour tout texte, aussi les enregistrements des parties refusées et
+  les approbations à ce champ). C'est une limite de la règle : pour une seule valeur, une personne
+  dont la carte de cette valeur n'attend plus n'est pas comptée ; pour tout texte, l'enregistrement
+  d'une partie refusée ne compte que tant que la portée le garde (ses 256 plus récents, pendant
+  leurs 30 jours), si bien qu'une personne dont la carte a été écartée comme sa plus ancienne, ou
+  dont l'enregistrement a été poussé dehors par des refus plus récents, n'est pas comptée ([Nouveaux
+  membres et nouvelles
+  valeurs](../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)).
 
 ## Hors du périmètre
 
@@ -112,13 +129,40 @@ Voir [Projets](../concepts/projects/#de-confiance-et-déclarés).
 - **Une machine compromise.** Un logiciel malveillant, d'autres utilisateurs de votre compte, ou un plugin
   ou un agent malveillant peuvent lire vos fichiers directement. Latet n'est pas un bac à sable.
 - **Un agent déterminé à réduire la protection de Latet, ou amené à le faire par la ruse.** Une
-  modification des réglages qui réduit la protection attend votre approbation, et les commandes qui
-  désactivent Latet refusent de s'exécuter dans un agent : un garde-fou contre les erreurs, pas un verrou.
-  Un agent s'exécute sous votre compte : un agent résolu à contourner ce garde-fou, ou trompé par une
-  injection de prompt, peut donc lire ce que lit Latet et approuver sa propre modification par l'interface
-  locale du daemon. Une vraie frontière exige que Latet s'exécute sous un autre utilisateur, ou sur une
-  autre machine ([Latet sur un serveur](../concepts/server/)). Voir
+  modification des réglages qui réduit la protection attend votre approbation, une carte de nouveautés
+  aussi, et les commandes qui désactivent Latet refusent de s'exécuter dans un agent : un garde-fou
+  contre les erreurs, pas un verrou. Un agent s'exécute sous votre compte : un agent résolu à contourner
+  ce garde-fou, ou trompé par une injection de prompt, peut donc lire ce que lit Latet et, par
+  l'interface locale du daemon, ouvrir une session du tableau de bord et approuver sa propre
+  modification, ou la carte que sa propre requête a ouverte. Une vraie frontière exige que Latet
+  s'exécute sous un autre utilisateur, ou sur une autre machine ([Latet sur un serveur](../concepts/server/)),
+  où une carte ne s'approuve que dans la session où la personne s'est connectée. Voir
   [Les agents et vos réglages](../concepts/agents-and-settings/).
+- **Une nouveauté, une fois approuvée.** Sous `unknown_members: ask`, une personne décide de ce qu'une
+  nouvelle version d'un agent envoie et que Latet ne connaît pas encore, et ces risques demeurent :
+  - un mot court qu'aucun détecteur ne reconnaît, comme le nom de code d'un projet dans une valeur, part
+    dès qu'une personne l'approuve : la personne, ou l'équipe de sécurité, décide d'après ce qu'elle
+    voit ;
+  - une personne qui approuve sans lire le laisse passer : seule, la personne qui relit est celle qui
+    travaille ; sur un serveur, les approbations centralisées confient la décision à l'équipe de
+    sécurité ;
+  - une valeur qu'une carte ne peut pas montrer (tout ce qui n'est pas fait de mots en minuscules et de
+    nombres) est approuvée par son seul type, sans être vue : une fois approuvée, toute valeur de ce
+    genre passe à cet endroit, quelle que soit sa longueur, et chaque détecteur la lit sur chaque
+    requête ;
+  - un nouveau champ approuvé pour tout texte (*Approuver tout texte ici*) laisse passer tout texte
+    à cet emplacement, lu par chaque détecteur sur chaque requête mais vu par personne : un mot
+    qu'aucun détecteur ne reconnaît, comme le nom de code d'un projet, sort de ce champ, comme sous
+    une exception écrite à la main ;
+  - tant que personne n'approuve, l'agent s'arrête : c'est le but ;
+  - sur une requête que Latet ne fait que vérifier (Claude Code, Bedrock, Vertex), un champ de texte
+    qu'aucun profil de requête ne nomme passe sous `check` avec la seule vérification finale, qui n'y
+    cherche pas de noms et n'y applique aucune règle de champ ; sous `ask`, un champ fait de mots en
+    minuscules s'approuve par sa valeur, et chaque détecteur le lit sur chaque requête ;
+  - qui peut écrire dans la base de données du coffre-fort (sur un serveur, PostgreSQL) peut faire
+    revivre une approbation révoquée depuis, en réécrivant une copie plus ancienne de toute la base,
+    ou une ligne avec la ligne du compteur de son époque : le scellement empêche de forger une
+    approbation ou de la copier pour une autre personne ou une autre clé d'API.
 - **L'exfiltration par les outils.** Les originaux sont remis en place dans les arguments des appels
   d'outils pour que le travail de l'agent soit correct sur le disque. Une instruction introduite par
   injection de prompt pourrait amener l'agent à passer une valeur factice à une commande qui envoie des
@@ -207,6 +251,18 @@ Voir [Projets](../concepts/projects/#de-confiance-et-déclarés).
   masquées (celles qui ont été bloquées, telles qu'elles seraient parties), chiffrées avec la même clé,
   pendant 14 jours par défaut. Réglez `history: metadata` (comptages et durées uniquement) ou
   `history: off` dans la [configuration](../reference/configuration/) pour en garder moins.
+- Une carte de *Nouveau dans les requêtes*, l'enregistrement d'une partie refusée et une approbation
+  donnée à partir d'une carte gardent les valeurs et les noms de champ que la carte montre de ce qu'une
+  requête portait (des mots en minuscules et des nombres seulement, la forme d'un identifiant) : ce sont
+  les endroits, avec les mots donnés à l'agent, où Latet garde un nom ou une valeur que le client a
+  choisis. Tous trois sont scellés avec la clé du coffre-fort (sur un serveur, avec la clé de
+  l'identité, ou avec la clé principale du serveur pour ceux de l'entreprise) et bornés. Une carte est
+  effacée une fois décidée ou abandonnée, et l'enregistrement d'une partie refusée après ses 30 jours ;
+  une approbation est gardée tant qu'elle dure (90 jours au plus), puis 30 jours de plus, listée comme
+  expirée, révoquée ou *Désormais connue de Latet*. **Agents protégés** ne montre la valeur d'une
+  approbation que là où vos propres requêtes l'ont portée, parmi les 64 premières personnes dont les
+  requêtes l'ont portée, et seulement tant que votre historique n'est pas sur `off`. Jamais dans les
+  journaux, l'historique ou le journal d'administration.
 
 **Sauvegardes**
 

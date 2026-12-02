@@ -77,6 +77,7 @@ from latet.protection import (
     policies_in_force,
     recognizer_type,
     recognizers_in_force,
+    stricter,
 )
 from latet.schema import PROJECT_SCHEMA_URL
 from latet.state.local import REPOSITORIES_KEPT, LocalRepositories, own_file, rememberable
@@ -507,8 +508,8 @@ def _layer(
             ignore("ocr", "a repository file can only turn reading the text in images on")
         else:
             config.ocr = s.ocr
-    if s.unknown_members is not None:  # `refuse` alone: a project, its repository's file too, only tightens it
-        config.unknown_members = s.unknown_members
+    if s.unknown_members is not None:  # `ask` or `refuse`: a project, its repository's file too, only tightens it
+        config.unknown_members = stricter(config.unknown_members, s.unknown_members)
     if s.llm_review is not None:
         current = config.llm_review.mode() if config.llm_review.enabled else "off"
         if strict and REVIEW_MODES.index(s.llm_review) < REVIEW_MODES.index(current):

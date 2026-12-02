@@ -5,8 +5,10 @@
 
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router'
 import type { ExchangeSummary, LaunchCategory, PassCategory } from '../../api/types'
 import { tk } from '../../i18n'
+import type { PartsDecider } from '../../lib/blocks'
 import {
   coverageOutcome,
   launchOf,
@@ -31,6 +33,8 @@ export const PASS_LABEL: Record<PassCategory, string> = {
   'provider-echo': tk('coverage.pass.provider-echo'),
   'provider-encrypted': tk('coverage.pass.provider-encrypted'),
   exception: tk('coverage.pass.exception'),
+  approved: tk('coverage.pass.approved'),
+  'approved-company': tk('coverage.pass.approved-company'),
 }
 
 export const LAUNCH_LABEL: Record<LaunchCategory, string> = {
@@ -63,6 +67,10 @@ const REFUSAL: Record<RefusalCategory, string> = {
   state: tk('coverage.refusal.state'),
   settings: tk('coverage.refusal.settings'),
   masking: tk('coverage.refusal.masking'),
+  'new-value': tk('coverage.refusal.new-value'),
+  waiting: tk('coverage.refusal.waiting'),
+  'part-refused': tk('coverage.refusal.part-refused'),
+  'parts-limit': tk('coverage.refusal.parts-limit'),
   other: tk('coverage.refusal.other'),
 }
 
@@ -75,6 +83,8 @@ const REMEDY: Record<Remedy, string> = {
   websocket: tk('coverage.remedy.websocket'),
   strict: tk('coverage.remedy.strict'),
   'strict-exception': tk('coverage.remedy.strict'),
+  'strict-new': tk('coverage.remedy.strict-new'),
+  approvals: tk('coverage.remedy.approvals'),
   none: tk('coverage.remedy.none'),
 }
 
@@ -103,8 +113,15 @@ export function LaunchBadge({ launch, focusable = false }: { launch: LaunchCateg
   )
 }
 
-/** The request's coverage, one line each: never a green line for what left unread. */
-export function CoverageList({ summary }: { summary: ExchangeSummary }) {
+/** A refused part's line, by who refused it: you, your security team, or someone else on a server. */
+function refusalKey(refusal: RefusalCategory, partsBy: PartsDecider | null): string {
+  if (refusal !== 'part-refused' || partsBy === null) return REFUSAL[refusal]
+  return partsBy === 'security' ? tk('coverage.refusal.part-refused-security') : tk('coverage.refusal.part-refused-others')
+}
+
+/** The request's coverage, one line each: never a green line for what left unread. `partsBy`: who decides its new parts
+ * when it is not you, as its agent's words say (the exchange's `explainBlock`). */
+export function CoverageList({ summary, partsBy = null }: { summary: ExchangeSummary; partsBy?: PartsDecider | null }) {
   const { t } = useTranslation()
   const outcome = coverageOutcome(summary)
   const launch = launchOf(summary)
@@ -124,11 +141,18 @@ export function CoverageList({ summary }: { summary: ExchangeSummary }) {
         )}
         {refusal !== null && remedy !== null && (
           <Line status="fail">
-            {t(REFUSAL[refusal])}{' '}
-            <span className="text-ink-2">
-              <InlineCodeText text={t(REMEDY[remedy])} />
-            </span>
-            {(remedy === 'strict' || remedy === 'strict-exception') && (
+            {t(refusalKey(refusal, partsBy))}{' '}
+            {remedy === 'approvals' ? (
+              // Its card, on Approvals' New in requests: where it is approved, refused, or asked about again.
+              <Link to="/approvals#new" className="link">
+                {t(REMEDY.approvals)}
+              </Link>
+            ) : (
+              <span className="text-ink-2">
+                <InlineCodeText text={t(REMEDY[remedy])} />
+              </span>
+            )}
+            {(remedy === 'strict' || remedy === 'strict-exception' || remedy === 'strict-new') && (
               <>
                 {' '}
                 <a href={newMembers} target="_blank" rel="noreferrer" className="link">

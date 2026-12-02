@@ -498,7 +498,7 @@ def test_removable_families_never_strip_a_credential_or_signing_header(target, h
     assert admission.removed == 0
     assert (header, value) in admission.headers
     upstream, method, path = TARGETS[target]
-    profile = rp._profile(upstream, method, readable_path(path))
+    profile = rp._profile(upstream, method, readable_path(path), mode="check", parts=[])
     assert not header.startswith(profile.removable) and header not in profile.removable_exact
 
 
@@ -643,15 +643,12 @@ def test_documented_model_ids_in_a_path_pass_with_stock_settings(target, path_mo
     [
         (BedrockUpstream(), "/bedrock/us-east-1/model/" + BEDROCK_ARN + "/invoke"),
         (BedrockUpstream(), "/bedrock/us-east-1/inference-profiles/" + BEDROCK_ARN),
-        (BedrockUpstream(), "/bedrock/us-east-1/model/anthropic.claude-mario-rossi-v1%3A0/invoke"),
         (BedrockUpstream(), "/bedrock/us-east-1/inference-profiles/anthropic.claude-sonnet-4-5-20250929-v1%3A0"),
         (
             VertexUpstream(),
             "/vertex/v1/projects/acme-project/locations/us-east5/publishers/anthropic/models/"
             "claude-sonnet-4-5@20250929:rawPredict",
         ),
-        (VertexUpstream(envelope_expected=frozenset({("project", "acme-project")})),
-         "/vertex/v1/projects/acme-project/locations/us-east5/publishers/anthropic/models/claude-x:rawPredict"),
         (GEMINI, "/gemini/v1beta/models/your-model:generateContent"),
         (OPENAI, "/openai/v1/models/arbitrary-model"),
     ],
@@ -665,6 +662,35 @@ def test_account_bound_or_undocumented_path_resources_still_need_a_row(upstream,
     with pytest.raises(EnvelopeRefused) as refused:
         rp.admit(inventory(envelope), upstream)
     assert refused.value.code == "envelope-resource"
+
+
+@pytest.mark.parametrize(
+    ("upstream", "path", "model"),
+    [
+        (BedrockUpstream(), "/bedrock/us-east-1/model/anthropic.claude-mario-rossi-v1%3A0/invoke",
+         "anthropic.claude-mario-rossi-v1:0"),
+        (VertexUpstream(envelope_expected=frozenset({("project", "acme-project")})),
+         "/vertex/v1/projects/acme-project/locations/us-east5/publishers/anthropic/models/claude-x:rawPredict",
+         "claude-x"),
+    ],
+)  # fmt: skip
+def test_an_undocumented_model_of_a_family_latet_reads_is_a_new_model(upstream, path, model):
+    """Outside the vocabulary, in Claude's family (notes/unknown-values-design.md §1): a new model, its admission's
+    part under ``unknown_members: check`` and ``ask``, refused as ``envelope-new-model`` under ``refuse``. The
+    vocabulary itself is unchanged."""
+    from latet.gateway import model_ids
+    from latet.gateway.coverage import Envelope
+    from latet.gateway.new_parts import NewPart
+
+    kind = "bedrock" if "/bedrock/" in path else "vertex"
+    assert not model_ids.path_model(kind, model)
+    envelope = Envelope("http", "POST", path.encode(), b"", (), b"{}", upstream.name)
+    for mode in ("check", "ask"):
+        admission = rp.admit(inventory(envelope), upstream, unknown_members=mode)
+        assert admission.new_parts == (NewPart("model", "path", "", "string", model, len(model), f"path.{kind}"),)
+    with pytest.raises(EnvelopeRefused) as refused:
+        rp.admit(inventory(envelope), upstream, unknown_members="refuse")
+    assert refused.value.code == "envelope-new-model"
 
 
 # --- The agents' remaining headers, built from their sources' shapes (round 3) ---------------------------------

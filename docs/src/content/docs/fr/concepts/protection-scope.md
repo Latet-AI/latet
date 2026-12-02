@@ -72,20 +72,24 @@ n'envoie rien qu'il n'ait pris en compte :
   nouvel en-tête `x-claude-code-*` est retiré.
 - **Le corps.** Ses textes sont masqués, ou vérifiés là où Latet ne fait que vérifier la requête.
   Tout autre membre doit avoir sa forme (l'identifiant d'un modèle, le nom d'un outil, un réglage)
-  et il est lu par la vérification finale là où il contient du texte. Un membre qu'aucun profil ne
-  nomme encore est lu en entier et vérifié : il part tel quel quand rien en lui ne serait masqué et
-  qu'il ne nomme ni fichier, ni adresse, ni conversation enregistrée, ni modèle, et sinon la requête
-  est refusée, et l'agent apprend où se trouvait le membre, jamais son nom ([Nouveaux membres des
-  requêtes](../../getting-started/upgrading-to-0-11/#nouveaux-membres-des-requêtes)).
-  `unknown_members: refuse` refuse de tels membres comme avant la 0.15.0 : une requête qui en
-  contient un est refusée, sauf si, dans une requête que Latet ne fait que vérifier, le membre
-  contient un texte ou une liste de textes hors d'un élément du fournisseur, que la vérification
-  finale lit.
+  et il est lu par la vérification finale là où il contient du texte. Ce qu'aucun profil ne nomme
+  encore, un nouveau membre ou une nouvelle valeur d'un membre que Latet connaît (une valeur de
+  contrôle, un identifiant ou une clé de cache d'une forme nouvelle, un nouveau modèle), est lu en
+  entier et vérifié : quand quelque chose en lui serait masqué, qu'il contient une adresse ou l'identifiant d'une
+  ressource enregistrée, ou que le nom d'un nouveau membre renvoie à un fichier, une adresse, une
+  conversation enregistrée ou un modèle, la requête est refusée, et l'agent apprend où il
+  se trouvait, jamais son nom ; sinon, la requête attend que vous l'approuviez dans le tableau de bord
+  ([Nouveaux membres et nouvelles valeurs](../../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)).
+  C'est `unknown_members: ask`, la valeur par défaut. `check` l'envoie tel quel une fois vérifié, sauf
+  un nouveau modèle, qui attend votre approbation ; `refuse` refuse une telle requête comme avant la
+  0.15.0, y compris pour un champ de texte qu'aucun profil ne nomme sur une requête que Latet ne fait
+  que vérifier.
 
 Dans le tableau de bord, chaque échange dit si chaque partie de sa requête a été lue, ou ce qui a
 laissé passer une partie : *seulement vérifiée* (une valeur que la vérification finale a lue sans
-devoir la masquer), *un champ qu'aucun profil de requête ne prévoit encore, lu et vérifié*,
-*autorisée par une règle* (l'une des règles intégrées de Latet, comme pour les
+devoir la masquer), *un champ qu'aucun profil de requête ne prévoit encore, lu et vérifié*, *une nouvelle valeur que vous
+avez approuvée* (ou *que l'équipe de sécurité de votre entreprise a approuvée*), *autorisée par une
+règle* (l'une des règles intégrées de Latet, comme pour les
 champs chiffrés que le fournisseur lui-même renvoie), ou une
 [exception](../../getting-started/upgrading-to-0-11/#approuver-une-exception-exacte) que vous avez
 approuvée. Un refus dit à l'agent que rien n'a été envoyé.
@@ -230,8 +234,8 @@ distant, la position d'une recherche web) et les autres réglages de la requête
 la forme que leur donne leur profil, et sont lus par la vérification finale là où ils contiennent du
 texte ; un réglage qu'aucun profil ne nomme encore est lu en entier et vérifié, et arrête la requête
 quand quelque chose en lui serait masqué ou qu'il nomme un fichier, une adresse, une conversation
-enregistrée ou un modèle ([Nouveaux membres des
-requêtes](../../getting-started/upgrading-to-0-11/#nouveaux-membres-des-requêtes)). Dans Claude
+enregistrée ou un modèle, et attend sinon votre approbation ([Nouveaux membres et nouvelles
+valeurs](../../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)). Dans Claude
 Code, le plugin masque les descriptions des outils, et la vérification finale lit `metadata`, le
 schéma d'une sortie structurée et les schémas des paramètres des outils (voir plus bas). Un client
 autre que Claude Code sur une route que Latet se contente de vérifier (la connexion d'un abonnement,

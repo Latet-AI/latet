@@ -12,6 +12,114 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.16.0 (2026-12-02)
+
+Latet 0.16.0 holds a request that carries something Latet does not know yet until you approve it in
+the dashboard, and the upgrade moves every installation to this new default: read **Upgrading to
+0.16.0**, the first of this list, before you upgrade.
+
+- **Upgrading to 0.16.0.**
+  - **New members and values wait for your approval: every installation on `check` moves to
+    `ask`.** The new default, `unknown_members: ask`, holds a request that carries something Latet
+    does not know yet until you approve it. The upgrade moves every settings record on `check` to
+    `ask`, on a computer and on a server, without an approval, since a `check` you chose and the
+    default of 0.15 look the same; one on `refuse` keeps it. The first time an agent sends something
+    new (a new value such as an effort, an ID of a new form, a new model, a field no request profile
+    names, Claude Code's new text fields included), its request waits, the agent says that nothing
+    was sent and where to look, and its card waits on **Approvals**. To have new members and values
+    pass once checked, as in 0.15, set `unknown_members: check`, in `config.yaml` or under *New
+    request members* on the **Rules** page: a change that lowers protection, which waits for your
+    approval. A `config.yaml` written outside Latet (a template, a file a container mounts) that
+    sets `check` also sets `settings_revision: 1`, or Latet moves it to `ask` as it starts.
+    `latet doctor` says it once after the upgrade.
+  - **A server: the tables change.** 0.16.0 adds the tables of cards and approvals: take a copy of
+    the database with `pg_dump`, stop every instance, run `latet server migrate` once with 0.16.0
+    and start them all with it
+    ([Server operations](../concepts/server-operations/#upgrading-and-adding-instances)).
+    `latet server status` tells each instance of an earlier release, which cannot read `ask`, to be
+    stopped and started with 0.16.0. The first start writes one `setting.defaulted` entry to the
+    administration log, with the value `ask`. Each person decides the cards of their own requests in
+    their dashboard; an API key's go to the people who control it, or to the administration
+    (`latet server new-parts`).
+  - **With Latet Enterprise and central approvals, the cards go to the security team,** values
+    included: the security team sees what requests carried, a new model's name say, under the
+    safeguards of the Live Reviewer's texts. Tell people first: each person is told in their
+    dashboard ([Central approvals](../enterprise/approvals/#new-in-requests)).
+  - **`refuse` now refuses Claude Code's new text fields.** Under `unknown_members: refuse`, a text
+    field no request profile names on a request Latet only checks (Claude Code, Bedrock, Vertex),
+    which passed once checked in 0.15, is refused, so that `refuse` lets through nothing that `ask`
+    stops. A company on `refuse` loses Claude Code at its next new text field until a release of
+    Latet names it: set `ask` to approve such fields instead.
+  - **Going back** from 0.16.0 to an earlier release: first set `unknown_members` to `check` or
+    `refuse`, and a project's `ask` to `refuse`. An earlier release cannot read `ask`: it does not
+    start on one in `config.yaml`, and leaves out one in a repository's `latet.yaml`. A server goes
+    back by restoring the copy of its database taken before the upgrade, which holds its settings as
+    they were then.
+- **What a new version of an agent sends, approved in the dashboard.** A new version of an agent
+  stopped working behind Latet each time it sent a value, an ID's form or a model Latet's lists did
+  not hold, until a release of Latet named it: four times in three weeks. Now Latet reads it as it
+  reads a member no request profile names, with every detector, and under `ask` the request waits: a
+  card on **Approvals**, under *New in requests*, shows each new thing, its place in the request and
+  what was sent (a value of lowercase words as it is, an ID by its form, anything else by its kind
+  and length), with how many people and requests met it. *Approve* lets exactly that through, on
+  that destination and request profile, over HTTP and in a Codex turn over a WebSocket, for 90 days
+  at most, read and checked on every request; *Refuse* refuses it for 30 days. **Protected agents**
+  lists the approvals, with *Revoke* and *Renew*, and an exchange that passed with one says *a new
+  value you approved*. A value a detector finds is never approvable. A card is decided only in the
+  dashboard, and an API key's, while it waits for the administration, also with `latet server
+  new-parts`, which refuses to run inside an agent; never by an agent's launch key, and the agent's
+  words name no command. What stays closed in every mode still needs a release: the type of an item
+  and the role of a message, the values that change how data is handled, stored resources, new model
+  families and the models of an account, and so does an ID or a cache key whose form Latet cannot
+  name, such as a cache key Codex makes of a new word, a colon and a UUID, or a new dated form like
+  Hermes Agent's session IDs. Under `check` a new value passes once checked, save a new model, which
+  waits. The dashboard records these requests as `body-new-parts-waiting`, `body-new-part-refused`
+  and `body-new-parts-limit`, and those refused under `refuse` as `body-new-value`, `body-new-id`,
+  `body-new-cache-key`, `body-new-model` and `envelope-new-model`. Where no card can be opened, the
+  agent's words say why and what helps: an hour's wait past 12 new cards, decisions while too many
+  wait, or a request of more than 64 new things split into smaller ones. `latet doctor` and `latet
+  server status` say how many cards wait. See [New members and
+  values](../getting-started/upgrading-to-0-11/#new-members-and-values).
+- **Any text at a new field, approved once.** Beside a new field whose value is a text, a card
+  offers *Approve any text here*, so that a field whose short value changes with each request
+  (`"ab12cd34"`, `"turn-12"`) is approved once, not value by value up to the 12 new cards of an
+  hour: any text at that place passes from then on, for that destination and request profile, as
+  under an exception typed `string` written by hand, and every detector still reads each value on
+  every request. It is offered on a person's card, an API key's (`latet server new-parts approve
+  --any-text`) and a company card alike, never for a new value of a field Latet knows, an ID, a
+  cache key or a model. The approval keeps no value, is listed as *Any text*, and its entry in the
+  administration log says `any_text`. A word no detector recognizes then leaves from that field
+  without anyone having seen it, as [Security](../security/) says.
+- **One approval for everyone, with Latet Enterprise.** On a server with central approvals, the
+  security team decides the cards of every person and API key, and one approval lets them all
+  through, for that destination and request profile. A person of the team approves something they
+  met themselves only once two other people met it too. The list shows kinds, places and counts; a
+  card's values open only for the security role, in a session of the company's sign-in, written
+  first to the administration log, once an hour at most for each decider and card. A person can
+  refuse a company approval for themselves; only the security team revokes it for everyone. See
+  [Central approvals](../enterprise/approvals/#new-in-requests).
+- **An API key's new parts, decided by the administration.** `latet server new-parts` lists the cards
+  of the API keys that wait for the administration, by kinds, places and counts, decides them whole
+  or part by part, lists the keys' approvals and revokes them. Approving and revoking are in the
+  administration log, `approval.new_part` and `approval.new_part.revoked`, never a value. See
+  [Server administration](../reference/server-administration/#new-parts-of-an-api-key).
+- **A release that learns what you approved.** When a release of Latet declares something people had
+  to approve before, its first start lists each approval of exactly that thing as *Now known to
+  Latet*: it lets nothing through any more, since Latet knows it, and it leaves the list 30 days
+  later. On a server, each is written to the administration log as `approval.new_part.declared`.
+- **The daily check of new agent versions lists new values.** Beside the members no request profile
+  names, it lists the new values, ID forms, cache key forms and models it meets, by what a card would
+  show, and fails on any of them.
+- **Codex 0.172 works through Latet again.** Latet refused every request of Codex 0.172.0, the
+  version of 2026-11-24, and of 0.171.0 before it. Codex now names each item it sends by an ID of
+  its own (`at_…`, `ctco_…`); it asks by default for `gpt-6.2-sol`, a model of its own list that
+  Latet did not know, as it did not know `gpt-6.1-terra`, `gpt-5.6-luna` and the others of that
+  list; and it sends back OpenAI's ID of a freeform tool's call (`ctc_…`). These now pass, read and
+  checked as before. Codex's `reasoning.context` and Claude Code's `thinking.display`, which Claude
+  Code sends on every request, are named too, so neither waits for an approval, and Claude Code's
+  `thinking.type: between_tools`, which Latet refused, now passes; a value a later version adds to
+  `reasoning.context` or `thinking.display` is a new value, approved in the dashboard as above.
+
 ## 0.15.2 (2026-11-24)
 
 - **A project's `unknown_members: check` no longer stops Latet.** A project may only set
@@ -168,7 +276,7 @@ file. On a server the tables change, so its instances stop once for the migratio
   `unknown_members: refuse` refuses them as before, in your settings or on the **Rules** page; a
   project's settings and its repository's `latet.yaml` may only refuse, and with Latet Enterprise a
   company's policy can lock `refuse`. `latet doctor` and `latet server status` say which value is in
-  force. See [New request members](../getting-started/upgrading-to-0-11/#new-request-members).
+  force. See [New request members](../getting-started/upgrading-to-0-11/#new-members-and-values).
 - **An MCP tool's schema, named.** When a value in clear in an MCP tool's parameter schema stops
   Claude Code's requests, which Latet's plugin cannot mask there, the error names the tool and says
   what to do: let the value through if it is not sensitive, or turn the server off. The dashboard

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../api/client'
 import type { AgentIntegration, CheckStatus, DestinationUse } from '../api/types'
+import { ApprovedPartsSection } from '../components/ApprovedParts'
 import { DocsSectionLink } from '../components/DocsLinks'
 import { Icon, StatusGlyph } from '../components/Icon'
 import { RequestExceptionsSection } from '../components/RequestExceptions'
@@ -210,6 +211,8 @@ export function IntegrationsPage() {
       <Destinations destinations={destinations} onChange={data.reload} />
 
       <RequestExceptionsSection />
+
+      <ApprovedPartsSection />
 
       <section className="mt-8 grid max-w-[640px] gap-2">
         <h2 className="text-title font-semibold text-ink">{t('integrations.cli.title')}</h2>

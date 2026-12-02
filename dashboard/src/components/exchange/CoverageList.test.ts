@@ -230,11 +230,11 @@ describe('a member no request profile names yet (unknown_members, 0.15.0)', () =
     const strict = summary({ flags: ['blocked'], block_reason: 'body-unknown-member', overhead_ms: null, status: 400, unknown_members: 'refuse' })
     expect(remedyOf(strict, refusalCategory('body-unknown-member'))).toBe('strict-exception')
     const anchors: Record<string, string> = {
-      en: 'new-request-members',
-      it: 'nuovi-membri-delle-richieste',
-      de: 'neue-elemente-in-anfragen',
-      fr: 'nouveaux-membres-des-requêtes',
-      es: 'nuevos-miembros-de-las-peticiones',
+      en: 'new-members-and-values',
+      it: 'nuovi-membri-e-nuovi-valori',
+      de: 'neue-elemente-und-werte',
+      fr: 'nouveaux-membres-et-nouvelles-valeurs',
+      es: 'nuevos-miembros-y-valores',
     }
     try {
       for (const lang of ['en', 'it', 'de', 'fr', 'es']) {
@@ -270,7 +270,7 @@ describe('a member no request profile names yet (unknown_members, 0.15.0)', () =
     const html = render(refused)
     expect(text(html)).toContain('unknown_members: refuse')
     expect(text(html)).toContain(say('coverage.remedy.strictDocsLink'))
-    expect(html).toContain('getting-started/upgrading-to-0-11/#new-request-members')
+    expect(html).toContain('getting-started/upgrading-to-0-11/#new-members-and-values')
     expect(text(html)).not.toContain(say('coverage.remedy.exception-docs'))
     expect(html).not.toContain('approving-an-exact-exception')
   })

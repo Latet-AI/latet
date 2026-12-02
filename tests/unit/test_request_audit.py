@@ -1556,7 +1556,7 @@ def test_real_empty_audit_base_is_in_runtime_and_first_space_weigh(audit_space):
         {"answered": 2},
         {"status": 99},
         {"revision": -1},
-        {"rules": ((10, 1),)},  # 8 is the exception category, 9 the new rule's (0.15.0)
+        {"rules": ((12, 1),)},  # 8 is the exception category, 9 the new rule's (0.15.0), 10 and 11 approvals' (0.16.0)
         {"rules": ((7, 1),)},  # 7 named legacy-0.10: retired, never written again
         {"rules": ((1, 1), (1, 1))},
     ],
@@ -5426,7 +5426,8 @@ def test_finite_projection_catalogs_and_unknown_rule_loss():
         )
         module.emit_decision(audit, decision, source=3, method=9)
         row = _producer_events(audit)[-1]
-        assert row[5] == code and row[16] == [[index, 1] for index in (*range(1, 7), 9)]  # 9: the new rule (0.15.0)
+        # 9: the new rule (0.15.0); 10 and 11: what an approved new part admitted, one's own and the company's (0.16.0)
+        assert row[5] == code and row[16] == [[index, 1] for index in (*range(1, 7), 9, 10, 11)]
         assert row[8:10] == ([code, 1] if code in (1, 2, 3, 4) else [0, 0])
     # A later body revision keeps its protocol's profile code and records its own number (body_selectors.HISTORY).
     for protocol, chain in body_selectors.HISTORY.items():
@@ -7449,8 +7450,8 @@ async def test_admitted_custom_websocket_warning_omits_destination_in_server_log
     admit = request_profiles.admit
     caller = threading.get_ident()
 
-    def admitted(raw, upstream):
-        result = admit(raw, upstream)
+    def admitted(raw, upstream, **options):
+        result = admit(raw, upstream, **options)
         admissions.append(result.profile)
         return result
 

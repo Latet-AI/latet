@@ -238,12 +238,15 @@ La parte entre paréntesis dice de qué tipo es:
   junto con el día. Renuévala.
 - `request body refused (unknown member in top-level)`, `(unknown member in message content block)`,
   `(unknown member in tool definition)`...: un miembro del cuerpo que ningún perfil nombra, y dónde
-  está. Desde la 0.15.0 un miembro así pasa una vez leído y comprobado cuando nada en él se
-  enmascararía y no nombra nada sobre lo que actúe el proveedor ([Nuevos miembros de las
-  peticiones](../getting-started/upgrading-to-0-11/#nuevos-miembros-de-las-peticiones)): este
-  rechazo dice que nombra un archivo, una dirección, una conversación guardada o un modelo, contiene
-  datos codificados o lleva algo más que tokens cortos dentro de un elemento propio del proveedor, o
-  que tus ajustes dicen `unknown_members: refuse`, cosa que el panel indica entonces. Un valor
+  está. Desde la 0.16.0 un miembro así espera tu aprobación, o pasa una vez leído y comprobado con
+  `unknown_members: check`, cuando nada en él se enmascararía y no nombra nada sobre lo que actúe el
+  proveedor ([Nuevos miembros y valores](../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores)):
+  este rechazo dice que nombra un archivo, una dirección, una conversación guardada o un modelo,
+  contiene datos codificados o lleva algo más que tokens cortos dentro de un elemento propio del
+  proveedor, que su nombre es uno que una tarjeta no puede mostrar (con `ask`), o que tus ajustes
+  dicen `unknown_members: refuse`, cosa que el panel indica entonces. Con `refuse`, también un campo
+  de texto que ningún perfil nombra en una petición que Latet solo comprueba (Claude Code, Bedrock,
+  Vertex) se rechaza así. Un valor
   sensible en un miembro así detiene la petición con las palabras de la comprobación final, como en
   cualquier otro texto. Una excepción exacta puede nombrar un miembro rechazado por su puntero JSON:
   el panel registra su rechazo como `body-unknown-member`. Dentro de un elemento propio del
@@ -251,11 +254,62 @@ La parte entre paréntesis dice de qué tipo es:
   en cualquier trama WebSocket, ninguna puede llegar a él: el rechazo se registra como
   `body-unknown-member-no-exception`, y el panel dice que ninguna excepción puede llegar a él. Un
   miembro así se rechaza hasta que una versión de Latet lo lea.
+- `request body refused (new value in reasoning control)`, `(new ID form in input item)`, `(new cache
+  key form ...)`, `(new model ...)`, registrados como `body-new-value`, `body-new-id`,
+  `body-new-cache-key` y `body-new-model`, y `request envelope refused (envelope-new-model)` para un
+  modelo en la ruta: algo que Latet aún no conoce, rechazado con `unknown_members: refuse`. Pon `ask`
+  para aprobarlo en su lugar ([Elegir otro modo](../getting-started/upgrading-to-0-11/#elegir-otro-modo)),
+  o espera a una versión de Latet que lo conozca. Con `ask`, `body-new-value` es un valor de control
+  que una tarjeta no puede mostrar tal como se envió, como uno con mayúsculas: se rechaza también en
+  ese modo, y pasa una vez comprobado con `check`.
 - `Latet cannot read this document, audio or remote media, so it does not send it`: dale al agente el
   texto en su lugar.
 
 [Pasar a la 0.11](../getting-started/upgrading-to-0-11/) explica qué hacer en cada caso, y cómo
 aprobar una excepción.
+
+### Una petición espera aprobación
+
+Una nueva versión de un agente puede enviar algo que Latet aún no conoce: un valor nuevo, un ID o una
+clave de caché de una forma nueva, un modelo nuevo, o un campo que ningún perfil de petición nombra.
+Con `unknown_members: ask`, el valor predeterminado desde la 0.16.0, su petición espera, y no se envía
+nada de ella, hasta que apruebes lo nuevo. El agente muestra las palabras de Latet, escritas para ti:
+
+```text
+Latet stopped this request: Codex sent 2 things this version of Latet does not know yet, and nothing was sent. You can review them in Latet's dashboard, under Approvals.
+```
+
+Ejecuta `latet dashboard` y abre **Aprobaciones**, *Nuevo en las peticiones*: la tarjeta muestra cada
+cosa, su lugar y lo que se envió. Apruébala si es lo que esperas del agente, y vuelve a intentarlo: el
+siguiente intento ya no se detiene por esto
+([Aprobar lo nuevo](../getting-started/upgrading-to-0-11/#aprobar-lo-nuevo)). `latet doctor` dice
+cuántas tarjetas esperan. El panel registra estas peticiones como:
+
+- `body-new-parts-waiting`: espera en su tarjeta, con `ask`, o por un modelo nuevo también con
+  `check`. En un servidor, las palabras dicen a quién espera: *Your security team reviews them; you
+  can retry once they approve*, la administración del servidor, o las personas que controlan la clave
+  de API. Pregúntales.
+- `body-new-part-refused`: llevaba algo que se rechazó, y el rechazo dura 30 días, mientras su
+  alcance guarda el registro (sus 256 rechazos más recientes). Al agente se le dice quién lo
+  rechazó. Si lo rechazaste tú, **Volver a preguntar** en *Rechazados* hace que la siguiente
+  petición que lo lleve vuelva a esperarte.
+- `body-new-parts-limit`: no se pudo abrir ninguna tarjeta para ella, y las palabras que recibe el
+  agente dicen por qué y qué ayuda. *En la última hora se retuvieron para revisar demasiadas cosas
+  nuevas*: quien la envió ya abrió 12 en la última hora; vuelve a intentarlo dentro de una hora,
+  porque decidir sobre las tarjetas pendientes no levanta este límite. Un campo nuevo cuyo valor
+  cambia en cada petición llega pronto a él: aprueba cualquier texto en ese campo desde su tarjeta
+  ([Aprobar lo nuevo](../getting-started/upgrading-to-0-11/#aprobar-lo-nuevo)). *Hay demasiadas
+  cosas nuevas pendientes*: las 512 tarjetas de la empresa esperaban todas y ninguna era de quien la
+  envió (Latet Enterprise); vuelve a intentarlo cuando se hayan decidido algunas. *Una petición
+  puede llevar como mucho 64 cosas nuevas*: llevaba más de 64 cosas nuevas a la vez; divide el
+  trabajo en peticiones más pequeñas. Dentro de estos límites se abre una tarjeta nueva: cuando
+  quien la envió ya tiene 16, sale la más antigua, y mientras las 512 de la empresa están llenas,
+  sale incluso antes de 16.
+
+Algo que un detector encuentra en lo nuevo rechaza la petición en cualquier modo, con las palabras de
+la comprobación final, y ninguna aprobación puede dejarlo pasar. Para que lo nuevo pase una vez
+comprobado, como antes de la 0.16.0, pon `unknown_members: check`, un cambio que espera tu
+aprobación.
 
 ### El modo automático dice que su revisor no está disponible temporalmente
 

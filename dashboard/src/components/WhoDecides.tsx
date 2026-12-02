@@ -7,7 +7,9 @@ import { useMe } from '../lib/me'
 import { useFormat } from '../lib/useFormat'
 import { Icon } from './Icon'
 
-/** Where your changes that lower protection go and, with `both`, your Live Reviewer's texts, when it is not you. */
+/** Where your changes that lower protection go and, with `both`, your Live Reviewer's texts and what your agents send
+ * that Latet does not know yet (0.16.0: to your security team, who see its values and approve it for everyone), when it
+ * is not you. */
 export function WhoDecidesNote({ show }: { show: 'changes' | 'both' }) {
   const { t } = useTranslation()
   const fmt = useFormat()
@@ -21,6 +23,7 @@ export function WhoDecidesNote({ show }: { show: 'changes' | 'both' }) {
   if (show === 'both' && routes.live_review === 'security') {
     lines.push(t('approvals.whoDecides.texts', { names: decidersText(t, fmt.list, routes.text_deciders, routes.text_deciders_more ?? 0) }))
   }
+  if (show === 'both' && me?.edition?.new_parts_to_security) lines.push(t('approvals.whoDecides.newParts'))
   if (lines.length === 0) return null
   return (
     <div role="note" className="mb-4 flex items-start gap-2 rounded-md border border-line bg-surface px-3 py-2 text-ui text-ink">

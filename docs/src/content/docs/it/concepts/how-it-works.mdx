@@ -176,9 +176,9 @@ modello e solo verso l'indirizzo del provider. Ogni altra parte della richiesta,
 l'indirizzo, la query e gli header, viene letta prima che esca, e una parte che Latet non conosce
 ferma la richiesta ([Ogni parte di una
 richiesta](../protection-scope/#ogni-parte-di-una-richiesta)), tranne un membro del corpo che nessun
-profilo nomina ancora, che viene letto per intero e controllato, e passa quando nulla al suo interno
-andrebbe mascherato e non indica nulla su cui il provider agisce ([Nuovi membri delle
-richieste](../../getting-started/upgrading-to-0-11/#nuovi-membri-delle-richieste)).
+profilo nomina ancora, o un nuovo valore, che viene letto per intero e controllato, e attende la tua
+approvazione quando nulla al suo interno andrebbe mascherato e non indica nulla su cui il provider
+agisce ([Nuovi membri e nuovi valori](../../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)).
 
 Un controllo finale legge poi i testi di ogni richiesta prima che esca, quelli che Latet maschera,
 come in modalità client, e ferma quella che lascerebbe uscire un valore in chiaro, dicendo perché.

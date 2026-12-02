@@ -66,6 +66,9 @@ uv run python scripts/gen_reference.py --check
 - **Avvisi di terze parti.** Dopo aver cambiato le dipendenze, esegui `npm ci` in `dashboard/` e in
   `docs/`, poi rigenerali con `uv run python scripts/gen_notices.py`. Aggiungi `--check` per
   verificare che il file sia aggiornato senza riscriverlo; la CI esegue quel controllo.
+- **Un test che non finisce.** Nella CI, un test ancora in corso 15 minuti dopo l'inizio ferma lì i
+  test, e il job fallisce con il nome del test e lo stack di ogni thread. Imposta
+  `LATET_TEST_HANG_SECONDS=900` per avere lo stesso sul tuo computer.
 
 Regola di base: i test usano solo dati sintetici. Non includere mai in un commit segreti reali, dati
 personali reali o catture del traffico.

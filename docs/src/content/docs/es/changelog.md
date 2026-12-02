@@ -16,6 +16,110 @@ Lo que viene después está en la [hoja de ruta](../roadmap/): un rechazo claro 
 las herramientas MCP enmascaradas antes de que Claude Code las lea, un instalador firmado para
 Windows, tus propios modelos de nombres, más agentes, y la documentación en más idiomas.
 
+## 0.16.0 (2026-12-02)
+
+Latet 0.16.0 retiene una petición que lleva algo que Latet aún no conoce hasta que la apruebes en el panel, y la
+actualización pasa cada instalación a este nuevo valor predeterminado: lee **Actualizar a la 0.16.0**, el primer punto
+de esta lista, antes de actualizar.
+
+- **Actualizar a la 0.16.0.**
+  - **Los miembros y valores nuevos esperan tu aprobación: cada instalación en `check` pasa a `ask`.** El nuevo valor
+    predeterminado, `unknown_members: ask`, retiene una petición que lleva algo que Latet aún no conoce hasta que la
+    apruebes. La actualización pasa a `ask` cada conjunto de ajustes en `check`, en un ordenador y en un servidor, sin
+    aprobación, porque un `check` que elegiste y el valor predeterminado de la 0.15 son iguales; uno en `refuse` lo
+    conserva. La primera vez que un agente envía algo nuevo (un valor nuevo como un effort, un ID de una forma nueva, un
+    modelo nuevo, un campo que ningún perfil de petición nombra, incluidos los campos de texto nuevos de Claude Code),
+    su petición espera, el agente dice que no se envió nada y dónde mirar, y su tarjeta espera en **Aprobaciones**.
+    Para que los miembros y valores nuevos pasen una vez comprobados, como en la 0.15, pon `unknown_members: check`, en
+    `config.yaml` o en *Nuevos miembros de las peticiones* en la página **Reglas**: un cambio que reduce la protección,
+    y que espera tu aprobación. Un `config.yaml` escrito fuera de Latet (una plantilla, un archivo que monta un
+    contenedor) que pone `check` pone también `settings_revision: 1`, o Latet lo pasa a `ask` al arrancar.
+    `latet doctor` lo dice una vez después de la actualización.
+  - **Un servidor: las tablas cambian.** La 0.16.0 añade las tablas de las tarjetas y las aprobaciones: haz una copia
+    de la base de datos con `pg_dump`, detén cada instancia, ejecuta una vez `latet server migrate` con la 0.16.0 y
+    arráncalas todas con ella ([Operación del servidor](../concepts/server-operations/#actualizar-y-añadir-instancias)).
+    `latet server status` señala cada instancia de una versión anterior, que no sabe leer `ask`: detenla y arráncala
+    con la 0.16.0. El primer arranque escribe una entrada `setting.defaulted` en el registro de administración, con el
+    valor `ask`. Cada persona decide las tarjetas de sus propias peticiones en su panel; las de una clave de API van a
+    las personas que la controlan, o a la administración (`latet server new-parts`).
+  - **Con Latet Enterprise y aprobaciones centrales, las tarjetas van al equipo de seguridad,** valores incluidos: el
+    equipo de seguridad ve lo que llevaban las peticiones, por ejemplo el nombre de un modelo nuevo, con las garantías
+    de los textos del Revisor en directo. Avisa antes a las personas: a cada una se le informa en su panel
+    ([Aprobaciones centrales](../enterprise/approvals/#nuevo-en-las-peticiones)).
+  - **`refuse` rechaza ahora los campos de texto nuevos de Claude Code.** Con `unknown_members: refuse`, un campo de
+    texto que ningún perfil de petición nombra en una petición que Latet solo comprueba (Claude Code, Bedrock, Vertex),
+    que en la 0.15 pasaba una vez comprobado, se rechaza, para que `refuse` no deje pasar nada que `ask` detiene. Una
+    empresa en `refuse` pierde Claude Code en su próximo campo de texto nuevo hasta que una versión de Latet lo nombre:
+    pon `ask` para aprobar esos campos en su lugar.
+  - **Volver** de la 0.16.0 a una versión anterior: pon antes `unknown_members` en `check` o `refuse`, y cada proyecto
+    que indique `ask` en `refuse`. Una versión anterior no sabe leer `ask`: no arranca si lo encuentra en `config.yaml`,
+    y lo omite en el `latet.yaml` de un repositorio. Un servidor vuelve atrás restaurando la copia de su base de datos
+    hecha antes de la actualización, que guarda sus ajustes como estaban entonces.
+- **Lo que envía una nueva versión de un agente, aprobado en el panel.** Una nueva versión de un agente dejaba de
+  funcionar detrás de Latet cada vez que enviaba un valor, una forma de ID o un modelo que las listas de Latet no
+  tenían, hasta que una versión de Latet lo nombraba: cuatro veces en tres semanas. Ahora Latet lo lee como lee un
+  miembro que ningún perfil de petición nombra, con cada detector, y con `ask` la petición espera: una tarjeta en
+  **Aprobaciones**, en *Nuevo en las peticiones*, muestra cada cosa nueva, su lugar en la petición y lo que se envió (un
+  valor de palabras en minúsculas tal cual, un ID por su forma, todo lo demás por su tipo y su longitud), con cuántas
+  personas y peticiones lo enviaron. *Aprobar* deja pasar exactamente eso, en ese destino y ese perfil de petición, por
+  HTTP y en un turno de Codex por WebSocket, durante 90 días como máximo, leído y comprobado en cada petición;
+  *Rechazar* lo rechaza durante 30 días. **Agentes protegidos** lista las aprobaciones, con *Revocar* y *Renovar*, y un
+  intercambio que pasó gracias a una de ellas dice *un valor nuevo que aprobaste*. Un valor que encuentra un detector
+  nunca se puede aprobar. Una tarjeta solo se decide en el panel, y la de una clave de API, mientras espera a la
+  administración, también con `latet server new-parts`, que se niega a ejecutarse dentro de un agente; nunca con la
+  clave de lanzamiento de un agente, y las palabras que recibe el agente no nombran ningún comando. Lo que sigue cerrado
+  en cualquier modo aún necesita una versión: el tipo de un elemento y el rol de un mensaje, los valores que cambian
+  cómo se tratan los datos, los recursos guardados, las familias nuevas de modelos y los modelos de una cuenta, y
+  también un ID o una clave de caché cuya forma Latet no sabe nombrar, como una clave de caché que Codex forma con una
+  palabra nueva, dos puntos y un UUID, o una forma fechada nueva como los ID de sesión de Hermes Agent. Con `check` un
+  valor nuevo pasa una vez comprobado, salvo un modelo nuevo, que espera. El panel registra estas peticiones como
+  `body-new-parts-waiting`, `body-new-part-refused` y `body-new-parts-limit`, y las rechazadas con `refuse` como
+  `body-new-value`, `body-new-id`, `body-new-cache-key`, `body-new-model` y `envelope-new-model`. Cuando no se puede
+  abrir ninguna tarjeta, las palabras que recibe el agente dicen por qué y qué ayuda: una hora de espera pasadas 12
+  tarjetas nuevas, decisiones mientras hay demasiadas cosas pendientes, o una petición de más de 64 cosas nuevas
+  dividida en peticiones más pequeñas. `latet doctor` y `latet server status` dicen cuántas tarjetas esperan. Consulta
+  [Nuevos miembros y valores](../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores).
+- **Cualquier texto en un campo nuevo, aprobado una sola vez.** Junto a un campo nuevo cuyo valor es un texto, una
+  tarjeta ofrece *Aprobar cualquier texto aquí*, de modo que un campo cuyo valor corto cambia en cada petición
+  (`"ab12cd34"`, `"turn-12"`) se aprueba una sola vez, no valor por valor hasta las 12 tarjetas nuevas de una hora:
+  desde entonces pasa cualquier texto en ese lugar, para ese destino y ese perfil de petición, como con una excepción de
+  tipo `string` escrita a mano, y cada detector sigue leyendo cada valor en cada petición. Se ofrece en la tarjeta de
+  una persona, en la de una clave de API (`latet server new-parts approve --any-text`) y en una tarjeta de la empresa,
+  nunca para un valor nuevo de un campo que Latet conoce, un ID, una clave de caché o un modelo. La aprobación no guarda
+  ningún valor, se lista como *Cualquier texto*, y su entrada en el registro de administración dice `any_text`. Una
+  palabra que ningún detector reconoce sale entonces de ese campo sin que nadie la haya visto, como dice
+  [Seguridad](../security/).
+- **Una sola aprobación para todos, con Latet Enterprise.** En un servidor con aprobaciones centrales, el equipo de
+  seguridad decide las tarjetas de cada persona y cada clave de API, y una sola aprobación las deja pasar a todas, para
+  ese destino y ese perfil de petición. Una persona del equipo aprueba algo que envió ella también solo cuando lo han
+  enviado otras dos personas. La lista muestra tipos, lugares y recuentos; los valores de una tarjeta solo se abren para
+  el rol Seguridad, en una sesión del inicio de sesión de la empresa, y la apertura se escribe antes en el registro de
+  administración, como mucho una vez por hora para cada persona que decide y cada tarjeta. Una persona puede rechazar
+  para sí una aprobación de la empresa; solo el equipo de seguridad la revoca para todos. Consulta [Aprobaciones
+  centrales](../enterprise/approvals/#nuevo-en-las-peticiones).
+- **Lo nuevo de una clave de API, decidido por la administración.** `latet server new-parts` lista las tarjetas de las
+  claves de API que esperan a la administración, por tipos, lugares y recuentos, las decide enteras o parte por parte,
+  lista las aprobaciones de las claves y las revoca. Aprobar y revocar quedan en el registro de administración,
+  `approval.new_part` y `approval.new_part.revoked`, nunca un valor. Consulta
+  [Administración del servidor](../reference/server-administration/#lo-nuevo-de-una-clave-de-api).
+- **Una versión que aprende lo que aprobaste.** Cuando una versión de Latet declara algo que antes había que aprobar, su
+  primer arranque marca cada aprobación exactamente de eso como *Latet ya lo conoce*: ya no deja pasar nada, porque
+  Latet lo conoce, y sale de la lista 30 días después. En un servidor, cada una se escribe en el registro de
+  administración como `approval.new_part.declared`.
+- **La comprobación diaria de las nuevas versiones de los agentes lista los valores nuevos.** Junto a los miembros que
+  ningún perfil de petición nombra, lista los valores nuevos, las formas nuevas de ID y de clave de caché y los modelos
+  que encuentra, por lo que una tarjeta mostraría de ellos, y falla por cualquiera de ellos.
+- **Codex 0.172 vuelve a funcionar a través de Latet.** Latet rechazaba cada petición de Codex
+  0.172.0, la versión del 24/11/2026, y de la 0.171.0 anterior. Codex da ahora a cada elemento que
+  envía un ID propio (`at_…`, `ctco_…`); pide por defecto `gpt-6.2-sol`, un modelo de su propia
+  lista que Latet no conocía, como tampoco conocía `gpt-6.1-terra`, `gpt-5.6-luna` y los demás de
+  esa lista; y devuelve el ID que OpenAI da a la llamada de una herramienta de texto libre
+  (`ctc_…`). Ahora pasan, leídos y comprobados como antes. También `reasoning.context` de Codex y
+  `thinking.display` de Claude Code, que Claude Code envía en cada petición, se nombran ahora, así
+  que ninguno de los dos espera una aprobación, y `thinking.type: between_tools` de Claude Code, que
+  Latet rechazaba, ahora pasa; un valor que una versión posterior añada a `reasoning.context` o a
+  `thinking.display` es un valor nuevo, que se aprueba en el panel como arriba.
+
 ## 0.15.2 (2026-11-24)
 
 - **`unknown_members: check` en un proyecto ya no detiene a Latet.** Un proyecto solo puede fijar
@@ -194,7 +298,7 @@ actualizar un servidor.
   en la página **Reglas**; los ajustes de un proyecto y el `latet.yaml` de su repositorio solo pueden
   rechazarlos, y con Latet Enterprise las directrices de una empresa pueden bloquear `refuse`.
   `latet doctor` y `latet server status` dicen qué valor está en vigor. Consulta
-  [Nuevos miembros de las peticiones](../getting-started/upgrading-to-0-11/#nuevos-miembros-de-las-peticiones).
+  [Nuevos miembros de las peticiones](../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores).
 - **El esquema de una herramienta MCP, con su nombre.** Cuando un valor en claro en el esquema de
   parámetros de una herramienta MCP detiene las peticiones de Claude Code, donde el plugin de Latet
   no puede enmascararlo, el error nombra la herramienta y dice qué hacer: dejar pasar el valor si no

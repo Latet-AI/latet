@@ -1,0 +1,632 @@
+"""The deciders' routes of new parts (Latet Enterprise, 0.16.0: ``notes/unknown-values-design.md`` §4 and §6), under
+``/_latet/api/v1/ee/approvals/new-parts``: the security team lists the company's cards (and each person's of a
+destination of their own, which it decides for them alone), decides them, lists the company's approvals and revokes
+them for everyone; an API key's controllers list and decide the cards of their keys, for that key alone. E3's
+EeRoutes behind the one RULES row of ``/ee/approvals`` (the routes check who decides themselves) and E1's gates by kind:
+the lists ``manage`` (in every standing of a license that lists approvals), decisions and revokes ``serve`` (refused
+once a trial ended).
+
+What a decider's list shows of a card is its kinds, places, holders and counts, never a value, a shape, an example, a
+length or a new member's place: a new field's leaf sits at or below the member the client named, so its place, its
+parent's too, can be the client's names (``/hint/a``, where ``hint`` is the new member); it is "a new field", with its
+holder and leaf. The security team opens a company card's values (each part's place in full and what the card shows of
+it: a value, an ID's or a cache key's shape, a model's name) under the Live Reviewer's safeguards alone (design §6,
+Security 6; ``values``): a person of the security role, in a session the company's sign-in opened, from the server's
+own pages, the opening written first in the administration log (``approval.opened``, by the card's id alone, once an
+hour at most for each decider and card), and nothing shown where it cannot be written (503 ``opening-unrecorded``).
+Administrators and a key's controllers open no values: an API key's card shows its kinds, places and counts alone. A
+decider among a part's requesters approves it only when two others, none of their keys, met it too
+(``ee.new_parts.may_approve``); a card where nobody of the security team may says so. A decision and a revoke are
+written in their store's own transaction, which first weighs, as it finds them, the license (``serve``), who decides
+(the security role's ``approvals.decide``, or the key's control) and the session (the company's sign-in where its
+settings ask for it), and writes its entry in the administration log (``approval.new_part``,
+``approval.new_part.revoked``) by kinds and places alone."""
+
+from __future__ import annotations
+
+import functools
+import re
+from collections.abc import Awaitable, Callable, Collection
+from dataclasses import dataclass
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Final, TypeVar
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+
+from latet.ee.approvals import SECURITY
+from latet.ee.approvals_api import from_our_pages, opened_by_company_sign_in, opened_since, write_opening
+from latet.ee.new_parts import NOBODY_MAY, may_approve
+from latet.ee.roles import can
+from latet.ee.routes import VIA, EeRoute, Refused, company_sign_in, held, json_body
+from latet.ee.server import settings_in
+from latet.gateway.approved_parts import ApprovalsFull, ApprovedPart
+from latet.gateway.cards import (
+    ANY_TEXT_WORDS,
+    AnyTextChosen,
+    Card,
+    CardNotYours,
+    CardStale,
+    NotWithoutOthers,
+    PartsChosen,
+    Tally,
+    field_tally,
+)
+from latet.gateway.profile_ids import profile_label
+
+if TYPE_CHECKING:
+    from latet.ee.approvals import CentralApprovals
+    from latet.ee.edition import EnterpriseEdition
+    from latet.ee.people import Changing
+    from latet.ee.routes import Who
+    from latet.gateway.cards import Decided
+    from latet.gateway.parts_service import NewParts
+    from latet.server.app import Server
+
+T = TypeVar("T")
+FEATURE: Final = "approvals"
+CARD_ID: Final = re.compile(r"c[0-9a-f]{10}")
+APPROVAL_ID: Final = re.compile(r"a[0-9a-f]{10}")
+NOT_YOURS: Final = "only the people who decide on it see it and decide on it"
+REQUESTERS: Final = (
+    "you met this yourself: another person of your security team decides it, or two others meet it first"
+)
+NO_CARD: Final = "no card waits for you with that id"
+NO_APPROVAL: Final = "no approved new part of the company has that id"
+STALE: Final = "it no longer waits as it was listed: list them again"
+FULL: Final = "no room for another approved part: revoke one the company no longer needs first"
+CHOSEN: Final = "action is approve or refuse; parts, when given, the indices of the card's parts, each once"
+ANY_TEXT: Final = ANY_TEXT_WORDS
+UNREAD: Final = "the company's new parts cannot be read now: try again"
+UNREACHED: Final = "the key's space cannot be reached on this instance now: try again"
+NOT_ROUTED: Final = "the security team does not decide these now: each person decides their own"
+# How long a decider's opening of a card's values counts as written (seconds): opened again within it, through any
+# instance, no new entry; past it, a new one (the instances' own clocks, as the administration log's times are).
+OPENED_FOR: Final = 3600.0
+People = dict[str, frozenset[str]]  # whom each requester stands for (``may_approve``'s ``people``)
+
+
+@dataclass(frozen=True, slots=True)
+class Decider:
+    """Who asks, as the routes weigh them (from E3's copies; a decision weighs them again in its own transaction): a
+    person of the security team (``security``), and the API keys they control (``keys``)."""
+
+    id: str
+    security: bool
+    keys: frozenset[str]
+
+
+def offers_any_text(part: Any) -> bool:
+    """Whether a part may be approved as any text at all (design §4a): a new member's leaf whose value is a string."""
+    return part.kind == "member" and part.leaf == "string"
+
+
+def _part(
+    card: Card, index: int, tally: Tally | None, may: bool, nobody: bool, values: bool, wide: bool = False
+) -> dict[str, Any]:
+    part = card.parts[index]
+    people = len(tally.requesters) if tally is not None else 0
+    view: dict[str, Any] = {
+        "index": index,
+        "kind": part.kind,
+        # A new field's place, its parent's too, can be names the client chose: shown with its values alone.
+        "place": part.place if values or part.kind != "member" else None,
+        "holder": part.holder,
+        "leaf": part.leaf,
+        "people": people,
+        "requests": tally.requests if tally is not None else 0,
+        "alone": people == 1,
+        "may_approve": may,
+        "nobody": nobody,
+        "may_any_text": wide,
+    }
+    if values:  # what the card shows of it, the same for every requester: never one requester's example or length
+        view["shown"] = part.shown
+    return view
+
+
+def card_view(
+    card: Card,
+    tallies: tuple[Tally | None, ...],
+    indices: Collection[int],
+    *,
+    waiting_for: str,
+    may: Callable[[Tally | None], bool],
+    nobody: Callable[[Tally | None], bool] = lambda tally: False,
+    owner_name: str | None = None,
+    values: bool = False,
+    wide: Callable[[int], bool] = lambda index: False,
+) -> dict[str, Any]:
+    """A card as a decider's list shows it: its id, whose own it is (a person's or a key's, by id and name; none for the
+    company's), its destination's name, its profile in Latet's words, whom it waits for, when it was opened, and each
+    part shown (``indices``: those no detector stops now) by index, kind, place (none for a new field), holder, leaf and
+    counts, with whether this decider may approve it and whether nobody of the security team may (then the card says
+    so, by its code ``NOBODY_MAY``, which the dashboard words), and whether it may approve it as any text (``wide``:
+    a new field's string whose every requester, of any value at that field, the rule lets this decider approve over,
+    Ruling R50); never a value. With ``values`` (the security team's
+    opening, under its safeguards: ``NewPartsApi.values``), each part's place in full and what the card shows of it
+    (``shown``: a value, an ID's or a cache key's shape, a model's name; None where it shows none)."""
+    parts = [
+        _part(card, index, tallies[index], may(tallies[index]), nobody(tallies[index]), values, wide(index))
+        for index in indices
+    ]
+    return {
+        "id": card.id,
+        "scope_kind": card.scope.kind,
+        "owner": card.scope.owner or None,
+        "owner_name": owner_name,
+        "destination": card.destination.name,
+        "profile_label": profile_label(card.profile),
+        "waiting_for": waiting_for,
+        "opened": card.opened.isoformat(),
+        "parts": parts,
+        "others": len(card.parts) - len(parts),
+        "nobody": NOBODY_MAY if any(part["nobody"] for part in parts) else None,
+        "values": values,
+    }
+
+
+def approved_view(row: ApprovedPart, now: datetime, *, applies: bool, owner_name: str | None = None) -> dict[str, Any]:
+    """A company's approval (or one its security team made for a person alone) as the security team lists it: its id,
+    scope and whose own it is (by id and name), its kind, place (none for a new member), holder and leaf, destination
+    and profile, who issued it, when, until when, its state now by the database's clock (``applies``: whether the
+    company's approvals apply now, its license's state), how many requesters met it, how many people refused it for
+    themselves, and whether it lets any text through at its place (design §4a); never a value, a shape, a model's name
+    or a member's name."""
+    from latet.api.rest import _ISSUED_BY, _approval_state  # the dashboard's words for the same states
+
+    part = row.part
+    return {
+        "id": row.id,
+        "scope_kind": row.scope.kind,
+        "owner": row.scope.owner or None,
+        "owner_name": owner_name,
+        "kind": part.kind,
+        "place": None if part.kind == "member" else part.place,
+        "holder": part.holder,
+        "leaf": part.leaf,
+        "destination": row.destination.name,
+        "profile_label": profile_label(row.profile),
+        "issued_by": _ISSUED_BY[row.issuer],
+        "granted": row.granted.isoformat(),
+        "ends": row.ends.isoformat(),
+        "state": _approval_state(row, "", now, applies),
+        "requesters": len(row.requesters),
+        "refused_by": len(row.refused_by),
+        "any_text": row.any_text,
+    }
+
+
+class NewPartsApi:
+    """The deciders' routes of new parts (the module's words), over the company's ``NewParts`` (``company``) and, for a
+    key's controllers, the key's space on this instance."""
+
+    def __init__(
+        self, edition: EnterpriseEdition, server: Server, central: CentralApprovals, company: NewParts
+    ) -> None:
+        self.edition = edition
+        self.server = server
+        self.central = central
+        self.company = company
+
+    def routes(self) -> list[EeRoute]:
+        manage: dict[str, Any] = {"kind": "manage", "feature": FEATURE, "admin": False}
+        serve: dict[str, Any] = {"kind": "serve", "feature": FEATURE, "admin": False}
+        return [
+            EeRoute("GET", "/approvals/new-parts", self.cards, **manage),
+            EeRoute("GET", "/approvals/new-parts/approved", self.approved, **manage),
+            # A card's values are read to decide on it: refused once a trial ended, as deciding is (a text's, R61).
+            EeRoute("GET", "/approvals/new-parts/{card}/values", self.values, **serve),
+            EeRoute("POST", "/approvals/new-parts/{card}", self.decide, **serve),
+            EeRoute("DELETE", "/approvals/new-parts/approved/{approval}", self.revoke, **serve),
+        ]
+
+    # --- who asks -------------------------------------------------------------------------------------------------
+
+    def _weigh(self, person: str) -> Decider | None:
+        directory = self.central.directory
+        roles = directory.roles(person)
+        if roles is None:
+            return None
+        keys = frozenset(key.id for key in directory.controlled(person))
+        return Decider(person, can(roles, SECURITY), keys)
+
+    async def _decider(self, who: Who, *, security: bool = False) -> Decider:
+        """The person who asks, when they decide something here (the security team; with ``security``, it alone);
+        403 ``not-yours`` otherwise."""
+        person = who.identity_id
+        found = await who.run(self._weigh, person) if isinstance(person, str) and person else None
+        if found is None or not (found.security or (found.keys and not security)):
+            raise Refused(403, NOT_YOURS, code="not-yours")
+        return found
+
+    def _members(self) -> list[tuple[str, frozenset[str]]]:
+        """The security team now, each with the keys they control: who the requesters' rule is weighed for when a
+        card says whether anyone may approve it."""
+        directory = self.central.directory
+        team = self.central._deciding()
+        return [(person.id, frozenset(key.id for key in directory.controlled(person.id))) for person in team]
+
+    def _people(self, requesters: Collection[str]) -> People:
+        """In the request's threads: whom each of ``requesters`` stands for in the requesters' rule (R39): a person
+        themselves, an API key the enabled people who control it (itself where nobody does), as People has them now."""
+        people = self.edition.people
+        assert people is not None
+        named: People = {}
+        for requester in requesters:
+            found = self.server.identities.get(requester)
+            if found is not None and found.kind == "key":
+                named[requester] = frozenset(people.controlling(requester)) or frozenset({requester})
+            else:
+                named[requester] = frozenset({requester})
+        return named
+
+    async def _fresh(self, who: Who, *, settle: bool = False) -> None:
+        """The company's approvals and cards read again where any instance wrote them since; 503 when they cannot be.
+        ``settle``: once the cards no longer go to the security team, those that still wait (one an instance opened from
+        a copy of the settings older than the change) dropped first, as turning central approvals off drops them."""
+        try:
+            await self.company.refresh(cards=True)
+            if settle and await self.company.cards.count() and not await who.run(self.central.company_routes):
+                drop = getattr(self.company.backend, "drop_pending", None)
+                if drop is not None:
+                    await who.run(drop)
+                    await self.company.refresh(cards=True)
+        except Exception as exc:  # its words can name the database
+            raise Refused(503, UNREAD, code="unread") from exc
+
+    def _routes_in(self, conn: Any) -> bool:
+        """In a decision's transaction: whether the company's cards go to the security team as it finds the settings
+        (``changes: security``), or by a floor of `exceptions: company` (one that cannot be read counts as one)."""
+        if settings_in(conn).approvals.changes == "security":
+            return True
+        try:
+            return bool(self.central.company_decides(None))
+        except Exception:
+            return True
+
+    def _in_force(self, person: str, via: object, key: str | None, conn: Any, *, deciding: bool = True) -> None:
+        """In a decision's or a revoke's own transaction, first and again before its entry: the license as it finds it
+        lets the company decide (``serve``), the person decides as they asked to (the security role, or the control of
+        ``key``) as it finds them, past every copy, and their session may change what applies to everyone. Whether the
+        company's cards go to the security team weighs a decision alone (``deciding``): with central approvals turned
+        off, the company's approvals keep applying until revoked or ended (design §4), so the security team still
+        revokes them for everyone."""
+        people = self.edition.people
+        assert people is not None
+        if (refused := held(self.edition.licensing.standing_in(conn), "serve", FEATURE)) is not None:
+            raise refused
+        roles = people.roles_in(conn, person)
+        if roles is None:
+            raise Refused(403, NOT_YOURS, code="not-yours")
+        if key is None and not can(roles, SECURITY):
+            raise Refused(403, NOT_YOURS, code="not-yours")
+        if deciding and key is None and not self._routes_in(conn):  # central approvals off since the card opened
+            raise Refused(403, NOT_ROUTED, code="not-routed")
+        if key is not None and person not in people.controlling(key, conn=conn):
+            raise Refused(403, NOT_YOURS, code="not-yours")
+        if (refused := company_sign_in(lambda: settings_in(conn), via)) is not None:
+            raise refused
+
+    # --- the cards --------------------------------------------------------------------------------------------------
+
+    async def _fields(
+        self, waiting: Collection[tuple[Card, tuple[Tally | None, ...]]], chosen: Callable[[Card], Collection[int]]
+    ) -> dict[tuple[str, int], Tally | None]:
+        """Who met each field a part of ``waiting`` may be approved as any text at (the parts ``chosen`` names of
+        each card, a new field's string alone), by card and index (``field_tally``, Rulings R50 and R51): the tallies
+        of every card that waits (``waiting``), the company's refused parts' records and its approvals kept, in any
+        state."""
+        refused = await self.company.cards.refused_records()
+        approvals = self.company.approved.rows
+        everyone = [tally for _card, tallies in waiting for tally in tallies]
+        fields: dict[tuple[str, int], Tally | None] = {}
+        for card, _tallies in waiting:
+            for index in chosen(card):
+                if type(index) is int and 0 <= index < len(card.parts) and offers_any_text(card.parts[index]):
+                    fields[card.id, index] = field_tally(card, card.parts[index], everyone, refused, approvals)
+        return fields
+
+    async def _weighers(
+        self, who: Who, me: Decider, waiting: Collection[tuple[Card, tuple[Tally | None, ...]]]
+    ) -> tuple[Callable[[Tally | None], bool], Callable[[Tally | None], bool], Callable[[Card, int], bool]]:
+        """Whether ``me`` may approve a part by its tally (the requesters' rule), whether nobody of the security team
+        may, and whether ``me`` may approve a card's part as any text (a new field's string, weighed by every requester
+        of its field: ``_fields``, Rulings R50 and R51), for the company's cards that wait (``waiting``, with their
+        parts' tallies), the people each requester stands for read once, in the request's threads."""
+        team = await who.run(self._members)
+        fields = await self._fields(waiting, lambda card: range(len(card.parts)))
+        every = {one for _card, tallies in waiting for tally in tallies if tally for one in tally.requesters}
+        every |= {one for tally in fields.values() if tally is not None for one in tally.requesters}
+        named = await who.run(self._people, every)
+
+        def nobody(tally: Tally | None) -> bool:
+            return not any(may_approve(person, tally, keys, named) for person, keys in team)
+
+        def wide(card: Card, index: int) -> bool:
+            if (card.id, index) not in fields:
+                return False
+            return may_approve(me.id, fields[card.id, index], me.keys, named)
+
+        return functools.partial(may_approve, me.id, controlled=me.keys, people=named), nobody, wide
+
+    def _names(self, owners: Collection[str]) -> dict[str, str]:
+        """In the request's threads: the name of each of ``owners`` (whose own a card or an approval is: a person's or
+        a key's), by id; none for an identity no longer there."""
+        found: dict[str, str] = {}
+        for owner in owners:
+            if owner and owner not in found and (identity := self.server.identities.get(owner)) is not None:
+                found[owner] = identity.name
+        return found
+
+    async def cards(self, request: Request, who: Who) -> Response:
+        """``{cards: [...]}``: the cards that wait for this person to decide, oldest first: the company's (and each
+        person's of a destination of their own, with whose it is) for the security team, each part re-checked with
+        every detector by its opener's rules (one a detector now stops is not shown, nor approved); their keys' for a
+        key's controllers. By kinds, places and counts alone (``card_view``), in every session: the security team opens
+        a card's values one at a time (``values``)."""
+        me = await self._decider(who)
+        await self._fresh(who, settle=True)
+        shown: list[dict[str, Any]] = []
+        if me.security:
+            held = await self.company.deciding()
+            may, nobody, wide = await self._weighers(who, me, [(card, tallies) for card, tallies, _indices in held])
+            names = await who.run(self._names, [card.scope.owner for card, _tallies, _indices in held])
+            for card, tallies, indices in held:
+                name = names.get(card.scope.owner)
+                view = card_view(
+                    card, tallies, indices, waiting_for="security", may=may, nobody=nobody, owner_name=name,
+                    wide=functools.partial(wide, card),
+                )  # fmt: skip
+                shown.append(view)
+        if me.keys:
+            keys = await who.run(self._keys_cards, me.keys)
+            names = await who.run(self._names, [card.scope.owner for card, _tallies in keys])
+            for card, tallies in keys:
+                every, name = range(len(card.parts)), names.get(card.scope.owner)
+                # A key's controllers decide for that key alone, under no requesters' rule: any text where it is one.
+                offered = functools.partial(lambda held, index: offers_any_text(held.parts[index]), card)
+                view = card_view(
+                    card, tallies, every, waiting_for="controllers", may=lambda tally: True, owner_name=name,
+                    wide=offered,
+                )  # fmt: skip
+                shown.append(view)
+        return JSONResponse({"cards": shown})
+
+    async def values(self, request: Request, who: Who) -> Response:
+        """A company card with its values (``card_view`` with ``values``), for the security team under the Live
+        Reviewer's safeguards (design §6, Security 6): from the server's own pages (403 ``not-our-page``) and a session
+        the company's sign-in opened (403 ``company-sign-in``), both before anything is read; by a person of the
+        security role (403 ``not-yours`` to anyone else, administrators and a key's controllers included: a key's card
+        shows no values), while the company's cards go to the security team (403 ``not-routed``); each part re-checked
+        with every detector by its opener's rules, as the list shows it; and the opening written in the administration
+        log before anything of it is answered (``_opened``: 503 ``opening-unrecorded`` when it cannot be, nothing of the
+        card in the answer). 404 for no company card that waits with that id."""
+        from_our_pages(request)  # before anything is read
+        opened_by_company_sign_in(request)  # [D6], before anything is read
+        card_id = request.path_params["card"]
+        if not CARD_ID.fullmatch(card_id):
+            raise Refused(404, NO_CARD)
+        me = await self._decider(who, security=True)
+        await self._fresh(who)
+        if not await who.run(self.central.company_routes):
+            raise Refused(403, NOT_ROUTED, code="not-routed")
+        held = await self.company.cards.deciding()
+        found = [(card, tallies) for card, tallies in held if card.id == card_id]
+        listed = await self.company.listed(card_id) if found else None
+        if not found or not listed:  # none waits, or none of its parts would be listed now
+            raise Refused(404, NO_CARD)
+        [(card, tallies)] = found
+        may, nobody, wide = await self._weighers(who, me, held)
+        name = (await who.run(self._names, [card.scope.owner])).get(card.scope.owner)
+        await self._opened(who, me, card)  # kept before anything of it is shown
+        view = card_view(
+            card, tallies, listed, waiting_for="security", may=may, nobody=nobody, owner_name=name, values=True,
+            wide=functools.partial(wide, card),
+        )  # fmt: skip
+        return JSONResponse(view)
+
+    async def _opened(self, who: Who, me: Decider, card: Card) -> None:
+        """The security team's opening of a card's values, kept in the administration log before anything of it is
+        shown, in a transaction of its own (the license weighed there, ``serve``, as for a decision; the decider's
+        security role read there, past every copy): one entry (``approval.opened``, of kind ``new-parts``, its item the
+        card's id, its target whose own the card is, none for the company's) for each decider and card an hour
+        (``OPENED_FOR``), with no value, no field's name and no place in it. An opening that cannot be written shows
+        nothing (503 ``opening-unrecorded``), as a text's does (``approvals_api.write_opening``, ``opened_since``)."""
+        people = self.edition.people
+        assert people is not None
+        since = self.server.clock() - OPENED_FOR
+
+        def opening(within: Changing) -> None:
+            within.people = False  # it names whose card it is and changes nothing of anyone (R38)
+            roles = people.roles_in(within.conn, me.id)
+            if roles is None or not can(roles, SECURITY):
+                raise Refused(403, NOT_YOURS, code="not-yours")
+            if not opened_since(within.conn, within.actor, card.id, since, kind="new-parts"):
+                # OPENED as a literal, so what the change touches can be read from it (tests/ee/people/test_people.py)
+                details = {"kind": "new-parts", "item": card.id, "route": "security"}
+                within.note("approval.opened", card.scope.owner or None, details)
+
+        await write_opening(who, opening, "a card's values")
+
+    def _keys_cards(self, keys: frozenset[str]) -> list[tuple[Card, tuple[Tally | None, ...]]]:
+        """In the request's threads: the cards of ``keys`` whose cards go to their controllers now, oldest first, read
+        from PostgreSQL with each key's root key (as the administration's list reads them)."""
+        from latet.server.master import root_key
+        from latet.server.space_parts import PgParts
+
+        server = self.server
+        found: list[tuple[Card, tuple[Tally | None, ...]]] = []
+        for key_id in sorted(keys):
+            key = server.identities.get(key_id)
+            if key is None or key.disabled or self.edition.parts_go_to(key.ref()) != "controllers":
+                continue
+            key_root = root_key(server.db, server.master, key_id, clock=server.clock)
+            store = PgParts(server.db, key_id, key_root, kind="key")
+            kept = store.kept_cards()
+            tallies = {(tally.destination, tally.profile, tally.part.key()): tally for tally in kept.tallies}
+            for card in kept.cards:
+                found.append((card, tuple(tallies.get((card.destination, card.profile, p.key())) for p in card.parts)))
+        return sorted(found, key=lambda item: (item[0].opened, item[0].id))
+
+    async def _guarded(self, check: Callable[[Any], object], work: Callable[[], Awaitable[T]]) -> T:
+        """``work`` with every write it makes weighed first by ``check`` in its own transaction (``guarded``), and its
+        refusals answered in their codes."""
+        from latet.server.space_parts import guarded
+
+        try:
+            with guarded(check):
+                return await work()
+        except NotWithoutOthers:
+            raise Refused(403, REQUESTERS, code="requesters") from None
+        except CardNotYours:
+            raise Refused(403, NOT_YOURS, code="not-yours") from None
+        except CardStale:
+            raise Refused(409, STALE, code="stale") from None
+        except ApprovalsFull:
+            raise Refused(409, FULL, code="full") from None
+        except PartsChosen:
+            raise Refused(400, CHOSEN) from None
+        except AnyTextChosen:
+            raise Refused(400, ANY_TEXT, code="any-text") from None
+
+    async def decide(self, request: Request, who: Who) -> Response:
+        """``{action: "approve" | "refuse", parts?: [int], any_text?: [int]}``: a card decided, whole or by its parts'
+        indices, ``any_text`` naming those of them approved as any text there (design §4a: a new field whose value is a
+        text, under the same rules). The company's by the security team (issuer ``security``), under the requesters'
+        rule (403 ``requesters``), while its cards go to the security team (403 ``not-routed`` once central approvals
+        are off); approved with its parts left out, the parts its list shows now (``NewParts.listed``) and no other
+        (R39). A key's by one of its controllers (issuer ``controllers``), for that key alone. ``{ok, state,
+        approvals}``; 400 ``any-text``, 403 ``not-yours``, 404 for no card that waits for this person with that id, 409
+        ``stale`` or ``full``."""
+        from latet.api.rest import _chosen_parts
+
+        card_id = request.path_params["card"]
+        try:
+            chosen = _chosen_parts(await json_body(request, who))
+        except AnyTextChosen:
+            raise Refused(400, ANY_TEXT, code="any-text") from None
+        if chosen is None:
+            raise Refused(400, CHOSEN)
+        approve, indices, wide = chosen
+        if not CARD_ID.fullmatch(card_id):
+            raise Refused(404, NO_CARD)
+        me = await self._decider(who)
+        via = request.scope.get(VIA)
+        await self._fresh(who)
+        waiting = (await self.company.cards.waiting()).get(card_id)
+        if waiting is not None:
+            if not me.security:
+                raise Refused(403, NOT_YOURS, code="not-yours")
+            if not await who.run(self.central.company_routes):  # weighed again in the decision's own transaction
+                raise Refused(403, NOT_ROUTED, code="not-routed")
+            if approve and indices is None:  # "approve all": the parts the list shows this decider, and no other
+                listed = await self.company.listed(card_id)
+                if not listed:
+                    raise Refused(409, STALE, code="stale")
+                indices = list(listed)
+            held = await self.company.cards.deciding()
+            kept = [tallies for card, tallies in held if card.id == card_id]
+            met = {one for tallies in kept for tally in tallies if tally is not None for one in tally.requesters}
+            # A part approved as any text is weighed by every requester of its field (Rulings R50, R51): named too.
+            fields = await self._fields(held, lambda card: (wide or ()) if card.id == card_id else ())
+            met |= {one for field in fields.values() if field is not None for one in field.requesters}
+            named = await who.run(self._people, met)
+
+            def allowed(card: Card, part: Any, tally: Tally | None) -> bool:
+                # Someone who met it since these were read stands for no one known yet: decided again, never guessed.
+                if tally is None or any(one not in named for one in tally.requesters):
+                    return False
+                return may_approve(me.id, tally, me.keys, named)
+
+            company = self.company
+            decided: Decided = await self._guarded(
+                functools.partial(self._in_force, me.id, via, None),
+                lambda: company.decide_card(
+                    card_id,
+                    approve=approve,
+                    parts=indices,
+                    decider=me.id,
+                    issuer="security",
+                    allowed=allowed,
+                    any_text=wide,
+                ),
+            )
+        else:
+            decided = await self._decide_a_keys(who, me, via, card_id, approve, indices, wide)
+        return JSONResponse({"ok": True, "state": decided.state, "approvals": list(decided.approvals)})
+
+    async def _decide_a_keys(
+        self,
+        who: Who,
+        me: Decider,
+        via: object,
+        card_id: str,
+        approve: bool,
+        indices: list[int] | None,
+        wide: list[int] | None = None,
+    ) -> Decided:
+        from latet.server.space_parts import card_holder
+        from latet.server.spaces import SpaceUnavailable
+
+        holders = await who.run(card_holder, self.server.db, card_id)
+        if len(holders) != 1 or holders[0] not in me.keys:
+            raise Refused(404, NO_CARD)
+        key = await who.run(self.server.identities.current, holders[0])
+        if key is None or key.disabled or key.kind != "key":
+            raise Refused(404, NO_CARD)
+        try:
+            runtime = await self.server.spaces.runtime(key)
+            fresh = runtime.gateway.exception_fresh
+            if fresh is not None:
+                await fresh()  # what other instances wrote of its cards since, read first
+        except SpaceUnavailable:
+            raise Refused(503, UNREACHED, code="unreached") from None
+        parts = runtime.new_parts
+        if parts is None:
+            raise Refused(503, UNREACHED, code="unreached")
+        return await self._guarded(
+            functools.partial(self._in_force, me.id, via, key.id),
+            lambda: parts.decide_card(
+                card_id, approve=approve, parts=indices, decider=me.id, issuer="controllers", any_text=wide
+            ),
+        )
+
+    # --- the company's approvals --------------------------------------------------------------------------------
+
+    async def approved(self, request: Request, who: Who) -> Response:
+        """``{approved: [...]}``: the company's approvals, and those its security team made for a person alone, newest
+        first, each by its kind, place and counts and its state now (``approved_view``); for the security team alone."""
+        await self._decider(who, security=True)
+        await self._fresh(who)
+        now, applies = self.company.now(), await who.run(self.edition.company_parts_apply)
+        rows = sorted(self.company.approved.rows, key=lambda row: (row.granted, row.id), reverse=True)
+        names = await who.run(self._names, [row.scope.owner for row in rows])
+        listed = [approved_view(row, now, applies=applies, owner_name=names.get(row.scope.owner)) for row in rows]
+        return JSONResponse({"approved": listed})
+
+    async def revoke(self, request: Request, who: Who) -> Response:
+        """An approval of the company's revoked for everyone by a person of the security team, at once (it narrows:
+        every space's content epoch moves where it is read), its entry ``approval.new_part.revoked`` in the write's
+        transaction, with central approvals turned off too (the company's approvals keep applying then, until revoked
+        or ended). ``{ok}``, again for one revoked already; 403 ``not-yours`` for anyone else (a person refuses one for
+        themselves in their own dashboard); 404 for no approval of that id."""
+        approval = request.path_params["approval"]
+        if not APPROVAL_ID.fullmatch(approval):
+            raise Refused(404, NO_APPROVAL)
+        me = await self._decider(who, security=True)
+        via = request.scope.get(VIA)
+        await self._fresh(who)
+        row = self.company.approved.get(approval)
+        if row is None:
+            raise Refused(404, NO_APPROVAL)
+        if row.state == "revoked":
+            return JSONResponse({"ok": True})
+        company = self.company
+        done = await self._guarded(
+            functools.partial(self._in_force, me.id, via, None, deciding=False),
+            lambda: company.revoke_for_everyone(approval, actor=me.id),
+        )
+        if not done:
+            raise Refused(404, NO_APPROVAL)
+        return JSONResponse({"ok": True})

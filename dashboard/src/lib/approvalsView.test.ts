@@ -13,6 +13,13 @@ describe('the tab Approvals opens on', () => {
 
   it('is Texts when nothing waits', () => {
     expect(initialApprovalsTab([], [])).toBe('texts')
+    expect(initialApprovalsTab([], [], [])).toBe('texts')
+  })
+
+  it('is New in requests when no text waits and a card does, before a change to your settings', () => {
+    expect(initialApprovalsTab([], ['c1'], ['card1'])).toBe('new')
+    expect(initialApprovalsTab([], [], ['card1'])).toBe('new')
+    expect(initialApprovalsTab(['b1'], [], ['card1'])).toBe('texts')
   })
 })
 
@@ -20,6 +27,7 @@ describe('a link to a tab of Approvals', () => {
   it('names a tab by its hash', () => {
     expect(approvalsTabNamed('#settings')).toBe('settings')
     expect(approvalsTabNamed('#texts')).toBe('texts')
+    expect(approvalsTabNamed('#new')).toBe('new')
   })
 
   it('names none with no hash or another one', () => {

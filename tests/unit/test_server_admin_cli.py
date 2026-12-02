@@ -2351,8 +2351,11 @@ def test_status_prints_an_instance_line_for_each_instance(admin, monkeypatch):
     ]
     assert len(lines) == 5 and "\x1b" not in done.output and "readiness unknown" in lines[3]
     assert "Latet" not in lines[3] and "Edition" not in lines[3]  # no version nor edition it did not say
-    # The final review's I-2: an instance of 0.10 or older says nothing of itself, and is listed as one all the same.
-    assert lines[4] == "instance 0a1b2c3d4e5f: readiness unknown, memory unknown, Latet 0.10 or older"
+    # The final review's I-2: an instance of 0.10 or older says nothing of itself, and is listed as one all the same,
+    # told to be stopped and started with 0.16.0, the release that reads `ask` (test_unknown_members_upgrade_016.py).
+    assert lines[4] == (
+        "instance 0a1b2c3d4e5f: readiness unknown, memory unknown, Latet 0.10 or older; stop it and start it with 0.16.0"
+    )
 
 
 @pytest.mark.parametrize("whole", [False, True, None])
@@ -2424,6 +2427,34 @@ AS_LAST_WRITTEN = (  # fix round 2 (the review's L5): in plain words
     "policy or this release of Latet changed shows their old states until it is next built; its requests already "
     "follow the policy and the release of now"
 )
+
+
+@pytest.mark.parametrize(
+    ("counts", "said"),
+    [
+        ({"waiting": 3, "administration": 1, "controllers": 1},
+         "new parts: 3 cards wait, 1 of them for the administration, 1 for the people who control an API key"),
+        ({"waiting": 1, "administration": 0, "controllers": 1},
+         "new parts: 1 card waits, for the people who control an API key"),
+        ({"waiting": 2, "administration": 1}, "new parts: 2 cards wait, 1 of them for the administration (`latet"),
+    ],
+)  # fmt: skip
+def test_status_counts_a_key_s_controllers_cards_apart(admin, monkeypatch, counts, said):
+    """0.16.0: the cards that wait for the people who control an API key, said apart from the administration's (a
+    server of a release before them sends no such count)."""
+    original = admin.__call__
+
+    def with_counts(method, path, body=None, **kwargs):
+        path = _path(path, kwargs)
+        answer = original(method, path, body)
+        if (method, path) == ("GET", "status"):
+            answer["new_parts"] = counts
+        return answer
+
+    monkeypatch.setattr("latet.cli.server.admin_call", with_counts)
+    done = run_cli("server", "status")
+    assert done.exit_code == 0, done.output
+    assert said in " ".join(done.output.split())
 
 
 def test_status_says_nothing_of_how_exceptions_are_written_when_it_lists_none(admin):

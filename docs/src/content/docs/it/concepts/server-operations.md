@@ -499,16 +499,21 @@ di nessuna chiave ([aggiornare un server](../../applications/#aggiornare-un-serv
 Latet legge ogni richiesta secondo il profilo del suo percorso, che nomina ogni campo, header e
 parametro di query che porta. A ogni rilascio di Latet, e almeno ogni due settimane, le versioni più
 recenti degli agenti che Latet supporta vengono provate con le richieste che questi profili descrivono.
-Un membro nuovo del corpo viene letto per intero e controllato, e passa così com'è quando nulla al suo
-interno andrebbe mascherato e non indica nulla su cui il provider agisce ([Nuovi membri delle
-richieste](../../getting-started/upgrading-to-0-11/#nuovi-membri-delle-richieste)). In una richiesta che
+Un membro nuovo del corpo, o un nuovo valore di un membro che Latet conosce (un valore di controllo, un ID o
+una chiave di cache di una forma nuova, un nuovo modello), viene letto per intero e controllato e, quando
+nulla al suo interno andrebbe mascherato e non indica nulla su cui il provider agisce, attende
+un'approvazione su una scheda: della persona, del team di sicurezza con Latet Enterprise e le
+approvazioni centrali, o per una chiave API delle persone che la controllano o dell'amministrazione
+(`latet server new-parts`). Con `unknown_members: check` passa invece così com'è, tranne un nuovo
+modello ([Nuovi membri e nuovi valori](../../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)). In una richiesta che
 Latet si limita a verificare (Claude Code, Bedrock, Vertex), un header `anthropic-*` nuovo o un valore
 nuovo di `anthropic-beta` passa una volta letto dal controllo finale, e un header `x-claude-code-*`
 nuovo viene tolto. Quando l'aggiornamento di un agente invia qualsiasi altra cosa che nessun profilo
 nomina, come un altro header o un membro del corpo che indica una risorsa, la nuova revisione del
 profilo esce in una versione di correzione; finché non la installi, quella richiesta viene rifiutata,
-nominando la sua categoria, e non ne viene inviato nulla. Tieni le istanze sull'ultima versione di
-correzione della loro versione.
+nominando la sua categoria, e non ne viene inviato nulla. Una versione che impara ciò che prima era stato
+approvato chiude quelle approvazioni al suo primo avvio, ciascuna scritta nel registro amministrativo come
+`approval.new_part.declared`. Tieni le istanze sull'ultima versione di correzione della loro versione.
 
 Le istanze condividono le stesse tabelle, e un'istanza parte solo su tabelle della sua versione. Il
 database è tuo da custodire: Latet non ne copia nulla. Prima di scaricare una nuova immagine e di
@@ -545,6 +550,24 @@ latet server migrate --check
   alla volta, di persone e di chiavi, quindi più chiavi grandi costruite insieme dopo un riavvio trattengono le
   prime chiamate di tutti gli altri spazi su quell'istanza: invia una chiamata a ogni chiave grande, una chiave
   dopo l'altra, prima che riprenda il traffico.
+
+**Alla 0.16.0.** Latet 0.16.0 scrive `unknown_members: ask` nelle impostazioni di ogni identità il cui valore era
+`check`, e nelle impostazioni condivise, e una versione precedente non sa leggere `ask`: ferma lo spazio di ogni
+identità le cui impostazioni lo dicono. La 0.16.0 cambia anche le tabelle, quindi le istanze passano a essa tutte
+insieme: ferma ogni istanza, esegui una volta `latet server migrate` con la 0.16.0, e avviale tutte con essa.
+`latet server status` dice *stop it and start it with 0.16.0* sulla riga di ogni istanza attiva che esegue una versione
+precedente. Al suo primo avvio, la 0.16.0 scrive una voce `setting.defaulted` nel registro amministrativo, e le
+impostazioni di ogni identità passano a `ask` quando il suo spazio viene creato la prima volta. Con Latet Enterprise e
+le approvazioni centrali, avvisa prima le persone: ciò che i loro agenti inviano e che Latet non conosce ancora va al
+team di sicurezza, valori compresi ([Approvazioni centrali](../../enterprise/approvals/#novità-nelle-richieste)). Per
+tornare a una versione precedente alla 0.16.0, ripristina la copia fatta prima dell'aggiornamento, come per ogni
+versione che cambia le tabelle: contiene le impostazioni com'erano prima del passaggio ad `ask`, e una versione
+precedente le sa leggere.
+
+**Una versione che dichiara qualcosa approvato prima** (il suo registro delle modifiche lo dice): sostituisci tutte le
+istanze insieme. Un'istanza della versione precedente considera ancora una parte del genere da approvare, mentre la
+nuova ha portato la sua approvazione a *Ora noto a Latet*, quindi quella precedente non ne trova nessuna, e le sue
+richieste che portano la parte restano in attesa.
 
 Con Latet Enterprise, le [direttive](../../enterprise/locked-rules/) del server si applicano su ogni istanza man mano
 che viene aggiornata: un'istanza di una versione precedente, o senza l'Enterprise Edition, non ne applica nessuna.

@@ -130,6 +130,7 @@ describe("a project's rules", () => {
 
   it('say how new request members are read there, the value in force with every layer, in every language', async () => {
     const refusing: ProjectDetail = { ...project, effective: { ...project.effective, unknown_members: 'refuse' } }
+    const asking: ProjectDetail = { ...project, effective: { ...project.effective, unknown_members: 'ask' } }
     try {
       for (const lang of ['en', 'it', 'de', 'fr', 'es']) {
         await i18n.changeLanguage(lang)
@@ -137,8 +138,12 @@ describe("a project's rules", () => {
         expect(checked).toContain(i18n.t('projects.effective.newMembers'))
         expect(checked).toContain(i18n.t('projects.effective.newMembersChecked'))
         expect(checked).not.toContain(i18n.t('projects.effective.newMembersRefused'))
+        expect(checked).not.toContain(i18n.t('projects.effective.newMembersAsked'))
         expect(text(section(render('overview', { of: refusing }), 'effective'))).toContain(i18n.t('projects.effective.newMembersRefused'))
-        if (lang !== 'en') expect(i18n.t('projects.effective.newMembers')).not.toBe(i18n.getFixedT('en')('projects.effective.newMembers'))
+        expect(text(section(render('overview', { of: asking }), 'effective'))).toContain(i18n.t('projects.effective.newMembersAsked'))
+        for (const key of ['projects.effective.newMembers', 'projects.effective.newMembersAsked']) {
+          if (lang !== 'en') expect(i18n.t(key)).not.toBe(i18n.getFixedT('en')(key))
+        }
       }
     } finally {
       await i18n.changeLanguage('en')
