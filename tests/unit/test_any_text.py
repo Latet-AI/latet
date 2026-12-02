@@ -5,7 +5,7 @@ approved once. It admits any string at that place, holder and leaf, for the card
 exception typed ``string`` written by hand does, and no wider; every detector still reads each value on every request;
 it is never offered nor accepted for a new value of a known member, an ID, a cache key or a model; and the approval
 keeps no value. Through the real gateway on a computer, its ``NewParts`` over the vault's database, and through the
-dashboard's API."""
+dashboard's API. Latet Enterprise's requesters' rule for it is in ``tests/ee/approvals/test_any_text_requesters.py``."""
 
 from __future__ import annotations
 
@@ -408,139 +408,6 @@ def test_an_approval_of_one_value_does_not_stand_for_any_text(site_of, turns):  
     assert decided.state == "approved" and approval in decided.approvals and len(decided.approvals) == 2
     assert len(site.parts.approved.rows) == 3
     assert site.codex(_codex(x_flag="turn-100", x_note="hello")).status_code == 200
-
-
-async def test_the_requesters_rule_weighs_every_value_of_a_field_decided_as_any_text(tmp_path):
-    """Review I1 (Ruling R50): an approval of any text reaches every value at its field, so the requesters' rule weighs
-    whoever met that field with any value, not only the value on the card decided. Mark met the field with one value,
-    Emily with another: approving Emily's part as any text, Mark is among its field's requesters with one other person,
-    and may not; once Bob meets the field too, two others did, and he may. The approval keeps the field's requesters,
-    and the other cards at that field end with it (Ruling R26)."""
-    from latet.ee.new_parts import may_approve
-    from latet.gateway.cards import CardBook, NotWithoutOthers
-
-    store = Store(tmp_path / "latet.db", ROOT_KEY)
-    try:
-        backend = LocalParts(store, clock=lambda: T0)
-        book = CardBook(backend, clock=lambda: T0)
-        company = PartsScope("company", "")
-
-        async def block(value: str, requester: str) -> str | None:
-            kept = {"scope": company, "destination": CHATGPT_AT, "profile": CODEX_PROFILE, "label": "Codex"}
-            return (await book.blocked([_member(value)], requester=requester, **kept))[1]
-
-        async def clean(card: Any, parts: Any) -> Any:
-            return parts
-
-        seen: list[set[str] | None] = []
-
-        def allowed(card: Any, part: Any, tally: Any) -> bool:
-            seen.append(None if tally is None else set(tally.requesters))
-            return may_approve("u_mark", tally, frozenset())
-
-        decide = partial(book.decide, approve=True, parts=None, decider="u_mark", issuer="security", recheck=clean,
-                         allowed=allowed)  # fmt: skip
-        await block("m1", "u_mark")
-        emilys = await block("e1", "u_emily")
-        assert emilys is not None
-        with pytest.raises(NotWithoutOthers):
-            await decide(emilys, any_text=[0])
-        assert seen == [{"u_emily", "u_mark"}]
-        await block("b1", "u_bob")
-        seen.clear()
-        decided = await decide(emilys, any_text=[0])
-        assert decided.state == "approved"
-        assert seen == [{"u_emily", "u_mark", "u_bob"}] * 2  # read before the re-check and right before the write
-        [row], _counter = await backend.load()
-        assert row.any_text and set(row.requesters) == {"u_emily", "u_mark", "u_bob"}
-        assert await book.waiting() == {}
-    finally:
-        store.close()
-
-
-@pytest.mark.parametrize("path", ["refused", "approved"])
-async def test_the_field_s_requesters_count_its_refused_records_and_its_approvals(tmp_path, path):
-    """Review I1, round 2 (Ruling R51): a field's requesters are not only those of the cards that wait. Mark's own card
-    of the field, gone before he decides Emily's as any text, still counts him: refused by him (path A, its record keeps
-    him) or approved by value by Daniel (path B, the approval keeps him). Either way he may not approve Emily's part as
-    any text with one other person; once Bob meets the field too, he may, and his own refused record goes with it."""
-    from latet.ee.new_parts import may_approve
-    from latet.gateway.cards import CardBook, NotWithoutOthers
-
-    store = Store(tmp_path / "latet.db", ROOT_KEY)
-    try:
-        backend = LocalParts(store, clock=lambda: T0)
-        book = CardBook(backend, clock=lambda: T0)
-        company = PartsScope("company", "")
-
-        async def block(value: str, requester: str) -> str:
-            kept = {"scope": company, "destination": CHATGPT_AT, "profile": CODEX_PROFILE, "label": "Codex"}
-            found = (await book.blocked([_member(value)], requester=requester, **kept))[1]
-            assert found is not None
-            return found
-
-        async def clean(card: Any, parts: Any) -> Any:
-            return parts
-
-        seen: list[set[str]] = []
-
-        def allowed(decider: str) -> Any:
-            def weighed(card: Any, part: Any, tally: Any) -> bool:
-                seen.append(set(tally.requesters) if tally is not None else set())
-                return may_approve(decider, tally, frozenset())
-
-            return weighed
-
-        marks = await block("m1", "u_mark")
-        emilys = await block("e1", "u_emily")
-        if path == "refused":  # a refusal weighs no requesters' rule: Mark refuses his own card
-            await book.decide(marks, approve=False, parts=None, decider="u_mark", issuer="security", recheck=clean)
-        else:  # Daniel, who met nothing, approves Mark's value
-            await book.decide(marks, approve=True, parts=None, decider="u_daniel", issuer="security", recheck=clean,
-                              allowed=allowed("u_daniel"))  # fmt: skip
-        assert list(await book.waiting()) == [emilys]
-        seen.clear()
-        decide = partial(book.decide, approve=True, parts=None, decider="u_mark", issuer="security", recheck=clean,
-                         allowed=allowed("u_mark"), any_text=[0])  # fmt: skip
-        with pytest.raises(NotWithoutOthers):
-            await decide(emilys)
-        assert seen == [{"u_emily", "u_mark"}]
-        await block("b1", "u_bob")
-        seen.clear()
-        assert (await decide(emilys)).state == "approved"
-        assert seen == [{"u_emily", "u_mark", "u_bob"}] * 2
-        rows, _counter = await backend.load()
-        [wide] = [row for row in rows if row.any_text]
-        assert set(wide.requesters) == {"u_emily", "u_mark", "u_bob"}
-        assert await book.refused_parts(viewer="u_mark") == []  # path A's record of m1 is any text's now
-    finally:
-        store.close()
-
-
-async def test_a_decider_who_met_the_field_approves_its_value_by_the_value_s_own_requesters(tmp_path):
-    """The contrast: approved by its value, Emily's part is weighed by its own requesters, whom Mark is not among, so he
-    may approve that value alone; only any text weighs the whole field."""
-    from latet.ee.new_parts import may_approve
-    from latet.gateway.cards import CardBook
-
-    store = Store(tmp_path / "latet.db", ROOT_KEY)
-    try:
-        book = CardBook(LocalParts(store, clock=lambda: T0), clock=lambda: T0)
-        kept = {"scope": PartsScope("company", ""), "destination": CHATGPT_AT, "profile": CODEX_PROFILE, "label": "x"}
-        await book.blocked([_member("m1")], requester="u_mark", **kept)
-        _, emilys = await book.blocked([_member("e1")], requester="u_emily", **kept)
-        assert emilys is not None
-
-        async def clean(card: Any, parts: Any) -> Any:
-            return parts
-
-        decided = await book.decide(
-            emilys, approve=True, parts=None, decider="u_mark", issuer="security", recheck=clean,
-            allowed=lambda card, part, tally: may_approve("u_mark", tally, frozenset()),
-        )  # fmt: skip
-        assert decided.state == "approved"
-    finally:
-        store.close()
 
 
 def test_an_any_text_approval_lifts_the_refused_records_at_its_field(site_of, turns):  # noqa: F811

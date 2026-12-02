@@ -27,7 +27,7 @@ from latet.gateway.new_parts import NewPart
 from latet.gateway.profile_ids import PROFILE_IDS, WS_SUFFIX, YOUR_AGENT, profile_label
 
 from ..conftest import ROOT_KEY
-from .test_exceptions_api import _closed, _daemon
+from .test_exceptions_api import _closed, _daemon, _provider
 from .test_mediate_new_parts import CODEX_PATH, _effort
 from .test_request_codex_body import CODEX_HEADERS
 
@@ -93,10 +93,12 @@ def _waiting(response: Any) -> bool:
 
 def test_the_person_lists_and_approves_a_card(files):
     """A Codex request with a new reasoning effort waits and opens a card; the dashboard lists it with what it shows,
-    and approving it makes the approval that lets the same request through."""
-    rt, client = _daemon(files, ASK)
+    and approving it makes the approval that lets the same request through, to the provider."""
+    provider = _provider()
+    rt, client = _daemon(files, ASK, provider)
     try:
         assert _waiting(client.post(CODEX_PATH, content=_effort("ultra"), headers=CODEX_HEADERS))
+        assert provider.sent == []
         listed = _listed(client)
         [card] = listed["cards"]
         assert listed["refused"] == []
@@ -133,8 +135,9 @@ def test_the_person_lists_and_approves_a_card(files):
         }  # fmt: skip
         assert approved["any_text"] is False  # approved by its value
         assert _admitted(rt, client, _value("ultra"))
-        # The same request no longer waits: it goes on to the provider (none answers here).
-        assert not _waiting(client.post(CODEX_PATH, content=_effort("ultra"), headers=CODEX_HEADERS))
+        # The same request no longer waits: it goes on to the provider, here one on this computer, which answers it.
+        answered = client.post(CODEX_PATH, content=_effort("ultra"), headers=CODEX_HEADERS)
+        assert answered.status_code == 200 and len(provider.sent) == 1, answered.text
         # Deciding it again: it waits no more.
         again = client.post(f"{API}/new-parts/{card['id']}", json={"action": "approve"}, headers=OURS)
         assert again.status_code == 409 and again.json()["code"] == "stale"
