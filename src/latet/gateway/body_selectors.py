@@ -270,10 +270,30 @@ def carries_over(
     True only if every revision since ``approved`` left each selector's components alone: no changed pointer is the
     selected member, one of its holders or ancestors, or below it. A revision this version does not have (a later one
     after a downgrade, another protocol's, a malformed id) keeps nothing."""
+    return _kept([one.segments for one in selectors], protocol, approved, history)
+
+
+def carries_over_place(
+    place: str,
+    protocol: str,
+    approved: str,
+    *,
+    history: Mapping[str, tuple[BodyRevision, ...]] = HISTORY,
+) -> bool:
+    """R-100 for an approved new part (``approved_parts``): whether its place, a canonical pointer
+    (``new_parts.canonical_place``), still names the same component, as ``carries_over`` reads an exception's selectors.
+    It is read as a revision's changes are, a credential's word included (a cache key's ``prompt_cache_key``): the
+    place admits nothing by itself, its part being approved exactly. Raises ``SelectorRefused`` for one outside the
+    pointer grammar."""
+    return _kept([_segments(place, credentials=False)], protocol, approved, history)
+
+
+def _kept(
+    chosen: list[tuple[str | None, ...]], protocol: str, approved: str, history: Mapping[str, tuple[BodyRevision, ...]]
+) -> bool:
     chain = history.get(protocol, ())
     ids = [one.id for one in chain]
     if approved not in ids:
         return False
     later = chain[ids.index(approved) + 1 :]
-    chosen = [one.segments for one in selectors]
     return not any(_overlaps(changed, segments) for step in later for changed in step.segments for segments in chosen)

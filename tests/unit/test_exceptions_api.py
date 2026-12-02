@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 import yaml
 from starlette.testclient import TestClient
@@ -18,6 +19,8 @@ from latet.runtime import make_runtime
 from latet.state.local import LocalSettings
 
 from ..conftest import ROOT_KEY
+from ..request_recorder import RecordingClient, RecordingTransport
+from .test_request_transport import _Answer
 
 API = "/_latet/api/v1"
 UI = {"x-latet-ui": "1"}
@@ -47,11 +50,25 @@ def files(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _daemon(files, config: Config):
+def _provider() -> RecordingTransport:
+    """A provider on this computer (``test_request_coverage``'s): it records each request it is sent and answers it."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "application/json"}, stream=_Answer(b'{"data":[]}'))
+
+    return RecordingTransport(answer)
+
+
+def _daemon(files, config: Config, provider: RecordingTransport | None = None):
     save_config(config, files / "config.yaml")
     # Approved before this start: Latet's stamps are taken as approved only with your approval behind them (Minor 5).
     LocalSettings(files / "config.yaml", files / "data").save_reviewed(config)
     rt = make_runtime(data=files / "data", config_file=files / "config.yaml")
+    # Its provider is on this computer, so a request it lets through never reaches the network. pytest-socket stops a
+    # connection to another host only where asyncio connects through socket.connect (Linux, macOS): on Windows the
+    # proactor event loop connects past it, and a request let through went to chatgpt.com unseen.
+    transport = provider if provider is not None else _provider()
+    rt.gateway.client = lambda: RecordingClient(transport)
     client = TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283")
     client.__enter__()
     code = client.post("/_latet/admin/login-code", headers={"x-latet-token": str(rt.gateway.bridge_token)})

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
@@ -29,12 +30,15 @@ from latet.gateway.forward import Forwarder, make_client
 from latet.gateway.launch_keys import LaunchControls, LaunchPrepare, LocalLaunchKeys
 from latet.gateway.local_launch import LocalLaunchDispatch, LocalLaunchIngress
 from latet.gateway.mediate import Mediator
+from latet.gateway.parts_service import NewParts
 from latet.gateway.recorder import Recorder
 from latet.gateway.request_audit import RequestAudit
 from latet.gateway.routes import DEFAULT_UPSTREAMS, RouteTable, Upstream
 from latet.gateway.security import LocalOnlyMiddleware, url_hosts
 from latet.server.egress import EgressRefused
 from latet.server.shared import personal_destination_problem
+
+log = logging.getLogger(__name__)
 
 DEFAULT_PORT = 5283
 _METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
@@ -133,6 +137,10 @@ class GatewayConfig:
     launch_prepare: LaunchPrepare | None = field(default=None, repr=False)
     launch_controls: LaunchControls | None = field(default=None, repr=False)
     protected_launch: ServerLaunchRequests | None = field(default=None, repr=False)
+    # The approved new parts and their cards (``parts_service.NewParts``: ``Runtime.new_parts`` on a computer, a
+    # space's on a server): what a request whose new parts wait is judged by, and opens or joins a card of. None: none
+    # kept, and each such request waits with no card.
+    new_parts: NewParts | None = field(default=None, repr=False)
 
 
 def _checking(pin: Pin | None, on_server: OnServer | None) -> Pin | None:
@@ -172,6 +180,26 @@ def _fresh_of(config: GatewayConfig) -> Callable[[], Awaitable[tuple[datetime, b
     return lambda: config.exception_fresh()  # type: ignore[misc]
 
 
+async def _cards_waiting(config: GatewayConfig) -> dict[str, int] | None:
+    """``{waiting}``: how many cards of ``config.new_parts`` (as it is now) wait (``CardBook.count``), as a computer's
+    health says it to `latet doctor`; None where no new parts are kept, or the cards cannot be read now (said by its
+    type alone: the health still answers)."""
+    parts = config.new_parts
+    if parts is None:
+        return None
+    try:
+        return {"waiting": await parts.cards.count()}
+    except Exception as exc:
+        log.warning("the cards that wait could not be counted (%s)", type(exc).__name__)
+        return None
+
+
+async def _no_count() -> None:
+    """What a server's space's health says of the cards that wait: no count (they are its identity's to see, in their
+    dashboard, and the administration counts them: `latet server status`)."""
+    return None
+
+
 def create_app(config: GatewayConfig | None = None) -> Starlette:
     config = config or GatewayConfig()
     on_server = config.on_server
@@ -185,6 +213,11 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
     fresh = _fresh_of(config)
     state: dict[str, Forwarder] = {}
     pin = _checking(config.pin, on_server)
+    # Chosen once, as the app is built (Revision 9: the request path asks no machine): whose requests these are, a
+    # server's identity (the cards of new parts they open are its own), "" on a computer; and what the health says of
+    # the cards that wait (notes/unknown-values-design.md §7): a computer's count, none in a server's space.
+    requester = on_server.identity if on_server is not None else ""
+    cards_waiting = partial(_cards_waiting, config) if on_server is None else _no_count
 
     def personal() -> set[str]:  # read at each request: the settings change
         return config.personal_names
@@ -206,7 +239,7 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
                 routes, capture, client, config.mediator, config.recorder, config.aws,
                 config.bridge_token if on_server is None else None,  # a server's AWS profiles are not its identities'
                 tutorial=config.tutorial, pin=pin, personal=personal, direct=direct, request_audit=config.request_audit,
-                exception_fresh=fresh,
+                exception_fresh=fresh, new_parts=config.new_parts, requester=requester,
             )  # fmt: skip
             pruning: asyncio.Task[None] | None = None
             if config.recorder is not None and config.recorder.enabled:  # a history is also pruned by the clock
@@ -218,6 +251,11 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
                     pruning.cancel()
                     with suppress(asyncio.CancelledError):
                         await pruning
+                if config.new_parts is not None:  # the counts its cards hold in memory written as it stops
+                    try:
+                        await config.new_parts.cards.flush()
+                    except Exception as exc:
+                        log.warning("the counts of the cards that wait were not written: %s", type(exc).__name__)
         if config.mediator is not None:
             await config.mediator.close_retired()
             if config.mediator.reviewer is not None:
@@ -242,6 +280,10 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
             if config.mediator is not None
             else None,
             "vault": {"unreadable": config.unreadable},
+            # The cards that wait for your approval (notes/unknown-values-design.md §7: `latet doctor` says how many):
+            # a count alone, null where none are kept or they cannot be read now. On a server none: the space's cards
+            # are its identity's to see, in their dashboard, and the administration counts them (`latet server status`).
+            "new_parts": await cards_waiting(),
         }
         if config.tutorial:  # the sign-in page says to start `latet tutorial` again, not `latet dashboard`
             answer["tutorial"] = True
@@ -271,6 +313,10 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
             pin=pin,
             personal=personal,
             request_audit=config.request_audit,
+            # Its frames take approved new parts, judged as a request over HTTP is (design §5): by the same clock.
+            new_parts=config.new_parts,
+            parts_fresh=fresh,
+            requester=requester,
         )
 
     bridge_routes: list[Route] = []

@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol
 
 from cryptography.exceptions import InvalidTag
 
+from latet.ee.license import State
 from latet.ee.roles import ACTIONS, Role, can
 from latet.gateway.approvals import Batch, Change, Changed, Decides, batch_version
 from latet.logline import Paced
@@ -35,6 +36,7 @@ from latet.state import IdentityRef
 if TYPE_CHECKING:
     from psycopg import Connection
 
+    from latet.edition import PartsRoute
     from latet.ee.edition import EnterpriseEdition
     from latet.ee.people import People
     from latet.ee.settings import ApprovalsSettings
@@ -49,6 +51,8 @@ log = logging.getLogger(__name__)
 Runner = Callable[..., Awaitable[Any]]  # the threads a request's work runs in (``Dashboard._in_pool``, E3's Who.run)
 
 Route = Literal["security", "controllers"]
+# The license's states in which the company's approvals of new parts apply (0.16.0).
+APPLYING: Final = frozenset({State.VALID, State.EXPIRING, State.GRACE, State.PAUSED})
 SECURITY: Final = "approvals.decide"  # E3's action of the people who decide for the security team
 NAMES_FOR: Final = 10.0  # seconds the names of who decides are kept before they are asked again: for telling only
 # The names of who decides a person is told at most, the first in their order: enough to know whom to ask, on every item
@@ -485,6 +489,8 @@ class CentralApprovals:
         ended_changes: Callable[[list[tuple[str, str]]], dict[str, str]],
         clock: Callable[[], float] = time.time,
         keep_days: int = 365,
+        standing: Callable[[], State] = lambda: State.VALID,
+        company_decides: Callable[[IdentityRef | None], bool] = lambda identity: False,
     ) -> None:
         self.records = records
         self.directory = directory
@@ -495,6 +501,11 @@ class CentralApprovals:
         self.ended_changes = ended_changes
         self.clock = clock
         self.keep_days = keep_days  # the server's audit_retention_days (R18)
+        # The license's state now, and whether the company's floor decides on request exceptions (`exceptions:
+        # company`): new parts' (0.16.0).
+        self.standing = standing
+        self.company_decides = company_decides
+        self._unrouted = Paced()  # who controls an API key not read for its new parts' cards: said once a minute
         self.counted: Callable[[str, str], None] = _uncounted  # what ended through this instance (Task 8's metrics)
         self._names: dict[str, tuple[float, list[IdentityRef]]] = {}
         # Each row's last verdict of its queue on this instance, and when (R39): True waiting, else how it ended; and
@@ -514,6 +525,64 @@ class CentralApprovals:
         if self.settings().changes == "security":
             return "security"
         return "controllers" if identity.kind == "key" else "self"
+
+    def parts_go_to(self, identity: IdentityRef | None) -> PartsRoute:
+        """Who decides the cards of what this identity's requests carry that Latet does not know yet (0.16.0, design
+        §4): the security team where its changes go to it (``changes_go_to``) or the company's floor decides on request
+        exceptions, an API key's whatever the route of its changes; else an API key's to the people who control it, or
+        to the server's administration when nobody does (or who does cannot be read now), a person's to the person.
+        As ``changes_go_to``, with a license that lists approvals in every standing (after a trial too: its cards then
+        wait, since nobody decides)."""
+        if identity is None:
+            return "self"
+        if not self.licensed():
+            return "administration" if identity.kind == "key" else "self"
+        if self.changes_go_to(identity) == "security":
+            return "security"
+        try:
+            if self.company_decides(identity):
+                return "security"
+        except Exception as exc:  # the floor cannot be said: the security team decides, and nobody's own counts
+            if count := self._unrouted.due():
+                log.warning("the company's floor could not be read for new parts (%s)%s", type(exc).__name__,
+                            f" ({count} times since the line before)" if count > 1 else "")  # fmt: skip
+            return "security"
+        if identity.kind != "key":
+            return "self"
+        try:
+            controlled = bool(self.directory.controllers(identity.id))
+        except Exception as exc:  # its words can name the database's address
+            if count := self._unrouted.due():
+                log.warning("who controls an API key could not be read for its new parts (%s)%s", type(exc).__name__,
+                            f" ({count} times since the line before)" if count > 1 else "")  # fmt: skip
+            return "administration"
+        return "controllers" if controlled else "administration"
+
+    def company_parts_apply(self) -> bool:
+        """Whether the company's approvals of new parts apply now: with a license that lists approvals, valid, ending
+        soon, in its grace or paused (with central approvals turned off too, since the security team decided them);
+        never after a trial that ended, a logged removal, nor over a license file that cannot be used (``invalid``:
+        what protects keeps its features, but an approval for everyone widens). A state that cannot be weighed applies
+        none. In a worker thread: it may read the license's row."""
+        if not self.licensed():
+            return False
+        try:
+            return self.standing() in APPLYING
+        except Exception:  # weighed again at the next request: until then nothing the company approved lets through
+            return False
+
+    def company_routes(self) -> bool:
+        """Whether the cards of new parts go to the security team now, whoever's (central approvals: changes to the
+        security team, or a floor of `exceptions: company`), with a license that lists approvals; a floor that cannot
+        be read counts as one that does (as ``parts_go_to`` reads it). In a worker thread."""
+        if not self.licensed():
+            return False
+        if self.settings().changes == "security":
+            return True
+        try:
+            return bool(self.company_decides(None))
+        except Exception:
+            return True
 
     def live_review_goes_to(self, identity: IdentityRef | None) -> Literal["self", "security"]:
         """Where the Live Reviewer's texts of this identity's space go: the server masks, so they are on it already."""
@@ -1092,6 +1161,7 @@ class ServerDirectory:
 def make_approvals(edition: EnterpriseEdition, server: Server, people: People) -> CentralApprovals:
     """Central approvals on this server: its record in PostgreSQL, who is who from E0b and E3, the settings and the
     license from E1, each identity's space on this instance from E0b's spaces."""
+    from latet.floor import company_decides
     from latet.server import queue as server_queue
     from latet.server.spaces import IdentityUnavailable
 
@@ -1116,4 +1186,6 @@ def make_approvals(edition: EnterpriseEdition, server: Server, people: People) -
         ended_changes=lambda items: server_queue.ended_changes(server.db, items),
         clock=edition.context.clock,
         keep_days=server.settings.audit_retention_days,
+        standing=lambda: edition.licensing.standing().state,
+        company_decides=lambda identity: company_decides(edition.floor(identity)),
     )

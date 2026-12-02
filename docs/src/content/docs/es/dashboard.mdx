@@ -133,15 +133,30 @@ petición ([Cada parte de una petición](../concepts/protection-scope/#cada-part
   proveedor, la fuente de una imagen o un turno WebSocket)*. Un miembro rechazado con
   `unknown_members: refuse` dice que este ajuste, en tus ajustes, en los del proyecto o en las
   directrices de tu empresa, rechaza miembros así, y lo que haría con él `unknown_members: check`,
-  con un enlace a [Nuevos miembros de las
-  peticiones](../getting-started/upgrading-to-0-11/#nuevos-miembros-de-las-peticiones); donde una
+  y para un valor nuevo, una forma nueva de ID o de clave de caché o un modelo nuevo rechazado así,
+  que `unknown_members: ask` lo haría esperar tu aprobación en su lugar, con un enlace a [Nuevos
+  miembros y valores](../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores); donde una
   excepción puede llegar al miembro, el intercambio sigue diciendo cómo aprobar una. No se ofrece
   ninguna para una credencial, un destino, una parte que Latet no pudo leer o un límite de trabajo,
   ni en un WebSocket: *En esta versión de Latet, un WebSocket no admite excepciones de petición.*
+- **A la espera de aprobación,** para una petición que llevaba algo que Latet aún no conoce (con
+  `unknown_members: ask`, o un modelo nuevo con `check`): no se envió nada, y una vez aprobado lo
+  nuevo, el siguiente intento del agente ya no se detiene por esto. *Verlo en Aprobaciones* abre su
+  tarjeta ([Nuevo en las peticiones](#nuevo-en-las-peticiones)), por HTTP y en un WebSocket por
+  igual. En un servidor, el intercambio dice en cambio a quién espera: *A la espera del equipo de
+  seguridad de tu empresa*, *A la espera de la administración* o *A la espera de las personas que
+  controlan esta clave de API*. Una petición que llevaba algo rechazado dice *Rechazaste esto.* (o
+  quién lo rechazó), y una para la que no se pudo abrir ninguna tarjeta dice por qué, con lo que
+  ayuda: *En la última hora se retuvieron para revisar demasiadas cosas nuevas.* (volver a
+  intentarlo dentro de una hora), *Hay demasiadas cosas nuevas pendientes. Decide primero sobre
+  algunas.* (o a quién esperan) o *Esta petición llevaba demasiadas cosas nuevas.* (dividirla en
+  peticiones más pequeñas); donde el historial no guardó las palabras que recibió el agente, *No se
+  pudo abrir ninguna tarjeta para esta petición.*, con cada causa y lo que ayuda.
 - **Cada parte leída,** o **leída, y dejada pasar por** lo que se nombra: *solo comprobada* (valores
   que la comprobación final leyó sin tener que enmascararlos), *un campo que ningún perfil de
   petición prevé todavía, leído y comprobado* (solo por su categoría, nunca por su nombre),
-  *permitida por una regla* (el resto de una imagen cuyo texto se leyó, o un campo cifrado de un
+  *un valor nuevo que aprobaste* o *un valor nuevo que aprobó el equipo de seguridad de tu empresa*
+  (algo que Latet aún no conoce, aprobado en su tarjeta), *permitida por una regla* (el resto de una imagen cuyo texto se leyó, o un campo cifrado de un
   proveedor), un elemento opaco que el proveedor envió antes en esta conversación, texto ya enviado
   en esta conversación, texto que escribió el modelo, o una excepción de petición que aprobaste. Lo
   que salió sin leerse nunca se muestra como verificado.
@@ -163,6 +178,8 @@ sí misma, y la petición que leyó es un intercambio aparte.
 
 <Screenshot name="coverage" alt="La cobertura de un intercambio: qué dejó pasar partes de él sin leerlas, cómo se vinculó su sesión, su proyecto de confianza, la cabecera que quitó Latet y su perfil de petición" caption="Cobertura: qué hizo Latet con cada parte de una petición." />
 
+<Screenshot name="exchange-waiting" alt="Un intercambio cuya petición espera aprobación: un aviso que dice que llevaba algo que Latet aún no conoce y que no se envió nada, con Verlo en Aprobaciones, y su cobertura, que dice que se detuvo antes de enviarse, con el mismo enlace" caption="A la espera de aprobación: no se envió nada, y su tarjeta espera en Aprobaciones." />
+
 ### Excepciones de petición
 
 **Agentes protegidos** enumera tus
@@ -180,23 +197,82 @@ pasar, cuánto dura y, para una sin proyecto, que cubre toda tu identidad.
 
 <Screenshot name="exceptions" alt="Las excepciones de petición en Agentes protegidos: lo que deja pasar cada una, su destino y su perfil de petición, a quién cubre y su estado, con Revocar" caption="Excepciones de petición: lo que deja pasar cada una, dónde, para quién y su estado." />
 
+### Valores nuevos aprobados
+
+**Agentes protegidos** enumera, en *Valores nuevos aprobados*, lo que aprobaste en una tarjeta de
+[Nuevo en las peticiones](#nuevo-en-las-peticiones): lo que deja pasar cada uno (*un valor nuevo*
+`ultra` en `/reasoning/effort`, *una forma nueva de ID* por su forma, *un campo nuevo* por su
+lugar), dónde (su destino y su perfil de petición), para quién (*Tus peticiones*, o *Todos en tu
+empresa* para las aprobaciones del equipo de seguridad en un servidor), quién lo aprobó, y su
+estado: *En uso hasta el* día en que termina, *Hay que aprobarlo de nuevo (perfil revisado)*, *Latet
+ya lo conoce* (una versión de Latet lo aprendió, así que la aprobación ya no deja pasar nada),
+*Revocado*, *Caducó el* día en cuestión, o *Rechazado para ti*. *Revocar* quita uno en el acto: una
+petición que lo lleva vuelve a esperar aprobación. *Renovar* hace que uno que aprobaste dure 90 días
+desde ese momento. Una aprobación de la empresa tiene en su lugar *Rechazar para mí*: tus peticiones
+que la llevan vuelven a esperar una aprobación, y solo el equipo de seguridad la revoca para todos.
+Un valor solo se ve donde lo llevaron tus propias peticiones, entre las primeras 64 personas cuyas
+peticiones lo llevaron, y solo mientras tu historial no esté en `off`; lo mismo vale para el lugar
+de un campo nuevo que tu equipo de seguridad aprobó para todos. Una aprobación hecha con *Aprobar
+cualquier texto aquí* dice *Cualquier texto* bajo su campo, y no muestra ningún valor. Una
+aprobación nunca se escribe en tus ajustes ([Aprobar lo
+nuevo](../getting-started/upgrading-to-0-11/#aprobar-lo-nuevo)).
+
+<Screenshot name="approved-parts" alt="Los valores nuevos aprobados en Agentes protegidos: un modelo nuevo, un valor nuevo, un campo nuevo aprobado para cualquier texto, un campo nuevo, una forma nueva de clave de caché, una forma nueva de ID y otro valor nuevo, cada uno con su lugar, su destino y su perfil de petición, para tus peticiones, aprobado por ti, y su estado, con Revocar y Renovar" caption="Valores nuevos aprobados: lo que deja pasar cada uno, dónde, para quién y su estado." />
+
 ### Aprobaciones
 
-Dos pestañas, cada una con el número de elementos en espera. En *Textos*, con el
+Tres pestañas, cada una con el número de elementos en espera. En *Textos*, con el
 [Revisor en directo](../concepts/live-review/) activado, cada texto nuevo espera antes de salir:
 el original junto a lo que se enviará, para aprobarlo, enmascarar algo más en él o detenerlo; una
 imagen con los rectángulos donde se cubren sus valores, para cubrir más a mano o no enviarla. En
 *Ajustes* espera un cambio en tus ajustes que reduce la protección, lo haya hecho quien lo haya
 hecho (el comando de un agente, `config.yaml` editado a mano), con lo que reduce y, antes y
 después, las indicaciones para el revisor local que escribe el cambio
-([Los agentes y tus ajustes](../concepts/agents-and-settings/)). La página se abre en *Textos*, o
-en *Ajustes* cuando solo espera un cambio; un cambio que llega mientras revisas textos aumenta el
-número de *Ajustes* y te deja donde estás. En una ventana de menos de 1100 px de ancho (media
+([Los agentes y tus ajustes](../concepts/agents-and-settings/)). En *Nuevo en las peticiones*, las tarjetas de lo que llevaban
+las peticiones de tus agentes y Latet aún no conoce ([más abajo](#nuevo-en-las-peticiones)). La
+página se abre en *Textos* cuando espera un texto, si no en *Nuevo en las peticiones* cuando espera
+una tarjeta, si no en *Ajustes* cuando espera un cambio; un cambio, un texto o una tarjeta que llega
+mientras estás allí aumenta el número de su pestaña y te deja donde estás. En una ventana de menos de 1100 px de ancho (media
 pantalla, un teléfono), *Textos* muestra un texto cada vez: cuál es de cuántos esperan, el
 original encima de lo que se enviará, y abajo una barra con *Aprobar*, *No enviar*, y el texto
 anterior y el siguiente. Un texto se puede decidir cuando lleva 0,4 segundos a la vista, para que
 un doble clic en *Aprobar* no apruebe el siguiente sin que lo veas; después de una decisión, el
 foco del teclado está en el texto que aparece a continuación.
+
+### Nuevo en las peticiones
+
+Cuando una petición lleva algo que Latet aún no conoce (un valor nuevo, una forma nueva de ID o de
+clave de caché, un modelo nuevo o un campo nuevo), te espera allí como una tarjeta, con
+`unknown_members: ask`, el valor predeterminado
+([Nuevos miembros y valores](../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores)). Una
+tarjeta nombra al agente (*Tu agente* cuando Latet no sabe cuál), el destino y el perfil de petición
+en palabras (*ChatGPT Codex Responses API*), y cuándo llegó; después cada parte: su tipo, su lugar en
+la petición, lo que se envió (un valor de palabras en minúsculas tal cual, la forma de un ID en
+palabras con un ejemplo recortado, *un texto de 41 caracteres, comprobado, sin hallazgos* para lo
+demás) y cuántas personas y peticiones lo enviaron (*enviado por 1 persona en 3 peticiones*). Cada
+valor se comprueba de nuevo con tus reglas y tu caja fuerte cuando aparece la tarjeta: uno que ahora
+detiene un detector no se muestra, y sigue rechazado.
+
+*Aprobar* deja pasar una parte, y *Aprobar todo* la tarjeta entera; lo que no aprobaste vuelve a
+esperar la próxima vez que una petición lo lleve. *Rechazar* rechaza las partes de la tarjeta durante
+30 días: una petición que lleva una de ellas se rechaza, y nada queda esperándote. Aparecen en
+*Rechazados*, con el día en que termina cada una y *Volver a preguntar*, una sola vez, tras lo cual la
+siguiente petición que la lleve vuelve a esperar aquí. Lo que apruebas aparece en **Agentes
+protegidos** ([Valores nuevos aprobados](#valores-nuevos-aprobados)).
+
+Junto a un campo nuevo cuyo valor es un texto, *Aprobar cualquier texto aquí* aprueba cualquier
+texto en ese lugar, para ese destino y ese perfil de petición, de modo que un campo cuyo valor corto
+cambia en cada petición (`turn-12`) ya no espera: cada detector sigue leyendo cada valor, y lo que
+encuentra sigue deteniendo la petición. Nunca se ofrece para un valor nuevo de un campo que Latet
+conoce, un ID, una clave de caché o un modelo, que se aprueban por su valor.
+
+En un servidor, una tarjeta que no decides tú dice a quién espera: *A la espera del equipo de
+seguridad de tu empresa* ([Aprobaciones centrales](../enterprise/approvals/#nuevo-en-las-peticiones)),
+*A la espera de la administración* o *A la espera de las personas que controlan esta clave de API*.
+Muestra solo lo que llevaron tus propias peticiones, y cuántas cosas más llevaron solo las peticiones
+de otras personas, que no ves.
+
+<Screenshot name="new-parts" alt="Aprobaciones, Nuevo en las peticiones: una tarjeta con tres cosas que tu agente envió a la ChatGPT Codex Responses API de chatgpt, un valor nuevo ultra en /reasoning/effort, una forma nueva de ID trc_ seguido de 24 letras y dígitos y un campo nuevo con un texto de 41 caracteres, cada una con Aprobar, el campo también con Aprobar cualquier texto aquí, y abajo Rechazar y Aprobar todo; una segunda tarjeta con un modelo nuevo y un campo nuevo con un número; y debajo la lista de Rechazados" caption="Nuevo en las peticiones: lo que tus agentes enviaron y Latet aún no conoce, parte por parte." />
 
 ### Sesiones
 
@@ -264,7 +340,7 @@ países cuyos números de identificación reconocer, tus términos personalizado
 permitidos y las políticas, los [datos de producción](../concepts/production-data/) (modo de datos
 estricto, reglas de campo, la protección contra volcados, las [imágenes](../concepts/images/) y el
 reconocimiento de texto, y cómo se leen los
-[nuevos miembros de las peticiones](../getting-started/upgrading-to-0-11/#nuevos-miembros-de-las-peticiones)),
+[nuevos miembros de las peticiones](../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores)),
 el [revisor local](../concepts/llm-review/) (con tus indicaciones, sus
 propias instrucciones mostradas en solo lectura tal como se envían, *Probarlo* con un ejemplo o con
 un texto tuyo, y *Borrador a partir de una descripción* para los reconocedores), la detección de

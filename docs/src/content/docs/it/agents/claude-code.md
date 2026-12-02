@@ -174,9 +174,10 @@ Con `ANTHROPIC_BASE_URL` che punta al daemon, ogni richiesta passa dal daemon, c
   richiesta](../../concepts/protection-scope/#ogni-parte-di-una-richiesta)), tranne un header
   `anthropic-*` nuovo o un valore nuovo di `anthropic-beta`, che passano dopo che il controllo
   finale li ha letti, e un header `x-claude-code-*` nuovo, che toglie e conta; un membro del corpo
-  che nessun profilo nomina ancora viene letto per intero e controllato, e passa così com'è quando
-  nulla al suo interno andrebbe mascherato e non indica nulla su cui il provider agisce ([Nuovi
-  membri delle richieste](../../getting-started/upgrading-to-0-11/#nuovi-membri-delle-richieste));
+  che nessun profilo nomina ancora, o un nuovo valore, viene letto per intero e controllato, e attende la
+  tua approvazione nella dashboard quando nulla al suo interno andrebbe mascherato e non indica nulla su
+  cui il provider agisce, o passa così com'è con `unknown_members: check` ([Nuovi membri e nuovi
+  valori](../../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori));
 - altrimenti inoltra il corpo byte per byte, e gli header tranne quelli che toglie e conta
   ([Gli header che Latet toglie](../../getting-started/upgrading-to-0-11/#gli-header-che-latet-toglie));
 - registra lo scambio per la [dashboard](../../dashboard/), senza le sue credenziali.

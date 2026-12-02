@@ -20,7 +20,7 @@ import { RuleScope } from '../components/RuleName'
 import { rulesHref } from '../components/ScopeBar'
 import { knownValues, requestMarks } from '../components/masked/marks'
 import { CopyButton, EmptyState, ErrorState, Loading, Meta, Segmented } from '../components/ui'
-import { givenReason, outboundTools } from '../lib/blocks'
+import { explainBlock, givenReason, outboundTools } from '../lib/blocks'
 import { coverageOutcome, showsVerified } from '../lib/coverage'
 import { signedBy } from '../lib/destinations'
 import { isBlocked, parseFlags } from '../lib/flags'
@@ -232,7 +232,7 @@ function ExchangeBody({ detail }: { detail: ExchangeDetail }) {
         <div className="mt-2">
           <Verdict detail={detail} />
         </div>
-        <CoverageList summary={summary} />
+        <CoverageList summary={summary} partsBy={explainBlock(detail)?.partsBy ?? null} />
         {summary.flags.length > 0 && (
           <div className="mt-3">
             <FlagList flags={summary.flags} focusable reason={givenReason(detail)} why />

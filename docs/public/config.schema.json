@@ -752,7 +752,10 @@
         "unknown_members": {
           "anyOf": [
             {
-              "const": "refuse",
+              "enum": [
+                "ask",
+                "refuse"
+              ],
               "type": "string"
             },
             {
@@ -760,7 +763,7 @@
             }
           ],
           "default": null,
-          "description": "`refuse`: a request here with a field no request profile names yet is refused, as `refuse` in your settings refuses it (on Claude Code, Bedrock and Vertex a field of text alone still passes once checked). Only `refuse`: a project cannot loosen it.",
+          "description": "`ask` or `refuse`, as in your settings: a request here with a field no request profile names yet, or a new value, waits for your approval in the dashboard (`ask`) or is refused (`refuse`, a field of text alone on Claude Code, Bedrock and Vertex included). The stricter of this and your settings' value applies: a project cannot loosen it, and never sets `check`.",
           "title": "Unknown Members"
         },
         "llm_review": {
@@ -1611,10 +1614,11 @@
       "type": "string"
     },
     "unknown_members": {
-      "default": "check",
-      "description": "A field of a request that no request profile names yet, such as one a new release of an agent adds: `check` reads it whole and sends it as it came when nothing in it would be masked and it names no file, address, stored conversation or model, and refuses the request otherwise; `refuse` refuses the request, as Latet did before 0.15.0, save on Claude Code, Bedrock and Vertex a field of text alone outside a provider's own item, which still passes once the final check has read it. Moving to `check` waits for your approval.",
+      "default": "ask",
+      "description": "A field of a request that no request profile names yet, such as one a new release of an agent adds, or a new value: `check` reads it whole and sends it as it came when nothing in it would be masked and it names no file, address, stored conversation or model, and refuses the request otherwise; `ask` stops the request until you approve what is new in the dashboard (a new model waits under `check` too); `refuse` refuses the request, as Latet did before 0.15.0, a field of text alone on Claude Code, Bedrock and Vertex included. A move towards `check` (`refuse` to `ask`, either to `check`) waits for your approval.",
       "enum": [
         "check",
+        "ask",
         "refuse"
       ],
       "title": "Unknown Members",
@@ -1661,6 +1665,14 @@
       "maxItems": 128,
       "title": "Request Exceptions",
       "type": "array"
+    },
+    "settings_revision": {
+      "default": 0,
+      "description": "Written by Latet: the revision of this file's format. A config.yaml written outside Latet that sets `unknown_members: check` also sets `settings_revision: 1` (without it, `check` is read as `ask`).",
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Settings Revision",
+      "type": "integer"
     }
   },
   "title": "Latet configuration (config.yaml)",

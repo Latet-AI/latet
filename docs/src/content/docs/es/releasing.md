@@ -86,6 +86,23 @@ publicación y el resto de la documentación pública se mantienen en los cinco 
 de plantilla o una casilla marcada no demuestra nada. Un informe solo es una evidencia para las fuentes
 y el alcance indicados; enumera expresamente campañas incompletas y pasos de publicación pendientes.
 
+## Lo que declara una versión
+
+Una versión puede enseñar a Latet algo que antes pedía aprobar: un valor nuevo, una forma de ID o de clave de caché,
+un modelo, o un campo con su valor. Por cada parte así, el commit de la versión añade:
+
+- una entrada en `DECLARED`, en `src/latet/gateway/declared_parts.py`: el perfil de petición, el nombre del destino, el
+  tipo, la posición y el valor o la forma tal como los nombran sus aprobaciones, junto con la versión que la declara;
+- su testigo en `WITNESSES`, en `tests/unit/test_declared_parts.py`: el cuerpo de una petición que lleva la parte en su
+  posición. Las pruebas comprueban que cada entrada tenga un testigo y que la versión lea cada testigo sin dejar nada
+  por aprobar, incluso con `refuse`.
+
+En el primer arranque de la versión, cada aprobación de exactamente esa parte, dada por su valor, aparece como **Latet
+ya lo conoce**: ya no deja pasar nada, porque Latet conoce la parte por sí mismo, y sale de la lista 30 días después.
+En un servidor, el registro de administración anota cada una como `approval.new_part.declared`, por tipo y posición,
+nunca con el valor. Una aprobación dada solo por tipo, o de otra posición, destino, perfil de petición o valor, se
+queda como está.
+
 ## Publicaciones independientes del cliente
 
 Los tags `sdk-python-v*` del cliente Python usan `.github/workflows/sdk-python-release.yml` y versiones

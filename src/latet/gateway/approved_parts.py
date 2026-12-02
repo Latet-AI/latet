@@ -1,0 +1,632 @@
+"""The approved new part (``notes/unknown-values-design.md`` §4): what a card's approval makes, and the in-memory index
+that admits a request's new parts by it and vets them at every send.
+
+An approval is exact (review I-9a): a value, an id's or a cache key's shape and a model by what its card showed
+(Ruling R13); a new member's leaf by its value whenever the card showed one, by its kind alone only where it could show
+none, or, where the decider chose it for a leaf whose value is a string, as any text there (§4a): any string at that
+place, holder and leaf, as an exception typed ``string`` admits one, its value never kept. It applies to one scope (a
+person's identity, an API key, or every person and key of a company), one destination (its name and its origin
+together) and one request profile. It lasts 90 days at most, and carries over a later body revision only where the
+revision left its place alone (R-100), suspended otherwise. Approvals are bounded when they are made, never when routes
+are built, and they stay outside the settings and the routes: they are looked up when a request is judged.
+
+An approval holds a request's value, a member's name and the place it was met at, the client's text: sealed where it is
+kept, and never in what formats one (R-79)."""
+
+from __future__ import annotations
+
+import re
+import secrets
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from typing import Any, Literal, cast, get_args
+from urllib.parse import urlsplit
+
+from latet.gateway import body_selectors, request_profiles
+from latet.gateway.new_parts import Leaf, NewPart, PartKind, word_like
+from latet.gateway.request_policy import body_protocol
+
+APPROVAL_DAYS = 90  # how long an approval lasts at most: an exception's longest (§4)
+IDENTITY_APPROVALS_MOST = 128  # the approvals in force at once for a person, or for an API key
+COMPANY_APPROVALS_MOST = 512  # for a company's every person and key
+REQUESTERS_KEPT = 64  # the requesters an approval keeps, as a card's tally does
+
+ScopeKind = Literal["identity", "key", "company"]
+Issuer = Literal["owner", "person", "administration", "security", "controllers"]
+PartState = Literal["active", "suspended", "declared", "revoked"]
+
+_SCOPES: frozenset[str] = frozenset(get_args(ScopeKind))
+_ISSUERS: frozenset[str] = frozenset(get_args(Issuer))
+_STATES: frozenset[str] = frozenset(get_args(PartState))
+_KINDS: frozenset[str] = frozenset(get_args(PartKind))
+_LEAVES: frozenset[str] = frozenset(get_args(Leaf))
+# What holds its room in the bound, until revoked, declared or ended; what a release that declares it moves.
+IN_FORCE: frozenset[str] = frozenset({"active", "suspended"})
+# Who may issue an approval of each scope (Ruling R24): a company's is its security team's; a key's the
+# administration's, its controllers' or (under central approvals) the security team's; a person's their own (``owner``
+# on a computer) or, for a card of their own destination under central approvals, the security team's (§4).
+_ISSUED_FOR: dict[str, frozenset[str]] = {
+    "company": frozenset({"security"}),
+    "key": frozenset({"administration", "controllers", "security"}),
+    "identity": frozenset({"person", "owner", "security"}),
+}
+# When a person's or a key's approval counts, by who issued it (Ruling R24, as ``request_policy.counted`` reads an
+# exception's issuer): what the person issued only while each person decides on theirs (``own_counts``); what Latet
+# Enterprise's security team or a key's controllers issued only while the company's approvals apply
+# (``company_counts``, so that a trial's end stops them too); the administration's always.
+_OWN_ISSUERS = frozenset({"person", "owner"})
+_ENTERPRISE_ISSUERS = frozenset({"security", "controllers"})
+_WHOSE = {"company": "the company", "key": "an API key", "identity": "a person"}
+_LASTS = timedelta(days=APPROVAL_DAYS)
+_ID = re.compile(r"a[0-9a-f]{10}")
+# The place of a model in a URL's path (``request_profiles._model``): no pointer, read by the request profiles'
+# revision rather than a body's.
+_PATH = "path"
+_DEFAULT_PORTS = {"https": 443, "http": 80, "wss": 443, "ws": 80}
+RECORD = 1  # the version of an approval's record (``to_record``): one of another version is not read
+
+
+def may_issue(scope: ScopeKind, issuer: str) -> bool:
+    """Whether an approval for a scope of that kind is ever issued by ``issuer`` (Ruling R24): a company's by its
+    security team alone; a key's by the administration, its controllers or the security team; a person's by that
+    person or the security team."""
+    return issuer in _ISSUED_FOR.get(scope, frozenset())
+
+
+class ApprovalsFull(Exception):
+    """No room for the approvals asked for in their scope: ``most`` in force at once (128 for a person or an API key,
+    512 for a company). Its words name the bound, never a part."""
+
+    def __init__(self, scope: ScopeKind, most: int) -> None:
+        self.scope = scope
+        self.most = most
+        super().__init__(f"no room for another approved part: {most} at most for {_WHOSE[scope]}")
+
+
+@dataclass(frozen=True, slots=True)
+class PartsScope:
+    """Whom an approval applies to: a person's identity (``owner``: its id, ``""`` on a computer, where it is you), an
+    API key (its id), or every person and key of the company (``owner`` ``""``)."""
+
+    kind: ScopeKind
+    owner: str
+
+    def __post_init__(self) -> None:
+        if self.kind not in _SCOPES or not isinstance(self.owner, str):
+            raise ValueError("not a scope of approvals")
+        if (self.kind == "company" and self.owner) or (self.kind == "key" and not self.owner):
+            raise ValueError("not a scope of approvals")
+
+
+def destination_origin(base_url: str) -> str:
+    """A destination's origin, from its base URL: ``scheme://host:port``, its scheme and host in lowercase and its port
+    always written (443 or 80 where the URL gives none), with no path, query or credentials. Raises ``ValueError`` for
+    a URL with no scheme or host, a port that is not one, or no port for a scheme with no default; its words never
+    quote the URL, which may hold a credential."""
+    try:
+        parts = urlsplit(base_url)
+        port = parts.port
+        host = parts.hostname
+    except ValueError:
+        raise ValueError("a destination's address that cannot be read") from None
+    scheme = parts.scheme.lower()
+    if not scheme or not host:
+        raise ValueError("a destination's address needs a scheme and a host")
+    if port is None:
+        port = _DEFAULT_PORTS.get(scheme)
+        if port is None:
+            raise ValueError("a destination's address with no port, of a scheme with no default port")
+    return f"{scheme}://[{host}]:{port}" if ":" in host else f"{scheme}://{host}:{port}"
+
+
+@dataclass(frozen=True, slots=True)
+class Destination:
+    """Where an approval applies: a destination's name and its origin together (builder check 2), the origin as
+    ``destination_origin`` writes it, so that the same name at another address is another destination."""
+
+    name: str
+    origin: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name:
+            raise ValueError("a destination's name")
+        if not isinstance(self.origin, str) or destination_origin(self.origin) != self.origin:
+            raise ValueError("a destination's origin, as destination_origin writes it")
+
+
+def _aware(value: object) -> bool:
+    return isinstance(value, datetime) and value.utcoffset() is not None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ApprovedPart:
+    """One approved new part: ``part`` as its card showed it, approved by its value (``by_value``) or, a member's leaf
+    the card could show no value of, by its kind; or, a member's leaf whose value is a string, as any text there
+    (``any_text``, design §4a: its part keeps no value, its ``shown`` None and its length 0); for ``scope``,
+    ``destination`` and ``profile`` (the request profile's id); issued by ``issuer`` and approved by ``approver`` (an
+    identity's or a token's id, ``""`` on a computer); ``granted`` and ending at ``ends``, 90 days later at most;
+    stamped with the request profiles' ``revision`` and its body protocol's ``body_revision`` (None for a model in the
+    path, or a profile with no body), which R-100 reads; the first ``REQUESTERS_KEPT`` identities whose requests met it;
+    for a company's, those who refused it for themselves (``refused_by``); and its ``state``.
+
+    Its part holds the client's text (a value, a member's name, its place and holder): its repr, and so its str, names
+    only its id, kind, state, scope, issuer, end and whether it is any text, Latet's own words (R-79)."""
+
+    id: str
+    part: NewPart
+    by_value: bool
+    destination: Destination
+    profile: str
+    scope: PartsScope
+    issuer: Issuer
+    approver: str
+    granted: datetime
+    ends: datetime
+    revision: str
+    body_revision: str | None
+    requesters: tuple[str, ...] = ()
+    refused_by: frozenset[str] = frozenset()
+    state: PartState = "active"
+    any_text: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not _ID.fullmatch(self.id):
+            raise ValueError("an approved part's id")
+        if type(self.part) is not NewPart or type(self.by_value) is not bool:
+            raise ValueError("an approved part's part")
+        if self.part.shown is None and self.part.kind != "member":
+            raise ValueError("a new value, ID, cache key or model is approved by its value alone")
+        if self.by_value != (self.part.shown is not None):
+            raise ValueError(
+                "a part is approved by its value where its card showed one, by its kind where it showed none"
+            )
+        if type(self.any_text) is not bool:
+            raise ValueError("an approved part's any text")
+        if self.any_text and (
+            self.by_value or self.part.kind != "member" or self.part.leaf != "string" or self.part.shown is not None
+        ):
+            raise ValueError("any text is approved at a new field whose value is a string alone, and keeps no value")
+        if type(self.destination) is not Destination or type(self.scope) is not PartsScope:
+            raise ValueError("an approved part's destination or scope")
+        if not isinstance(self.profile, str) or not self.profile:
+            raise ValueError("an approved part's request profile")
+        if self.issuer not in _ISSUERS or self.state not in _STATES or not isinstance(self.approver, str):
+            raise ValueError("an approved part's issuer, approver or state")
+        if self.issuer not in _ISSUED_FOR[self.scope.kind]:
+            raise ValueError(f"an approval for {_WHOSE[self.scope.kind]} is never issued so")
+        if not isinstance(self.revision, str) or not isinstance(self.body_revision, str | None):
+            raise ValueError("an approved part's revisions")
+        if not _aware(self.granted) or not _aware(self.ends) or not self.granted <= self.ends <= self.granted + _LASTS:
+            raise ValueError("an approved part lasts 90 days at most from when it was granted")
+        if (
+            type(self.requesters) is not tuple
+            or len(self.requesters) > REQUESTERS_KEPT
+            or not all(isinstance(one, str) for one in self.requesters)
+        ):
+            raise ValueError("an approved part's requesters")
+        if type(self.refused_by) is not frozenset or not all(isinstance(one, str) for one in self.refused_by):
+            raise ValueError("an approved part's refusals")
+
+    def __repr__(self) -> str:
+        return (
+            f"ApprovedPart(id={self.id!r}, kind={self.part.kind!r}, state={self.state!r}, scope={self.scope.kind!r}, "
+            f"issuer={self.issuer!r}, ends={self.ends.isoformat()!r}, any_text={self.any_text})"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PartsAdmission:
+    """What the approvals made of a request's new parts: the approvals of the requester's own scope it used, the
+    company's it used, and the parts none admits, which keep the request waiting. Its parts' repr is safe
+    (``NewPart``)."""
+
+    approvals: tuple[str, ...]
+    company: tuple[str, ...]
+    missing: tuple[NewPart, ...]
+
+
+NO_PARTS = PartsAdmission((), (), ())
+
+
+def approval_id() -> str:
+    """A new approval's id: ``a`` and 10 lowercase hexadecimal characters, as an exception's is ``x`` and 10."""
+    return "a" + secrets.token_hex(5)
+
+
+def approved_rule(id: str, *, company: bool) -> str:
+    """The rule a decision names when an approval admitted one of its parts: the rules in force must list it, or the
+    decision is not minted, so that a revoked approval stops at once (as ``body_selectors.exception_rule``)."""
+    return f"company approved part {id}" if company else f"approved part {id}"
+
+
+def _in_path(part: NewPart) -> bool:
+    return part.kind == "model" and part.place == _PATH
+
+
+def matches(approved: ApprovedPart, part: NewPart) -> bool:
+    """Whether ``approved`` is an approval of ``part``: the same kind, place, holder and leaf, and, approved by its
+    value, the same value, shape or name shown. Approved by its kind (a member's leaf alone, Ruling R13), it admits a
+    value no card could show and never a word-like one, which is a part of its own and gets its own card (§4); approved
+    as any text (§4a), a word-like string there too, so that every string at that place, holder and leaf is admitted, as
+    an exception typed ``string`` admits one. Every detector reads each value all the same, before this is asked."""
+    held = approved.part
+    if (held.kind, held.place, held.holder, held.leaf) != (part.kind, part.place, part.holder, part.leaf):
+        return False
+    if approved.by_value:
+        return held.shown is not None and part.shown == held.shown
+    if held.kind != "member" or held.shown is not None:
+        return False
+    if part.shown is None:
+        return True
+    return approved.any_text and part.leaf == "string" and word_like(part.shown)
+
+
+def carried(approved: ApprovedPart) -> bool:
+    """R-100, as ``request_policy.carried`` reads an exception: whether ``approved`` still applies as this version
+    reads requests. Every approval needs the request profiles' revision it was approved under to be this version's
+    (``request_profiles.REVISION``) or one whose exceptions carry over to it, since the profile it names is read by
+    them: that alone for a model in the path. Any other part needs its body protocol's revision too, carried over only
+    where no later revision changed its place, a member holding it or one below it
+    (``body_selectors.carries_over_place``). One with no body revision (a profile with no body) carries nothing, as an
+    exception's body component does. One not carried is suspended, and asks again."""
+    if approved.revision != request_profiles.REVISION and approved.revision not in request_profiles.CARRIES_FROM:
+        return False
+    if _in_path(approved.part):
+        return True
+    protocol = body_protocol(approved.profile)
+    if protocol is None or approved.body_revision is None:
+        return False
+    try:
+        return body_selectors.carries_over_place(
+            approved.part.place, protocol, approved.body_revision, history=body_selectors.HISTORY
+        )
+    except body_selectors.SelectorRefused:
+        return False
+
+
+def end_at(row: ApprovedPart, now: datetime) -> datetime:
+    """The end of ``row`` once it ends at ``now`` (a revoke, a release declaring it, at its store's own time): its end
+    moved back to then, never before it was granted, so that it is listed 30 days more and then let go."""
+    return max(row.granted, min(row.ends, now))
+
+
+def room(adding: int, *, scope: PartsScope, existing: Iterable[ApprovedPart], now: datetime) -> None:
+    """Raises ``ApprovalsFull`` when ``adding`` more approvals for ``scope`` would pass its bound, counted among
+    ``existing``: those of that very scope in force at ``now`` (active or suspended, and not ended), a revoked or
+    declared one leaving its room."""
+    most = COMPANY_APPROVALS_MOST if scope.kind == "company" else IDENTITY_APPROVALS_MOST
+    held = sum(1 for row in existing if row.scope == scope and row.state in IN_FORCE and now < row.ends)
+    if held + adding > most:
+        raise ApprovalsFull(scope.kind, most)
+
+
+def any_text_part(part: NewPart) -> NewPart:
+    """What an approval of any text keeps of ``part`` (§4a): its kind, place, holder, leaf and rule, never its value
+    nor its length. Raises ``ValueError`` for a part that is not a new member's leaf whose value is a string: a new
+    value of a known member, an ID, a cache key and a model are approved by their value alone."""
+    if type(part) is not NewPart or part.kind != "member" or part.leaf != "string":
+        raise ValueError("any text is approved at a new field whose value is a string alone")
+    return replace(part, shown=None, length=0)
+
+
+def approve_parts(
+    parts: Iterable[NewPart],
+    *,
+    any_text: bool = False,
+    scope: PartsScope,
+    destination: Destination,
+    profile: str,
+    issuer: Issuer,
+    approver: str,
+    requesters: Iterable[str],
+    now: datetime,
+    existing: Iterable[ApprovedPart],
+) -> list[ApprovedPart]:
+    """The approvals a card's decision makes of ``parts`` (those one request carried, or the ones the decider chose),
+    each for ``scope``, ``destination`` and ``profile``, granted ``now`` for ``APPROVAL_DAYS``, stamped with the request
+    profiles' revision and its body protocol's (R-100), who issued and who approved it, and the first
+    ``REQUESTERS_KEPT`` of ``requesters``. A part its card showed is approved by its value; one it showed nothing of
+    only when it is a member's leaf, by its kind (Ruling R13): any other raises ``ValueError``. ``any_text``: each of
+    ``parts`` approved as any text there (§4a, ``any_text_part``: a new member's leaf whose value is a string alone,
+    any other raising ``ValueError``), its value not kept.
+
+    Raises ``ApprovalsFull`` when they would pass the scope's bound, counted among ``existing`` (the approvals kept) at
+    ``now``: all of them, or none. The bound is checked here, when approvals are made, never when routes are built."""
+    if not _aware(now):
+        raise ValueError("an approval's time, with its zone")
+    given = [any_text_part(part) for part in parts] if any_text else list(parts)
+    chosen = list({part.key(): part for part in given}.values())
+    for part in chosen:
+        if type(part) is not NewPart:
+            raise ValueError("not a new part")
+        if part.shown is None and part.kind != "member":
+            raise ValueError(f"a new {part.kind} is approved by its value alone, and its card showed none")
+    held = tuple(existing)
+    room(len(chosen), scope=scope, existing=held, now=now)
+    taken = {row.id for row in held}
+    kept = tuple(dict.fromkeys(requesters))[:REQUESTERS_KEPT]
+    protocol = body_protocol(profile)
+    body_revision = body_selectors.revision(protocol) if protocol is not None else None
+    made = []
+    for part in chosen:
+        approval = approval_id()
+        while approval in taken:
+            approval = approval_id()
+        taken.add(approval)
+        made.append(
+            ApprovedPart(
+                approval,
+                part,
+                part.shown is not None,
+                destination,
+                profile,
+                scope,
+                issuer,
+                approver,
+                now,
+                now + _LASTS,
+                request_profiles.REVISION,
+                None if _in_path(part) else body_revision,
+                kept,
+                any_text=any_text,
+            )
+        )
+    return made
+
+
+def issued_counts(
+    row: ApprovedPart, requester: str, *, own_counts: bool, company_counts: bool, own: bool = False
+) -> bool:
+    """Whether ``row`` counts for ``requester`` by whose it is and who issued it (Ruling R24), its state and its time
+    apart: a company's only with ``company_counts``, never at a destination of the requester's own (``own``: even one
+    of a shared name and origin, §4) and never for one who refused it for themselves; a person's or a key's for its
+    owner alone, what the person issued only with ``own_counts``, what the security team or a key's controllers issued
+    only with ``company_counts`` (at a destination of the person's own too: the security team decides those for that
+    person alone), the administration's always."""
+    if row.scope.kind == "company":
+        return company_counts and not own and requester not in row.refused_by
+    if row.scope.owner != requester:
+        return False
+    if row.issuer in _OWN_ISSUERS:
+        return own_counts
+    if row.issuer in _ENTERPRISE_ISSUERS:
+        return company_counts
+    return True  # the administration's, for a key: in every state
+
+
+_Found = tuple[Destination, str, str, str, str, str]  # destination, profile, kind, place, holder, leaf
+
+
+def _found(destination: Destination, profile: str, part: NewPart) -> _Found:
+    return (destination, profile, part.kind, part.place, part.holder, part.leaf)
+
+
+class ApprovedParts:
+    """The approvals kept, as one immutable index for the requests judged until they are read again (``version``: the
+    backend's counter they were read at). ``admits`` looks a request's new parts up, and ``vetted`` checks, at the
+    send, that the approvals a decision used still count. Built whole from what is kept, its bounds unchecked (they are
+    checked when an approval is made); each approval's R-100 reading is made once, as this version reads requests."""
+
+    __slots__ = ("_by_id", "_carried", "_found", "_rows", "version")
+
+    def __init__(self, rows: Iterable[ApprovedPart] = (), *, version: int) -> None:
+        kept = tuple(rows)
+        by_id: dict[str, ApprovedPart] = {}
+        found: dict[_Found, list[ApprovedPart]] = {}
+        for row in kept:
+            if type(row) is not ApprovedPart:
+                raise ValueError("not an approved part")
+            if row.id in by_id:
+                raise ValueError("two approved parts of one id")
+            by_id[row.id] = row
+            found.setdefault(_found(row.destination, row.profile, row.part), []).append(row)
+        self.version = version
+        self._rows = kept
+        self._by_id = by_id
+        self._carried = {row.id: carried(row) for row in kept}
+        # The requester's own first, then the company's; of those, the one that ends last.
+        self._found = {
+            key: tuple(sorted(rows, key=lambda row: (row.scope.kind == "company", -row.ends.timestamp(), row.id)))
+            for key, rows in found.items()
+        }
+
+    @property
+    def rows(self) -> tuple[ApprovedPart, ...]:
+        return self._rows
+
+    def get(self, approval: str) -> ApprovedPart | None:
+        return self._by_id.get(approval)
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def __repr__(self) -> str:
+        return f"ApprovedParts(rows={len(self._rows)}, version={self.version})"
+
+    def _counts(
+        self, row: ApprovedPart, requester: str, now: datetime, own_counts: bool, company_counts: bool, own: bool
+    ) -> bool:
+        if row.state != "active" or not self._carried.get(row.id, False) or not row.granted <= now < row.ends:
+            return False
+        return issued_counts(row, requester, own_counts=own_counts, company_counts=company_counts, own=own)
+
+    def admits(
+        self,
+        parts: Iterable[NewPart],
+        *,
+        requester: str,
+        destination: Destination,
+        profile: str,
+        now: datetime,
+        own_counts: bool = True,
+        company_counts: bool = False,
+        own: bool = False,
+    ) -> PartsAdmission:
+        """The approvals that admit each of ``parts`` of ``requester``'s request to ``destination`` under ``profile``,
+        at ``now`` (a server's database clock): one active, carried over (R-100), granted by then and not ended, of
+        that destination and profile, and an approval of the part exactly (``matches``). A person's or a key's counts
+        for its owner alone, by who issued it (Ruling R24): what the person issued only with ``own_counts`` (False
+        while that person's cards go to the security team: it grants nothing then), what the security team or a key's
+        controllers issued only with ``company_counts`` (the company's approvals in force), the administration's
+        always. A company's counts only with ``company_counts``, never at a destination of the requester's own
+        (``own``), and never for a requester who refused it for themselves. The requester's own is named before the
+        company's."""
+        if not _aware(now):
+            raise ValueError("a request's time, with its zone")
+        mine: list[str] = []
+        company: list[str] = []
+        missing: list[NewPart] = []
+        for part in parts:
+            used = next(
+                (
+                    row
+                    for row in self._found.get(_found(destination, profile, part), ())
+                    if matches(row, part) and self._counts(row, requester, now, own_counts, company_counts, own)
+                ),
+                None,
+            )
+            if used is None:
+                missing.append(part)
+            else:
+                (company if used.scope.kind == "company" else mine).append(used.id)
+        return PartsAdmission(tuple(dict.fromkeys(mine)), tuple(dict.fromkeys(company)), tuple(missing))
+
+    def vetted(
+        self,
+        ids: Iterable[str],
+        *,
+        requester: str,
+        now: datetime,
+        own_counts: bool = True,
+        company_counts: bool = False,
+        own: bool = False,
+    ) -> bool:
+        """Whether every approval of ``ids`` (those a decision used, named in its evidence) still counts for
+        ``requester`` at ``now``: kept, active, carried over, granted by then and not ended, and counted for its scope
+        and issuer as ``admits`` reads them. Read at every send and after every wait, so that a revoke, a refusal for
+        oneself, a suspension or an end stops what the approval let through."""
+        if not _aware(now):
+            raise ValueError("a request's time, with its zone")
+        for approval in ids:
+            row = self._by_id.get(approval)
+            if row is None or not self._counts(row, requester, now, own_counts, company_counts, own):
+                return False
+        return True
+
+
+def part_record(part: NewPart) -> dict[str, Any]:
+    """A new part as the JSON a backend seals inside an approval's, a card's or a refused part's record
+    (``part_from_record`` reads it back)."""
+    return {
+        "kind": part.kind,
+        "place": part.place,
+        "holder": part.holder,
+        "leaf": part.leaf,
+        "shown": part.shown,
+        "length": part.length,
+        "rule": part.rule,
+    }
+
+
+def to_record(row: ApprovedPart) -> dict[str, Any]:
+    """An approval as the JSON a backend seals and keeps (``from_record`` reads it back): it holds the client's text,
+    and is never kept unsealed."""
+    return {
+        "v": RECORD,
+        "id": row.id,
+        "part": part_record(row.part),
+        "by_value": row.by_value,
+        "destination": [row.destination.name, row.destination.origin],
+        "profile": row.profile,
+        "scope": [row.scope.kind, row.scope.owner],
+        "issuer": row.issuer,
+        "approver": row.approver,
+        "granted": row.granted.isoformat(),
+        "ends": row.ends.isoformat(),
+        "revision": row.revision,
+        "body_revision": row.body_revision,
+        "requesters": list(row.requesters),
+        "refused_by": sorted(row.refused_by),
+        "state": row.state,
+        "any_text": row.any_text,
+    }
+
+
+def _text(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError
+    return value
+
+
+def _time(value: object) -> datetime:
+    parsed = datetime.fromisoformat(_text(value))
+    if not _aware(parsed):
+        raise ValueError
+    return parsed
+
+
+def _texts(value: object) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError
+    return [_text(one) for one in value]
+
+
+def part_from_record(data: Any) -> NewPart:
+    """A new part from its record (``part_record``). Raises ``ValueError`` for anything else; its words never quote
+    the record."""
+    try:
+        if not isinstance(data, dict) or data["kind"] not in _KINDS or data["leaf"] not in _LEAVES:
+            raise ValueError
+        length = data["length"]
+        if type(length) is not int or length < 0:
+            raise ValueError
+        return NewPart(
+            cast(PartKind, data["kind"]),
+            _text(data["place"]),
+            _text(data["holder"]),
+            cast(Leaf, data["leaf"]),
+            None if data["shown"] is None else _text(data["shown"]),
+            length,
+            _text(data["rule"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("not a new part's record") from None
+
+
+def from_record(data: Any) -> ApprovedPart:
+    """An approval from its record (``to_record``). Raises ``ValueError`` for anything else: another version's record,
+    a field missing or of another kind, or an approval that could never have been made (one lasting past its 90 days,
+    a value approved by its kind, any text kept with a value). A record written before approvals of any text (§4a),
+    which does not say it, is read as one of what it holds alone; its words never quote the record."""
+    try:
+        if not isinstance(data, dict) or type(data.get("v")) is not int or data["v"] != RECORD:
+            raise ValueError
+        new = part_from_record(data["part"])
+        name, origin = data["destination"]
+        kind, owner = data["scope"]
+        if kind not in _SCOPES or data["issuer"] not in _ISSUERS or data["state"] not in _STATES:
+            raise ValueError
+        by_value, any_text = data["by_value"], data.get("any_text", False)
+        if type(by_value) is not bool or type(any_text) is not bool:
+            raise ValueError
+        return ApprovedPart(
+            _text(data["id"]),
+            new,
+            by_value,
+            Destination(_text(name), _text(origin)),
+            _text(data["profile"]),
+            PartsScope(cast(ScopeKind, kind), _text(owner)),
+            cast(Issuer, data["issuer"]),
+            _text(data["approver"]),
+            _time(data["granted"]),
+            _time(data["ends"]),
+            _text(data["revision"]),
+            None if data["body_revision"] is None else _text(data["body_revision"]),
+            tuple(_texts(data["requesters"])),
+            frozenset(_texts(data["refused_by"])),
+            cast(PartState, data["state"]),
+            any_text,
+        )
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("not an approved part's record") from None

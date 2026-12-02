@@ -6,6 +6,9 @@ and its history shows no profile; ``tests/unit/test_profile_ids.py`` holds the s
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from types import MappingProxyType
+
 WS_SUFFIX = ".ws-envelope-1"
 
 _GEMINI_OPERATIONS = (
@@ -57,6 +60,77 @@ PROFILE_IDS: frozenset[str] = frozenset(
 )
 
 
+# A request profile as the dashboard names it (``profile_label``): its provider's API and the operation, each in the
+# provider's own name, so that no language's words are needed; by the id's family, the longest prefix first.
+_FAMILIES: tuple[tuple[str, str], ...] = (
+    ("company.bedrock.", "Amazon Bedrock"),
+    ("company.vertex.", "Vertex AI"),
+    ("vertex.anthropic.", "Vertex AI"),
+    ("chatgpt.codex.", "ChatGPT Codex"),
+    ("azure-openai.", "Azure OpenAI"),
+    ("foundry.", "Azure AI Foundry"),
+    ("anthropic.", "Anthropic"),
+    ("openai.", "OpenAI"),
+    ("bedrock.", "Amazon Bedrock"),
+)
+_OPERATIONS: Mapping[str, str] = MappingProxyType(
+    {
+        "messages": "Messages API",
+        "count_tokens": "Messages API count_tokens",
+        "models": "Models API",
+        "model": "Models API",
+        "hello": "/api/hello",
+        "chat": "Chat Completions API",
+        "completions": "Completions API",
+        "responses": "Responses API",
+        "embeddings": "Embeddings API",
+        "invoke": "InvokeModel",
+        "invoke-with-response-stream": "InvokeModelWithResponseStream",
+        "count-tokens": "CountTokens",
+        "inference-profiles": "ListInferenceProfiles",
+        "inference-profile": "GetInferenceProfile",
+        "rawPredict": "rawPredict",
+        "streamRawPredict": "streamRawPredict",
+    }
+)
+_GEMINI: Mapping[str, str] = MappingProxyType(
+    {
+        "models": "models.list",
+        "model": "models.get",
+        "generateContent": "generateContent",
+        "streamGenerateContent": "streamGenerateContent",
+        "countTokens": "countTokens",
+        "embedContent": "embedContent",
+        "batchEmbedContents": "batchEmbedContents",
+        "cache-create": "cachedContents.create",
+        "cache-patch": "cachedContents.patch",
+        "openai.completions": "OpenAI-compatible Chat Completions",
+        "openai.embeddings": "OpenAI-compatible Embeddings",
+    }
+)
+UNNAMED_PROFILE = "a request profile"
+
+
+def profile_label(profile: str) -> str:
+    """A request profile's id as a person reads it (the dashboard's cards and approvals,
+    ``notes/unknown-values-design.md`` §3): its provider's API and the operation (``chatgpt.codex.responses.1``:
+    ChatGPT Codex Responses API), a handshake's form as its HTTP profile's. Latet's words alone, never the request's:
+    an id no built-in profile produces is ``UNNAMED_PROFILE``, never quoted."""
+    if not admitted(profile, websocket=True):
+        return UNNAMED_PROFILE
+    if profile.endswith(WS_SUFFIX):
+        profile = profile[: -len(WS_SUFFIX)]
+    operation = profile.removesuffix(".1")
+    if operation.startswith("gemini."):
+        version, _, name = operation.removeprefix("gemini.").partition(".")
+        return f"Gemini API {_GEMINI.get(name, name)} ({version})"
+    for prefix, family in _FAMILIES:
+        if operation.startswith(prefix):
+            name = operation.removeprefix(prefix)
+            return f"{family} {_OPERATIONS.get(name, name)}"
+    return UNNAMED_PROFILE
+
+
 def admitted(profile: object, *, websocket: bool = False) -> bool:
     """Whether ``profile`` is an id a built-in profile produces; ``websocket``: a handshake's form of one too."""
     if type(profile) is not str:
@@ -64,3 +138,30 @@ def admitted(profile: object, *, websocket: bool = False) -> bool:
     if websocket and profile.endswith(WS_SUFFIX):
         profile = profile[: -len(WS_SUFFIX)]
     return profile in PROFILE_IDS
+
+
+# The agent a `latet <agent>` launch starts, by the name its carrier gives it (``launch_carriers.CARRIERS``), as the
+# agent's error names it (notes/unknown-values-design.md §7).
+_LAUNCHED: Mapping[str, str] = MappingProxyType(
+    {
+        "claude-code": "Claude Code",
+        "codex": "Codex",
+        "opencode": "OpenCode",
+        "gemini-cli": "Gemini CLI",
+        "copilot": "Copilot CLI",
+    }
+)
+YOUR_AGENT = "Your agent"
+
+
+def agent_label(profile: str, *, launched: str | None = None) -> str:
+    """The agent a request of ``profile`` (a built-in profile's id, or a handshake's form of one) is told it came from:
+    the one Latet knows from the request itself, the launch it came through (``launched``: the agent a `latet <agent>`
+    launch names, by its carrier's name), else ``YOUR_AGENT``; a request no built-in profile admitted names none. Never
+    guessed from the profile (Ruling R23): Anthropic's API, Bedrock, Vertex, ChatGPT's Codex backend, the Gemini API,
+    OpenAI's, Azure's and Foundry's each carry the calls of several agents alike. A launch records its folder alone,
+    neither its key nor its record naming its agent, so that no request names one yet. Latet's own words, never the
+    request's."""
+    if not admitted(profile, websocket=True) or launched is None:
+        return YOUR_AGENT
+    return _LAUNCHED.get(launched, YOUR_AGENT)

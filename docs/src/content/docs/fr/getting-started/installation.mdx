@@ -148,14 +148,15 @@ exemple :
 latet upgrade --to 0.9.9
 ```
 
-En revenant à la version sous laquelle une copie a été faite, la commande propose de restaurer cette
-copie. Elle dit combien de valeurs le coffre-fort a apprises depuis la copie, qui seraient perdues,
-et vous le demande dans votre terminal. Par défaut, vos données restent telles quelles : la version
-plus ancienne les lit encore là où la plus récente n'a fait qu'ajouter. Si vous la restaurez, vos
-fichiers tels qu'ils sont maintenant sont d'abord copiés, dans une copie à part ; si la restauration
-échoue à mi-chemin, vos fichiers reviennent à leur place, et la commande le signale. Une version plus ancienne n'a pas les
-corrections des suivantes : un agent ne peut pas lancer `latet upgrade --to` vers l'une d'elles, vous
-le lancez vous-même.
+En revenant à la version sous laquelle une copie a été faite, la commande propose de restaurer cette copie. Elle dit
+combien de valeurs le coffre-fort a apprises depuis la copie, qui seraient perdues, et vous le demande dans votre
+terminal. Par défaut, vos données restent telles quelles : la version plus ancienne les lit encore là où la plus récente
+n'a fait qu'ajouter. En revenant de la 0.16.0 à une version antérieure, indiquez d'abord `check` ou `refuse` pour
+`unknown_members`, et `refuse` pour un projet qui indique `ask` : les versions antérieures ne démarrent pas avec un
+`ask` dans `config.yaml`, et écartent celui du `latet.yaml` d'un dépôt. Si vous la restaurez, vos fichiers tels qu'ils
+sont maintenant sont d'abord copiés, dans une copie à part ; si la restauration échoue à mi-chemin, vos fichiers
+reviennent à leur place, et la commande le signale. Une version plus ancienne n'a pas les corrections des suivantes : un
+agent ne peut pas lancer `latet upgrade --to` vers l'une d'elles, vous le lancez vous-même.
 
 ## Installer avec un agent IA
 

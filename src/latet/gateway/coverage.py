@@ -205,6 +205,22 @@ ENVELOPE_STATUSES: Mapping[str, int] = MappingProxyType(
                 "body-unknown-member",
                 # One no exception can reach: inside a provider's item or an image's source, or in a frame (I-8).
                 "body-unknown-member-no-exception",
+                # What Latet does not know yet, refused under unknown_members: refuse (0.16.0), by its kind: a control
+                # value outside its list, an ID or a cache key outside the forms with a shape, a new model.
+                "body-new-value",
+                "body-new-id",
+                "body-new-cache-key",
+                "body-new-model",
+                # A model in the path outside the vocabulary in a family Latet reads (Gemini's API, Bedrock, Vertex),
+                # refused under unknown_members: refuse.
+                "envelope-new-model",
+                # A request whose new parts, each read with every detector and clean, wait for a person's approval
+                # (unknown_members: ask, a new model under check too): blocked, nothing of it sent.
+                "body-new-parts-waiting",
+                # One of its parts was refused, and that refusal lasts (its record, 30 days): refused, no card opened.
+                "body-new-part-refused",
+                # No card could be opened for its parts (too many wait, or were opened in the last hour): refused.
+                "body-new-parts-limit",
             ),
             400,
         ),

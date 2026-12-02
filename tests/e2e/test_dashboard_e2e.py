@@ -1025,7 +1025,7 @@ def test_new_request_members_are_shown_and_set_on_the_rules_page(client, runtime
     yet is read, the value in force, and sets it; a project's overview says it with every layer, a repository file's
     `refuse` among them, and the project's settings as read keep that refusal for a save to send back."""
     _login(client, runtime)
-    assert client.get(f"{API}/config").json()["unknown_members"] == "check"  # the default: config.yaml has no key
+    assert client.get(f"{API}/config").json()["unknown_members"] == "ask"  # the default since 0.16.0: no key written
     tightened = client.put(f"{API}/config", json={"unknown_members": "refuse"}, headers=UI_HEADERS)
     assert tightened.json()["ok"] is True
     assert load_config(runtime.config_file).unknown_members == "refuse"
@@ -1035,10 +1035,19 @@ def test_new_request_members_are_shown_and_set_on_the_rules_page(client, runtime
     loosened = client.put(f"{API}/config", json={"unknown_members": "check"}, headers=UI_HEADERS)
     assert loosened.json()["ok"] is True  # made on your own dashboard, it is your approval
     assert client.get(f"{API}/config").json()["unknown_members"] == "check"
+    # `ask` (0.16.0) is kept as `ask`, never stored as another value, and is in force at once.
+    asked = client.put(f"{API}/config", json={"unknown_members": "ask"}, headers=UI_HEADERS)
+    assert asked.json()["ok"] is True
+    assert load_config(runtime.config_file).unknown_members == "ask" == runtime.unknown_members()
+    assert client.get(f"{API}/config").json()["unknown_members"] == "ask"
+    assert client.put(f"{API}/config", json={"unknown_members": "check"}, headers=UI_HEADERS).json()["ok"] is True
     root = _project(tmp_path, "unknown_members: refuse\n")
     project = client.post(f"{API}/projects", json={"path": str(root)}, headers=UI_HEADERS).json()
     assert project["repo"]["settings"] == {"unknown_members": "refuse"}
     assert project["effective"]["unknown_members"] == "refuse"
+    asking_root = _project(tmp_path / "c", "unknown_members: ask\n")
+    asking = client.post(f"{API}/projects", json={"path": str(asking_root)}, headers=UI_HEADERS).json()
+    assert asking["repo"]["settings"] == {"unknown_members": "ask"} and asking["effective"]["unknown_members"] == "ask"
     other = client.post(f"{API}/projects", json={"path": str(_project(tmp_path / "b", ""))}, headers=UI_HEADERS)
     assert other.json()["effective"]["unknown_members"] == "check"
 

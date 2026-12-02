@@ -105,6 +105,21 @@ Consulta [Proyectos](../concepts/projects/#de-confianza-y-declarados).
   cada uno, se quitan por una regla declarada o pasan por una excepción que aprobaste; si no, la
   petición no se envía, en un equipo igual que en un servidor
   ([Cada parte de una petición](../concepts/protection-scope/#cada-parte-de-una-petición)).
+- Algo que envía una nueva versión de un agente y Latet aún no conoce (un miembro nuevo, un valor
+  nuevo, un ID o una clave de caché de una forma nueva, un modelo nuevo): lo lee cada detector, un
+  hallazgo rechaza la petición en cualquier modo, y con `unknown_members: ask`, el valor
+  predeterminado, no sale nada de la petición hasta que una persona apruebe lo nuevo. Aprobar
+  necesita a la persona: una tarjeta solo se decide en la sesión del panel (en un servidor, el
+  inicio de sesión de la persona), nunca con la clave de lanzamiento de un agente. En un servidor
+  con Latet Enterprise y aprobaciones centrales decide el equipo de seguridad, para todos, y nadie
+  aprueba lo que podría haber creado por su cuenta, salvo que otras dos personas lo hayan enviado
+  también, según las cuentan las tarjetas pendientes (para cualquier texto, también los registros de
+  las partes rechazadas y las aprobaciones en ese campo). Es un límite de la regla: para un solo
+  valor, una persona cuya tarjeta de ese valor ya no está pendiente no se cuenta; para cualquier
+  texto, el registro de una parte rechazada solo cuenta mientras su alcance lo guarda (sus 256 más
+  recientes, durante sus 30 días), así que una persona cuya tarjeta se descartó por ser su más
+  antigua, o cuyo registro desplazaron rechazos más recientes, no se cuenta ([Nuevos miembros y
+  valores](../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores)).
 
 ## Fuera del alcance
 
@@ -113,13 +128,37 @@ Consulta [Proyectos](../concepts/projects/#de-confianza-y-declarados).
 - **Un equipo comprometido.** El malware, otros usuarios de tu cuenta, o un plugin o un agente
   malicioso pueden leer tus archivos directamente. Latet no es un entorno aislado.
 - **Un agente decidido a reducir la protección de Latet, o engañado para que lo haga.** Un cambio en
-  los ajustes que reduce la protección espera tu aprobación, y los comandos que desactivan Latet se
-  niegan a ejecutarse dentro de un agente: una barrera contra los errores, no un candado. Un agente se
-  ejecuta con tu usuario, así que uno empeñado en esquivarla, o engañado por una inyección de prompts,
-  puede leer lo que lee Latet y aprobar su propio cambio a través de la interfaz local del daemon. Un
-  límite real requiere que Latet se ejecute como otro usuario, o en otro equipo
-  ([Latet en un servidor](../concepts/server/)). Consulta
-  [Los agentes y tus ajustes](../concepts/agents-and-settings/).
+  los ajustes que reduce la protección espera tu aprobación, igual que una tarjeta de cosas nuevas, y
+  los comandos que desactivan Latet se niegan a ejecutarse dentro de un agente: una barrera contra los
+  errores, no un candado. Un agente se ejecuta con tu usuario, así que uno empeñado en esquivarla, o
+  engañado por una inyección de prompts, puede leer lo que lee Latet y, a través de la interfaz local
+  del daemon, abrir una sesión del panel y aprobar su propio cambio, o la tarjeta que abrió su propia
+  petición. Un límite real requiere que Latet se ejecute como otro usuario, o en otro equipo
+  ([Latet en un servidor](../concepts/server/)), donde una tarjeta solo se aprueba en la sesión con la
+  que la persona inició sesión. Consulta [Los agentes y tus ajustes](../concepts/agents-and-settings/).
+- **Algo nuevo, una vez aprobado.** Con `unknown_members: ask`, una persona decide sobre lo que envía
+  una nueva versión de un agente y Latet aún no conoce, y quedan estos riesgos:
+  - una palabra corta que ningún detector reconoce, como el nombre en clave de un proyecto dentro de un
+    valor, sale en cuanto una persona la aprueba: la persona, o el equipo de seguridad, decide sobre lo
+    que ve;
+  - una persona que aprueba sin leer lo deja pasar: sola, quien revisa es la persona que trabaja; en un
+    servidor, las aprobaciones centrales llevan la decisión al equipo de seguridad;
+  - un valor que una tarjeta no puede mostrar (todo lo que no está hecho de palabras en minúsculas y
+    números) se aprueba solo por su tipo, sin verse: una vez aprobado, cualquier valor de esa clase
+    pasa en ese lugar, sea cual sea su longitud, y cada detector lo lee en cada petición;
+  - un campo nuevo aprobado para cualquier texto (*Aprobar cualquier texto aquí*) deja pasar
+    cualquier texto en ese lugar, leído por cada detector en cada petición, sin que nadie lo vea:
+    una palabra que ningún detector reconoce, como el nombre en clave de un proyecto, sale de ese
+    campo, como ocurre con una excepción escrita a mano;
+  - hasta que alguien apruebe, el agente se detiene: ese es el propósito;
+  - en una petición que Latet solo comprueba (Claude Code, Bedrock, Vertex), un campo de texto que
+    ningún perfil de petición nombra pasa con `check` solo con la comprobación final, que allí no busca
+    nombres ni aplica reglas de campo; con `ask`, uno hecho de palabras en minúsculas se aprueba por su
+    valor, y cada detector lo lee en cada petición;
+  - quien puede escribir en la base de datos de la caja fuerte (en un servidor, PostgreSQL) puede
+    devolver a la vida una aprobación revocada desde entonces, al volver a escribir una copia anterior
+    de toda la base, o una fila con la fila del contador de su momento: el sellado impide falsificar
+    una aprobación o copiarla para otra persona u otra clave de API.
 - **La exfiltración a través de herramientas.** Los originales se restauran en los argumentos de las
   llamadas a herramientas para que el trabajo del agente sea correcto en disco. Una instrucción
   introducida mediante una inyección de prompts podría hacer que el agente pasara un valor ficticio a
@@ -205,6 +244,18 @@ Consulta [Proyectos](../concepts/projects/#de-confianza-y-declarados).
   bloqueadas, tal como habrían salido), cifradas con la misma clave, durante 14 días por defecto.
   Define `history: metadata` (solo recuentos y tiempos) o `history: off` en la
   [configuración](../reference/configuration/) para guardar menos.
+- Una tarjeta de *Nuevo en las peticiones*, el registro de una parte rechazada y una aprobación dada a
+  partir de una tarjeta guardan los valores y los nombres de campo que la tarjeta muestra de lo que
+  llevaba una petición (solo palabras en minúsculas y números, la forma de un ID): son los lugares,
+  junto con las palabras que recibe el agente, donde Latet guarda un nombre o un valor que eligió el
+  cliente. Los tres están sellados con la clave de la caja fuerte (en un servidor, con la clave de la
+  identidad, o con la clave maestra del servidor para los de la empresa) y tienen límites. Una tarjeta
+  se borra una vez decidida o descartada, y el registro de una parte rechazada después de sus 30 días;
+  una aprobación se guarda mientras dura (90 días como máximo), y después 30 días más, listada como
+  caducada, revocada o *Latet ya lo conoce*. **Agentes protegidos** muestra el valor de una aprobación
+  solo donde lo llevaron tus propias peticiones, entre las primeras 64 personas cuyas peticiones lo
+  llevaron, y solo mientras tu historial no esté en `off`. Nunca en los registros, el historial ni el
+  registro de administración.
 
 **Copias de seguridad**
 

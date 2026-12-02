@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 
 from latet.engine.types import SlotKind
 from latet.engine.verifier import Leak
+from latet.gateway.approved_parts import NO_PARTS, PartsAdmission, approved_rule
 from latet.gateway.body_coverage import BodyProof
 from latet.gateway.body_selectors import exception_rule
 from latet.gateway.coverage import (
@@ -46,7 +47,15 @@ from latet.gateway.coverage import (
     Transport,
     envelope_status,
 )
-from latet.gateway.request_policy import PolicySnapshot, body_exception_ids, current, is_current
+from latet.gateway.new_parts import NewPart, waiting
+from latet.gateway.request_policy import (
+    APPROVED_RULE,
+    COMPANY_APPROVED_RULE,
+    PolicySnapshot,
+    body_exception_ids,
+    current,
+    is_current,
+)
 
 if TYPE_CHECKING:
     from latet.engine.pipeline import Session
@@ -101,6 +110,10 @@ BLOCK_CODES: frozenset[str] = frozenset(ENVELOPE_STATUSES) | frozenset(
     }
 )
 _INCOMPLETE = "Latet could not account for every part of this request, so it does not send it"
+# A request whose new parts, each read with every detector and found clean, wait for a person's approval: blocked, its
+# agent told so in Latet's words (``forward.waiting_words``), never with the suffix of ``forward.stopped``.
+PARTS_WAITING = "body-new-parts-waiting"
+_NEW_MODEL = "envelope-new-model"
 _NOT_ADMITTED = "Latet's rules do not let this request leave, so it does not send it"
 _OFF = "Latet is off in this project, so it does not send its requests"
 # What reads a request without deciding whether it leaves: the plugin's bridge (P1-5).
@@ -128,12 +141,16 @@ class NotSendable(Exception):
 
 @dataclass(frozen=True, slots=True)
 class PolicyEvidence:
-    """What a ``Pass`` rests on besides its complete proof: the built-in rules it names, by name, its profile, and the
-    request exceptions (Latet's ids) that let through what no profile names (P2-6)."""
+    """What a ``Pass`` rests on besides its complete proof: the built-in rules it names, by name, its profile, the
+    request exceptions (Latet's ids) that let through what no profile names (P2-6), and the approved new parts that let
+    through what Latet does not know yet (notes/unknown-values-design.md §5): the requester's own (``approvals``) and
+    the company's (``company_approvals``), each named in its rules (``approved_parts.approved_rule``)."""
 
     rules: tuple[str, ...]
     profile: str
     exceptions: tuple[str, ...] = ()
+    approvals: tuple[str, ...] = ()
+    company_approvals: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,6 +312,7 @@ def _state(arena: Prepared) -> tuple[object, ...]:
         arena.control_current,
         arena.protected_current,
         arena.unknown_members,
+        arena.new_parts,
     )
 
 
@@ -371,12 +389,92 @@ def _mint[D: (Forward, Pass, Block)](decision: D, seal: _Seal | None) -> D:
 
 
 def _admitted(evidence: PolicyEvidence, policy: PolicySnapshot) -> bool:
-    """Its rules each built in and in force, or the rule of an exception it names (``exception_rule``: the body
-    members an exception admitted), so that a Forward never hides an exception and a Pass names each it rests on."""
-    if type(evidence) is not PolicyEvidence or not (evidence.rules or evidence.exceptions):
+    """Its rules each built in and in force, the rule of an exception it names (``exception_rule``: the body members an
+    exception admitted), or the rule of an approved new part it names (``approved_rule``), where the rules in force
+    admit approvals of its kind (``ask``'s and ``check``'s, never ``refuse``'s): so that a Forward never hides an
+    exception or an approval, and a Pass names each it rests on."""
+    if type(evidence) is not PolicyEvidence:
         return False
-    named = {exception_rule(one) for one in evidence.exceptions}
+    if not (evidence.rules or evidence.exceptions or evidence.approvals or evidence.company_approvals):
+        return False
+    if (evidence.approvals and not policy.allows(APPROVED_RULE)) or (
+        evidence.company_approvals and not policy.allows(COMPANY_APPROVED_RULE)
+    ):
+        return False
+    named = {
+        *(exception_rule(one) for one in evidence.exceptions),
+        *(approved_rule(one, company=False) for one in evidence.approvals),
+        *(approved_rule(one, company=True) for one in evidence.company_approvals),
+    }
     return all(policy.allows(rule) or rule in named for rule in evidence.rules)
+
+
+def _held_parts(waits: tuple[NewPart, ...], parts: PartsAdmission) -> tuple[NewPart, ...] | None:
+    """Of ``waits``, the parts of a request that wait under its way, those its approvals leave waiting (``parts``, what
+    ``NewParts.admission`` made of them): every one where no approval admitted any (``NO_PARTS``: none was looked up),
+    else its missing ones. None for an admission of other parts than these: a mistake of its caller's."""
+    if not (parts.approvals or parts.company):
+        return waits
+    keys = {part.key() for part in waits}
+    if any(type(part) is not NewPart or part.key() not in keys for part in parts.missing):
+        return None
+    missing = {part.key() for part in parts.missing}
+    return tuple(part for part in waits if part.key() in missing)
+
+
+def _approved(arena: Prepared, parts: PartsAdmission) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The approvals, the requester's own and the company's, a request whose parts waited under its way rests on: none
+    for one whose parts wait for none (an admission it was given is then not what it rests on)."""
+    if not waiting(arena.unknown_members, arena.new_parts):
+        return (), ()
+    return tuple(parts.approvals), tuple(parts.company)
+
+
+def _approved_rules(own: tuple[str, ...], company: tuple[str, ...]) -> tuple[str, ...]:
+    return (
+        *(approved_rule(one, company=False) for one in own),
+        *(approved_rule(one, company=True) for one in company),
+    )
+
+
+def _parts_held(
+    arena: Prepared, envelope: Envelope, envelope_proof: EnvelopeProof | None, admission: PartsAdmission
+) -> Block | None:
+    """The refusal of a request that carries what Latet does not know yet (``Prepared.new_parts``), every part of it
+    read with every detector and found clean (a finding refused it before it gets here); None when none of it stops it.
+    Under ``refuse``, a new model its envelope's admission read under the settings' way, its project's ``refuse`` read
+    after (its final check run again under it): refused as its admission refuses one, ``envelope-new-model``; a body's
+    part is refused as it is read there, so one here is a part left unaccounted for. Under ``ask`` and ``check``,
+    blocked while any part waits for a person's approval (``new_parts.waiting``) that no approval admits
+    (``admission``, read by ``_held_parts``), ``PARTS_WAITING``, its agent told how many (``profile_ids.agent_label``,
+    by its envelope proof's profile, a WebSocket turn's handshake's: no launch names its agent yet, so it names
+    none)."""
+    from latet.gateway.forward import waiting_words  # here: forward imports this module
+    from latet.gateway.profile_ids import agent_label
+
+    parts = arena.new_parts
+    if not parts:
+        return None
+    transport, destination = envelope.transport, envelope.destination
+    if arena.unknown_members == "refuse":
+        if not arena.envelope_parts:
+            return Block(transport, destination, "proof-incomplete", _INCOMPLETE, 400)
+        return Block(
+            transport, destination, _NEW_MODEL, f"request envelope refused ({_NEW_MODEL})", envelope_status(_NEW_MODEL)
+        )
+    waits = waiting(arena.unknown_members, parts)
+    if not waits:
+        return None
+    held = _held_parts(waits, admission)
+    if held is None:
+        return Block(transport, destination, "proof-incomplete", _INCOMPLETE, 400)
+    if not held:
+        return None
+    profile = envelope_proof.profile if envelope_proof is not None else arena.profile or ""
+    # Each person reviews their own here; where a card goes to the security team (design §4), the forwarder says so as
+    # it opens or joins the card.
+    reason = waiting_words(agent_label(profile), len(held), security=False)
+    return Block(transport, destination, PARTS_WAITING, reason, envelope_status(PARTS_WAITING))
 
 
 def _an_arena(arena: object) -> None:
@@ -396,13 +494,20 @@ def finalize(
     *,
     payload: bytes | str | None = None,
     envelope_proof: EnvelopeProof | None = None,
+    parts: PartsAdmission = NO_PARTS,
 ) -> SendDecision:
     """The decision of the request ``envelope`` is, made once, after the last change to its ``arena`` (None: a request
     with none, or a frame Latet reads nothing of): a ``Block`` when the arena refuses it, when its proofs (the arena's
     body proof, ``envelope_proof``) are not complete proofs of this very envelope, when Latet is off in its project
-    (D5), or when its rules are not admitted by ``policy``; else a ``Forward`` on complete ordinary coverage, or a
-    ``Pass`` naming its built-in rules.
+    (D5), when what it carries that Latet does not know yet waits for a person's approval or is refused by its way
+    (``_parts_held``), or when its rules are not admitted by ``policy``; else a ``Forward`` on complete ordinary
+    coverage, or a ``Pass`` naming its built-in rules.
     Body coverage is taken only from the worker-owned arena; callers cannot supply a replacement body proof.
+
+    ``parts``: what the approvals made of its parts that wait (``NewParts.admission``, judged by its sender at the
+    time its stored records are read by, just before): a part none admits keeps it waiting, and one admitted by them
+    all is a ``Pass`` whose evidence names each approval it used (``approved_parts.approved_rule``). ``NO_PARTS``:
+    none was looked up, and each part waits.
 
     What leaves is not the caller's to choose: a request leaves as its arena's body, or as it came without an arena;
     ``payload`` is a WebSocket frame's alone, and required there (a turn as written anew; a frame Latet reads nothing
@@ -414,6 +519,8 @@ def finalize(
         raise TypeError("a decision is finalized from an envelope and a policy")
     if not isinstance(response, ResponsePlan):
         raise TypeError("a decision is finalized with its response plan")
+    if type(parts) is not PartsAdmission:
+        raise TypeError("a request's new parts are judged by their admission")
     if envelope.transport == "ws-frame":
         if not isinstance(payload, bytes | str):
             raise TypeError("a frame's decision is given the frame as it leaves, text or bytes")
@@ -467,9 +574,13 @@ def finalize(
     # What its envelope let through by a built-in rule (D4 (b)'s open list: "checked only"), named beside its body's.
     envelope_rules = envelope_proof.rules if envelope_proof is not None else ()
     if authority.empty and payload == b"" and envelope.body == b"":
-        if exceptions or envelope_rules:  # what no profile names let through: visibly, never a Forward
+        if (held := _parts_held(arena, envelope, envelope_proof, parts)) is not None:  # a new model in its path
+            return _mint(held, seal)
+        own, company = _approved(arena, parts)
+        if exceptions or envelope_rules or own or company:  # what no profile names let through: visibly, no Forward
             profile = envelope_proof.profile if envelope_proof is not None else ""
-            evidence = PolicyEvidence(envelope_rules, profile, exceptions)
+            rules = (*envelope_rules, *_approved_rules(own, company))
+            evidence = PolicyEvidence(rules, profile, exceptions, own, company)
             if not _admitted(evidence, policy):
                 return _mint(Block(envelope.transport, envelope.destination, "evidence", _NOT_ADMITTED, 400), seal)
             return _mint(Pass(envelope, payload, texts, evidence, policy, response, envelope_proof), seal)
@@ -489,12 +600,18 @@ def finalize(
             return _mint(Block(envelope.transport, envelope.destination, "proof-incomplete", _INCOMPLETE, 400), seal)
         if envelope_proof is not None and not envelope_proof.proves(envelope):
             return _mint(Block(envelope.transport, envelope.destination, "proof-incomplete", _INCOMPLETE, 400), seal)
+        # Every part of it accounted for: what it carries that Latet does not know yet, read and clean, may hold it.
+        if (held := _parts_held(arena, envelope, envelope_proof, parts)) is not None:
+            return _mint(held, seal)
         # The exceptions its body's rules name (its admitted members), beside its envelope's: vetted by the sender
-        # before this (their project, their lifetime, their visibility), named here so that the Pass says each.
+        # before this (their project, their lifetime, their visibility), named here so that the Pass says each. So are
+        # the approvals that admitted what it carries that Latet does not know yet, vetted again at its send.
         exceptions = tuple(dict.fromkeys((*exceptions, *body_exception_ids(body.rules))))
-        rules = tuple(sorted({*body.rules, *envelope_rules})) if envelope_rules else body.rules
-        if rules or exceptions:
-            evidence = PolicyEvidence(rules, body.profile, exceptions)
+        own, company = _approved(arena, parts)
+        added = (*envelope_rules, *_approved_rules(own, company))
+        rules = tuple(sorted({*body.rules, *added})) if added else body.rules
+        if rules or exceptions or own or company:
+            evidence = PolicyEvidence(rules, body.profile, exceptions, own, company)
             if not _admitted(evidence, policy):
                 return _mint(Block(envelope.transport, envelope.destination, "evidence", _NOT_ADMITTED, 400), seal)
             return _mint(Pass(envelope, payload, texts, evidence, policy, response, envelope_proof, body), seal)
@@ -522,11 +639,18 @@ def policy_for(arena: Prepared | None) -> PolicySnapshot:
     return current(arena.unknown_members) if arena is not None else current()
 
 
-def decide(arena: Prepared | None, envelope: Envelope, *, payload: bytes | str | None = None) -> SendDecision:
+def decide(
+    arena: Prepared | None,
+    envelope: Envelope,
+    *,
+    payload: bytes | str | None = None,
+    parts: PartsAdmission = NO_PARTS,
+) -> SendDecision:
     """``finalize`` under the rules in force, the answer read as its arena says: a frame's decision (``payload``, its
-    exact frozen representation) and a request's without an envelope proof (refused: every request needs one)."""
+    exact frozen representation, ``parts`` what the approvals made of its new parts) and a request's without an envelope
+    proof (refused: every request needs one)."""
     _an_arena(arena)
-    return finalize(arena, envelope, policy_for(arena), response_plan(arena), payload=payload)
+    return finalize(arena, envelope, policy_for(arena), response_plan(arena), payload=payload, parts=parts)
 
 
 def refuse(transport: Transport, destination: str | None, code: str, reason: str, status: int) -> Block:
@@ -647,13 +771,15 @@ def sendable(decision: object, arena: Prepared | None, envelope: Envelope) -> Fo
 
 def _in_force(arena: Prepared) -> None:
     """What ``arena`` was decided under still in force, or ``stale``: its own causes first (no authority, its control
-    or opaque evidence no longer current), then its route authority (``settings_moved``: its settings moved since),
-    then its own authority (its conversation's facts, or rules that moved as it was looked at)."""
+    or opaque evidence no longer current, an approval of its new parts no longer in force as its approvals are held
+    now: ``Prepared.parts_current``), then its route authority (``settings_moved``: its settings moved since), then its
+    own authority (its conversation's facts, or rules that moved as it was looked at)."""
     authority = arena.authority
     if (
         authority is None
         or (arena.control_current is not None and not arena.control_current())
         or not arena.opaque_current()
+        or (arena.parts_current is not None and not arena.parts_current())
     ):
         raise NotSendable("stale")
     if arena.route_authority is not None and not arena.route_authority.valid():

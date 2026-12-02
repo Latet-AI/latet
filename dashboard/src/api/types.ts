@@ -75,7 +75,7 @@ export interface ExchangeSummary {
   verified: boolean
   /**
    * Why Latet stopped the request (blocked ones), by its category code (`refused`, `masking-failed`, `too-large`,
-   * `credentials`, `envelope-…`). The words it told the agent are in the full history's private view
+   * `credentials`, `envelope-…`, `body-new-…`: PartKind). The words it told the agent are in the full history's private view
    * (ExchangeDetail.sensitive); an older record may hold them here.
    */
   block_reason?: string | null
@@ -94,7 +94,8 @@ export interface ExchangeSummary {
   passes?: PassCategory[]
   /**
    * How it read a member no request profile names, the mode that decided it (`unknown_members`): `check`, read whole
-   * and checked; `refuse`, refused. Null or missing in a record of an older Latet, or of a check of the plugin's.
+   * and checked; `ask`, held for your approval; `refuse`, refused. Null or missing in a record of an older Latet, or of
+   * a check of the plugin's.
    */
   unknown_members?: UnknownMembers | null
   /** The request profile its envelope was admitted by (`anthropic.messages.1`). */
@@ -103,11 +104,11 @@ export interface ExchangeSummary {
   removed?: { headers: number; members: number }
 }
 
-/** How Latet reads a request member no request profile names yet (`unknown_members` in your settings): `check` reads it
- * whole and sends it when nothing in it would be masked and it names nothing the provider acts on; `refuse` refuses it,
- * as Latet did before, save on a request it only checks (Claude Code, Bedrock, Vertex) a member of text alone outside a
- * provider's item, which still passes once the final check has read it. */
-export type UnknownMembers = 'check' | 'refuse'
+/** How Latet reads a request member no request profile names yet, or a new value (`unknown_members` in your settings),
+ * in order of strictness: `check` reads it whole and sends it when nothing in it would be masked and it names nothing
+ * the provider acts on; `ask` stops the request until you approve what is new; `refuse` refuses it, as Latet did before,
+ * a member of text alone on a request it only checks (Claude Code, Bedrock, Vertex) included. */
+export type UnknownMembers = 'check' | 'ask' | 'refuse'
 
 /** What a request's launch was decided as: its launch key verified; a session Latet launched whose key it could not
  * verify (decided as claimed); the Claude Code plugin's binding of a hand-configured Claude Code; anything else. */
@@ -124,6 +125,107 @@ export type PassCategory =
   | 'provider-echo'
   | 'provider-encrypted'
   | 'exception'
+  /** A new part you approved from its card (0.16.0), read with every detector before it was approved. */
+  | 'approved'
+  /** One your company's security team approved for everyone (Latet Enterprise). */
+  | 'approved-company'
+
+/** What a request carries that Latet does not know yet (notes/unknown-values-design.md §1): a field no request profile
+ * names (`member`), a control value outside its list (`value`), an ID or a cache key outside the forms Latet knows,
+ * with a shape it can name, or a new model of a family it reads. Blocked under `unknown_members: ask` (a new model
+ * under `check` too) until its card is approved (`body-new-parts-waiting`), refused while a refusal of it lasts
+ * (`body-new-part-refused`) or when no card could be opened (`body-new-parts-limit`); under `refuse`, refused by its
+ * kind (`body-new-value`, `body-new-id`, `body-new-cache-key`, `body-new-model`, `envelope-new-model`). */
+export type PartKind = 'member' | 'value' | 'id' | 'cache-key' | 'model'
+
+/** A part's value as JSON writes it; `object` and `array`: an empty one. */
+export type PartLeaf = 'string' | 'number' | 'boolean' | 'null' | 'object' | 'array'
+
+/** One part of a card, as you see it (`GET /new-parts`): only the parts your own requests met. */
+export interface PartView {
+  /** Its place on its card, which approving it part by part names. */
+  index: number
+  kind: PartKind
+  /** A JSON pointer, array indices as `*`. */
+  place: string
+  /** The holding item's `<type>:<role>`, or "". */
+  holder: string
+  leaf: PartLeaf
+  /** The value as it was sent (a word-like one), an ID's or a cache key's shape (`at_<uuid>`), a model's name; null
+   * with your history off, and for a value no card shows (a text, a number). */
+  shown: string | null
+  /** Of an ID or a cache key, one your own requests sent, cut to its prefix (`at_0193…`). */
+  example: string | null
+  /** The length of your own value; null where it is not kept, and with your history off. */
+  length: number | null
+  people: number
+  requests: number
+  /** One requester alone met it. */
+  alone: boolean
+}
+
+/** A card: the parts one request carried that Latet does not know yet, waiting for a decision. */
+export interface CardView {
+  id: string
+  /** The agent, in Latet's words: "Your agent" unless a `latet <agent>` launch named it. */
+  label: string
+  destination: string
+  /** The request profile in Latet's words ("ChatGPT Codex Responses API"), never the client's. */
+  profile_label: string
+  scope_kind: 'identity' | 'key' | 'company'
+  waiting_for: 'you' | 'security' | 'administration' | 'controllers'
+  parts: PartView[]
+  /** The parts of the card you do not see: only other people's requests met them. */
+  others: number
+  /** ISO time. */
+  opened: string
+}
+
+/** A refused part's record: while it lasts its requests are refused, and no card opens for it. */
+export interface RefusedView {
+  id: string
+  kind: PartKind
+  place: string
+  holder: string
+  /** Null with your history off. */
+  shown: string | null
+  destination: string
+  profile_label: string
+  /** ISO times: when it was refused, and when its record goes (30 days later). */
+  refused: string
+  until: string
+  /** Asked about again already (once per record). */
+  asked_again: boolean
+  /** Who refused it: you, or on a server your security team, the server's administration or the people who control
+   *  the API key (whom the cards of the list go to). */
+  refused_by: 'you' | 'security' | 'administration' | 'controllers'
+}
+
+/** An approval's state now: `suspended`, a later version reads its place otherwise and it needs approval again;
+ * `declared`, now known to Latet; `ended`, past its end (listed 30 days more); `refused-for-you`, your company's,
+ * refused for you alone. */
+export type ApprovedState = 'active' | 'suspended' | 'declared' | 'revoked' | 'ended' | 'refused-for-you'
+
+/** An approved new part (`GET /approved-parts`): yours, and your company's. */
+export interface ApprovedView {
+  id: string
+  kind: PartKind
+  /** None for a new field your own requests did not meet (a company approval): its place is a name a client chose. */
+  place: string | null
+  holder: string
+  /** Only where your own requests met it, with your history on. */
+  shown: string | null
+  destination: string
+  profile_label: string
+  scope_kind: 'identity' | 'key' | 'company'
+  issued_by: 'you' | 'security' | 'administration' | 'controllers'
+  /** ISO times; 90 days at most apart. */
+  granted: string
+  ends: string
+  state: ApprovedState
+  /** It lets any text through at a new field's place (approved with Approve any text here): it shows no value. */
+  any_text: boolean
+}
 
 /** One component a request exception names: a header, a query parameter or a body member, by its exact name alone. */
 export interface ExceptionComponent {
@@ -669,9 +771,9 @@ export interface ConfigView {
   /** At most this many personal values in one tool output (null: no limit). */
   dump_guard: number | null
   images: ImagesMode
-  /** How a member no request profile names yet is read (`check`, the default) or refused: your own value, what a save
-   * sends back; a company's policy that locks `refuse` raises it in use (`Locks.unknownMembers`). Missing from an older
-   * daemon. */
+  /** How a member no request profile names yet is read (`check`, the default), held for your approval (`ask`) or
+   * refused: your own value, what a save sends back; a company's policy that locks `ask` or `refuse` raises it in use
+   * (`Locks.unknownMembers`). Missing from an older daemon. */
   unknown_members?: UnknownMembers
   /** Reading the text in images, once the models are installed. */
   ocr: OcrMode
@@ -893,6 +995,12 @@ export interface Edition {
    * absent in the Community Edition, on a computer, and when it cannot be read.
    */
   approvals?: ApprovalRoutes | null
+  /**
+   * Whether what this identity's agents send that Latet does not know yet (new values and field names) goes to the
+   * company's security team, who see it, values included, and approve it for everyone (0.16.0, on a server with central
+   * approvals): the dashboard tells the person. Present where `approvals` is.
+   */
+  new_parts_to_security?: boolean
 }
 
 /** On a Latet server: how this dashboard's session was opened. `sso`: with the company's sign-in; `code`: with the one-time code `latet dashboard` asks for. */
@@ -958,8 +1066,9 @@ export interface ProjectSettings {
   images?: ImagesMode | null
   /** Reading the text in images there (`off`: not read). */
   ocr?: OcrMode | null
-  /** A project, and its repository's file, may only refuse new request members (`check` is your settings' alone). */
-  unknown_members?: 'refuse' | null
+  /** A project, and its repository's file, may only ask about or refuse new request members (`check` is your
+   * settings' alone). */
+  unknown_members?: 'ask' | 'refuse' | null
   llm_review?: ReviewMode | null
 }
 

@@ -70,27 +70,44 @@ describe('field rules', () => {
 describe('new request members', () => {
   it('a policy that says unknown_members: refuse locks it, said under the production data, in every language', async () => {
     const locks = locksOf(view(floor({ latet_rules: 1, unknown_members: 'refuse' })))!
-    expect(locks.unknownMembers).toBe(true)
+    expect(locks.unknownMembers).toBe('refuse')
     expect(lockLines(locks).data).toEqual([{ key: 'ee.policy.lock.unknownMembers' }])
-    try {
-      for (const lang of ['en', 'it', 'de', 'fr', 'es']) {
-        await i18n.changeLanguage(lang)
-        expect(i18n.exists('ee.policy.lock.unknownMembers')).toBe(true)
-        if (lang !== 'en') expect(i18n.t('ee.policy.lock.unknownMembers')).not.toBe(i18n.getFixedT('en')('ee.policy.lock.unknownMembers'))
-      }
-    } finally {
-      await i18n.changeLanguage('en')
-    }
+    await inEveryLanguage('ee.policy.lock.unknownMembers')
+  })
+
+  it('one that says unknown_members: ask locks ask at least, said in its own words, in every language', async () => {
+    const locks = locksOf(view(floor({ latet_rules: 1, unknown_members: 'ask' })))!
+    expect(locks.unknownMembers).toBe('ask')
+    expect(lockLines(locks).data).toEqual([{ key: 'ee.policy.lock.unknownMembersAsk' }])
+    await inEveryLanguage('ee.policy.lock.unknownMembersAsk')
+    // Two floors: the stricter one is in force.
+    const both = locksOf(view(floor({ latet_rules: 1, unknown_members: 'ask' }), floor({ latet_rules: 1, unknown_members: 'refuse' })))!
+    expect(both.unknownMembers).toBe('refuse')
   })
 
   it('one that says check, or nothing of it, locks nothing', () => {
     for (const rules of [{ latet_rules: 1, unknown_members: 'check' as const }, { latet_rules: 1, profile: 'max' as const }]) {
       const locks = locksOf(view(floor(rules)))!
-      expect(locks.unknownMembers).toBe(false)
-      expect((lockLines(locks).data ?? []).map((line) => line.key)).not.toContain('ee.policy.lock.unknownMembers')
+      expect(locks.unknownMembers).toBeNull()
+      const keys = (lockLines(locks).data ?? []).map((line) => line.key)
+      expect(keys).not.toContain('ee.policy.lock.unknownMembers')
+      expect(keys).not.toContain('ee.policy.lock.unknownMembersAsk')
     }
   })
 })
+
+/** `key` in every language, written in each (never English left in another). */
+async function inEveryLanguage(key: string): Promise<void> {
+  try {
+    for (const lang of ['en', 'it', 'de', 'fr', 'es']) {
+      await i18n.changeLanguage(lang)
+      expect(i18n.exists(key)).toBe(true)
+      if (lang !== 'en') expect(i18n.t(key)).not.toBe(i18n.getFixedT('en')(key))
+    }
+  } finally {
+    await i18n.changeLanguage('en')
+  }
+}
 
 describe('imagesOf', () => {
   it('reads images as Latet does: the setting, else block with max', () => {

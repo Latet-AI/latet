@@ -40,13 +40,16 @@ GEMINI = re.compile(
     rf"gemini-(?:[0-9](?:\.[0-9])?-)?(?:pro|flash|embedding)(?:-{_GEMINI_WORD}){{0,5}}|text-embedding-00[0-9]"
 )
 # OpenAI (models page): gpt-4o, gpt-4.1-mini, gpt-5.2-codex, gpt-4o-2024-08-06, the o-series (o3, o4-mini), the
-# gpt-oss open weights, chatgpt-4o-latest, codex-mini-latest and the text-embedding models.
+# gpt-oss open weights, chatgpt-4o-latest, codex-mini-latest and the text-embedding models; and Codex 0.172.0's own
+# catalog (codex-rs/models-manager/models.json at rust-v0.172.0): gpt-6.2-sol, gpt-5.6-luna, gpt-6.1-terra,
+# gpt-6-astra, gpt-daybreak-blue-latest and codex-auto-review.
 _OPENAI_WORD = (
     r"(?:mini|nano|pro|max|codex|chat|latest|turbo|preview|deep-research|search|audio|realtime|instruct|transcribe"
+    r"|sol|luna|terra|astra|blue|red|auto-review"
     r"|[0-9]{2,3}b|[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4})"
 )
 OPENAI = re.compile(
-    rf"(?:gpt-(?:[0-9](?:\.[0-9])?o?|oss)|o[1-9]|chatgpt-[0-9]o|codex)(?:-{_OPENAI_WORD}){{0,5}}"
+    rf"(?:gpt-(?:[0-9](?:\.[0-9])?o?|oss|daybreak)|o[1-9]|chatgpt-[0-9]o|codex)(?:-{_OPENAI_WORD}){{0,5}}"
     r"|text-embedding-(?:3-small|3-large|ada-002)"
 )
 

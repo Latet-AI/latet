@@ -106,6 +106,22 @@ Siehe [Projekte](../concepts/projects/#vertrauenswürdig-und-behauptet).
   gelesen, durch eine festgelegte Regel entfernt oder durch eine von Ihnen genehmigte Ausnahme
   durchgelassen, sonst wird die Anfrage nicht gesendet, auf einem Rechner wie auf einem Server
   ([Jeder Teil einer Anfrage](../concepts/protection-scope/#jeder-teil-einer-anfrage)).
+- Etwas, das eine neue Version eines Agenten sendet und Latet noch nicht kennt (ein neues Element,
+  ein neuer Wert, eine ID oder ein Cache-Schlüssel in einer neuen Form, ein neues Modell): Es wird
+  von jedem Detektor gelesen, ein Befund lehnt die Anfrage in jedem Modus ab, und unter
+  `unknown_members: ask`, der Voreinstellung, verlässt nichts von der Anfrage den Rechner, bis eine
+  Person freigibt, was neu ist. Freigeben braucht die Person: Über eine Karte wird nur in der
+  Sitzung des Dashboards entschieden (auf einem Server mit der Anmeldung der Person), nie mit dem
+  Startschlüssel eines Agenten. Auf einem Server mit Latet Enterprise und zentralen Freigaben
+  entscheidet das Sicherheitsteam, für alle, und niemand gibt frei, was er selbst hätte erzeugen
+  können, außer zwei andere Personen haben es ebenfalls gesendet, wie die wartenden Karten sie
+  zählen (für jeden Text auch die Einträge abgelehnter Teile und die Freigaben in diesem Feld). Das
+  ist eine Grenze der Regel: Für einen einzelnen Wert wird nicht gezählt, wer eine Karte dieses
+  Werts hatte, die nicht mehr wartet; für jeden Text zählt der Eintrag eines abgelehnten Teils nur,
+  solange sein Geltungsbereich ihn aufbewahrt (seine 256 jüngsten, für ihre 30 Tage), also wird
+  nicht gezählt, wessen Karte als älteste verworfen wurde oder wessen Eintrag neuere Ablehnungen
+  verdrängt haben ([Neue Elemente und
+  Werte](../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)).
 
 ## Außerhalb des Geltungsbereichs
 
@@ -114,14 +130,40 @@ Siehe [Projekte](../concepts/projects/#vertrauenswürdig-und-behauptet).
 - **Ein kompromittierter Rechner.** Malware, andere Benutzer Ihres Kontos oder ein bösartiges
   Plugin oder ein bösartiger Agent können Ihre Dateien direkt lesen. Latet ist keine Sandbox.
 - **Ein Agent, der entschlossen ist, den Schutz von Latet zu verringern, oder dazu verleitet wird.**
-  Eine Änderung der Einstellungen, die den Schutz verringert, wartet auf Ihre Freigabe, und Befehle, die
-  Latet ausschalten, verweigern in einem Agenten die Ausführung: eine Leitplanke gegen Fehler, kein
-  Schloss. Ein Agent läuft unter Ihrem Benutzerkonto, daher kann einer, der es darauf anlegt, Latet zu umgehen, oder
-  einer, der durch eine Prompt-Injection verleitet wird, lesen, was Latet liest, und seine eigene
-  Änderung über die lokale Schnittstelle des Daemons freigeben. Eine echte Grenze erfordert, dass
-  Latet als anderer Benutzer oder auf einem anderen Rechner läuft
-  ([Latet auf einem Server](../concepts/server/)). Siehe
-  [Agenten und Ihre Einstellungen](../concepts/agents-and-settings/).
+  Eine Änderung der Einstellungen, die den Schutz verringert, wartet auf Ihre Freigabe, ebenso eine
+  Karte mit Neuem, und Befehle, die Latet ausschalten, verweigern in einem Agenten die Ausführung: eine
+  Leitplanke gegen Fehler, kein Schloss. Ein Agent läuft unter Ihrem Benutzerkonto, daher kann einer,
+  der es darauf anlegt, Latet zu umgehen, oder einer, der durch eine Prompt-Injection verleitet wird,
+  lesen, was Latet liest, und über die lokale Schnittstelle des Daemons eine Sitzung des Dashboards
+  öffnen und seine eigene Änderung freigeben, oder die Karte, die seine eigene Anfrage geöffnet hat.
+  Eine echte Grenze erfordert, dass Latet als anderer Benutzer oder auf einem anderen Rechner läuft
+  ([Latet auf einem Server](../concepts/server/)), wo eine Karte nur in der angemeldeten Sitzung der
+  Person freigegeben wird. Siehe [Agenten und Ihre Einstellungen](../concepts/agents-and-settings/).
+- **Etwas Neues, einmal freigegeben.** Unter `unknown_members: ask` entscheidet eine Person über das,
+  was eine neue Version eines Agenten sendet und Latet noch nicht kennt, und diese Risiken bleiben:
+  - ein kurzes Wort, das kein Detektor erkennt, etwa der Codename eines Projekts in einem Wert, geht
+    hinaus, sobald eine Person es freigibt: Die Person oder das Sicherheitsteam entscheidet über das,
+    was sie sieht;
+  - eine Person, die freigibt, ohne zu lesen, lässt es durch: Allein ist die prüfende Person die, die
+    arbeitet; auf einem Server verlagern zentrale Freigaben die Entscheidung zum Sicherheitsteam;
+  - ein Wert, den eine Karte nicht zeigen kann (alles, was nicht aus kleingeschriebenen Wörtern und
+    Zahlen besteht), wird allein nach seiner Art freigegeben, ohne gesehen zu werden: Einmal
+    freigegeben, geht jeder solche Wert an dieser Stelle durch, gleich welcher Länge, und jeder
+    Detektor liest ihn bei jeder Anfrage;
+  - ein neues Feld, das für jeden Text freigegeben ist (*Jeden Text hier freigeben*), lässt an
+    dieser Stelle jeden Text durch, bei jeder Anfrage von jedem Detektor gelesen, aber von niemandem
+    gesehen: Ein Wort, das kein Detektor erkennt, etwa der Codename eines Projekts, verlässt dieses
+    Feld, wie unter einer von Hand geschriebenen Ausnahme;
+  - bis jemand freigibt, bleibt der Agent stehen: Genau das ist der Zweck;
+  - bei einer Anfrage, die Latet nur prüft (Claude Code, Bedrock, Vertex), geht ein Textfeld, das kein
+    Anfrageprofil nennt, unter `check` allein mit der abschließenden Prüfung durch, die dort keine Namen
+    sucht und keine Feldregeln anwendet; unter `ask` wird eines aus kleingeschriebenen Wörtern nach
+    seinem Wert freigegeben und bei jeder Anfrage von jedem Detektor gelesen;
+  - wer in die Datenbank des Tresors schreiben kann (auf einem Server in PostgreSQL), kann eine
+    inzwischen widerrufene Freigabe zurückholen, indem er eine ältere Kopie der ganzen Datenbank
+    zurückschreibt, oder eine Zeile mit der Zählerzeile ihrer Zeit: Die Versiegelung verhindert, dass
+    jemand eine Freigabe fälscht oder sie für eine andere Person oder einen anderen API-Schlüssel
+    kopiert.
 - **Exfiltration über Tools.** In den Argumenten von Tool-Aufrufen werden die Originale wieder
   eingesetzt, damit die Arbeit des Agenten auf der Festplatte stimmt. Eine per Prompt-Injection
   eingeschleuste Anweisung könnte den Agenten dazu bringen, einen Ersatzwert an einen Befehl zu
@@ -212,6 +254,18 @@ Siehe [Projekte](../concepts/projects/#vertrauenswürdig-und-behauptet).
   bereits maskiert (blockierte so, wie sie ihn verlassen hätten), verschlüsselt mit demselben
   Schlüssel, standardmäßig 14 Tage lang. Setzen Sie `history: metadata` (nur Anzahlen und Zeiten)
   oder `history: off` in der [Konfiguration](../reference/configuration/), um weniger aufzubewahren.
+- Eine Karte von *Neu in Anfragen*, der Eintrag eines abgelehnten Teils und eine Freigabe, die von
+  einer Karte aus erteilt wurde, bewahren die Werte und Feldnamen auf, die die Karte von dem zeigt, was
+  eine Anfrage enthielt (nur kleingeschriebene Wörter und Zahlen, die Form einer ID): Das sind neben
+  den Worten an den Agenten die Orte, an denen Latet einen Namen oder Wert aufbewahrt, den der Client
+  gewählt hat. Alle drei sind mit dem Schlüssel des Tresors versiegelt (auf einem Server mit dem
+  Schlüssel der Identität, bei denen des Unternehmens mit dem Hauptschlüssel des Servers) und begrenzt.
+  Eine Karte wird gelöscht, sobald über sie entschieden oder sie verworfen ist, der Eintrag eines
+  abgelehnten Teils nach seinen 30 Tagen; eine Freigabe bleibt, solange sie gilt (höchstens 90 Tage),
+  dann weitere 30 Tage als abgelaufen, widerrufen oder *Latet jetzt bekannt* aufgeführt. **Geschützte
+  Agenten** zeigt den Wert einer Freigabe nur dort, wo Ihre eigenen Anfragen ihn enthielten, unter den
+  ersten 64 Personen, deren Anfragen ihn enthielten, und nur, solange Ihr Verlauf nicht `off` ist. Nie
+  in den Logs, im Verlauf oder im Administrationsprotokoll.
 
 **Sicherungen**
 

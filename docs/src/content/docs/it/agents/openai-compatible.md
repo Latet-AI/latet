@@ -125,9 +125,10 @@ strumenti sul tuo computer, oppure considera ciò che ricevono come inviato in c
   nessun profilo nomina: i tuoi `default_headers` in un SDK, per esempio, finché un'[eccezione
   esatta](../../getting-started/upgrading-to-0-11/#approvare-uneccezione-esatta) non li lascia
   passare. Un membro del corpo che nessun profilo nomina ancora, come uno degli `extra_body` di un
-  SDK, viene letto per intero e controllato, e passa così com'è quando nulla al suo interno andrebbe
-  mascherato e non indica nulla su cui il provider agisce ([Nuovi membri delle
-  richieste](../../getting-started/upgrading-to-0-11/#nuovi-membri-delle-richieste)). Gli header di
+  SDK, viene letto per intero e controllato, e attende la tua approvazione nella dashboard quando nulla al suo
+  interno andrebbe mascherato e non indica nulla su cui il provider agisce, o passa così com'è con
+  `unknown_members: check` ([Nuovi membri e nuovi
+  valori](../../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)). Gli header di
   telemetria e di tracing degli SDK stessi (`x-stainless-*`, `traceparent`...) vengono tolti e
   contati. Quello che Latet legge sui percorsi di Google è elencato in [Gemini CLI e Google
   GenAI](../gemini/#cosa-legge-il-gateway).

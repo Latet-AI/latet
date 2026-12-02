@@ -82,8 +82,8 @@ def provider() -> _Provider:
 @pytest.fixture
 def runtime(tmp_path, monkeypatch, provider):
     monkeypatch.setenv("LATET_ROOT_KEY", base64.b64encode(ROOT_KEY).decode())
-    rt = make_runtime(
-        Config(identity=IdentityConfig(enabled=False), ner="off"),
+    rt = make_runtime(  # 0.15.0's rule: new members read and checked (`check`, chosen on 0.16.0: revision 1)
+        Config(identity=IdentityConfig(enabled=False), ner="off", unknown_members="check", settings_revision=1),
         data=tmp_path / "data",
         config_file=tmp_path / "config.yaml",
     )

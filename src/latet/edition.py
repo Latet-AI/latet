@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from latet.engine.detectors.base import Detector
     from latet.floor import Floor
     from latet.gateway.approvals import Central
+    from latet.gateway.parts_service import NewParts
     from latet.server.admin import AdminGate
     from latet.server.app import Server
     from latet.state import IdentityRef
@@ -47,6 +48,10 @@ class EditionContext:
     one_shot: bool = False
 
 
+# Who decides a card of new parts (``Edition.parts_go_to``).
+PartsRoute = Literal["self", "security", "administration", "controllers"]
+
+
 class Edition(Protocol):
     name: Literal["community", "enterprise"]
 
@@ -63,6 +68,22 @@ class Edition(Protocol):
     def changes_go_to(self, identity: IdentityRef | None) -> Literal["self", "security", "controllers"]: ...  # E5
     def live_review_goes_to(self, identity: IdentityRef | None) -> Literal["self", "security"]: ...  # E5
     def central(self) -> Central | None: ...  # E5: the company's record of approvals, on a server
+    def parts_go_to(self, identity: IdentityRef | None) -> PartsRoute:
+        """Who decides the cards of what ``identity``'s requests carry that Latet does not know yet (0.16.0, design
+        §4): the person (``self``), an API key's administration, its controllers, or the security team. It also says
+        whose approvals count: a person's own only while it is ``self``."""
+        ...
+
+    def company_parts_apply(self) -> bool:
+        """Whether the company's approvals of new parts apply now (Latet Enterprise's license, as central approvals
+        weigh it), and so the security team's and a key's controllers': never in the Community Edition."""
+        ...
+
+    def company_parts(self) -> NewParts | None:
+        """The company's cards and approvals of new parts, one for every space of this instance (Latet Enterprise's);
+        None: none, each space keeps its own alone."""
+        ...
+
     def keeps_events(self) -> bool: ...  # E4
     def record(self, event: Mapping[str, Any]) -> None: ...  # E4 (latet.events.make_event)
     def hidden_project(self, name: str) -> str:
@@ -132,6 +153,16 @@ class Community:
 
     def central(self) -> Central | None:
         return None  # nobody else decides: everything waits for whoever's settings they are
+
+    def parts_go_to(self, identity: IdentityRef | None) -> PartsRoute:
+        """A person decides their own cards; an API key's go to the server's administration (design §4)."""
+        return "administration" if identity is not None and identity.kind == "key" else "self"
+
+    def company_parts_apply(self) -> bool:
+        return False  # no company approves for everyone
+
+    def company_parts(self) -> NewParts | None:
+        return None
 
     def keeps_events(self) -> bool:
         return False

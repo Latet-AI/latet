@@ -83,6 +83,25 @@ tecnici condivisi; la guida al rilascio e l'altra documentazione pubblica restan
 Una voce nel modello o una casella spuntata non prova nulla. Il resoconto vale solo per i sorgenti e
 l'ambito dichiarati; indica esplicitamente campagne incomplete e passaggi di pubblicazione ancora da svolgere.
 
+## Cosa dichiara una versione
+
+Una versione può insegnare a Latet qualcosa che prima chiedeva di approvare: un nuovo valore, una forma di ID o di
+chiave di cache, un modello, oppure un campo con il suo valore. Per ogni parte di questo tipo, il commit della versione
+aggiunge:
+
+- una voce in `DECLARED`, in `src/latet/gateway/declared_parts.py`: il profilo di richiesta, il nome della
+  destinazione, il tipo, la posizione e il valore o la forma esattamente come li nominano le sue approvazioni, insieme
+  alla versione che la dichiara;
+- il suo testimone in `WITNESSES`, in `tests/unit/test_declared_parts.py`: il corpo di una richiesta che porta la parte
+  nella sua posizione. I test controllano che ogni voce abbia un testimone e che la versione legga ogni testimone senza
+  lasciare nulla da approvare, anche con `refuse`.
+
+Al primo avvio della versione, ogni approvazione proprio di quella parte, data per il suo valore, compare come **Ora
+noto a Latet**: non lascia più passare nulla, perché Latet conosce già la parte, ed esce dall'elenco dopo 30 giorni. Su
+un server il registro amministrativo annota ciascuna come `approval.new_part.declared`, per tipo e posizione, mai con il
+valore. Un'approvazione data solo per tipo, oppure di un'altra posizione, destinazione, profilo di richiesta o valore,
+resta com'è.
+
 ## Rilasci separati del client
 
 I tag `sdk-python-v*` del client Python usano `.github/workflows/sdk-python-release.yml` e versioni indipendenti.

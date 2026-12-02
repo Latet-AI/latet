@@ -473,15 +473,20 @@ again ([upgrading a server](../../applications/#upgrading-a-server)).
 
 Latet reads each request by the profile of its route, which names every field, header and query
 parameter it carries. At each Latet release, and at least every two weeks, the newest versions of the
-agents Latet supports run through the requests these profiles describe. A new body member is read whole
-and checked, and passes as it came when nothing in it would be masked and it names nothing the provider
-acts on ([New request members](../../getting-started/upgrading-to-0-11/#new-request-members)). On a
+agents Latet supports run through the requests these profiles describe. A new body member, or a new
+value of a member Latet knows (a control value, an ID or a cache key of a new form, a new model), is read
+whole and checked, and, when nothing in it would be masked and it names nothing the provider acts on,
+waits for an approval on a card: the person's, the security team's with Latet Enterprise and central
+approvals, or for an API key the people who control it or the administration
+(`latet server new-parts`). Under `unknown_members: check` it passes as it came instead, save a new
+model ([New members and values](../../getting-started/upgrading-to-0-11/#new-members-and-values)). On a
 request Latet only checks (Claude Code, Bedrock, Vertex), a new `anthropic-*` header or a new
 `anthropic-beta` value passes once the final check has read it, and a new `x-claude-code-*` header is
 taken off. When an agent's update sends anything else no profile names, such as another header or a body
 member that names a resource, the profile's new revision ships in a patch release; until you install it,
-that request is refused, naming its category, and nothing of it is sent. Keep the instances on the
-newest patch release of their version.
+that request is refused, naming its category, and nothing of it is sent. A release that learns what was
+approved before ends those approvals at its first start, each written to the administration log as
+`approval.new_part.declared`. Keep the instances on the newest patch release of their version.
 
 The instances share one set of tables, and an instance starts only on tables of its own version. The
 database is yours to keep: Latet copies nothing of it. Before you pull a new image and run
@@ -517,6 +522,24 @@ latet server migrate --check
   people's and keys' alike, so several large keys built together after a restart hold back the first
   calls of every other space on that instance: send each large key one call, one key after the other,
   before the traffic comes back.
+
+**To 0.16.0.** Latet 0.16.0 writes `unknown_members: ask` into each identity's settings whose value was
+`check`, and into the shared settings, and an earlier release cannot read `ask`: it stops the space of
+each identity whose settings say it. 0.16.0's tables change too, so the instances move to it together:
+stop every instance, run `latet server migrate` once with 0.16.0, and start them all with it.
+`latet server status` says *stop it and start it with 0.16.0* on the line of each instance alive that
+runs an earlier release. At its first start, 0.16.0 writes one `setting.defaulted` entry to the
+administration log, and each identity's settings move to `ask` as its space is first built. With Latet
+Enterprise and central approvals, tell people first: what their agents send that Latet does not know yet
+goes to the security team, values included
+([Central approvals](../../enterprise/approvals/#new-in-requests)). To go back below 0.16.0, restore the
+copy taken before the upgrade, as for any release whose tables change. That copy holds the settings as
+they were before the move to `ask`, and an earlier release reads them.
+
+**A release that declares something approved before** (its changelog says so): replace every instance
+together. An instance of the older release still holds such a part for an approval, while the newer one
+has moved its approval to *Now known to Latet*, so the older one finds none, and its requests that carry
+the part wait.
 
 With Latet Enterprise, the server's [policy](../../enterprise/locked-rules/) applies on each instance as it is
 upgraded: an instance of an earlier release, or one without the Enterprise Edition, applies none. While you replace

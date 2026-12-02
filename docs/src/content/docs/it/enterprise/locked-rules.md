@@ -50,12 +50,14 @@ un'impostazione al valore predefinito di Latet, scrivila nel file.
   della persona.
 - **Anche in ogni progetto:** Latet resta attivo in ogni progetto, e le impostazioni di un progetto non lo portano mai
   sotto il livello minimo.
-- **Nuovi membri delle richieste:** `unknown_members: refuse` rifiuta, per ogni persona e chiave API, un membro di una
-  richiesta che nessun profilo di richiesta nomina ancora, come faceva Latet prima della 0.15.0, mentre un testo o un
-  elenco di testi fuori da un elemento del provider passa ancora, in una richiesta che Latet si limita a verificare
-  (Claude Code, Bedrock, Vertex), una volta letto dal controllo finale ([Nuovi membri delle
-  richieste](../../getting-started/upgrading-to-0-11/#nuovi-membri-delle-richieste)); `unknown_members: check` non
-  blocca nulla, perché chiunque può rifiutarli.
+- **Nuovi membri e nuovi valori:** `unknown_members: ask` fa attendere un'approvazione, per ogni persona e chiave API,
+  a una richiesta che porta qualcosa che Latet non conosce ancora (un membro che nessun profilo di richiesta nomina, un
+  nuovo valore, una nuova forma di ID o di chiave di cache, un nuovo modello), e nessuno può impostare `check`;
+  `unknown_members: refuse` rifiuta una richiesta del genere per tutti, come faceva Latet prima della 0.15.0, compreso un
+  campo di testo che nessun profilo nomina in una richiesta che Latet si limita a verificare (Claude Code, Bedrock,
+  Vertex) ([Nuovi membri e nuovi valori](../../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)).
+  `unknown_members: check` non blocca nulla, perché chiunque può chiedere o rifiutare. Con le approvazioni centrali,
+  ciò che attende lo decide il team di sicurezza, per tutti ([Novità nelle richieste](../approvals/#novità-nelle-richieste)).
 
 `latet policy check policy.yaml` legge un file prima che venga messo in vigore: cosa blocca, cosa lascia a ciascuna
 persona, di chi contano le eccezioni e cosa non si è potuto leggere. Un'impostazione con un errore, o scritta senza
@@ -124,6 +126,11 @@ e non concede nulla. Perché le persone possano avere eccezioni di richiesta con
 API da parte dell'amministrazione approva comunque le eccezioni che aggiunge. Con l'uno o l'altro valore un'eccezione in
 attesa non concede nulla e non viene mai rifiutata come se andasse sotto le direttive: ciò che le direttive giudicano è
 la sua approvazione, quando arriva.
+
+Con `company`, e una licenza che elenca `approvals`, anche ciò che le richieste portano e che Latet non conosce ancora
+va al team di sicurezza, come con `--changes security`, e una sola sua approvazione fa passare ogni persona e ogni
+chiave API ([Novità nelle richieste](../approvals/#novità-nelle-richieste)); le approvazioni che una persona ha dato da
+sé per queste novità non fanno allora passare nulla.
 
 ## Su un server di Latet
 

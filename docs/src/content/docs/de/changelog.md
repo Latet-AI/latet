@@ -17,6 +17,115 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.16.0 (2026-12-02)
+
+Latet 0.16.0 hält eine Anfrage, die etwas enthält, das Latet noch nicht kennt, an, bis Sie sie im Dashboard freigeben,
+und das Update stellt jede Installation auf diese neue Voreinstellung um: Lesen Sie **Auf 0.16.0 aktualisieren**, den
+ersten Punkt dieser Liste, bevor Sie aktualisieren.
+
+- **Auf 0.16.0 aktualisieren.**
+  - **Neue Elemente und Werte warten auf Ihre Freigabe: Jede Installation mit `check` wird auf `ask` umgestellt.** Die
+    neue Voreinstellung, `unknown_members: ask`, hält eine Anfrage, die etwas enthält, das Latet noch nicht kennt, an,
+    bis Sie sie freigeben. Das Update stellt alle Einstellungen mit `check` auf `ask` um, auf einem Rechner wie auf
+    einem Server, ohne Freigabe, da ein von Ihnen gewähltes `check` und die Voreinstellung von 0.15 gleich aussehen;
+    Einstellungen mit `refuse` behalten diesen Wert. Wenn ein Agent zum ersten Mal etwas Neues sendet (einen neuen Wert
+    wie einen Effort, eine ID in einer neuen Form, ein neues Modell, ein Feld, das kein Anfrageprofil nennt, auch die
+    neuen Textfelder von Claude Code), wartet seine Anfrage, der Agent sagt, dass nichts gesendet wurde und wo Sie
+    nachsehen, und seine Karte wartet unter **Freigaben**. Damit neue Elemente und Werte nach der Prüfung durchgehen,
+    wie in 0.15, setzen Sie `unknown_members: check`, in `config.yaml` oder unter *Neue Elemente in Anfragen* auf der
+    Seite **Regeln**: eine Änderung, die den Schutz verringert und auf Ihre Freigabe wartet. Eine `config.yaml`, die
+    außerhalb von Latet geschrieben wird (eine Vorlage, eine Datei, die ein Container einbindet), und `check` setzt,
+    setzt auch `settings_revision: 1`, sonst stellt Latet sie beim Start auf `ask` um. `latet doctor` sagt es einmal
+    nach dem Update.
+  - **Ein Server: Die Tabellen ändern sich.** 0.16.0 fügt die Tabellen der Karten und Freigaben hinzu: Erstellen Sie
+    mit `pg_dump` eine Kopie der Datenbank, halten Sie jede Instanz an, führen Sie `latet server migrate` einmal mit
+    0.16.0 aus und starten Sie alle damit
+    ([Serverbetrieb](../concepts/server-operations/#aktualisieren-und-instanzen-hinzufügen)). `latet server status`
+    nennt jede Instanz einer früheren Version, die `ask` nicht lesen kann: Halten Sie sie an und starten Sie sie mit
+    0.16.0. Der erste Start schreibt einen Eintrag `setting.defaulted` ins Administrationsprotokoll, mit dem Wert
+    `ask`. Jede Person entscheidet über die Karten ihrer eigenen Anfragen in ihrem Dashboard; die eines
+    API-Schlüssels gehen an die Personen, die ihn steuern, oder an die Administration (`latet server new-parts`).
+  - **Mit Latet Enterprise und zentralen Freigaben gehen die Karten an das Sicherheitsteam,** einschließlich der Werte:
+    Das Sicherheitsteam sieht, was Anfragen enthielten, etwa den Namen eines neuen Modells, mit den Schutzvorkehrungen
+    der Texte des Live-Prüfers. Informieren Sie die Personen vorher: Jede erfährt es in ihrem Dashboard
+    ([Zentrale Freigaben](../enterprise/approvals/#neu-in-anfragen)).
+  - **`refuse` lehnt jetzt die neuen Textfelder von Claude Code ab.** Unter `unknown_members: refuse` wird ein Textfeld,
+    das kein Anfrageprofil nennt, bei einer Anfrage, die Latet nur prüft (Claude Code, Bedrock, Vertex), das in 0.15
+    nach der Prüfung durchging, abgelehnt, damit `refuse` nichts durchlässt, was `ask` anhält. Ein Unternehmen mit
+    `refuse` verliert Claude Code bei dessen nächstem neuen Textfeld, bis eine Version von Latet es nennt: Setzen Sie
+    `ask`, um solche Felder stattdessen freizugeben.
+  - **Die Rückkehr** von 0.16.0 zu einer früheren Version: Setzen Sie vorher `unknown_members` auf `check` oder `refuse`
+    und bei einem Projekt mit `ask` auf `refuse`. Eine frühere Version kann `ask` nicht lesen: Steht dieser Wert in
+    `config.yaml`, startet sie nicht, und aus der `latet.yaml` eines Repositorys lässt sie ihn weg. Ein Server kehrt
+    zurück, indem er die vor dem Update erstellte Kopie seiner Datenbank wiederherstellt, die seine Einstellungen so
+    enthält, wie sie damals waren.
+- **Was eine neue Version eines Agenten sendet, im Dashboard freigegeben.** Eine neue Version eines Agenten hörte hinter
+  Latet jedes Mal auf zu funktionieren, wenn sie einen Wert, eine Form von ID oder ein Modell sendete, das die Listen
+  von Latet nicht enthielten, bis eine Version von Latet es nannte: viermal in drei Wochen. Jetzt liest Latet es, wie es
+  ein Element liest, das kein Anfrageprofil nennt, mit jedem Detektor, und unter `ask` wartet die Anfrage: Eine Karte
+  unter **Freigaben**, bei *Neu in Anfragen*, zeigt jedes neue Ding, seine Stelle in der Anfrage und was gesendet wurde
+  (einen Wert aus kleingeschriebenen Wörtern so, wie er ist, eine ID mit ihrer Form, alles andere mit Art und Länge),
+  und wie viele Personen und Anfragen es gesendet haben. *Freigeben* lässt genau das durch, für dieses Ziel und dieses
+  Anfrageprofil, über HTTP und in einer Runde von Codex über WebSocket, höchstens 90 Tage lang, bei jeder Anfrage
+  gelesen und geprüft; *Ablehnen* lehnt es für 30 Tage ab. **Geschützte Agenten** führt die Freigaben auf, mit
+  *Widerrufen* und *Verlängern*, und ein Austausch, der mit einer davon durchging, sagt *ein neuer Wert, den Sie
+  freigegeben haben*. Ein Wert, den ein Detektor findet, ist nie freigebbar. Über eine Karte wird nur im Dashboard
+  entschieden, über die eines API-Schlüssels, solange sie auf die Administration wartet, auch mit `latet server
+  new-parts`, das in einem Agenten die Ausführung verweigert; nie mit dem Startschlüssel eines Agenten, und die Worte an
+  den Agenten nennen keinen Befehl. Was in jedem Modus geschlossen bleibt, braucht weiterhin eine Version: der Typ eines
+  Elements und die Rolle einer Nachricht, die Werte, die ändern, wie Daten behandelt werden, gespeicherte Ressourcen,
+  neue Modellfamilien und die Modelle eines Kontos, und ebenso eine ID oder ein Cache-Schlüssel, deren Form Latet nicht
+  benennen kann, etwa ein Cache-Schlüssel, den Codex aus einem neuen Wort, einem Doppelpunkt und einer UUID bildet, oder
+  eine neue datierte Form wie die Sitzungs-IDs von Hermes Agent. Unter `check` geht ein neuer Wert nach der Prüfung
+  durch, außer einem neuen Modell, das wartet. Das Dashboard zeichnet diese Anfragen als `body-new-parts-waiting`,
+  `body-new-part-refused` und `body-new-parts-limit` auf, und die unter `refuse` abgelehnten als `body-new-value`,
+  `body-new-id`, `body-new-cache-key`, `body-new-model` und `envelope-new-model`. Wo sich keine Karte öffnen lässt,
+  sagen die Worte an den Agenten, warum und was hilft: eine Stunde Warten nach 12 neuen Karten, Entscheidungen, solange
+  zu viele warten, oder kleinere Anfragen statt einer mit mehr als 64 neuen Dingen. `latet doctor` und `latet server
+  status` nennen, wie viele Karten warten. Siehe [Neue Elemente und
+  Werte](../getting-started/upgrading-to-0-11/#neue-elemente-und-werte).
+- **Jeder Text in einem neuen Feld, einmal freigegeben.** Neben einem neuen Feld, dessen Wert ein Text ist, bietet eine
+  Karte *Jeden Text hier freigeben* an, sodass ein Feld, dessen kurzer Wert sich mit jeder Anfrage ändert (`"ab12cd34"`,
+  `"turn-12"`), ein einziges Mal freigegeben wird, nicht Wert für Wert bis zu den 12 neuen Karten einer Stunde: Von da
+  an geht an dieser Stelle jeder Text durch, für dieses Ziel und dieses Anfrageprofil, wie unter einer von Hand
+  geschriebenen Ausnahme vom Typ `string`, und jeder Detektor liest trotzdem jeden Wert bei jeder Anfrage. Es wird auf
+  der Karte einer Person, der eines API-Schlüssels (`latet server new-parts approve --any-text`) und auf einer Karte des
+  Unternehmens angeboten, nie für einen neuen Wert eines Felds, das Latet kennt, eine ID, einen Cache-Schlüssel oder ein
+  Modell. Die Freigabe bewahrt keinen Wert auf, wird als *Jeder Text* aufgeführt, und ihr Eintrag im
+  Administrationsprotokoll nennt `any_text`. Ein Wort, das kein Detektor erkennt, verlässt dieses Feld dann, ohne dass
+  jemand es gesehen hat, wie [Sicherheit](../security/) sagt.
+- **Eine einzige Freigabe für alle, mit Latet Enterprise.** Auf einem Server mit zentralen Freigaben entscheidet das
+  Sicherheitsteam über die Karten jeder Person und jedes API-Schlüssels, und eine einzige Freigabe lässt sie alle durch,
+  für dieses Ziel und dieses Anfrageprofil. Eine Person des Teams gibt etwas, das sie selbst gesendet hat, erst frei,
+  wenn zwei weitere Personen es ebenfalls gesendet haben. Die Liste zeigt Arten, Stellen und Zahlen; die Werte einer
+  Karte öffnen sich nur für die Rolle Sicherheit, in einer Sitzung der Unternehmensanmeldung, und das Öffnen wird zuerst
+  im Administrationsprotokoll festgehalten, höchstens einmal pro Stunde für jede entscheidende Person und jede Karte.
+  Eine Person kann eine Freigabe des Unternehmens für sich ablehnen; nur das Sicherheitsteam widerruft sie für alle.
+  Siehe [Zentrale Freigaben](../enterprise/approvals/#neu-in-anfragen).
+- **Neues in den Anfragen eines API-Schlüssels, von der Administration entschieden.** `latet server new-parts` listet
+  die Karten der API-Schlüssel auf, die auf die Administration warten, nach Arten, Stellen und Zahlen, entscheidet über
+  sie ganz oder Teil für Teil, listet die Freigaben der Schlüssel auf und widerruft sie. Freigeben und Widerrufen
+  stehen im Administrationsprotokoll, `approval.new_part` und `approval.new_part.revoked`, nie ein Wert. Siehe
+  [Serveradministration](../reference/server-administration/#neues-in-den-anfragen-eines-api-schlüssels).
+- **Eine Version, die lernt, was Sie freigegeben haben.** Wenn eine Version von Latet etwas deklariert, das vorher
+  freigegeben werden musste, führt ihr erster Start jede Freigabe genau dieses Dings als *Latet jetzt bekannt*: Sie
+  lässt nichts mehr durch, da Latet es nun kennt, und verschwindet 30 Tage später aus der Liste. Auf einem Server wird
+  jede im Administrationsprotokoll als `approval.new_part.declared` festgehalten.
+- **Die tägliche Prüfung neuer Agentenversionen listet neue Werte auf.** Neben den Elementen, die kein Anfrageprofil
+  nennt, listet sie die neuen Werte, Formen von ID und Cache-Schlüssel und Modelle auf, auf die sie trifft, mit dem,
+  was eine Karte davon zeigen würde, und schlägt bei jedem davon fehl.
+- **Codex 0.172 funktioniert wieder über Latet.** Latet lehnte jede Anfrage von Codex 0.172.0, der
+  Version vom 24.11.2026, und der 0.171.0 davor ab. Codex gibt jetzt jedem Element, das es sendet,
+  eine eigene ID (`at_…`, `ctco_…`); es fragt standardmäßig nach `gpt-6.2-sol`, einem Modell seiner
+  eigenen Liste, das Latet nicht kannte, so wenig wie `gpt-6.1-terra`, `gpt-5.6-luna` und die
+  übrigen dieser Liste; und es sendet die ID zurück, die OpenAI dem Aufruf eines Tools mit freier
+  Eingabe gibt (`ctc_…`). Diese gehen jetzt durch, gelesen und geprüft wie bisher. Die
+  Anfrageprofile nennen jetzt auch `reasoning.context` von Codex und `thinking.display` in Claude
+  Code, das Claude Code bei jeder Anfrage sendet, sodass keines von beiden auf eine Freigabe wartet,
+  und `thinking.type: between_tools` in Claude Code, das Latet ablehnte, geht jetzt durch; ein Wert,
+  den eine spätere Version `reasoning.context` oder `thinking.display` hinzufügt, ist ein neuer
+  Wert, der wie oben im Dashboard freigegeben wird.
+
 ## 0.15.2 (2026-11-24)
 
 - **`unknown_members: check` in einem Projekt hält Latet nicht mehr an.** Ein Projekt kann nur
@@ -205,7 +314,7 @@ Ende dieser Liste, bevor Sie einen Server aktualisieren.
   Seite **Regeln**; die Einstellungen eines Projekts und die `latet.yaml` seines Repositorys können sie
   nur ablehnen, und mit Latet Enterprise können die Vorgaben eines Unternehmens `refuse` sperren.
   `latet doctor` und `latet server status` sagen, welcher Wert gilt. Siehe
-  [Neue Elemente in Anfragen](../getting-started/upgrading-to-0-11/#neue-elemente-in-anfragen).
+  [Neue Elemente in Anfragen](../getting-started/upgrading-to-0-11/#neue-elemente-und-werte).
 - **Das Schema eines MCP-Tools, mit Namen.** Wenn ein Wert im Klartext im Parameterschema eines
   MCP-Tools die Anfragen von Claude Code stoppt, wo Latets Plugin ihn nicht maskieren kann, nennt die
   Fehlermeldung das Tool und sagt, was zu tun ist: den Wert durchlassen, wenn er nicht sensibel ist,

@@ -94,7 +94,9 @@ def export_rules(
         defaults = Config()
         for key in (*PROTECTING, *EXCEPTIONS):
             value = getattr(config, key)
-            if value != getattr(defaults, key):
+            # `unknown_members: check` never, which differs from the default `ask` since 0.16.0: a file only tightens,
+            # and says `ask` or `refuse` (``ProjectSettings``).
+            if value != getattr(defaults, key) and not (key == "unknown_members" and value == "check"):
                 data[key] = value
         guidance = config.llm_review.guidance
     else:
@@ -481,7 +483,7 @@ def _add_guidance(target: Any, guidance: str) -> None:
 
 def _scalars(current: Config, imported: ProjectSettings, add: Any, hold: Any) -> None:
     """One value each: taken when stricter than the one in use, held back when weaker."""
-    from latet.protection import private_ips
+    from latet.protection import MODE_RANK, private_ips
 
     def take(key: str, value: Any, stricter: bool, sentence: str) -> None:
         (add if stricter else hold)(sentence, lambda t: setattr(t, key, value))
@@ -502,7 +504,9 @@ def _scalars(current: Config, imported: ProjectSettings, add: Any, hold: Any) ->
     if imported.ocr is not None and imported.ocr != current.ocr:
         take("ocr", imported.ocr, imported.ocr == "auto", f"the text in images: {imported.ocr}")
     if imported.unknown_members is not None and imported.unknown_members != current.unknown_members:
-        take("unknown_members", imported.unknown_members, True, "new request members: refused")  # `refuse` alone
+        theirs, mine = imported.unknown_members, current.unknown_members  # `ask` or `refuse`: a file never says `check`
+        sentence = f"new request members: {theirs} (yours: {mine})"
+        take("unknown_members", theirs, MODE_RANK[theirs] > MODE_RANK[mine], sentence)
     if imported.dump_guard is not None:  # 0: never, also in a project (where not set means the global one)
         theirs, yours = imported.dump_guard or None, current.dump_guard or None
         if theirs != yours:

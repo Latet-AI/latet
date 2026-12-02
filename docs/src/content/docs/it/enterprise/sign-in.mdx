@@ -458,13 +458,17 @@ suoi ruoli, e li perdono quando lo lasciano.
 | --- | --- | --- |
 | utente | i propri dati, e le chiavi API che controlla | le proprie impostazioni, sopra il livello minimo dell'azienda; quelle di una chiave controllata |
 | responsabile di gruppo | i report dei suoi gruppi | niente |
-| sicurezza | ogni report | le direttive, i termini, le approvazioni, il SIEM |
+| sicurezza | ogni report; con le approvazioni centrali, i testi delle persone e i valori di una scheda aziendale, in una sessione dell'accesso aziendale | le direttive, i termini, le approvazioni, il SIEM |
 | auditor | i report, la cronologia delle direttive e il registro amministrativo, in sola lettura | niente |
 | amministratore | persone, gruppi e chiavi API | l'accesso, i ruoli, la licenza, le chiavi API e chi le controlla |
 
 Da riga di comando i ruoli sono `group-lead`, `security`, `auditor` e `admin`. Un responsabile di gruppo vede i report
-di ogni gruppo di cui fa parte. Nessun ruolo permette di vedere i valori, i testi o la cronologia di un'altra persona.
-Un amministratore che crea un codice per qualcuno e si connette come quella persona viene registrato nel registro
+di ogni gruppo di cui fa parte. Nessun ruolo permette di vedere la cassaforte o la cronologia di un'altra persona. Con
+le [approvazioni centrali](../approvals/), il ruolo Sicurezza apre i testi di un'altra persona nel Revisore Live e i
+valori di una scheda aziendale di Novità nelle richieste, solo in una sessione aperta con l'accesso aziendale, e nulla
+si mostra prima che l'apertura sia scritta nel registro amministrativo: la prima apertura di un testo da parte di ogni
+persona del ruolo, i valori di una scheda aziendale al massimo una volta all'ora per ogni persona e scheda. Un
+amministratore che crea un codice per qualcuno e si connette come quella persona viene registrato nel registro
 amministrativo e mostrato alla persona interessata: in un avviso per 14 giorni, e sempre nell'elenco dei suoi computer
 (vedi [Connettere un computer](#connettere-un-computer)).
 

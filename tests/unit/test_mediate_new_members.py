@@ -16,6 +16,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -166,12 +167,13 @@ def _member(sent: str) -> Any:
 
 
 def test_two_snapshots_one_for_each_way_of_reading_new_members():
-    assert request_policy.REVISION == "phase-2-policy-2"
+    assert request_policy.REVISION == "phase-2-policy-3"  # 0.16.0's approved new parts added two rules
     assert request_policy.PASS_CATEGORIES[NEW_MEMBER_RULE] == "new-member" and "new-member" in request_policy.PASSES
     assert NEW_MEMBER_RULE in request_policy.BUILT_IN
     assert (CHECK_POLICY.unknown_members, REFUSE_POLICY.unknown_members) == ("check", "refuse")
     assert CHECK_POLICY.allows(NEW_MEMBER_RULE) and not REFUSE_POLICY.allows(NEW_MEMBER_RULE)
-    assert set(REFUSE_POLICY.rules) == request_policy.BUILT_IN - {NEW_MEMBER_RULE}
+    approved = {request_policy.APPROVED_RULE, request_policy.COMPANY_APPROVED_RULE}
+    assert set(REFUSE_POLICY.rules) == request_policy.BUILT_IN - {NEW_MEMBER_RULE, *approved}
     assert request_policy.current() is CHECK_POLICY and request_policy.current("check") is CHECK_POLICY
     assert request_policy.current("refuse") is REFUSE_POLICY
     with pytest.raises(ValueError, match="not a way to read unknown members"):
@@ -447,6 +449,34 @@ def test_switching_to_refuse_invalidates_a_body_verified_before():
     assert again.block_reason == STRICT["claude-code"][0]
 
 
+def test_a_tightening_moves_the_content_epoch():
+    """Each move up the rank (`check` to `ask`, `ask` to `refuse`) reads again every body checked before it; a move down
+    (applied once approved) and the same mode again move nothing."""
+    mediator = _mediator()
+    tokens = [mediator._content_epoch.token]
+    for mode in ("ask", "refuse"):
+        mediator.unknown_members = mode  # type: ignore[assignment]
+        tokens.append(mediator._content_epoch.token)
+    assert len({id(token) for token in tokens}) == 3
+    for mode in ("refuse", "ask", "check"):
+        mediator.unknown_members = mode  # type: ignore[assignment]
+        assert mediator._content_epoch.token is tokens[-1]
+    with pytest.raises(ValueError, match="not a way to read unknown members"):
+        mediator.unknown_members = "sometimes"  # type: ignore[assignment]
+
+
+def test_the_stricter_of_the_settings_and_the_project_reads_a_request():
+    """``Mediator._reads_new_members``: the settings' mode for the request and its project's, the stricter of the two."""
+    mediator = _mediator()
+    for settings, project, read in [
+        ("check", "ask", "ask"), ("ask", "check", "ask"), ("ask", "refuse", "refuse"), ("refuse", "ask", "refuse"),
+        ("check", "check", "check"), ("refuse", "check", "refuse"),
+    ]:  # fmt: skip
+        scope = SimpleNamespace(unknown_members=project)  # a project's rules, as ``Scope`` carries them
+        assert mediator._reads_new_members(settings, scope) == read  # type: ignore[arg-type]
+    assert mediator._reads_new_members("ask", None) == "ask"
+
+
 @pytest.mark.parametrize("header", ["x-latet-unknown-members", "x-latet-project"])
 def test_the_mode_is_never_taken_from_a_request(header):
     mediator = _mediator(mode="refuse")
@@ -464,7 +494,8 @@ def runtime(tmp_path: Path) -> Iterator[Any]:
     made = []
 
     def make(**settings: Any) -> Any:
-        config = Config(identity=IdentityConfig(enabled=False), ner="off", **settings)
+        settings = {"unknown_members": "check", **settings}  # 0.15.0's rule, chosen on 0.16.0 (revision 1)
+        config = Config(identity=IdentityConfig(enabled=False), ner="off", settings_revision=1, **settings)
         folder = tmp_path / f"rt-{len(made)}"
         made.append(make_runtime(config, data=folder, config_file=folder / "config.yaml"))
         return made[-1]
@@ -696,10 +727,22 @@ async def test_a_member_s_name_never_reaches_the_history_the_audit_or_a_log_line
     assert [leak["kind"] for leak in found.detail["leaks"]] == ["new_member"]
 
 
-@pytest.mark.parametrize(("given", "kept"), [("check", "check"), ("refuse", "refuse"), ("off", None), (1, None)])
-def test_the_history_keeps_the_mode_by_its_two_values_alone(given, kept):
+@pytest.mark.parametrize(
+    ("given", "kept"), [("check", "check"), ("ask", "ask"), ("refuse", "refuse"), ("off", None), (1, None)]
+)
+def test_the_history_keeps_the_mode_by_its_values_alone(given, kept):
     assert safe_summary({"unknown_members": given})["unknown_members"] == kept
     assert safe_summary({})["unknown_members"] is None  # a row recorded before 0.15.0
+
+
+async def test_the_history_keeps_ask(tmp_path, monkeypatch):
+    """A request decided under `ask` is recorded with that mode (``safe_summary`` keeps `"ask"`), its decision made
+    under `ask`'s rules."""
+    assert safe_summary({"unknown_members": "ask"})["unknown_members"] == "ask"
+    clean = await _through(tmp_path, monkeypatch, "chat", chat(), "ask")
+    assert clean.response.status_code == 200 and len(clean.sent) == 1
+    assert clean.row["unknown_members"] == "ask"
+    assert clean.policies and all(policy is request_policy.ASK_POLICY for policy in clean.policies)
 
 
 def test_a_new_member_s_leak_is_placed_in_no_block(tmp_path):

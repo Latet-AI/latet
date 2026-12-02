@@ -250,7 +250,7 @@ export interface DataDraft {
   dump_guard: number | null
   images: ImagesMode | null
   /** How a request member no request profile names yet is read: your settings' alone (a project, or its repository's
-   * file, may only refuse, in config.yaml or latet.yaml). */
+   * file, may only ask or refuse, in config.yaml or latet.yaml). */
   unknown_members?: UnknownMembers | null
 }
 
@@ -258,6 +258,8 @@ export interface DataDraft {
 export type DataLayer = 'global' | 'repo' | 'personal'
 
 const IMAGES_ORDER: ImagesMode[] = ['allow', 'mask', 'block']
+/** The ways of reading new request members, the loosest first. */
+const MEMBERS_ORDER: UnknownMembers[] = ['check', 'ask', 'refuse']
 
 type Inherit<V extends string> = V | 'unset'
 
@@ -271,20 +273,26 @@ export function DataEditor({
   set,
   layer,
   imagesAtLeast = null,
-  newMembersLocked = false,
+  newMembersAtLeast = null,
 }: {
   value: DataDraft
   set: <K extends keyof DataDraft>(key: K, value: DataDraft[K]) => void
   layer: DataLayer
   /** The company's policy locks the images rule at this or stricter (Latet Enterprise): the options below are not offered. */
   imagesAtLeast?: ImagesMode | null
-  /** The company's policy refuses new request members (Latet Enterprise): `check` is not offered. */
-  newMembersLocked?: boolean
+  /** The company's policy locks new request members at this or stricter (Latet Enterprise): the looser ways are not
+   * offered. */
+  newMembersAtLeast?: 'ask' | 'refuse' | null
 }) {
   const { t } = useTranslation()
   const key = useDeploymentKey()
   const repo = layer === 'repo'
   const imagesOffered = (mode: ImagesMode) => imagesAtLeast === null || IMAGES_ORDER.indexOf(mode) >= IMAGES_ORDER.indexOf(imagesAtLeast)
+  const membersOffered = (mode: UnknownMembers) =>
+    newMembersAtLeast === null || MEMBERS_ORDER.indexOf(mode) >= MEMBERS_ORDER.indexOf(newMembersAtLeast)
+  // Your own value is what a save sends back; while the company's policy locks a stricter one, that is what applies.
+  const ownMembers = value.unknown_members ?? 'ask' // the default since 0.16.0
+  const membersInUse = membersOffered(ownMembers) ? ownMembers : (newMembersAtLeast ?? ownMembers)
   return (
     <div className="space-y-5">
       <div>
@@ -413,13 +421,13 @@ export function DataEditor({
           </p>
           <Segmented<UnknownMembers>
             label={t('data.newMembers.title')}
-            // Your own value is what a save sends back; while the company's policy forces `refuse`, that is what applies.
-            value={newMembersLocked ? 'refuse' : (value.unknown_members ?? 'check')}
+            value={membersInUse}
             onChange={(v) => set('unknown_members', v)}
             options={[
               { value: 'check' as const, label: t('data.newMembers.check') },
+              { value: 'ask' as const, label: t('data.newMembers.ask') },
               { value: 'refuse' as const, label: t('data.newMembers.refuse') },
-            ].filter((option) => !newMembersLocked || option.value === 'refuse')}
+            ].filter((option) => membersOffered(option.value))}
           />
         </div>
       )}

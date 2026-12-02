@@ -49,12 +49,15 @@ un réglage à la valeur par défaut de Latet, écrivez-le dans le fichier.
   la personne.
 - **Dans chaque projet aussi :** Latet reste activé dans chaque projet, et les réglages propres à un projet ne le
   font jamais passer sous le plancher.
-- **Nouveaux membres des requêtes :** `unknown_members: refuse` refuse, pour chaque personne et chaque clé d'API, un
-  membre d'une requête qu'aucun profil de requête ne nomme encore, comme Latet le faisait avant la 0.15.0, un texte ou
-  une liste de textes hors d'un élément du fournisseur passant toujours, sur une requête que Latet ne fait que vérifier
-  (Claude Code, Bedrock, Vertex), une fois lu par la vérification finale ([Nouveaux membres des
-  requêtes](../../getting-started/upgrading-to-0-11/#nouveaux-membres-des-requêtes)) ; `unknown_members: check` ne
-  verrouille rien, puisque chacun peut les refuser.
+- **Nouveaux membres et nouvelles valeurs :** `unknown_members: ask` fait attendre une approbation, pour chaque
+  personne et chaque clé d'API, à une requête qui porte quelque chose que Latet ne connaît pas encore (un membre
+  qu'aucun profil de requête ne nomme, une nouvelle valeur, une nouvelle forme d'identifiant ou de clé de cache, un
+  nouveau modèle), et personne ne peut indiquer `check` ; `unknown_members: refuse` refuse une telle requête pour tout le
+  monde, comme Latet le faisait avant la 0.15.0, y compris pour un champ de texte qu'aucun profil ne nomme sur une
+  requête que Latet ne fait que vérifier (Claude Code, Bedrock, Vertex) ([Nouveaux membres et nouvelles
+  valeurs](../../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)). `unknown_members: check`
+  ne verrouille rien, puisque chacun peut demander ou refuser. Avec les approbations centralisées, l'équipe de sécurité
+  décide de ce qui attend, pour tout le monde ([Nouveau dans les requêtes](../approvals/#nouveau-dans-les-requêtes)).
 
 `latet policy check policy.yaml` lit un fichier avant qu'il soit mis en place : ce qu'il verrouille, ce qu'il laisse à
 chaque personne, de qui les exceptions comptent, et ce qui n'a pas pu y être lu. Un réglage qui contient une erreur, ou
@@ -127,6 +130,11 @@ que l'équipe de sécurité en décide), et elle n'accorde rien. Pour que les pe
 exceptions. L'enregistrement des réglages d'une clé d'API par l'administration approuve toujours les exceptions qu'il
 ajoute. Avec l'une ou l'autre valeur, une exception en attente n'accorde rien et n'est jamais refusée comme passant sous
 les directives : ce que les directives jugent, c'est son approbation, quand elle vient.
+
+Avec `company`, et une licence qui inclut `approvals`, ce que les requêtes portent et que Latet ne connaît pas encore va
+aussi à l'équipe de sécurité, comme sous `--changes security`, et une seule de ses approbations laisse passer chaque
+personne et chaque clé d'API ([Nouveau dans les requêtes](../approvals/#nouveau-dans-les-requêtes)) ; les approbations
+qu'une personne a données elle-même pour de telles nouveautés ne laissent alors plus rien passer.
 
 ## Sur un serveur Latet
 

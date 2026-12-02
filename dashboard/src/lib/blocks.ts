@@ -16,11 +16,33 @@ export type BlockKind =
   | 'leak' // a value in clear, through the gateway
   | 'toolInput' // a value in clear in a tool's parameter schema or input examples, which nothing masks in Claude Code
   | 'outbound' // a tool that runs outside this computer would have got a stand-in
+  | 'newParts' // it carried something Latet does not know yet: waiting for approval, refused, or no card opened
   | 'other' // Latet could not handle it (an unreadable body, masking failed)
 
 /** How a wait in the Live Reviewer ended; `changed`: approved by your company's security team, then withheld as it
  * left, since masked then it was not what they approved (Latet Enterprise). */
 export type LiveEnd = 'rejected' | 'expired' | 'abandoned' | 'changed'
+
+/** What became of a request that carried something Latet does not know yet (0.16.0): it waits on its card for
+ * approval, one of its parts was refused and the refusal lasts, or no card could be opened for it. */
+export type PartsEnd = 'waiting' | 'refused' | 'limit'
+
+/** Who decides such a request's card on a server, when it is not you (Latet Enterprise's security team, the server's
+ * administration, the people who control an API key), as the words its agent was told say it. */
+export type PartsDecider = 'security' | 'administration' | 'controllers'
+
+/** Why no card could be opened for such a request, as the words its agent was told say it, each lifted by something
+ * else: one request held more new things than a card takes (`request`: a smaller request), its requester's requests
+ * opened as many new cards as an hour takes (`hour`: the hour passing, deciding nothing), or too many wait already
+ * (`full`: some decided). */
+export type PartsLimit = 'request' | 'hour' | 'full'
+
+// The safe codes of each (gateway/outcome.py: PARTS_WAITING, gateway/forward.py: PART_REFUSED, PARTS_LIMIT).
+const PARTS_CODES: Readonly<Record<string, PartsEnd>> = {
+  'body-new-parts-waiting': 'waiting',
+  'body-new-part-refused': 'refused',
+  'body-new-parts-limit': 'limit',
+}
 
 export interface BlockExplanation {
   kind: BlockKind
@@ -34,6 +56,12 @@ export interface BlockExplanation {
   live: LiveEnd | null
   /** The Live Reviewer: the wait was for your company's security team (Latet Enterprise), as the reason says. */
   team: boolean
+  /** Something Latet does not know yet: what became of it, by the refusal's code. */
+  parts: PartsEnd | null
+  /** And who decides it when it is not you, as its agent's words say (null: you, or the words are not kept). */
+  partsBy: PartsDecider | null
+  /** No card opened: why, as its agent's words say (null: the words are not kept). */
+  partsLimit: PartsLimit | null
   /** The reason the agent was given, as Latet wrote it. */
   given: string | null
   /** The values that stopped the request are marked in its blocks: the page can point at them. */
@@ -51,6 +79,36 @@ const CHANGED = "masked otherwise than your company's decider approved it"
 // How the daemon's refusal says every value that stopped it is in what a tool takes (gateway/mediate.py:
 // TOOL_INPUT_WORDS).
 const TOOL_INPUT = 'which Latet checks but cannot mask in this request'
+
+// How the words of a request whose new parts wait or were refused name who decides them on a server
+// (gateway/forward.py: waiting_words, refused_part_words, parts_limit_words).
+const PARTS_DECIDERS: readonly [string, PartsDecider][] = [
+  ['Your security team', 'security'],
+  ['for your security team', 'security'],
+  ["The server's administration", 'administration'],
+  ["for the server's administration", 'administration'],
+  ['The people who control this API key', 'controllers'],
+  ['for the people who control this API key', 'controllers'],
+]
+
+/** Who decides a request's new parts, as the words its agent was told name them; null for you (or no words kept). */
+export function partsDecider(reason: string | null): PartsDecider | null {
+  if (!reason) return null
+  return PARTS_DECIDERS.find(([words]) => reason.includes(words))?.[1] ?? null
+}
+
+// How the words of a request no card could be opened for say why (gateway/forward.py: parts_limit_words).
+const PARTS_LIMITS: readonly [string, PartsLimit][] = [
+  ['One request can hold at most', 'request'],
+  ['held for review in the last hour', 'hour'],
+  ['Too many new things are waiting', 'full'],
+]
+
+/** Why no card could be opened for a request, as the words its agent was told say it; null when no words are kept. */
+export function partsLimit(reason: string | null): PartsLimit | null {
+  if (!reason) return null
+  return PARTS_LIMITS.find(([words]) => reason.includes(words))?.[1] ?? null
+}
 
 function liveEnd(reason: string): LiveEnd | null {
   if (reason.includes(CHANGED)) return 'changed'
@@ -90,12 +148,17 @@ export function explainBlock(detail: ExchangeDetail): BlockExplanation | null {
     uninspected,
     live: null,
     team: false,
+    partsBy: null,
+    partsLimit: null,
     given,
     marked: stoppedValues(leaks).some((value) => shown.has(value.block)),
   }
   const plugin = summary.transport === 'plugin'
+  // By its code, never its words: the summary keeps the code, and the agent's words say nothing the page needs.
+  const parts = (summary.block_reason && PARTS_CODES[summary.block_reason]) || null
   let kind: BlockKind
   if (outboundTools(summary.flags).length > 0) kind = 'outbound'
+  else if (parts) kind = 'newParts'
   else if (leaks.length === 0 && uninspected.length > 0)
     kind = reason.includes('images: block') ? 'imagesSetting' : reason.includes('images: mask') ? 'imagesMask' : 'uninspected'
   else if (summary.flags.includes('auto-mode-review')) kind = 'review'
@@ -107,7 +170,17 @@ export function explainBlock(detail: ExchangeDetail): BlockExplanation | null {
   else if (leaks.length > 0) kind = 'leak'
   else kind = 'other'
   const live = kind === 'live' ? liveEnd(reason) : null
-  return { ...base, kind, live, team: kind === 'live' && (reason.includes(TEAM) || live === 'changed') }
+  const partsBy = kind === 'newParts' ? partsDecider(given) : null
+  const limit = kind === 'newParts' && parts === 'limit' ? partsLimit(given) : null
+  return {
+    ...base,
+    kind,
+    live,
+    team: kind === 'live' && (reason.includes(TEAM) || live === 'changed'),
+    parts: kind === 'newParts' ? parts : null,
+    partsBy,
+    partsLimit: limit,
+  }
 }
 
 /**

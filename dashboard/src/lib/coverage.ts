@@ -22,6 +22,8 @@ export type CoverageOutcome =
 export const PASS_ORDER: readonly PassCategory[] = [
   'checked-only',
   'new-member',
+  'approved',
+  'approved-company',
   'sent-before',
   'model-written',
   'image-remainder',
@@ -31,7 +33,9 @@ export const PASS_ORDER: readonly PassCategory[] = [
 ]
 
 /** The passes under which a part of the request left without being read: an image's remainder after its text was
- * read, a provider's opaque item (an echo it observed, or the built-in rule), and what an exception let through. */
+ * read, a provider's opaque item (an echo it observed, or the built-in rule), and what an exception let through. Not
+ * an approved new part (`approved`, `approved-company`): it was read with every detector before it was approved, and
+ * is read with the rest of its request each time. */
 const UNREAD: ReadonlySet<PassCategory> = new Set(['image-remainder', 'provider-echo', 'provider-encrypted', 'exception'])
 
 function passesOf(summary: ExchangeSummary): PassCategory[] {
@@ -80,6 +84,10 @@ export type RefusalCategory =
   | 'state' // a state it needs could not be read
   | 'settings' // its settings changed while it was prepared: sent again, it goes under the new ones
   | 'masking' // masking failed (a vault at its limit)
+  | 'new-value' // something Latet does not know yet (a value, an ID or cache key form, a model), refused under `refuse`
+  | 'waiting' // something Latet does not know yet, waiting for approval on its card (`ask`; a new model under `check`)
+  | 'part-refused' // a part refused from its card, its refusal lasting (30 days)
+  | 'parts-limit' // no card could be opened for it: too many wait, or were opened in the last hour
   | 'other'
 
 const REFUSALS: Record<string, RefusalCategory> = {
@@ -121,6 +129,14 @@ const REFUSALS: Record<string, RefusalCategory> = {
   'envelope-state-unavailable': 'state',
   'settings-changed': 'settings',
   'masking-failed': 'masking',
+  'body-new-value': 'new-value',
+  'body-new-id': 'new-value',
+  'body-new-cache-key': 'new-value',
+  'body-new-model': 'new-value',
+  'envelope-new-model': 'new-value',
+  'body-new-parts-waiting': 'waiting',
+  'body-new-part-refused': 'part-refused',
+  'body-new-parts-limit': 'parts-limit',
 }
 
 export function refusalCategory(code: string | null | undefined): RefusalCategory | null {
@@ -134,7 +150,9 @@ export function refusalCategory(code: string | null | undefined): RefusalCategor
  * exists, F-4). `strict`: a body member no profile names, refused under `unknown_members: refuse` (your settings', the
  * project's or your company's policy), which the page names with a link to its section; `strict-exception`: the same,
  * where an exact exception can still reach the member, which is read before the setting and so still lets it through
- * under `refuse`: the page says how to approve one too. */
+ * under `refuse`: the page says how to approve one too. `strict-new`: something Latet does not know yet, refused under
+ * `refuse`, which `ask` would hold for your approval instead; `approvals`: its card, on Approvals' New in requests
+ * (waiting, refused from there, or waiting for room there), on a WebSocket too: approved new parts apply to frames. */
 export type Remedy =
   | 'exception'
   | 'exception-docs'
@@ -144,6 +162,8 @@ export type Remedy =
   | 'websocket'
   | 'strict'
   | 'strict-exception'
+  | 'strict-new'
+  | 'approvals'
   | 'none'
 
 /** A body member is let through by an exception named in your settings: the page says where that is explained, and
@@ -154,6 +174,8 @@ export function remedyFor(category: RefusalCategory | null): Remedy {
   if (category === 'expired') return 'renew'
   if (category === 'resource') return 'resource'
   if (category === 'settings') return 'again'
+  if (category === 'new-value') return 'strict-new'
+  if (category === 'waiting' || category === 'part-refused' || category === 'parts-limit') return 'approvals'
   return 'none'
 }
 
@@ -161,7 +183,9 @@ export function remedyFor(category: RefusalCategory | null): Remedy {
  * request exception in 0.11.0 (F-2), the page then saying so. A body member no profile names, refused under
  * `unknown_members: refuse` (the mode its record says decided it), names that setting, on a WebSocket too: under `check`
  * Latet would have read such a member; where an exact exception can reach the member (over HTTP, outside a provider's
- * item), the way to approve one too. Under `check`, or in an older record that says no mode, the remedy is today's. */
+ * item), the way to approve one too. Under `check` or `ask`, or in an older record that says no mode, the remedy is
+ * the category's (`remedyFor`): under `ask` what is new waits for your approval on its card, the way through being
+ * that card (`approvals`), over HTTP and on a WebSocket alike. */
 export function remedyOf(summary: ExchangeSummary, category: RefusalCategory | null): Remedy {
   if ((category === 'body-member' || category === 'body-member-closed') && summary.unknown_members === 'refuse') {
     return category === 'body-member' && summary.transport !== 'ws' ? 'strict-exception' : 'strict'

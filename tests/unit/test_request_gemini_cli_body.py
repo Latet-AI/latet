@@ -130,7 +130,9 @@ def test_a_gemini_cli_turn_leaves_masked_through_the_mediator():
         "read_file__synth_mario.rossi@example.com_1761600000000_0",
         "mario.rossi@example.com",
         r"C:\Users\mario.rossi\notes.txt",
-        "fc-" + "a" * 126,  # past the bound
+        # Past the bound of a provider's id, and of a shape's tail (``new_parts.id_shape``): "fc-" and 126 hex digits
+        # is a new ID form since 0.16.0, read by its shape.
+        "fc-" + "a" * 129,
     ],
 )
 def test_a_call_id_outside_the_grammar_is_refused_as_a_correlation_identifier(call_id):

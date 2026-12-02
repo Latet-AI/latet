@@ -344,16 +344,57 @@ def test_an_admitted_member_names_its_exception(mediator, granted):
     assert not any(rule.startswith("exception ") for rule in plain.body_rules)
 
 
-def test_an_exception_is_consulted_only_where_the_profile_would_refuse(mediator, granted):
-    """On a verify-only profile D6 already passes an unknown text member: no exception is named for it."""
+def test_an_exception_is_consulted_before_d6_s_string_case(mediator, granted):
+    """On a verify-only profile an exception admits an unknown text member before D6 reads it (0.16.0, notes/
+    unknown-values-design.md §2, review m-5), so that it admits it in every mode: it is named for it, and D6 is not."""
     granted(grant("/x_note", "/x_context/team"))
     body = copy.deepcopy(ANTHROPIC[2])
     body["x_note"] = "core"
     flat = run(mediator, ANTHROPIC, body, verify=True)
-    assert not refused(flat) and exception_rule("rx-1") not in flat.body_rules
+    assert not refused(flat) and exception_rule("rx-1") in flat.body_rules and "checked only" not in flat.body_rules
     body["x_context"] = {"team": "core"}
     nested = run(mediator, ANTHROPIC, body, verify=True)
     assert not refused(nested) and exception_rule("rx-1") in nested.body_rules
+
+
+@pytest.mark.parametrize("mode", ["check", "ask", "refuse"])
+@pytest.mark.parametrize(
+    ("case", "pointer", "edit", "verify"),
+    [
+        (
+            ANTHROPIC,
+            "/thinking/display",
+            lambda body: body.update(thinking={"type": "adaptive", "display": "x y"}),
+            True,
+        ),
+        (RESPONSES, "/reasoning/context", lambda body: body.update(reasoning={"context": "x y"}), False),
+    ],
+    ids=["display", "context"],
+)
+def test_an_exception_admits_a_control_value_outside_its_list_where_it_did_in_0_15(
+    mediator, granted, case, pointer, edit, verify, mode
+):
+    """Rulings R17 and R17b (design §2, review m-5): at thinking.display and reasoning.context, whose outside values
+    0.15 read as members no profile declares, an exception admits one by its kind, before the mode and the token
+    grammar, as it did then; it is named, and no new part waits."""
+    granted(grant(pointer))
+    mediator.unknown_members = mode
+    body = copy.deepcopy(case[2])
+    edit(body)
+    result = run(mediator, case, body, verify=verify)
+    assert not refused(result), result.block_reason
+    assert exception_rule("rx-1") in result.body_rules
+
+
+@pytest.mark.parametrize("mode", ["check", "ask", "refuse"])
+def test_an_exception_admits_no_control_value_where_the_list_was_closed(mediator, granted, mode):
+    """Ruling R17b (design Goal 9): reasoning.effort was a closed list in 0.15; an exception there admits nothing."""
+    granted(grant("/reasoning/effort"))
+    mediator.unknown_members = mode
+    body = copy.deepcopy(RESPONSES[2])
+    body["reasoning"] = {"effort": "x y"}
+    result = run(mediator, RESPONSES, body)
+    assert "(control)" in (result.block_reason or "") and exception_rule("rx-1") not in result.body_rules
 
 
 def _thinking_note(note: str) -> Callable[[dict[str, Any]], None]:
@@ -386,8 +427,9 @@ PROVIDER_NOTES = [
     [
         # A member the profile declares keeps its own treatment: a model outside every grammar stays refused.
         (CHAT, "/model", lambda body: body.update(model="not a model id"), "(model resource)"),
-        # A control outside its enumeration stays refused.
-        (CHAT, "/service_tier", lambda body: body.update(service_tier="x_tier"), "(control)"),
+        # A control value outside its list, and no short token (no new value, 0.16.0), stays refused: service_tier was
+        # a closed list in 0.15, which no exception reaches (Ruling R17b).
+        (CHAT, "/service_tier", lambda body: body.update(service_tier="x tier"), "(control)"),
         # Inside a provider's own item: free text, refused by its kind.
         *((case, pointer, note("a free note"), reason) for case, pointer, note, reason in PROVIDER_NOTES),
         # A block of a kind the profile does not know: refused before any member is read.

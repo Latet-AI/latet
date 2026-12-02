@@ -135,17 +135,34 @@ umgegangen ist ([Jeder Teil einer Anfrage](../concepts/protection-scope/#jeder-t
   erreicht (in einem Element des Anbieters, der Quelle eines Bildes oder einer Runde über
   WebSocket)*. Ein Element, das unter `unknown_members: refuse` abgelehnt wurde, sagt, dass diese
   Einstellung, in Ihren Einstellungen, in denen des Projekts oder in den Vorgaben Ihres
-  Unternehmens, solche Elemente ablehnt, und was `unknown_members: check` damit tun würde, mit einem
-  Link zu [Neue Elemente in
-  Anfragen](../getting-started/upgrading-to-0-11/#neue-elemente-in-anfragen); wo eine Ausnahme das
+  Unternehmens, solche Elemente ablehnt, und was `unknown_members: check` damit tun würde, und bei einem neuen
+  Wert, einer neuen Form von ID oder Cache-Schlüssel oder einem neuen Modell, das dort abgelehnt
+  wurde, dass `unknown_members: ask` es stattdessen auf Ihre Freigabe warten ließe, mit einem Link zu
+  [Neue Elemente und Werte](../getting-started/upgrading-to-0-11/#neue-elemente-und-werte); wo eine Ausnahme das
   Element erreichen kann, sagt der Austausch weiterhin, wie Sie eine genehmigen. Keine wird
   angeboten für Zugangsdaten, ein Ziel, einen Teil, den Latet nicht lesen konnte, oder eine
   Arbeitsgrenze, und keine bei einem WebSocket: *Ein WebSocket nimmt in dieser Version von Latet
   keine Anfrageausnahme an.*
+- **Wartet auf Freigabe,** für eine Anfrage, die etwas enthielt, das Latet noch nicht kennt (unter
+  `unknown_members: ask`, oder ein neues Modell unter `check`): Nichts wurde gesendet, und sobald
+  das Neue freigegeben ist, wird der nächste Versuch des Agenten deswegen nicht mehr angehalten.
+  *Unter Freigaben ansehen* öffnet seine Karte ([Neu in Anfragen](#neu-in-anfragen)), über HTTP wie
+  bei einem WebSocket. Auf einem Server sagt der Austausch stattdessen, auf wen er wartet: *Wartet
+  auf das Sicherheitsteam Ihres Unternehmens*, *Wartet auf die Administration* oder *Wartet auf die
+  Personen, die diesen API-Schlüssel steuern*. Eine Anfrage, die etwas Abgelehntes enthielt, sagt
+  *Sie haben dies abgelehnt.* (oder wer es abgelehnt hat), und eine, für die keine Karte geöffnet
+  werden konnte, sagt, warum, und was hilft: *In der letzten Stunde wurden zu viele neue Dinge zur
+  Prüfung zurückgehalten.* (in einer Stunde erneut versuchen), *Zu viele neue Dinge warten.
+  Entscheiden Sie zuerst über einige.* (oder auf wen sie warten) oder *Diese Anfrage enthielt zu
+  viele neue Dinge.* (auf kleinere Anfragen aufteilen); wo der Verlauf die Worte an den Agenten
+  nicht aufbewahrt hat, *Für diese Anfrage konnte keine Karte geöffnet werden.*, mit jeder Ursache
+  und dem, was hilft.
 - **Jeder Teil gelesen** oder **gelesen und durchgelassen durch** das Genannte: *nur geprüft*
   (Werte, die die abschließende Prüfung gelesen hat und nicht maskieren musste), *ein Feld, das noch
   kein Anfrageprofil vorsieht, gelesen und geprüft* (nur nach seiner Kategorie, nie nach seinem
-  Namen), *durch eine Regel erlaubt* (der Rest eines Bildes, dessen Text gelesen wurde, oder ein
+  Namen), *ein neuer Wert, den Sie freigegeben haben* oder *ein neuer Wert, den das Sicherheitsteam
+  Ihres Unternehmens freigegeben hat* (etwas, das Latet noch nicht kennt, auf seiner Karte
+  freigegeben), *durch eine Regel erlaubt* (der Rest eines Bildes, dessen Text gelesen wurde, oder ein
   verschlüsseltes Feld eines Anbieters), ein undurchsichtiges Element, das der Anbieter früher in
   dieser Unterhaltung gesendet hat, Text, der in dieser Unterhaltung schon gesendet wurde, Text, den
   das Modell geschrieben hat, oder eine Anfrageausnahme, die Sie genehmigt haben. Was ungelesen
@@ -168,6 +185,8 @@ ein eigener Austausch.
 
 <Screenshot name="coverage" alt="Die Abdeckung eines Austauschs: was Teile davon ungelesen durchgelassen hat, wie seine Sitzung gebunden wurde, sein vertrauenswürdiges Projekt, der Header, den Latet entfernt hat, und sein Anfrageprofil" caption="Abdeckung: wie Latet mit jedem Teil einer Anfrage umgegangen ist." />
 
+<Screenshot name="exchange-waiting" alt="Ein Austausch, dessen Anfrage auf Freigabe wartet: ein Hinweis, dass sie etwas enthielt, das Latet noch nicht kennt, und dass nichts gesendet wurde, mit Unter Freigaben ansehen, und seine Abdeckung, die sagt, dass sie vor dem Senden gestoppt wurde, mit demselben Link" caption="Wartet auf Freigabe: Nichts wurde gesendet, und ihre Karte wartet unter Freigaben." />
+
 ### Anfrageausnahmen
 
 **Geschützte Agenten** listet Ihre
@@ -186,9 +205,31 @@ bei einer ohne Projekt, dass sie Ihre ganze Identität abdeckt.
 
 <Screenshot name="exceptions" alt="Die Anfrageausnahmen unter Geschützte Agenten: was jede durchlässt, ihr Ziel und ihr Anfrageprofil, für wen sie gilt und ihr Zustand, mit Widerrufen" caption="Anfrageausnahmen: was jede durchlässt, wo, für wen und ihr Zustand." />
 
+### Freigegebene neue Werte
+
+**Geschützte Agenten** listet unter *Freigegebene neue Werte* auf, was Sie auf einer Karte von [Neu
+in Anfragen](#neu-in-anfragen) freigegeben haben: was jeder durchlässt (*ein neuer Wert* `ultra` an
+`/reasoning/effort`, *eine neue Form von ID* mit ihrer Form, *ein neues Feld* mit seiner Stelle), wo
+(sein Ziel und sein Anfrageprofil), für wen (*Ihre Anfragen*, oder *Alle in Ihrem Unternehmen* für
+die Freigaben des Sicherheitsteams auf einem Server), wer ihn freigegeben hat, und seinen Zustand:
+*In Gebrauch bis* zu seinem Ende, *Muss neu freigegeben werden (Profil überarbeitet)*, *Latet jetzt
+bekannt* (eine Version von Latet hat ihn gelernt, daher lässt die Freigabe nichts mehr durch),
+*Widerrufen*, *Abgelaufen am* jeweiligen Tag oder *Für Sie abgelehnt*. *Widerrufen* hebt einen
+sofort auf: Eine Anfrage, die ihn enthält, wartet wieder auf Freigabe. *Verlängern* lässt einen, den
+Sie freigegeben haben, ab dann 90 Tage gelten. Eine Freigabe des Unternehmens hat stattdessen *Für
+mich ablehnen*: Ihre Anfragen, die sie enthalten, warten wieder auf eine Freigabe, und nur das
+Sicherheitsteam widerruft sie für alle. Ein Wert erscheint nur dort, wo Ihre eigenen Anfragen ihn
+enthielten, unter den ersten 64 Personen, deren Anfragen ihn enthielten, und nur, solange Ihr
+Verlauf nicht `off` ist; ebenso die Stelle eines neuen Felds, das Ihr Sicherheitsteam für alle
+freigegeben hat. Eine mit *Jeden Text hier freigeben* erteilte Freigabe sagt *Jeder Text* unter
+ihrem Feld und zeigt keinen Wert. Eine Freigabe wird nie in Ihre Einstellungen geschrieben
+([Freigeben, was neu ist](../getting-started/upgrading-to-0-11/#freigeben-was-neu-ist)).
+
+<Screenshot name="approved-parts" alt="Die freigegebenen neuen Werte unter Geschützte Agenten: ein neues Modell, ein neuer Wert, ein neues Feld, für jeden Text freigegeben, ein neues Feld, eine neue Form von Cache-Schlüssel, eine neue Form von ID und ein weiterer neuer Wert, jeweils mit Stelle, Ziel und Anfrageprofil, für Ihre Anfragen, von Ihnen freigegeben, und mit ihrem Zustand, mit Widerrufen und Verlängern" caption="Freigegebene neue Werte: was jeder durchlässt, wo, für wen und sein Zustand." />
+
 ### Freigaben
 
-Zwei Tabs, jeder mit der Zahl dessen, was wartet. Unter *Texte* wartet bei
+Drei Tabs, jeder mit der Zahl dessen, was wartet. Unter *Texte* wartet bei
 eingeschaltetem [Live-Prüfer](../concepts/live-review/) jeder neue Text, bevor er den Rechner
 verlässt: das Original neben dem, was gesendet wird, zum Freigeben, zum Maskieren weiterer Werte
 oder zum Stoppen; ein Bild mit den Rahmen, wo seine Werte überdeckt sind, um von Hand weitere zu
@@ -196,15 +237,54 @@ oder zum Stoppen; ein Bild mit den Rahmen, wo seine Werte überdeckt sind, um vo
 Einstellungen, die den Schutz verringert, ganz gleich, wer sie vorgenommen hat (der Befehl eines
 Agenten, eine von Hand bearbeitete `config.yaml`), mit dem, was sie verringert, und den Hinweisen
 für den lokalen Prüfer, die sie schreibt, vorher und nachher
-([Agenten und Ihre Einstellungen](../concepts/agents-and-settings/)). Die Seite öffnet mit dem Tab
-*Texte*, oder mit *Einstellungen*, wenn nur eine Änderung wartet; eine Änderung, die eintrifft,
-während Sie Texte prüfen, erhöht die Zahl bei *Einstellungen* und lässt Sie, wo Sie sind. In einem
+([Agenten und Ihre Einstellungen](../concepts/agents-and-settings/)). Unter *Neu in Anfragen* die Karten dessen, was die
+Anfragen Ihrer Agenten enthielten und Latet noch nicht kennt ([unten](#neu-in-anfragen)). Die Seite
+öffnet mit dem Tab *Texte*, wenn ein Text wartet, sonst mit *Neu in Anfragen*, wenn eine Karte
+wartet, sonst mit *Einstellungen*, wenn eine Änderung wartet; eine Änderung, ein Text oder eine
+Karte, die eintrifft, während Sie dort sind, erhöht die Zahl ihres Tabs und lässt Sie, wo Sie sind. In einem
 Fenster, das schmaler als 1100 px ist (ein halber Bildschirm, ein Telefon), zeigt *Texte* einen
 Text nach dem anderen: der wievielte er von wie vielen wartenden ist, das Original über dem, was
 gesendet wird, und unten eine Leiste mit *Freigeben*, *Nicht senden* sowie dem vorherigen und dem
 nächsten Text. Über einen Text lässt sich erst entscheiden, wenn er 0,4 Sekunden zu sehen war,
 damit ein Doppelklick auf *Freigeben* nicht ungesehen den nächsten freigibt; nach einer
 Entscheidung liegt der Tastaturfokus auf dem Text, der als Nächstes erscheint.
+
+### Neu in Anfragen
+
+Wenn eine Anfrage etwas enthält, das Latet noch nicht kennt (einen neuen Wert, eine neue Form von ID
+oder Cache-Schlüssel, ein neues Modell oder ein neues Feld), wartet sie dort als Karte auf Sie, unter
+`unknown_members: ask`, der Voreinstellung
+([Neue Elemente und Werte](../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)). Eine
+Karte nennt den Agenten (*Ihr Agent*, wenn Latet nicht erkennen kann, welcher), das Ziel und das
+Anfrageprofil in Worten (*ChatGPT Codex Responses API*) und wann sie eintraf; dann jeden Teil: seine
+Art, seine Stelle in der Anfrage, was gesendet wurde (einen Wert aus kleingeschriebenen Wörtern so,
+wie er ist, die Form einer ID in Worten mit einem gekürzten Beispiel, *ein Text aus 41 Zeichen,
+geprüft, nichts gefunden* für den Rest) und wie viele Personen und Anfragen ihn gesendet haben (*von
+1 Person in 3 Anfragen gesendet*). Jeder Wert wird mit Ihren Regeln und Ihrem Tresor erneut geprüft,
+wenn die Karte erscheint: Einer, den jetzt ein Detektor stoppt, wird nicht angezeigt und bleibt
+abgelehnt.
+
+*Freigeben* lässt einen Teil durch, *Alle freigeben* die ganze Karte; was Sie nicht freigegeben
+haben, wartet wieder, wenn eine Anfrage es das nächste Mal enthält. *Ablehnen* lehnt die Teile der
+Karte für 30 Tage ab: Eine Anfrage, die einen davon enthält, wird abgelehnt, und nichts wartet auf
+Sie. Sie stehen unter *Abgelehnt*, mit dem Tag, an dem jede Ablehnung endet, und *Erneut fragen*, ein
+einziges Mal, wonach die nächste Anfrage, die es enthält, wieder hier wartet. Was Sie freigeben,
+steht unter **Geschützte Agenten** ([Freigegebene neue Werte](#freigegebene-neue-werte)).
+
+Neben einem neuen Feld, dessen Wert ein Text ist, gibt *Jeden Text hier freigeben* jeden Text an
+dieser Stelle frei, für dieses Ziel und dieses Anfrageprofil, sodass ein Feld, dessen kurzer Wert
+sich mit jeder Anfrage ändert (`turn-12`), nicht mehr wartet: Jeder Detektor liest trotzdem jeden
+Wert, und was er findet, hält die Anfrage weiterhin an. Für einen neuen Wert eines Felds, das Latet
+kennt, eine ID, einen Cache-Schlüssel oder ein Modell wird es nie angeboten: Sie werden nach ihrem
+Wert freigegeben.
+
+Auf einem Server sagt eine Karte, über die nicht Sie entscheiden, auf wen sie wartet: *Wartet auf das
+Sicherheitsteam Ihres Unternehmens* ([Zentrale Freigaben](../enterprise/approvals/#neu-in-anfragen)),
+*Wartet auf die Administration* oder *Wartet auf die Personen, die diesen API-Schlüssel steuern*. Sie
+zeigt nur, was Ihre eigenen Anfragen enthielten, und wie viele weitere Dinge nur die Anfragen anderer
+Personen enthielten, die Sie nicht sehen.
+
+<Screenshot name="new-parts" alt="Freigaben, Neu in Anfragen: eine Karte mit drei Dingen, die Ihr Agent an die ChatGPT Codex Responses API von chatgpt gesendet hat, ein neuer Wert ultra an /reasoning/effort, eine neue Form von ID trc_ gefolgt von 24 Buchstaben und Ziffern und ein neues Feld mit einem Text aus 41 Zeichen, jeweils mit Freigeben, das Feld auch mit Jeden Text hier freigeben, und unten Ablehnen und Alle freigeben; eine zweite Karte mit einem neuen Modell und einem neuen Feld mit einer Zahl; und darunter die Liste Abgelehnt" caption="Neu in Anfragen: was Ihre Agenten gesendet haben und Latet noch nicht kennt, Teil für Teil." />
 
 ### Sitzungen
 
@@ -271,7 +351,7 @@ und die Länder, deren Identifikationsnummern erkannt werden, Ihre eigenen Begri
 [Erkenner](../concepts/custom-recognizers/) (mit einem Bereich *Ausprobieren*), Zulassungslisten und
 Richtlinien, [Produktionsdaten](../concepts/production-data/) (strikter Datenmodus, Feldregeln, der
 Dump-Schutz, [Bilder](../concepts/images/) und Texterkennung, dazu, wie
-[neue Elemente in Anfragen](../getting-started/upgrading-to-0-11/#neue-elemente-in-anfragen) gelesen werden), der
+[neue Elemente in Anfragen](../getting-started/upgrading-to-0-11/#neue-elemente-und-werte) gelesen werden), der
 [lokale Prüfer](../concepts/llm-review/) (mit Ihren Hinweisen, seinen eigenen Anweisungen,
 schreibgeschützt so angezeigt, wie sie gesendet werden, *Ausprobieren* an einem Beispiel oder an
 einem Text von Ihnen und *Entwurf aus einer Beschreibung* für Erkenner), die lokale

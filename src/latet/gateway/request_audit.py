@@ -120,7 +120,7 @@ def _valid(record: SafeDecisionRecord) -> bool:
     for count in (record.inspected, record.checked, record.removed, record.authorized, record.opaque):
         if count is not None and not _integer(count, MAX_COUNTER):
             return False
-    if type(record.rules) is not tuple or len(record.rules) > 8:
+    if type(record.rules) is not tuple or len(record.rules) > _RULES_MOST:
         return False
     seen = 0
     for pair in record.rules:
@@ -202,9 +202,10 @@ def _reference_key(reference: ExceptionReference) -> tuple[str, int, int]:
 
 
 def _exception_id(value: object) -> bool:
-    """An exception's id as Latet stamps it (``RequestException.id``: ``x`` and 10 hexadecimal digits), so that the
-    key an audit keeps for it has a known size."""
-    return type(value) is str and len(value) == 11 and value[0] == "x" and all(c in _HEX for c in value[1:])
+    """An exception's id as Latet stamps it (``RequestException.id``: ``x`` and 10 hexadecimal digits), or an approved
+    new part's (``approved_parts.approval_id``: ``a`` and 10), whose use is kept visible as an exception's is (its
+    reference's scope ``new-part``), so that the key an audit keeps for it has a known size."""
+    return type(value) is str and len(value) == 11 and value[0] in "xa" and all(c in _HEX for c in value[1:])
 
 
 @dataclass(slots=True)
@@ -1501,13 +1502,20 @@ _RULE_CODES = {
     "provider encrypted field (1)": 6,
     # A member no profile declares, read whole and checked (0.15.0): after the exception's 8 and the retired 7.
     "unknown member read and checked (1)": 9,
+    # What an approved new part admitted (0.16.0): the requester's own approval, and the company's.
+    "approved new part (1)": 10,
+    "company approved new part (1)": 11,
 }
 # The category of every request exception's rule (``body_selectors.exception_rule``, "exception <id>") and of an
 # envelope's exception: one code for all, never the exception's id. 7 named Phase 1's internal rule, deleted by P2-6:
 # retired, never written again, so that an old record's 7 still means only that rule.
 _EXCEPTION_RULE = 8
 _RETIRED = 7
-_LAST_RULE = 9  # the highest rule code a record may carry
+_LAST_RULE = 11  # the highest rule code a record may carry
+_RULES_MOST = _LAST_RULE - 1  # each code once, the retired 7 never
+# The rule a decision names for each approved new part it used (``approved_parts.approved_rule``, "approved part <id>",
+# "company approved part <id>"): its kind's code, never the approval's id.
+_APPROVED_PREFIXES = (("company approved part ", 11), ("approved part ", 10))
 _REASON_CODES = {
     "refused": 1,
     "too-large": 2,
@@ -1548,6 +1556,14 @@ _REASON_CODES = {
     "body-unknown-member": 17,
     "body-unknown-member-no-exception": 18,
     "settings-changed": 19,
+    "body-new-value": 20,
+    "body-new-id": 21,
+    "body-new-cache-key": 22,
+    "body-new-model": 23,
+    "envelope-new-model": 24,
+    "body-new-parts-waiting": 25,
+    "body-new-part-refused": 26,
+    "body-new-parts-limit": 27,
 }
 
 
@@ -1629,6 +1645,8 @@ def decision_record(
                 if type(rule) is not str or len(rule) > 96:
                     return None  # bounded loss, never silently drop a used rule
                 code = _RULE_CODES.get(rule) or (_EXCEPTION_RULE if rule.startswith("exception") else None)
+                if code is None:
+                    code = next((number for prefix, number in _APPROVED_PREFIXES if rule.startswith(prefix)), None)
                 if code is None:
                     return None
                 if not mask & (1 << code):

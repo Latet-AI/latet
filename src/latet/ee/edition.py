@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from latet.api.rest import Dashboard
     from latet.config import Config
     from latet.doctor.checks import Check
-    from latet.edition import EditionContext
+    from latet.edition import EditionContext, PartsRoute
     from latet.ee.access import Access, Seen
     from latet.ee.approvals import CentralApprovals
     from latet.ee.approvals_api import ApprovalsApi
@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from latet.ee.events.service import EventService
     from latet.ee.keys import KeysApi, KeySpace
     from latet.ee.listener import Listener
+    from latet.ee.new_parts_api import NewPartsApi
     from latet.ee.oidc import Oidc
     from latet.ee.people import People
     from latet.ee.people_api import PeopleApi
@@ -75,6 +76,7 @@ if TYPE_CHECKING:
     from latet.engine.detectors.base import Detector
     from latet.floor import Floor
     from latet.gateway.approvals import Central, Decides
+    from latet.gateway.parts_service import NewParts
     from latet.server.admin import AdminGate
     from latet.server.app import Server
     from latet.state import IdentityRef
@@ -137,6 +139,10 @@ class EnterpriseEdition:
         # edition.
         self.approvals: CentralApprovals | None = None
         self.approvals_api: ApprovalsApi | None = None
+        # 0.16.0's, a server's, made with E5's: the company's cards and approvals of new parts, one for every space of
+        # this instance, and the deciders' routes of them. None in the tests' in-memory edition.
+        self.new_parts: NewParts | None = None
+        self.new_parts_api: NewPartsApi | None = None
         # E6's, a server's: made by _e6_on_server, which _on_server calls after E5's, nothing running; started last.
         # None in the tests' in-memory edition.
         self.terms: TermSync | None = None
@@ -272,6 +278,7 @@ class EnterpriseEdition:
             self.policy_api,
             self.events_api,
             self.approvals_api,
+            self.new_parts_api,
             self.terms_api,
         ]
         return [route for api in apis if api is not None for route in api.routes()]
@@ -308,6 +315,12 @@ class EnterpriseEdition:
             return
         central = self.approvals = make_approvals(self, server, self.people)
         self.approvals_api = ApprovalsApi(self, server, central)
+        # 0.16.0: one approval for every person (the company's new parts), decided by the same security team.
+        from latet.ee.new_parts import make_company_parts
+        from latet.ee.new_parts_api import NewPartsApi
+
+        company = self.new_parts = make_company_parts(self, server)
+        self.new_parts_api = NewPartsApi(self, server, central, company)
         lock = server.bus.lock
 
         def prune() -> bool:
@@ -499,6 +512,21 @@ class EnterpriseEdition:
 
     def live_review_goes_to(self, identity: IdentityRef | None) -> Literal["self", "security"]:
         return self.approvals.live_review_goes_to(identity) if self.approvals is not None else "self"
+
+    def parts_go_to(self, identity: IdentityRef | None) -> PartsRoute:
+        """Who decides the cards of new parts (0.16.0): as central approvals route them
+        (``CentralApprovals.parts_go_to``: the security team, a key's controllers, the administration or the person); as
+        the Community Edition's without them (the tests' in-memory edition)."""
+        if self.approvals is None:
+            return "administration" if identity is not None and identity.kind == "key" else "self"
+        return self.approvals.parts_go_to(identity)
+
+    def company_parts_apply(self) -> bool:
+        """Whether the company's approvals of new parts, and its security team's and keys' controllers', apply now."""
+        return self.approvals is not None and self.approvals.company_parts_apply()
+
+    def company_parts(self) -> NewParts | None:
+        return self.new_parts
 
     def keeps_events(self) -> bool:
         """Whether events are kept now (the license lists reports or the SIEM): in memory, never a read of the license
@@ -758,15 +786,18 @@ class EnterpriseEdition:
 
     def _approvals_in(self, identity: IdentityRef | None, answer: dict[str, Any], acting: str | None = None) -> None:
         """/me's ``approvals`` (who decides on this identity's changes and texts; in an API key's space never
-        ``acting``, the person working there, who never approves what they make there) and, for a person who decides
-        something (the security team, a key's controllers, the admins), the Company approvals page: added after E3's
-        page filter, which would drop it for a controller (no role says so). Never raises (R17): nothing is said of it
-        then, and when the roles could not be read."""
+        ``acting``, the person working there, who never approves what they make there), ``new_parts_to_security``
+        (0.16.0, design §6: whether the cards of what this identity's agents send that Latet does not know yet go to the
+        security team, who sees their values and names and approves them for everyone, which the dashboard tells the
+        person) and, for a person who decides something (the security team, a key's controllers, the admins), the
+        Company approvals page: added after E3's page filter, which would drop it for a controller (no role says so).
+        Never raises (R17): nothing is said of it then, and when the roles could not be read."""
         central = self.approvals
         if central is None or identity is None or self._seen(identity.id) is UNSEEN:
             return
         try:
             routes = central.me(identity, acting)
+            to_security = central.parts_go_to(identity) == "security"
             decides = identity.kind == "person" and central.decides_anything(identity)
         except Exception as exc:  # its words can name the database's address
             if count := self._unapproved.due():
@@ -777,6 +808,7 @@ class EnterpriseEdition:
                 )
             return
         answer["approvals"] = routes
+        answer["new_parts_to_security"] = to_security
         if decides:
             answer["pages"] = [*answer["pages"], "company-approvals"]
 

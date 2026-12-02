@@ -4,7 +4,7 @@ import { ApiError } from '../../api/client'
 import type { Agent } from '../../api/types'
 import { tk } from '../../i18n'
 import { AGENT_LABEL } from '../../lib/labels'
-import type { ApprovalRoute, CompanyBatchRow, CompanyChange, CompanyQueue, Decided, DecidedState } from '../types'
+import type { ApprovalRoute, CompanyBatchRow, CompanyChange, CompanyQueue, Decided, DecidedState, DeciderCard } from '../types'
 
 export type CompanyItem = CompanyChange | CompanyBatchRow
 
@@ -198,4 +198,56 @@ export function companyAnswer(error: unknown): CompanyAnswer | null {
 export function floorReasons(error: unknown): string[] {
   const floor = bodyOf(error).floor
   return Array.isArray(floor) ? floor.filter((reason): reason is string => typeof reason === 'string') : []
+}
+
+// --- One approval for every person (0.16.0): the cards of new parts -------------------------------------------------
+
+// The codes the deciders' routes of new parts answer with (ee/new_parts_api.py; E1's `trial-ended`): 403 requesters (a
+// part you met yourself, which two other people have not met), not-yours (not, or no longer, yours to decide),
+// not-routed (each person decides their own now); 409 stale (it no longer waits as listed), full (no room for another
+// approval); 503 opening-unrecorded (its values not shown: their opening could not be written to the administration
+// log), unread, unreached. A 404 says it no longer waits, as stale does.
+const PART_ANSWERS: Record<string, CompanyAnswer> = {
+  requesters: { key: tk('ee.companyApprovals.parts.answer.requesters'), ended: false, tone: 'fail' },
+  'not-yours': { key: tk('ee.companyApprovals.parts.answer.notYours'), ended: true, tone: 'info' },
+  'not-routed': { key: tk('ee.companyApprovals.parts.answer.notRouted'), ended: true, tone: 'info' },
+  stale: { key: tk('ee.companyApprovals.parts.answer.stale'), ended: true, tone: 'info' },
+  full: { key: tk('ee.companyApprovals.parts.answer.full'), ended: false, tone: 'fail' },
+  'opening-unrecorded': { key: tk('ee.companyApprovals.parts.answer.openingUnrecorded'), ended: false, tone: 'fail' },
+  unread: { key: tk('ee.companyApprovals.parts.answer.unread'), ended: false, tone: 'fail' },
+  unreached: { key: tk('ee.companyApprovals.parts.answer.unreached'), ended: false, tone: 'fail' },
+  'trial-ended': { key: tk('ee.companyApprovals.answer.trialEnded'), ended: false, tone: 'fail', reread: true },
+}
+
+/** How the page words an answer of the routes of new parts; null for one it leaves to other words (the company
+ * sign-in, `companySignInNeeded`; an error with no code it knows). A 404 is said as `stale`. */
+export function partsAnswer(error: unknown): CompanyAnswer | null {
+  const code = bodyOf(error).code
+  if (typeof code === 'string') return PART_ANSWERS[code] ?? null
+  return error instanceof ApiError && error.status === 404 ? (PART_ANSWERS.stale ?? null) : null
+}
+
+/** What a card says of the requesters' rule: nobody of the security team may approve one of its parts (its code). */
+export const NOBODY_MAY = tk('ee.companyApprovals.parts.nobodyMay')
+
+/** Whether "Approve all" may be offered: you may approve every part the card shows (the requesters' rule). */
+export function approvableWhole(card: Pick<DeciderCard, 'parts'>): boolean {
+  return card.parts.length > 0 && card.parts.every((part) => part.may_approve)
+}
+
+/** Approve all: the parts the card shows, by their indices, so that a part it did not show (one a detector took off)
+ * is never approved unseen; the server approves those alone. */
+export function approveShown(card: Pick<DeciderCard, 'parts'>): { action: 'approve'; parts: number[] } {
+  return { action: 'approve', parts: card.parts.map((part) => part.index) }
+}
+
+/** A card with its values, opened: what the list said of it (its counts and the rule, read later) kept, and each
+ * part's place and value from the opening. A part the opening no longer shows (a detector took it off) is left out. */
+export function withValues(listed: DeciderCard, opened: DeciderCard): DeciderCard {
+  if (opened.id !== listed.id) return listed
+  const parts = listed.parts.flatMap((part) => {
+    const found = opened.parts.find((one) => one.index === part.index)
+    return found ? [{ ...part, place: found.place, shown: found.shown ?? null }] : []
+  })
+  return { ...listed, parts, values: true }
 }

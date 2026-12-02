@@ -72,7 +72,9 @@ UNION_KEYS = (
     "terms", "recognizers", "fields", "data_tools", "data_files", "data_hosts", "allow_values", "allow_patterns",
     "disabled_secret_rules",
 )  # fmt: skip
-OWN_KEYS = ("projects", "identity", "request_resources", "request_exceptions")
+# ``settings_revision`` too: each record's own (``protection.move_to_ask``), an identity's own part's the revision of
+# the settings laid over the shared ones, never the shared settings'.
+OWN_KEYS = ("projects", "identity", "request_resources", "request_exceptions", "settings_revision")
 SERVER_KEYS = ("port", "capture_dir")
 REVIEWER_SERVER_KEYS = ("url", "remote", "model", "api_key_env", "api_key_file", "certificate", "slots", "chunk_chars")
 _LISTS = (*UNION_KEYS, "upstreams")
@@ -1064,6 +1066,11 @@ class OwnSettings:
         """The own part of the settings approved last, as it was kept when they were approved (E5's [D1]); None when
         none is kept (the subclass's: PostgreSQL's snapshot, memory in tests)."""
         return None
+
+    def move_to_ask(self) -> bool:
+        """The upgrade to 0.16.0's move of the own part and the approved snapshot as kept (the subclass's: PostgreSQL's
+        rows); nothing here."""
+        return False
 
     def shared(self) -> Config:
         """The settings the server shares, under this identity's: read only (on a server the instance's copy itself,

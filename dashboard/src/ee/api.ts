@@ -3,8 +3,10 @@ import type { ApprovalDecision, ChangeState } from '../api/types'
 import { installBody } from './lib/license'
 import type { PolicySaved, PolicyText } from './lib/policy'
 import type {
+  CompanyApproval,
   CompanyQueue,
   CompanyText,
+  DeciderCard,
   ConnectCode,
   Decided,
   ControlChange,
@@ -143,6 +145,25 @@ export const approvalsApi = {
           (view === 'sent' ? `?view=sent${mark ? `&at=${encodeURIComponent(mark)}` : ''}` : ''),
       ),
     ),
+  /**
+   * The cards of new parts that wait for you to decide (0.16.0): the company's for the security team, an API key's for
+   * its controllers, by kinds, places and counts alone (each part read again with every detector: not polled tightly).
+   */
+  newParts: (signal?: AbortSignal) => get<{ cards: DeciderCard[] }>(at('/approvals/new-parts'), signal),
+  /**
+   * A company card with its values, for the security team: from a session the company's sign-in opened alone (403
+   * `company-sign-in` otherwise), the opening written in the administration log first (503 `opening-unrecorded` when it
+   * cannot be: nothing shown); 403 `not-yours` to anyone else; 404 once it no longer waits.
+   */
+  newPartValues: (card: string, signal?: AbortSignal) => get<DeciderCard>(at(`/approvals/new-parts/${part(card)}/values`), signal),
+  /** Approve a card (its parts by index; Approve all names the parts shown) or refuse it whole. 403 `requesters`,
+   *  `not-yours`, `not-routed`; 409 `stale`, `full`. */
+  decideNewPart: (card: string, decision: { action: 'approve' | 'refuse'; parts?: number[]; any_text?: number[] }) =>
+    send<{ ok: true; state: 'approved' | 'refused' | 'partly'; approvals: string[] }>('POST', at(`/approvals/new-parts/${part(card)}`), decision),
+  /** The security team's approvals, for everyone and for a person's own destination (403 `not-yours` to anyone else). */
+  companyApproved: (signal?: AbortSignal) => get<{ approved: CompanyApproval[] }>(at('/approvals/new-parts/approved'), signal),
+  /** An approval revoked for everyone, by the security team. */
+  revokeCompanyApproval: (id: string) => send<{ ok: true }>('DELETE', at(`/approvals/new-parts/approved/${part(id)}`)),
 }
 
 /**

@@ -102,6 +102,11 @@ description: Reference for the latet command line.
 | `latet server keys disable` | Disable an API key: its addresses stop on every instance within seconds; its space is kept. |
 | `latet server keys enable` | Enable an API key again. |
 | `latet server keys remove` | Remove an API key: it stops, and its space is deleted, once you agree. |
+| `latet server new-parts list` | The cards that wait for the administration: what each API key's request carried, by kind, place and counts alone (never a value, nor a new field's name). |
+| `latet server new-parts approve` | Approve a card that waits for the administration, whole or by its parts (`--part`): for that API key alone. A new field holding a text may be approved for any text there (`--any-text`). |
+| `latet server new-parts refuse` | Refuse a card that waits for the administration, whole or by its parts (`--part`): the key's requests that carry them are refused for 30 days. |
+| `latet server new-parts approved` | The API keys' approved new parts: by kind, place, state and end alone (never a value, nor a new field's name), newest first. |
+| `latet server new-parts revoke` | Revoke an API key's approved new part, at once: what it let through waits for the administration again. |
 | `latet server config` | The settings the server shares: destinations, the reviewer, text recognition, history, retention (`--key`: an API key's own settings and rules, the keys of `latet config`). |
 | `latet server config get` | Print a shared setting (or every one). |
 | `latet server config set` | Change a shared setting: every space applies it at once. |
@@ -1231,6 +1236,59 @@ Remove an API key: it stops, and its space is deleted, once you agree.
 | Option | Default | Description |
 | --- | --- | --- |
 | `--yes`, `-y` | off | Confirm in a script; your own terminal still asks. |
+
+## `latet server new-parts list`
+
+The cards that wait for the administration: what each API key's request carried, by kind, place and counts
+alone (never a value, nor a new field's name).
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--key` `TEXT` |  | Only this API key's cards: its id or name. |
+
+## `latet server new-parts approve`
+
+Approve a card that waits for the administration, whole or by its parts (`--part`): for that API key alone. A new
+field holding a text may be approved for any text there (`--any-text`).
+
+| Argument | | Description |
+| --- | --- | --- |
+| `CARD` | required | The card: its id, as `latet server new-parts list` prints it. |
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--part` `INT` |  | One of its parts, by the number the list prints (#0, #1...), again for each; all if none. |
+| `--any-text` `INT` |  | One of the parts it approves, a new field holding a text, approved for any text there: the key's next requests pass whatever text that field carries, each value still read by every detector. Again for each. |
+
+## `latet server new-parts refuse`
+
+Refuse a card that waits for the administration, whole or by its parts (`--part`): the key's requests that carry
+them are refused for 30 days.
+
+| Argument | | Description |
+| --- | --- | --- |
+| `CARD` | required | The card: its id, as `latet server new-parts list` prints it. |
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--part` `INT` |  | One of its parts, by the number the list prints (#0, #1...), again for each; all if none. |
+
+## `latet server new-parts approved`
+
+The API keys' approved new parts: by kind, place, state and end alone (never a value, nor a new field's
+name), newest first.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--key` `TEXT` |  | Only this API key's approvals: its id or name. |
+
+## `latet server new-parts revoke`
+
+Revoke an API key's approved new part, at once: what it let through waits for the administration again.
+
+| Argument | | Description |
+| --- | --- | --- |
+| `APPROVAL` | required | The approval: its id, as `latet server new-parts approved` prints it. |
 
 ## `latet server config`
 

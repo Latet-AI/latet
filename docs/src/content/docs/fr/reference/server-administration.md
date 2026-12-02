@@ -18,12 +18,16 @@ latet server --server https://latet.acme.lan status
 `status` liste chaque instance du serveur en vie, chaque worker de chaque machine sur sa propre ligne :
 son identifiant, son numéro de worker, s'il est prêt, sa mémoire et les index de ses coffres-forts en
 Mio, ses espaces et sa version ; ce qu'une instance n'a pas dit est montré comme inconnu ou laissé de
-côté. Une ligne à part, `new request members:`, dit comment un membre d'une requête qu'aucun profil de
-requête ne nomme encore est lu pour chaque identité : `read and checked` (`unknown_members: check`, où
-les réglages propres d'une identité peuvent indiquer `refuse`), `refused for every identity` là où les
-directives de l'entreprise verrouillent `refuse`, ou `cannot be said now` quand le serveur ne peut pas
-lire à ce moment ses réglages partagés ou les directives ([Nouveaux membres des
-requêtes](../../getting-started/upgrading-to-0-11/#nouveaux-membres-des-requêtes)). Une instance de
+côté, et une instance d'une version antérieure à la 0.16.0, qui ne sait pas lire `unknown_members: ask`, reçoit
+`stop it and start it with 0.16.0`. Une ligne à part, `new request members:`, dit comment un membre d'une requête
+qu'aucun profil de requête ne nomme encore, ou une
+nouvelle valeur, est lu pour chaque identité : `ask` (`unknown_members: ask`, où les réglages propres d'une identité
+peuvent indiquer `refuse`), `read and checked` (`unknown_members: check`, où les réglages propres d'une identité
+peuvent indiquer `ask` ou `refuse`), `refused for every identity` là où les directives de l'entreprise verrouillent
+`refuse`, ou `cannot be said now` quand le serveur ne peut pas lire à ce moment ses réglages partagés ou les directives
+([Nouveaux membres et nouvelles valeurs](../../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)).
+Une autre, `new parts:`, dit combien de cartes attendent, et parmi elles combien attendent l'administration (celles
+d'une clé d'API, que montre `latet server new-parts list`) et les personnes qui contrôlent une clé d'API. Une instance de
 Latet 0.10 ou antérieure ne dit rien d'elle-même : quand une instance de la 0.11 répond, `status` liste
 une instance de la 0.10 encore en vie par son identifiant, comme Latet 0.10 ou antérieure ; un serveur
 encore en 0.10 répond avec la seule instance qui a répondu. Avant une mise à jour, c'est `latet server
@@ -149,6 +153,34 @@ absentes du coffre-fort, jamais une valeur. Cela fonctionne aussi sur une clé d
 application fait de même avec un jeton créé avec `--forget` (`keys add-token "Shop" erasure
 --forget`), qu'aucune autre permission n'inclut : voir [oublier des valeurs](../../applications/forget/).
 
+## Les nouveautés d'une clé d'API
+
+Un programme avec une clé d'API ne peut pas approuver ce que ses requêtes portent et que Latet ne connaît pas encore
+([Nouveaux membres et nouvelles
+valeurs](../../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)). Sans une licence qui inclut
+`approvals` (Latet Enterprise), et pour une clé que personne ne contrôle, ses cartes attendent l'administration, qui en
+décide depuis n'importe quel ordinateur :
+
+```sh
+latet server --server https://latet.acme.lan new-parts list --key "Shop"
+latet server --server https://latet.acme.lan new-parts approve c3f1a9e2b70 --part 0
+latet server --server https://latet.acme.lan new-parts approve c08d4b6a1e2 --any-text 1
+latet server --server https://latet.acme.lan new-parts approved --key "Shop"
+latet server --server https://latet.acme.lan new-parts revoke a7c2e91f0b3
+```
+
+`list` montre chaque carte par type, emplacement et nombres, jamais une valeur ni le nom d'un nouveau champ :
+l'administration décide d'après eux seuls. `approve` et `refuse` décident d'une carte entière, ou d'une partie pour
+chaque `--part` ; une approbation ne laisse passer que cette clé, pendant 90 jours au plus, et un refus refuse pendant
+30 jours les requêtes de la clé qui la portent. `--any-text` approuve un nouveau champ contenant un texte (la liste
+indique *a new field, a text*) pour tout texte : dès lors, tout texte que la clé envoie à cet emplacement passe, chaque
+valeur toujours lue par chaque détecteur ; l'approbation ne garde aucune valeur, et elle est listée comme *any text*.
+`approved` liste les approbations des clés, la plus récente d'abord, avec leur état (`in use`, ou `now known to Latet`
+quand une version de Latet connaît la partie), et `revoke` en retire une aussitôt, sur chaque instance. Décider et
+révoquer refusent un agent, et chacune de ces actions figure dans le journal d'administration (`approval.new_part`,
+`approval.new_part.revoked`). Avec une licence qui inclut `approvals`, une clé que des personnes contrôlent envoie ses
+cartes à ces personnes, et sous les approbations centralisées à l'équipe de sécurité.
+
 ## Lire le journal d'administration
 
 `latet server log --limit 100000 --json` lit les pages successives, du plus récent au plus ancien,
@@ -164,15 +196,27 @@ Les actions nomment ce qui a changé (`person.added`, `code.issued`, `token.adde
 `admin-token.revoked`), et les lectures sont enregistrées sous le nom de l'appel (`status.read`,
 `log.read`) : `--action 'admin-token.*'` sélectionne tous les changements des jetons d'administration.
 
-Deux actions enregistrent comment un membre d'une requête qu'aucun profil de requête ne nomme encore est
-lu (`unknown_members`), jamais un dossier ni le nom d'un membre. `setting.defaulted` est écrite une seule
-fois pour le serveur, par `server`, au premier démarrage de la 0.15.0 : sa cible `unknown_members`, la
-valeur `check` à laquelle chaque identité est passée, et la version. `setting.loosened` est une
-approbation qui fait passer les réglages d'une personne ou d'une clé d'API de `refuse` à `check` : le
-réglage, la valeur, le type de sa portée (`identity` quand les réglages eux-mêmes changent, `project`
-quand un projet cesse de les refuser) et le nombre de projets ; son auteur est l'identité dont c'est la
-modification, ou la personne qui en a décidé pour elle. L'enregistrement par l'administration des
-réglages d'une clé d'API reste `settings.changed`, comme avant.
+Deux actions enregistrent comment un membre d'une requête qu'aucun profil de requête ne nomme encore, ou une nouvelle
+valeur, est lu (`unknown_members`), jamais un dossier ni le nom d'un membre. `setting.defaulted` est écrite une seule
+fois pour le serveur, par `server`, au premier démarrage d'une version qui a changé la valeur par défaut : sa cible
+`unknown_members`, la valeur à laquelle chaque identité est passée, et la version (`check` pour la 0.15.0,
+`{"value": "ask", "version": "0.16.0"}` pour la 0.16.0). `setting.loosened` est une approbation qui fait descendre les
+réglages d'une personne ou d'une clé d'API de `refuse` à `ask`, ou à `check` : le réglage, la valeur, le type de sa
+portée (`identity` quand les réglages eux-mêmes changent, `project` quand un projet cesse de refuser ou de demander) et
+le nombre de projets ; son auteur est l'identité dont c'est la modification, ou la personne qui en a décidé pour elle.
+L'enregistrement par l'administration des réglages d'une clé d'API reste `settings.changed`, comme avant.
+
+Quatre actions enregistrent ce que des requêtes portaient et que Latet ne connaissait pas encore, par types et
+emplacements seulement, jamais une valeur ni le nom ou l'emplacement d'un nouveau champ. `approval.new_part` est
+l'approbation d'une partie d'une carte, ou son renouvellement : l'identifiant de l'approbation, son type, son
+emplacement, le nom de sa destination, son profil de requête, sa portée, qui l'a délivrée, la décision (`approve`,
+`renew`) et `any_text` pour une approbation de tout texte à l'emplacement d'un nouveau champ ; son auteur est la
+personne qui a décidé (une personne, ou le jeton de l'administration pour la carte d'une clé d'API).
+`approval.new_part.revoked` est une révocation, par qui l'a révoquée. `approval.new_part.declared` est une approbation
+qu'une version de Latet a rendue inutile, écrite à son premier démarrage par `server`, avec la version qui l'a déclarée
+(`since`). `approval.opened`, de type `new-parts`, est une personne de l'équipe de sécurité qui ouvre les valeurs d'une
+carte de l'entreprise (Latet Enterprise) : la carte (`item`) et la route, une fois par heure au plus pour chaque
+personne qui décide et chaque carte.
 
 Les jetons d'une clé d'API sont nommés par leur identifiant, jamais par leur secret ni par leur nom :
 `token.added` donne le nouveau jeton et ses permissions, `key.rotated` le jeton qui reste (`token`) et

@@ -105,6 +105,16 @@ describe('why a request was stopped', () => {
     expect(changed).toMatchObject({ kind: 'live', live: 'changed', team: true, given: reason })
     expect(waitedForTeam(changed, false)).toBe(true)
   })
+
+  it('tells what Latet does not know yet by its code: waiting, refused, or no card opened (0.16.0)', () => {
+    // The words the agent was told (gateway/forward.py: waiting_words) say nothing the page needs: the code does.
+    const words = "Latet stopped this request: your agent sent 1 thing this version of Latet does not know yet, and nothing was sent."
+    const coded = (code: string) => ({ ...detail(['blocked'], { reason: code }), sensitive: { block_reason: words } })
+    expect(explainBlock(coded('body-new-parts-waiting'))).toMatchObject({ kind: 'newParts', parts: 'waiting', given: words })
+    expect(explainBlock(coded('body-new-part-refused'))).toMatchObject({ kind: 'newParts', parts: 'refused' })
+    expect(explainBlock(coded('body-new-parts-limit'))).toMatchObject({ kind: 'newParts', parts: 'limit' })
+    expect(explainBlock(coded('body-unknown-member'))).toMatchObject({ kind: 'other', parts: null })
+  })
 })
 
 describe('a tool outside this computer given a stand-in', () => {

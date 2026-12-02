@@ -88,6 +88,15 @@ identity's sessions run in the administration's own (``ADMIN_THREADS``), one sav
 so that a save waiting on its identity's lock holds one thread and delays no other call. The space an API key's settings
 need is built by the spaces, in their threads.
 
+What an API key's requests carried that Latet does not know yet waits for the administration (Latet 0.16.0,
+notes/unknown-values-design.md §4, §6): ``GET new-parts`` lists the keys' cards by kinds, places (none for a new
+member: its place is its name, the client's), holders and counts, never a value; ``POST new-parts/{card}`` approves or
+refuses one, whole or by its parts, for that key alone, in the key's space (its parts read again with every detector by
+the key's rules and vault), the token's row held in the write's transaction, which writes each approval's entry
+(``approval.new_part``: never a value); ``GET approved-parts`` lists the keys' approvals by the same kinds and places,
+``DELETE approved-parts/{approval}`` revokes one (``approval.new_part.revoked``, its actor the call's token); and
+``status`` counts the cards that wait, and of them the administration's.
+
 The edition's own administration routes (``Edition.admin_routes``: the Enterprise Edition's license and settings) are
 served behind this same gate (``AdminGate``), sharing its limiter, its ceiling of refused entries, its threads and its
 log with the routes here: no second copy of any of it."""
@@ -349,8 +358,11 @@ def _merged(base: Config | None, given: dict[str, Any], keys: Any) -> Config:
 
 def _settings_answer(config: Config) -> JSONResponse:
     """In a worker thread: settings as the administration answers them, with their etag: tens of thousands of terms
-    rendered off the event loop."""
-    return JSONResponse({"settings": config.model_dump(mode="json"), "etag": digest(config)})
+    rendered off the event loop. The revision of their record is left out (``protection.move_to_ask``: no setting, and
+    a key a server of a release before 0.16.0, not upgraded yet or gone back, refuses in a write of what was read
+    here); a write that leaves it out keeps the one in use (``_merged``)."""
+    settings = config.model_dump(mode="json", exclude={"settings_revision"})
+    return JSONResponse({"settings": settings, "etag": digest(config)})
 
 
 def _shared_answer(stored: Config, rules: Any, edition: str) -> JSONResponse:
@@ -1666,9 +1678,10 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         return [{"status": c.status, "title": c.title, "detail": c.detail} for c in server.edition.checks()]
 
     def _unknown_members() -> str | None:
-        """In a worker thread: how a request member no request profile names is read for every identity, as the shared
-        settings in force are raised to the company's floor (an identity's own settings may refuse it too); None when it
-        cannot be said now (the shared settings unreadable, the company's policy not read here)."""
+        """In a worker thread: how a request member no request profile names is read for every identity (`check`,
+        `ask` or `refuse`), as the shared settings in force are raised to the company's floor (an identity's own
+        settings may tighten it too); None when it cannot be said now (the shared settings unreadable, the company's
+        policy not read here)."""
         from latet.floor import raised_to
         from latet.protection import effective_unknown_members
 
@@ -1687,6 +1700,172 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             return listed_exceptions(server.db)
         except Exception:  # the database does not answer: none known (its line says database false)
             return []
+
+    def _waiting_cards() -> dict[str, int] | None:
+        """In a worker thread: how many cards wait on the server, and of them how many for the administration and for
+        the people who control an API key (a key's, as the edition routes it): counts alone
+        (``space_parts.waiting_counts``); None when the database does not answer."""
+        from latet.server.space_parts import waiting_counts
+
+        def route(key_id: str) -> str:
+            key = server.identities.get(key_id)
+            return "administration" if key is None else server.edition.parts_go_to(key.ref())
+
+        try:
+            return waiting_counts(server.db, route)
+        except Exception as exc:  # by its type: its words can name the database
+            log.warning("the status could not count the cards that wait (%s)", type(exc).__name__)
+            return None
+
+    # --- an API key's new parts (notes/unknown-values-design.md §4, §6, §7) ---------------------------------------
+
+    async def list_new_parts(request: Request, call: _Call) -> Response:
+        """``{cards: [...]}``: the cards that wait for the administration, an API key's, oldest first (``key``: that
+        key's alone), each part by its kind, place (none for a new member: its place is its name), holder, leaf and
+        counts, never a value, a shape, an example or a length (``space_parts.administration_cards``)."""
+        from latet.server.space_parts import administration_cards
+
+        query = request.query_params
+        if len(query.getlist("key")) > 1:
+            return _error("key is one API key's id", 400)
+        key = query.get("key") or None
+        if key is not None and not IDENTITY_ID.fullmatch(key):
+            return _error("key is one API key's id", 400)
+        cards = await _in_pool(administration_cards, server, key)
+        call.details = {"count": len(cards)}
+        if key is not None:
+            call.target = key
+        return JSONResponse({"cards": cards})
+
+    async def decide_new_part(request: Request, call: _Call) -> Response:
+        """``{action: "approve" | "refuse", parts?: [int], any_text?: [int]}``: an API key's card decided by the
+        administration, for that key alone (issuer ``administration``, approved by this call's token), in the key's
+        space on this instance, its parts read again with every detector by the key's own rules and vault before any is
+        approved (``NewParts.decide_card``), ``any_text`` naming those approved as any text there (design §4a); the
+        token's row held in the write's transaction, which writes each approval's entry of the log. ``{ok, state,
+        approvals}``; 400 ``any-text`` for any text that is not among the parts approved or not a new field whose value
+        is a text; 404 for no card of an API key with that id (one decided or dropped included: its row is gone), 409
+        for one that no longer waits as this instance held it (``stale``) or no room (``full``), 403 for one that waits
+        for someone else."""
+        from latet.api.rest import _chosen_parts
+        from latet.gateway.approved_parts import ApprovalsFull
+        from latet.gateway.cards import ANY_TEXT_WORDS, AnyTextChosen, CardNotYours, CardStale, PartsChosen
+        from latet.server.space_parts import CARD_ID, card_holder, guarded
+
+        card = request.path_params.get("card")
+        if not isinstance(card, str) or not CARD_ID.fullmatch(card):
+            return _error("no card of an API key waits with that id", 404)
+        given = await _object(request)
+        try:
+            chosen = _chosen_parts(given) if given is not None else None
+        except AnyTextChosen:
+            return _error(ANY_TEXT_WORDS, 400, code="any-text")
+        if chosen is None:
+            return _error("action is approve or refuse; parts, when given, the indices of the card's parts", 400)
+        approve, indices, wide = chosen
+        call.details = {"card": card, "action": "approve" if approve else "refuse"}
+        if wide:
+            call.details["any_text"] = len(wide)
+        holders = await _in_pool(card_holder, server.db, card)
+        if len(holders) != 1:  # none, or two keys' cards met by one id: named by neither
+            return _error("no card of an API key waits with that id", 404)
+        identity = await _in_pool(server.identities.current, holders[0])
+        if identity is None or identity.kind != "key":
+            return _error("no card of an API key waits with that id", 404)
+        call.target = identity.id
+        if identity.disabled:
+            return _error("this API key is disabled: enable it to decide its cards", 409)
+        if isinstance(runtime := await space_of(identity), Response):
+            return runtime
+        parts, fresh = runtime.new_parts, runtime.gateway.exception_fresh
+        if parts is None or fresh is None:
+            return _error("this instance cannot open the key's space now: try again", 503)
+        try:
+            await fresh()  # what other instances wrote of its cards since this one read them, read again first
+        except Exception as exc:  # by its type: its words can name the database
+            log.warning("the cards of %s could not be read now (%s)", identity.id, type(exc).__name__)
+            return _error("the key's cards cannot be read now: try again", 503)
+        try:
+            with guarded(functools.partial(holding, call)):  # its token's row, held in the write's transaction
+                decided = await parts.decide_card(
+                    card, approve=approve, parts=indices, decider=call.actor, issuer="administration", any_text=wide
+                )
+        except AnyTextChosen:
+            return _error(ANY_TEXT_WORDS, 400, code="any-text")
+        except CardStale:
+            return _error("this card no longer waits as it was listed: list them again", 409, code="stale")
+        except CardNotYours:
+            return _error("this card waits for someone else", 403, code="not-yours")
+        except ApprovalsFull as full:
+            return _error(str(full), 409, code="full")
+        except PartsChosen:
+            return _error("parts: the indices of the card's parts, each once", 400)
+        call.details.update(state=decided.state, approvals=len(decided.approvals))
+        return JSONResponse({"ok": True, "state": decided.state, "approvals": list(decided.approvals)})
+
+    async def list_approved_parts(request: Request, call: _Call) -> Response:
+        """``{approved: [...]}``: the API keys' approved new parts, newest first (``key``: that key's alone), each by
+        its kind, place (none for a new member: its place is its name), holder, leaf, destination, profile, who issued
+        it, when, until when, its state now by the database's clock and how many requesters met it; never a value, a
+        shape, a model's name or a member's name (``space_parts.administration_approvals``). A person's are theirs, in
+        their dashboard, and are not listed."""
+        from latet.server.space_parts import administration_approvals
+
+        query = request.query_params
+        if len(query.getlist("key")) > 1:
+            return _error("key is one API key's id", 400)
+        key = query.get("key") or None
+        if key is not None and not IDENTITY_ID.fullmatch(key):
+            return _error("key is one API key's id", 400)
+        approved = await _in_pool(administration_approvals, server, key)
+        call.details = {"count": len(approved)}
+        if key is not None:
+            call.target = key
+        return JSONResponse({"approved": approved})
+
+    async def revoke_approved_part(request: Request, call: _Call) -> Response:
+        """An API key's approved new part revoked by the administration, at once: through the key's ``NewParts`` on this
+        instance (it narrows: its content epoch moves, and every other instance reads it at its key's next request or
+        frame), the token's row held in the write's transaction, which writes ``approval.new_part.revoked`` (its actor
+        this call's token, never a value). ``{ok}``, again for one revoked already; 404 for no approval of an API key
+        with that id (a person's included: a person revokes their own, in their dashboard), 409 for a disabled key."""
+        from latet.server.space_parts import APPROVAL_ID, approval_holder, guarded
+
+        approval = request.path_params.get("approval")
+        if not isinstance(approval, str) or not APPROVAL_ID.fullmatch(approval):
+            return _error("no approved new part of an API key has that id", 404)
+        call.details = {"approval": approval}
+        holders = await _in_pool(approval_holder, server.db, approval)
+        if len(holders) != 1:
+            return _error("no approved new part of an API key has that id", 404)
+        identity = await _in_pool(server.identities.current, holders[0])
+        if identity is None or identity.kind != "key":
+            return _error("no approved new part of an API key has that id", 404)
+        call.target = identity.id
+        if identity.disabled:
+            return _error("this API key is disabled: enable it to revoke its approvals", 409)
+        if isinstance(runtime := await space_of(identity), Response):
+            return runtime
+        parts, fresh = runtime.new_parts, runtime.gateway.exception_fresh
+        if parts is None or fresh is None:
+            return _error("this instance cannot open the key's space now: try again", 503)
+        try:
+            await fresh()  # what other instances wrote of its approvals since this one read them, read again first
+            await parts.ready()
+        except Exception as exc:  # by its type: its words can name the database
+            log.warning("the approvals of %s could not be read now (%s)", identity.id, type(exc).__name__)
+            return _error("the key's approvals cannot be read now: try again", 503)
+        row = parts.approved.get(approval)
+        if row is None or row.scope != parts.scope_of(identity.id):
+            return _error("no approved new part of an API key has that id", 404)
+        if row.state == "revoked":
+            call.details["revoked"] = "already"
+            return JSONResponse({"ok": True})
+        with guarded(functools.partial(holding, call)):  # its token's row, held in the write's transaction
+            done = await parts.revoke(approval, identity.id, actor=call.actor)
+        if not done:
+            return _error("no approved new part of an API key has that id", 404)
+        return JSONResponse({"ok": True})
 
     async def status(request: Request, call: _Call) -> Response:
         limit = server.settings.vault_limit
@@ -1724,6 +1903,7 @@ def admin_routes(server: Server) -> list[BaseRoute]:
                 "edition": [*_kept_rules_line(), *_edition_lines()],
                 "exceptions": _permanent_exceptions(),
                 "unknown_members": _unknown_members(),
+                "new_parts": _waiting_cards(),
             }
 
         found_ = await _in_pool(state)
@@ -1737,8 +1917,10 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             # when Valkey did not answer.
             "instances_whole": found_["instances_whole"],
             "exceptions": found_["exceptions"],  # the permanent request exceptions, by id and scope category (D3)
-            # `check` or `refuse` for every identity (0.15.0), None when it cannot be said now
+            # `check`, `ask` or `refuse` for every identity (0.15.0, 0.16.0), None when it cannot be said now
             "unknown_members": found_["unknown_members"],
+            # How many cards wait, and of them for the administration (0.16.0): counts, None when they cannot be read
+            "new_parts": found_["new_parts"],
         }  # fmt: skip
         return JSONResponse(answer)
 
@@ -1763,6 +1945,15 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         Route(f"{ADMIN_API}/log", admin("log.read", read_log), methods=["GET"]),
         Route(f"{ADMIN_API}/log/verify", admin("log.verify", verify_log), methods=["GET"]),
         Route(f"{ADMIN_API}/status", admin("status.read", status), methods=["GET"]),
+        Route(f"{ADMIN_API}/new-parts", admin("new-parts.list", list_new_parts), methods=["GET"]),
+        # Named ``card``, not ``id``: the identity a call names is the key whose space holds it, found as it is decided.
+        Route(f"{ADMIN_API}/new-parts/{{card}}", admin("new-parts.decide", decide_new_part), methods=["POST"]),
+        Route(f"{ADMIN_API}/approved-parts", admin("approved-parts.list", list_approved_parts), methods=["GET"]),
+        Route(
+            f"{ADMIN_API}/approved-parts/{{approval}}",
+            admin("approved-parts.revoke", revoke_approved_part),
+            methods=["DELETE"],
+        ),
         Route(f"{ADMIN_API}/admin-tokens", admin("admin-tokens.list", list_admin_tokens), methods=["GET"]),
         Route(f"{ADMIN_API}/admin-tokens", admin("admin-token.issue", issue_admin_token), methods=["POST"]),
         # Named ``token``, not ``id``: the identity a call names (``_identity_of``) is read from ``id`` alone.

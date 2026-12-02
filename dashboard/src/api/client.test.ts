@@ -26,6 +26,36 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe("the menu's count of the cards that wait for you", () => {
+  it('is read from the count alone, which runs no detector', async () => {
+    const { calls } = recording({ 'GET /new-parts/count': { waiting: 2 } })
+    expect(await api.newPartsCount()).toEqual({ waiting: 2 })
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(['GET /new-parts/count'])
+  })
+})
+
+describe("a card's decision", () => {
+  it('names the parts approved for any text there, and nothing when there are none', async () => {
+    const { calls } = recording({})
+    await api.decideCard('c0123456789', 'approve', [1], [1])
+    await api.decideCard('c0123456789', 'approve', [0, 1])
+    await api.decideCard('c0123456789', 'refuse')
+    await approvalsApi.decideNewPart('c0123456789', { action: 'approve', parts: [0], any_text: [0] })
+    expect(calls.map((call) => call.body)).toEqual([
+      { action: 'approve', parts: [1], any_text: [1] },
+      { action: 'approve', parts: [0, 1] },
+      { action: 'refuse' },
+      { action: 'approve', parts: [0], any_text: [0] },
+    ])
+    expect(calls.map((call) => call.path)).toEqual([
+      '/new-parts/c0123456789',
+      '/new-parts/c0123456789',
+      '/new-parts/c0123456789',
+      '/ee/approvals/new-parts/c0123456789',
+    ])
+  })
+})
+
 describe('a save of your settings', () => {
   it('sends the etag of the settings the page was made from', async () => {
     const { calls } = recording({})

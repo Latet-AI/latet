@@ -473,15 +473,20 @@ groupe ont ses rôles, et les perdent quand ils le quittent.
 | --- | --- | --- |
 | utilisateur | ses propres données, et les clés d'API qu'il contrôle | ses réglages, au-dessus du plancher de l'entreprise ; ceux d'une clé contrôlée |
 | responsable de groupe | les rapports de ses groupes | rien |
-| sécurité | tous les rapports | les directives, les termes, les approbations, le SIEM |
+| sécurité | tous les rapports ; avec les approbations centralisées, les textes des personnes et les valeurs d'une carte de l'entreprise, dans une session de la connexion de l'entreprise | les directives, les termes, les approbations, le SIEM |
 | auditeur | les rapports, l'historique des directives et le journal d'administration, en lecture seule | rien |
 | administrateur | les personnes, les groupes et les clés d'API | la connexion, les rôles, la licence, les clés d'API et qui les contrôle |
 
 En ligne de commande, les rôles sont `group-lead`, `security`, `auditor` et `admin`. Un responsable de groupe voit les
-rapports de chaque groupe dont il fait partie. Aucun rôle ne donne accès aux valeurs, aux textes ou à l'historique
-d'une autre personne. Un administrateur qui crée un code pour quelqu'un et se connecte sous l'identité de cette personne figure dans
-le journal d'administration et est montré à cette personne : dans un avis pendant 14 jours, et toujours dans la liste de
-ses machines (voir [Connecter une machine](#connecter-une-machine)).
+rapports de chaque groupe dont il fait partie. Aucun rôle ne donne accès au coffre-fort ou à l'historique d'une autre
+personne. Avec les [approbations centralisées](../approvals/), le rôle Sécurité ouvre les textes d'une autre personne
+dans le Relecteur en direct et les valeurs d'une carte de l'entreprise de Nouveau dans les requêtes, seulement dans une
+session ouverte avec la connexion de l'entreprise, et rien ne s'affiche avant que l'ouverture soit écrite dans le
+journal d'administration : la première ouverture d'un texte par chaque personne du rôle, les valeurs d'une carte de
+l'entreprise une fois par heure au plus pour chaque personne et chaque carte. Un administrateur qui crée un code pour
+quelqu'un et se connecte sous l'identité de cette personne figure dans le journal d'administration et est montré à cette
+personne : dans un avis pendant 14 jours, et toujours dans la liste de ses machines (voir [Connecter une
+machine](#connecter-une-machine)).
 
 Un rôle donné à un groupe que SCIM pousse va aussi à quiconque détient un jeton SCIM, puisqu'un jeton peut mettre des
 personnes dans ce groupe : la page **Personnes et groupes** le dit. Donnez les rôles à des groupes créés à la main là où

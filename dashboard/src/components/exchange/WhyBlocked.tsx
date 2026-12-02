@@ -12,6 +12,9 @@ import {
   type BlockExplanation,
   type BlockKind,
   type OutboundValue,
+  type PartsDecider,
+  type PartsEnd,
+  type PartsLimit,
 } from '../../lib/blocks'
 import { BLOCK_DOCS, LIVE_DOCS } from '../../lib/docsPlaces'
 import { DocsWhyLink } from '../DocsLinks'
@@ -37,7 +40,7 @@ const RULES_AT: Partial<Record<BlockKind, string>> = {
 
 // `unmarked`: what to do when the page cannot mark the values in the request (the history keeps no texts).
 const COPY: Record<
-  Exclude<BlockKind, 'live' | 'outbound'>,
+  Exclude<BlockKind, 'live' | 'outbound' | 'newParts'>,
   { title: string; happened: string; meant: string; todo: string; unmarked?: string }
 > = {
   review: {
@@ -165,7 +168,91 @@ export function WhyBlocked({ detail }: { detail: ExchangeDetail }) {
   const why = explainBlock(detail)
   if (!why) return null
   if (why.kind === 'outbound') return <OutboundCard detail={detail} blocked />
+  if (why.kind === 'newParts' && why.parts) return <PartsCard end={why.parts} by={why.partsBy} limit={why.partsLimit} />
   return <WhyCard why={why} leakTypes={[...new Set(detail.leaks.map((leak) => leak.type))]} />
+}
+
+const PARTS_COPY: Record<PartsEnd, { title: string; detail: string }> = {
+  waiting: { title: tk('newParts.exchange.waiting'), detail: tk('newParts.exchange.waitingDetail') },
+  refused: { title: tk('newParts.exchange.refused'), detail: tk('newParts.exchange.refusedDetail') },
+  limit: { title: tk('newParts.exchange.limit'), detail: tk('newParts.exchange.limitDetail') },
+}
+
+// On a server, where someone else decides: whom it waits for, and who refused it.
+const PARTS_WAITING_FOR: Record<PartsDecider, string> = {
+  security: tk('newParts.card.waitingSecurity'),
+  administration: tk('newParts.card.waitingAdministration'),
+  controllers: tk('newParts.card.waitingControllers'),
+}
+const PARTS_REFUSED_BY: Record<PartsDecider, string> = {
+  security: tk('newParts.exchange.refusedSecurity'),
+  administration: tk('newParts.exchange.refusedAdministration'),
+  controllers: tk('newParts.exchange.refusedControllers'),
+}
+// Too many wait for someone else: never "decide some", which is not the person's to do.
+const PARTS_LIMIT_FOR: Record<PartsDecider, string> = {
+  security: tk('newParts.exchange.limitSecurity'),
+  administration: tk('newParts.exchange.limitAdministration'),
+  controllers: tk('newParts.exchange.limitControllers'),
+}
+// No card opened past the hour's new cards, or for a request too large: lifted the same way whoever decides, and never
+// by deciding some. The words not kept: each cause with what lifts it.
+const PARTS_LIMIT_BY: Record<Exclude<PartsLimit, 'full'> | 'unknown', { title: string; detail: string }> = {
+  hour: { title: tk('newParts.exchange.limitHour'), detail: tk('newParts.exchange.limitHourDetail') },
+  request: { title: tk('newParts.exchange.limitRequest'), detail: tk('newParts.exchange.limitRequestDetail') },
+  unknown: { title: tk('newParts.exchange.limitUnknown'), detail: tk('newParts.exchange.limitUnknownDetail') },
+}
+
+/** The words of what became of it: by who decides its card when it is not you (`by`), and why no card could be opened
+ * for it (`limit`), both from its agent's words. */
+export function partsCopy(end: PartsEnd, by: PartsDecider | null, limit: PartsLimit | null = null): { title: string; detail: string } {
+  if (end === 'limit' && limit !== 'full') return PARTS_LIMIT_BY[limit ?? 'unknown']
+  const copy = PARTS_COPY[end]
+  if (by === null) return copy
+  if (end === 'waiting') return { ...copy, title: PARTS_WAITING_FOR[by] }
+  if (end === 'refused') return { title: PARTS_REFUSED_BY[by], detail: tk('newParts.exchange.refusedOthersDetail') }
+  return { title: PARTS_LIMIT_FOR[by], detail: tk('newParts.exchange.limitOthersDetail') }
+}
+
+/**
+ * What the exchange says first of a request that carried something Latet does not know yet: it waits for approval on
+ * its card, you refused part of it, or no card could be opened for it. A refusal is said undated: the exchange names
+ * none of its parts, so which refusal stopped it is not known here; Approvals lists each refused part with its day.
+ */
+export function PartsCard({
+  end,
+  by = null,
+  limit = null,
+}: {
+  end: PartsEnd
+  by?: PartsDecider | null
+  limit?: PartsLimit | null
+}) {
+  const { t } = useTranslation()
+  const copy = partsCopy(end, by, limit)
+  const waiting = end === 'waiting'
+  const title = t(copy.title)
+  return (
+    <section
+      aria-labelledby="why-title"
+      className={`max-w-[110ch] rounded-lg border p-4 ${waiting ? 'border-warn/60 bg-warn/10' : 'border-crit/50 bg-crit/6'}`}
+      data-parts={end}
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h2 id="why-title" className="flex items-center gap-2 text-title font-semibold text-ink">
+          <Icon name={waiting ? 'pause' : 'ban'} className={waiting ? 'text-warn' : 'text-crit-ink'} />
+          {title}
+        </h2>
+        <span className="text-ui">
+          <DocsWhyLink target={BLOCK_DOCS.newParts} />
+        </span>
+      </div>
+      <p className="mt-2 text-ui text-ink-2">{t(copy.detail)}</p>
+      <Link to="/approvals#new" className="link mt-1.5 inline-block text-ui">
+        {t('coverage.remedy.approvals')}
+      </Link>
+    </section>
+  )
 }
 
 function WhyCard({ why, leakTypes }: { why: BlockExplanation; leakTypes: string[] }) {
@@ -177,7 +264,7 @@ function WhyCard({ why, leakTypes }: { why: BlockExplanation; leakTypes: string[
   // the agent gave up on, where your texts go now).
   const team = waitedForTeam(why, me?.edition?.approvals?.live_review === 'security')
   const live = team ? LIVE_TEAM_COPY : LIVE_COPY
-  const copy = why.kind === 'live' ? live[why.live ?? 'rejected'] : COPY[why.kind as Exclude<BlockKind, 'live' | 'outbound'>]
+  const copy = why.kind === 'live' ? live[why.live ?? 'rejected'] : COPY[why.kind as Exclude<BlockKind, 'live' | 'outbound' | 'newParts'>]
   const values = {
     details: fmt.list(why.details.map((d) => t(REVIEW_DETAIL_LABEL[d]))),
     others: fmt.list(why.others),

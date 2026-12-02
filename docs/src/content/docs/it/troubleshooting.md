@@ -241,12 +241,16 @@ La parte tra parentesi dice di che tipo si tratta:
   con il giorno in cui è scaduta. Rinnovala.
 - `request body refused (unknown member in top-level)`, `(unknown member in message content block)`,
   `(unknown member in tool definition)`...: un membro del corpo che nessun profilo nomina, e dove si
-  trova. Dalla 0.15.0 un membro del genere passa una volta letto e controllato quando nulla al suo
-  interno andrebbe mascherato e non indica nulla su cui il provider agisce ([Nuovi membri delle
-  richieste](../getting-started/upgrading-to-0-11/#nuovi-membri-delle-richieste)): questo rifiuto
-  dice che indica un file, un indirizzo, una conversazione salvata o un modello, contiene dati
-  codificati o porta più di brevi token dentro un elemento proprio del provider, oppure che le tue
-  impostazioni dicono `unknown_members: refuse`, cosa che la dashboard allora indica. Un valore
+  trova. Dalla 0.16.0 un membro del genere attende la tua approvazione, o passa una volta letto e
+  controllato con `unknown_members: check`, quando nulla al suo interno andrebbe mascherato e non
+  indica nulla su cui il provider agisce ([Nuovi membri e nuovi
+  valori](../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)): questo rifiuto dice
+  che indica un file, un indirizzo, una conversazione salvata o un modello, contiene dati codificati o
+  porta più di brevi token dentro un elemento proprio del provider, che il suo nome è uno che una
+  scheda non può mostrare (con `ask`), oppure che le tue impostazioni dicono `unknown_members: refuse`,
+  cosa che la dashboard allora indica. Con `refuse`, anche un campo di testo che nessun profilo nomina
+  in una richiesta che Latet si limita a verificare (Claude Code, Bedrock, Vertex) viene rifiutato
+  così. Un valore
   sensibile in un membro del genere ferma la richiesta con le parole del controllo finale, come in
   qualsiasi altro testo. Un'eccezione esatta può nominare un membro rifiutato con il suo puntatore
   JSON: la dashboard registra il suo rifiuto come `body-unknown-member`. Dentro un elemento proprio
@@ -254,11 +258,61 @@ La parte tra parentesi dice di che tipo si tratta:
   image`), e in ogni frame WebSocket, nessuna può arrivarci: il rifiuto viene registrato come
   `body-unknown-member-no-exception`, e la dashboard dice che nessuna eccezione può arrivarci. Un
   membro del genere viene rifiutato finché una versione di Latet non lo legge.
+- `request body refused (new value in reasoning control)`, `(new ID form in input item)`, `(new cache
+  key form ...)`, `(new model ...)`, registrati come `body-new-value`, `body-new-id`,
+  `body-new-cache-key` e `body-new-model`, e `request envelope refused (envelope-new-model)` per un
+  modello nel percorso: qualcosa che Latet non conosce ancora, rifiutato con `unknown_members: refuse`.
+  Imposta `ask` per approvarlo invece
+  ([Scegliere un'altra modalità](../getting-started/upgrading-to-0-11/#scegliere-unaltra-modalità)), o
+  attendi una versione di Latet che lo conosca. Con `ask`, `body-new-value` è un valore di controllo
+  che una scheda non può mostrare così come è stato inviato, come uno con maiuscole: viene rifiutato
+  anche in quella modalità, e passa una volta controllato con `check`.
 - `Latet cannot read this document, audio or remote media, so it does not send it`: dai invece
   all'agente il testo.
 
 [Passare alla 0.11](../getting-started/upgrading-to-0-11/) dice cosa fare in ogni caso, e come
 approvare un'eccezione.
+
+### Una richiesta è in attesa di approvazione
+
+Una nuova versione di un agente può inviare qualcosa che Latet non conosce ancora: un nuovo valore, un
+ID o una chiave di cache di una forma nuova, un nuovo modello, o un campo che nessun profilo di
+richiesta nomina. Con `unknown_members: ask`, il valore predefinito dalla 0.16.0, la sua richiesta
+resta in attesa, e nulla di essa viene inviato, finché non approvi ciò che è nuovo. L'agente mostra le
+parole di Latet, scritte per te:
+
+```text
+Latet stopped this request: Codex sent 2 things this version of Latet does not know yet, and nothing was sent. You can review them in Latet's dashboard, under Approvals.
+```
+
+Esegui `latet dashboard` e apri **Approvazioni**, *Novità nelle richieste*: la scheda mostra ogni
+cosa, la sua posizione e ciò che è stato inviato. Approvala se è ciò che ti aspetti dall'agente, poi
+riprova: il tentativo successivo non viene più fermato per questo
+([Approvare ciò che è nuovo](../getting-started/upgrading-to-0-11/#approvare-ciò-che-è-nuovo)).
+`latet doctor` dice quante schede attendono. La dashboard registra queste richieste come:
+
+- `body-new-parts-waiting`: attende sulla sua scheda, con `ask`, o per un nuovo modello anche con
+  `check`. Su un server, le parole dicono chi attende: *Your security team reviews them; you can retry
+  once they approve*, l'amministrazione del server, o le persone che controllano la chiave API.
+  Chiedi a loro.
+- `body-new-part-refused`: portava qualcosa che è stato rifiutato, e il rifiuto dura 30 giorni,
+  finché il suo ambito ne conserva il registro (i suoi 256 rifiuti più recenti). All'agente viene
+  detto chi l'ha rifiutato. Se l'hai rifiutato tu, **Chiedi di nuovo** sotto *Rifiutati* fa sì che
+  la richiesta successiva che lo porta torni ad attendere te.
+- `body-new-parts-limit`: non si è potuta aprire nessuna scheda, e le parole dette all'agente dicono perché e cosa
+  aiuta. *Nell'ultima ora sono state messe in attesa troppe novità*: chi l'ha inviata ha aperto 12 schede nell'ultima
+  ora; riprova tra un'ora, perché decidere le schede in attesa non toglie questo limite. Un campo nuovo il cui valore
+  cambia a ogni richiesta lo raggiunge presto: approva qualsiasi testo in quel campo sulla sua scheda ([Approvare ciò
+  che è nuovo](../getting-started/upgrading-to-0-11/#approvare-ciò-che-è-nuovo)). *Troppe novità sono in attesa*: le 512
+  schede dell'azienda erano tutte in attesa e nessuna era di chi l'ha inviata (Latet Enterprise); riprova quando
+  qualcuna è stata decisa. *Una richiesta può contenere al massimo 64 novità*: portava più di 64 novità insieme; dividi
+  il lavoro in richieste più piccole. Entro questi limiti una nuova scheda si apre: quando chi l'ha inviata ne ha già
+  16, la più vecchia esce, e finché le 512 dell'azienda sono piene esce anche prima di 16.
+
+Qualcosa che un rilevatore trova in ciò che è nuovo rifiuta la richiesta in ogni modalità, con le
+parole del controllo finale, e nessuna approvazione può farlo passare. Per far passare le novità una
+volta controllate, come prima della 0.16.0, imposta `unknown_members: check`, una modifica che attende
+la tua approvazione.
 
 ### La modalità auto dice che il suo revisore è temporaneamente non disponibile
 

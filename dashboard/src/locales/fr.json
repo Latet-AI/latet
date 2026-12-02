@@ -496,6 +496,7 @@
       "labelOthers": "Ce qui attend une décision",
       "label": "Ce qui vous attend",
       "texts": "Textes",
+      "new": "Nouveau dans les requêtes",
       "settings": "Réglages"
     },
     "settingsEmpty": {
@@ -530,6 +531,7 @@
       "changesSecurity": "Les modifications de vos réglages qui réduisent la protection vont à l'équipe de sécurité de votre entreprise : {{names}}.",
       "changesControllers": "Les modifications des réglages de cette clé d'API qui réduisent la protection vont aux personnes qui la contrôlent : {{names}}.",
       "texts": "Vos nouveaux textes dans le Relecteur en direct vont à l'équipe de sécurité de votre entreprise : {{names}}. Elle voit chaque texte comme vous, valeurs comprises.",
+      "newParts": "Les nouvelles valeurs et les noms de champ que vos agents envoient vont à l'équipe de sécurité de votre entreprise, qui les approuve pour tout le monde.",
       "nobody": "personne ne peut encore décider, demandez à votre administrateur Latet",
       "more_one": "une autre personne",
       "more_many": "{{count}} autres personnes",
@@ -1976,6 +1978,7 @@
       "newMembers": "Nouveaux membres des requêtes",
       "newMembersChecked": "Lus et vérifiés",
       "newMembersRefused": "Refusés",
+      "newMembersAsked": "En attente de votre approbation",
       "reviewer": "Relecteur local"
     },
     "repo": {
@@ -2114,8 +2117,9 @@
     },
     "newMembers": {
       "title": "Nouveaux membres des requêtes",
-      "help": "Un champ d'une requête qu'aucun profil de requête ne prévoit encore, comme celui qu'ajoute une nouvelle version d'un agent. Lus et vérifiés : Latet le lit en entier et l'envoie tel quel quand rien en lui ne serait masqué et qu'il ne nomme ni fichier, ni adresse, ni conversation enregistrée, ni modèle ; sinon, la requête est refusée. Refusés : la requête est refusée, comme Latet le faisait jusqu'ici ; dans une requête que Latet se contente de vérifier, un champ fait de texte seul passe toujours une fois vérifié. Les réglages d'un projet, et le latet.yaml de son dépôt, ne peuvent que les refuser (`unknown_members: refuse`).",
+      "help": "Un champ d'une requête qu'aucun profil de requête ne prévoit encore, comme celui qu'ajoute une nouvelle version d'un agent, ou une nouvelle valeur. Lus et vérifiés : Latet le lit en entier et l'envoie tel quel quand rien en lui ne serait masqué et qu'il ne nomme ni fichier, ni adresse, ni conversation enregistrée, ni modèle ; sinon, la requête est refusée. Demander : la requête attend que vous approuviez ce qu'elle contient de nouveau. Refusés : la requête est refusée, comme Latet le faisait jusqu'ici, y compris pour un champ fait de texte seul dans une requête que Latet se contente de vérifier. Les réglages d'un projet, et le latet.yaml de son dépôt, ne peuvent que les soumettre à votre approbation ou les refuser (`unknown_members: ask` ou `refuse`).",
       "check": "Lus et vérifiés",
+      "ask": "Demander : bloquer la requête jusqu'à ce que je l'approuve",
       "refuse": "Refusés"
     },
     "ruleStrict": "Mode données strict : {{field}}",
@@ -2693,6 +2697,7 @@
         "images": "Images et PDF, au moins : {{images}}",
         "ocr": "Le texte des images est toujours lu",
         "unknownMembers": "Les nouveaux membres des requêtes restent refusés (unknown_members: refuse)",
+        "unknownMembersAsk": "Les nouveaux membres et valeurs des requêtes attendent une approbation, ou sont refusés si vous le choisissez (unknown_members: ask)",
         "project": "Latet reste activé dans ce projet"
       }
     },
@@ -3205,10 +3210,10 @@
     },
     "companyApprovals": {
       "title": "Approbations de l'entreprise",
-      "description": "Les modifications qui réduisent la protection, et les textes du Relecteur en direct, sur lesquels vous décidez pour votre entreprise. Une modification montre ce qu'elle réduit, jamais une valeur ; un texte s'affiche comme la personne le voit, valeurs comprises.",
+      "description": "Vous décidez ici pour votre entreprise des modifications qui réduisent la protection, des textes du Relecteur en direct et de ce que des requêtes contenaient et que Latet ne connaît pas encore. Une modification montre ce qu'elle réduit, jamais une valeur ; un texte s'affiche comme la personne le voit, valeurs comprises ; ce que des requêtes contenaient s'affiche par types, emplacements et nombres.",
       "empty": {
         "title": "Rien n'attend votre décision",
-        "body": "Les modifications qui réduisent la protection, et les textes que votre entreprise envoie à l'équipe de sécurité, apparaissent ici. Le menu montre combien attendent ; avec les notifications activées, le navigateur vous prévient quand il en arrive un."
+        "body": "Les modifications qui réduisent la protection, les textes que votre entreprise envoie à l'équipe de sécurité et ce que des requêtes contiennent et que Latet ne connaît pas encore apparaissent ici. Le menu montre combien de modifications et de textes attendent ; avec les notifications activées, le navigateur vous prévient quand il en arrive un."
       },
       "changes": {
         "title": "Modifications des réglages",
@@ -3255,6 +3260,53 @@
       "companySignInDecide": "Une décision pour votre entreprise demande une session ouverte avec votre compte d'entreprise.",
       "textAfterTrial": "L'essai est terminé : personne ne peut décider d'un texte, donc aucun n'est ouvert. La personne qui l'a envoyé peut encore l'arrêter.",
       "readFailed": "La liste n'a pas pu être relue : ce qui s'affiche ici a peut-être changé entre-temps.",
+      "parts": {
+        "title": "Nouveau dans les requêtes",
+        "label": "Ce que des requêtes contenaient et que Latet ne connaît pas encore",
+        "help": "Ce que des requêtes contenaient et que Latet ne connaît pas encore. Approuvé pour tout le monde, cela laisse passer chaque personne et chaque clé d'API du serveur, pour cette destination et ce profil de requête. La liste montre des types, des emplacements et des nombres ; vous ouvrez les valeurs d'une carte à la fois.",
+        "empty": {
+          "title": "Rien de nouveau n'attend",
+          "body": "Quand une requête contient quelque chose que Latet ne connaît pas encore, sa carte attend ici."
+        },
+        "cardTitle_one": "Des requêtes contenaient {{count}} élément que Latet ne connaît pas encore",
+        "cardTitle_many": "Des requêtes contenaient {{count}} éléments que Latet ne connaît pas encore",
+        "cardTitle_other": "Des requêtes contenaient {{count}} éléments que Latet ne connaît pas encore",
+        "forEveryone": "Pour tout le monde",
+        "forPerson": "Pour {{name}} seulement, sur une destination qui lui est propre",
+        "forKey": "Pour la clé d'API {{name}} seulement",
+        "fieldHidden": "Son nom et son emplacement s'affichent avec les valeurs.",
+        "requesters": "Vous l'avez envoyé vous-même : une autre personne de votre équipe de sécurité en décide, ou deux autres personnes l'envoient d'abord.",
+        "nobodyMay": "Personne dans votre équipe de sécurité ne peut approuver ceci : chacun l'a envoyé lui-même. Un administrateur peut ajouter quelqu'un au rôle.",
+        "others_one": "Et {{count}} autre qu'un détecteur arrête maintenant : il n'est ni affiché ni approuvé.",
+        "others_many": "Et {{count}} autres qu'un détecteur arrête maintenant : ils ne sont ni affichés ni approuvés.",
+        "others_other": "Et {{count}} autres qu'un détecteur arrête maintenant : ils ne sont ni affichés ni approuvés.",
+        "showValues": "Afficher les valeurs",
+        "opening": "Ouverture…",
+        "valuesHelp": "Leur ouverture est écrite dans le journal d'administration.",
+        "valuesShown": "Affichées comme les requêtes les ont envoyées. Cette ouverture est écrite dans le journal d'administration.",
+        "companySignIn": "Les valeurs d'une carte ne s'ouvrent que dans une session ouverte avec votre compte d'entreprise. Sans elles, vous pouvez quand même décider d'après les types, les emplacements et les nombres.",
+        "refuseHelp": "Refusé, il le reste 30 jours : une requête qui le contient est refusée, et son agent apprend que l'équipe de sécurité l'a refusé.",
+        "approved": "Approuvé : les requêtes qui le contiennent ne sont plus arrêtées pour cela.",
+        "approvedAnyText": "Tout texte approuvé dans ce champ : les requêtes ne sont plus arrêtées pour ce qu'elles y contiennent.",
+        "refused": "Refusé. Il le reste 30 jours.",
+        "approvedTitle": "Approuvé par l'équipe de sécurité",
+        "approvedHelp": "Chaque approbation laisse passer la même chose, sur le profil de requête d'une destination, pendant 90 jours au plus. Révoquée, elle cesse aussitôt pour tous ceux à qui elle s'appliquait.",
+        "refusedBy_one": "Refusée par {{count}} personne pour elle seule",
+        "refusedBy_many": "Refusée par {{count}} personnes, chacune pour elle seule",
+        "refusedBy_other": "Refusée par {{count}} personnes, chacune pour elle seule",
+        "revokeHelp": "Révoquée, elle cesse aussitôt pour tous ceux à qui elle s'appliquait.",
+        "revoked": "Révoquée pour tout le monde : une requête qui contient ce qu'elle laissait passer attend de nouveau une approbation.",
+        "answer": {
+          "requesters": "Vous l'avez envoyé vous-même, vous ne pouvez donc pas l'approuver : une autre personne de votre équipe de sécurité en décide, ou deux autres personnes l'envoient d'abord.",
+          "notYours": "Ce n'est pas à vous d'en décider : il attend quelqu'un d'autre.",
+          "notRouted": "Votre équipe de sécurité n'en décide plus : chaque personne décide maintenant des siens, et cette carte a été écartée.",
+          "stale": "Il n'attend plus tel qu'il était listé : une décision a été prise ailleurs, ou il a été écarté.",
+          "full": "Il n'y a plus de place pour une autre nouvelle valeur approuvée : révoquez d'abord celles qui ne servent plus.",
+          "openingUnrecorded": "L'ouverture des valeurs n'a pas pu être écrite dans le journal d'administration, donc elles ne sont pas affichées : réessayez.",
+          "unread": "Les cartes ne peuvent pas être lues pour l'instant : réessayez.",
+          "unreached": "L'espace de la clé d'API ne peut pas être joint depuis cette instance du serveur pour l'instant : réessayez."
+        }
+      },
       "answer": {
         "yours": "Vous l'avez demandée : quelqu'un d'autre en décide. Vous pouvez la retirer.",
         "notYours": "Ce n'est plus à vous d'en décider : entre-temps, qui en décide a changé.",
@@ -3429,6 +3481,12 @@
       "state": "Un état dont Latet a besoin pour décider n'a pas pu être lu.",
       "settings": "Les réglages ont changé pendant qu'elle était préparée : elle n'a donc pas été envoyée.",
       "masking": "Le masquage a échoué.",
+      "new-value": "Elle contenait quelque chose que Latet ne connaît pas encore : une nouvelle valeur, une nouvelle forme d'identifiant ou de clé de cache, ou un nouveau modèle.",
+      "waiting": "Elle contenait quelque chose que Latet ne connaît pas encore, qui attend une approbation.",
+      "part-refused": "Elle contenait quelque chose que vous aviez refusé.",
+      "part-refused-security": "Elle contenait quelque chose que l'équipe de sécurité avait refusé.",
+      "part-refused-others": "Elle contenait quelque chose qui avait été refusé.",
+      "parts-limit": "Elle contenait quelque chose que Latet ne connaît pas encore, et aucune carte n'a pu être ouverte : trop de nouveautés dans une seule requête, trop de nouvelles cartes au cours de la dernière heure, ou trop de choses déjà en attente.",
       "other": "Les règles de Latet ne la laissent pas sortir."
     },
     "remedy": {
@@ -3441,6 +3499,8 @@
       "websocket": "Dans cette version de Latet, un WebSocket ne prend aucune exception de requête.",
       "strict": "`unknown_members: refuse`, dans vos réglages, dans ceux de ce projet ou dans les directives de votre entreprise, refuse de tels membres. Avec `unknown_members: check`, Latet lit un tel membre en entier et l'envoie quand rien en lui ne serait masqué et qu'il ne nomme ni fichier, ni adresse, ni conversation enregistrée, ni modèle.",
       "strictDocsLink": "Ce que fait ce réglage",
+      "strict-new": "`unknown_members: refuse`, dans vos réglages, dans ceux de ce projet ou dans les directives de votre entreprise, refuse ce que Latet ne connaît pas encore. Avec `unknown_members: ask`, cela attend plutôt votre approbation.",
+      "approvals": "Le voir dans Approbations",
       "none": "Aucune exception de requête ne peut la laisser passer."
     },
     "outcome": {
@@ -3458,7 +3518,9 @@
       "model-written": "du texte écrit par le modèle",
       "provider-echo": "un élément opaque du fournisseur, qu'il avait envoyé plus tôt dans cette conversation, passé sans être lu",
       "provider-encrypted": "autorisée par une règle : un champ chiffré du fournisseur, passé sans être lu",
-      "exception": "une exception de requête que vous avez approuvée"
+      "exception": "une exception de requête que vous avez approuvée",
+      "approved": "une nouvelle valeur que vous avez approuvée",
+      "approved-company": "une nouvelle valeur que l'équipe de sécurité de votre entreprise a approuvée"
     },
     "launch": {
       "launched": "Lancé par Latet, clé vérifiée",
@@ -3570,5 +3632,152 @@
       "lasts_many": "Elle dure {{count}} jours une fois approuvée.",
       "lasts_other": "Elle dure {{count}} jours une fois approuvée."
     }
+  },
+  "newParts": {
+    "label": "Ce que vos agents ont envoyé et que Latet ne connaît pas encore",
+    "empty": {
+      "title": "Rien de nouveau n'attend",
+      "body": "Quand un agent envoie quelque chose que Latet ne connaît pas encore, cela attend ici votre approbation."
+    },
+    "card": {
+      "title_one": "{{agent}} a envoyé {{count}} élément que Latet ne connaît pas encore",
+      "title_many": "{{agent}} a envoyé {{count}} éléments que Latet ne connaît pas encore",
+      "title_other": "{{agent}} a envoyé {{count}} éléments que Latet ne connaît pas encore",
+      "yourAgent": "Votre agent",
+      "others_one": "Et {{count}} autre, que seules les requêtes d'autres personnes contenaient et que vous ne voyez pas.",
+      "others_many": "Et {{count}} autres, que seules les requêtes d'autres personnes contenaient et que vous ne voyez pas.",
+      "others_other": "Et {{count}} autres, que seules les requêtes d'autres personnes contenaient et que vous ne voyez pas.",
+      "approveAll": "Tout approuver",
+      "approve": "Approuver",
+      "refuse": "Refuser",
+      "approving": "Approbation…",
+      "refusing": "Refus…",
+      "partlyHelp": "Si vous n'approuvez qu'un élément, les autres attendent de nouveau la prochaine fois qu'une requête les contient.",
+      "approveAnyText": "Approuver tout texte ici",
+      "anyTextHelp": "Approuver tout texte ici : désormais, tout texte que contient ce champ passe, à cet endroit seulement. Les détecteurs de Latet lisent toujours chaque valeur, et ce qu'ils trouvent arrête toujours la requête.",
+      "refuseHelp": "Refusé, il le reste 30 jours : une requête qui le contient est refusée, et rien ne vous attend.",
+      "waitingSecurity": "En attente de l'équipe de sécurité de votre entreprise",
+      "waitingAdministration": "En attente de l'administration",
+      "waitingControllers": "En attente des personnes qui contrôlent cette clé d'API"
+    },
+    "kind": {
+      "member": "un nouveau champ",
+      "value": "une nouvelle valeur",
+      "id": "une nouvelle forme d'identifiant",
+      "cache-key": "une nouvelle forme de clé de cache",
+      "model": "un nouveau modèle"
+    },
+    "shown": {
+      "text_one": "un texte de {{count}} caractère, vérifié, rien trouvé",
+      "text_many": "un texte de {{count}} caractères, vérifié, rien trouvé",
+      "text_other": "un texte de {{count}} caractères, vérifié, rien trouvé",
+      "number": "un nombre, vérifié",
+      "example": "par exemple"
+    },
+    "shape": {
+      "uuid": "{{prefix}} suivi d'un UUID",
+      "hex": "{{prefix}} suivi de {{count}} chiffres hexadécimaux",
+      "alnum": "{{prefix}} suivi de {{count}} lettres et chiffres",
+      "bareUuid": "un UUID",
+      "bareHex": "{{count}} chiffres hexadécimaux",
+      "bareAlnum": "{{count}} lettres et chiffres"
+    },
+    "met": "envoyé par {{people}} dans {{requests}}",
+    "people_one": "{{count}} personne",
+    "people_many": "{{count}} personnes",
+    "people_other": "{{count}} personnes",
+    "requests_one": "{{count}} requête",
+    "requests_many": "{{count}} requêtes",
+    "requests_other": "{{count}} requêtes",
+    "alone": "Une seule personne l'a envoyé",
+    "unnamedProfile": "un profil de requête",
+    "refused": {
+      "title": "Refusés",
+      "help": "Tant qu'un refus dure, une requête qui contient ce que vous avez refusé est refusée, et rien ne vous attend. Vous pouvez redemander une fois : la prochaine requête qui le contient attend alors ici.",
+      "helpOthers": "Tant qu'un refus dure, une requête qui contient ce qui a été refusé est refusée, et rien n'attend. Vous pouvez redemander une fois : la prochaine requête qui le contient attend alors de nouveau une approbation.",
+      "until": "Refusé jusqu'au {{date}}",
+      "untilSecurity": "Refusé par l'équipe de sécurité jusqu'au {{date}}",
+      "untilAdministration": "Refusé par l'administration du serveur jusqu'au {{date}}",
+      "untilControllers": "Refusé par les personnes qui contrôlent cette clé d'API jusqu'au {{date}}",
+      "askAgain": "Redemander",
+      "asking": "Demande…",
+      "asked": "Redemandé : la prochaine requête qui le contient attend ici"
+    },
+    "decided": {
+      "anyText": "Tout texte approuvé dans ce champ. Les prochaines tentatives de l'agent ne sont plus arrêtées pour ce qu'il y envoie.",
+      "approved": "Approuvé. La prochaine tentative de l'agent n'est plus arrêtée pour cela.",
+      "partly": "Approuvé en partie. Ce qui n'a pas été approuvé attend de nouveau la prochaine fois qu'une requête le contient.",
+      "refused": "Refusé. Il le reste 30 jours.",
+      "nothingApproved": "Rien n'a été approuvé : les détecteurs de Latet y trouvent désormais quelque chose, il reste donc refusé.",
+      "askedAgain": "Redemandé. La prochaine requête qui le contient attend ici votre approbation."
+    },
+    "errors": {
+      "stale": "Il n'attend plus : une décision a été prise ailleurs, ou il a été écarté.",
+      "notYours": "Il attend la décision de quelqu'un d'autre.",
+      "full": "Vous avez déjà autant de nouvelles valeurs approuvées que vous pouvez en avoir à la fois (128). Révoquez-en d'abord quelques-unes sous Agents protégés.",
+      "asked": "Il a déjà été redemandé."
+    },
+    "exchange": {
+      "waiting": "En attente d'approbation",
+      "waitingDetail": "La requête contenait quelque chose que Latet ne connaît pas encore, et rien n'a été envoyé. Une fois cela approuvé, la prochaine tentative de l'agent n'est plus arrêtée pour cela.",
+      "refused": "Vous avez refusé ceci.",
+      "refusedDetail": "Rien n'a été envoyé. Pour l'approuver malgré tout, redemandez dans Approbations : la prochaine requête qui le contient attend alors votre approbation.",
+      "refusedSecurity": "L'équipe de sécurité de votre entreprise a refusé ceci.",
+      "refusedAdministration": "L'administration du serveur a refusé ceci.",
+      "refusedControllers": "Les personnes qui contrôlent cette clé d'API ont refusé ceci.",
+      "refusedOthersDetail": "Rien n'a été envoyé. Il reste refusé 30 jours. Pour le faire approuver malgré tout, redemandez dans Approbations : la prochaine requête qui le contient attend alors une approbation.",
+      "limit": "Trop de nouveautés attendent. Décidez d'abord de certaines.",
+      "limitDetail": "La requête contenait quelque chose que Latet ne connaît pas encore, et rien n'a été envoyé : il n'y avait plus de place dans Approbations, tant de choses y attendant déjà.",
+      "limitSecurity": "Trop de nouveautés attendent l'équipe de sécurité de votre entreprise.",
+      "limitAdministration": "Trop de nouveautés attendent l'administration du serveur.",
+      "limitControllers": "Trop de nouveautés attendent les personnes qui contrôlent cette clé d'API.",
+      "limitOthersDetail": "La requête contenait quelque chose que Latet ne connaît pas encore, et rien n'a été envoyé : aucune carte n'a pu être ouverte, tant de choses attendant déjà. Réessayez une fois que certaines auront été décidées.",
+      "limitHour": "Trop de nouveautés ont été mises en attente au cours de la dernière heure.",
+      "limitHourDetail": "La requête contenait quelque chose que Latet ne connaît pas encore, et rien n'a été envoyé : Latet ouvre au plus 12 nouvelles cartes par heure pour les requêtes d'une même personne ou clé d'API. Réessayez dans une heure ; décider des cartes en attente n'y change rien.",
+      "limitRequest": "Cette requête contenait trop de nouveautés.",
+      "limitRequestDetail": "Elle contenait plus de 64 choses que Latet ne connaît pas encore, plus qu'une carte n'en prend, et rien n'a été envoyé. Répartissez le travail en requêtes plus petites, puis réessayez.",
+      "limitUnknown": "Aucune carte n'a pu être ouverte pour cette requête.",
+      "limitUnknownDetail": "Elle contenait quelque chose que Latet ne connaît pas encore, et rien n'a été envoyé. Une requête prend au plus 64 nouveautés : au-delà, répartissez le travail sur plusieurs requêtes. Au plus 12 nouvelles cartes par heure sont ouvertes pour les requêtes d'une même personne ou clé d'API : réessayez dans une heure. Sinon, trop de choses attendaient déjà : réessayez une fois que certaines auront été décidées."
+    }
+  },
+  "approvedParts": {
+    "anyText": "Tout texte",
+    "title": "Nouvelles valeurs approuvées",
+    "help": "Chacune laisse passer ce qui a été approuvé dans Approbations, sur le profil de requête d'une destination, pendant 90 jours au plus. Elle n'est jamais écrite dans vos réglages.",
+    "empty": "Rien n'est encore approuvé.",
+    "actions": "Actions",
+    "scope": {
+      "identity": "Vos requêtes",
+      "key": "Les requêtes de cette clé d'API",
+      "company": "Toute votre entreprise"
+    },
+    "issuedBy": {
+      "you": "Approuvée par vous",
+      "security": "Approuvée par l'équipe de sécurité de votre entreprise",
+      "administration": "Approuvée par l'administration du serveur",
+      "controllers": "Approuvée par une personne qui contrôle cette clé d'API"
+    },
+    "state": {
+      "active": "En vigueur jusqu'au {{date}}",
+      "suspended": "À approuver de nouveau (profil révisé)",
+      "declared": "Désormais connue de Latet",
+      "revoked": "Révoquée",
+      "ended": "Expirée le {{date}}",
+      "refused-for-you": "Refusée pour vous"
+    },
+    "revoke": "Révoquer",
+    "renew": "Renouveler",
+    "refuseForMe": "Refuser pour moi",
+    "revoking": "Révocation…",
+    "renewing": "Renouvellement…",
+    "refusing": "Refus…",
+    "revokeOne": "Révoquer l'approbation {{id}}",
+    "renewOne": "Renouveler l'approbation {{id}}",
+    "refuseOne": "Refuser l'approbation {{id}} pour vous",
+    "renewHelp": "Renouvelée, elle dure 90 jours à partir de maintenant.",
+    "revoked": "Révoquée. Une requête qui la contient attend de nouveau une approbation.",
+    "renewed": "Renouvelée jusqu'au {{date}}.",
+    "refusedForYou": "Refusée pour vous. Vos requêtes qui la contiennent attendent de nouveau une approbation.",
+    "stale": "Elle a changé entre-temps : la liste la montre maintenant telle qu'elle est."
   }
 }

@@ -2,12 +2,12 @@
 (`.github/workflows/agent-drift.yml`): an agent pointed at it plays one scripted turn, and each request it sends is
 recorded for the report (`report.py`), which reads them as Latet's gateway does.
 
-The turn: a request that offers a shell tool the stand-in knows (Claude Code's Bash; Codex's shell_command,
-exec_command or shell) is answered with a call of it running ``echo latet-canary``, its arguments as the tool's schema
-asks them; a request that brings a tool's result back, with a final text; any other (a title, a summary), with that
-text too. Each is answered as the provider streams it (Server-Sent Events, in the order and forms the provider sends
-them), or whole when the request does not ask to stream; a token count is answered with a count. Any other call is
-answered 404, and recorded.
+The turn: a request that offers a shell tool the stand-in knows (Claude Code's Bash; Codex's shell_command, exec_command
+or shell, or, from Codex 0.172.0, its JavaScript exec tool, offered in an input item) is answered with a call of it
+running ``echo latet-canary``, its arguments as the tool's schema asks them; a request that brings a tool's result back,
+with a final text; any other (a title, a summary), with that text too. Each is answered as the provider streams it
+(Server-Sent Events, in the order and forms the provider sends them), or whole when the request does not ask to stream;
+a token count is answered with a count. Any other call is answered 404, and recorded.
 
 The record: one JSON line for each request (its method, path, query, headers, the names of its credential headers but
 never their values, its body as JSON, decoded first when it came coded) with what it was answered; then, when the
@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
@@ -38,8 +39,10 @@ from latet.protocols import codec
 
 COMMAND = "echo latet-canary"
 FINAL = "Done: the command printed latet-canary."
-# The shell tools the stand-in calls, the first offered of them: Claude Code's, then Codex's.
-SHELL_TOOLS = ("Bash", "shell_command", "exec_command", "shell")
+# The shell tools the stand-in calls, the first offered of them: Claude Code's, then Codex's; last, Codex 0.172.0's
+# `exec`, a freeform tool of its "functions" namespace that runs JavaScript, its shell a function of `tools` inside it.
+SHELL_TOOLS = ("Bash", "shell_command", "exec_command", "shell", "exec")
+CODE = f'const result = await tools.exec_command({{cmd: "{COMMAND}"}});\ntext(result);\n'
 # Request headers recorded by their name alone, never their value.
 CREDENTIALS = frozenset({"authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie"})
 BODY_LIMIT = 64 << 20
@@ -86,19 +89,43 @@ def _arguments(schema: dict[str, Any]) -> dict[str, Any]:
     return arguments
 
 
-def shell_tool(tools: Any) -> tuple[str, dict[str, Any]] | None:
-    """The shell tool ``tools`` offers (an Anthropic or a Responses list), the first of ``SHELL_TOOLS``, with the
-    arguments that call it; None when it offers none of them."""
-    offered: dict[str, dict[str, Any]] = {}
+def _listed(tools: Any) -> Iterator[dict[str, Any]]:
+    """The tools of a list, a namespace's own among them (Codex's ``{"type": "namespace", "tools": [...]}``)."""
     for tool in tools if isinstance(tools, list) else ():
-        if not isinstance(tool, dict) or tool.get("type", "custom") not in ("custom", "function"):
+        if isinstance(tool, dict) and tool.get("type") == "namespace":
+            yield from _listed(tool.get("tools"))
+        elif isinstance(tool, dict):
+            yield tool
+
+
+def offered_tools(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """The tools a request offers: its ``tools``, and those of a Responses input's ``additional_tools`` items, where
+    Codex 0.172.0 gives them."""
+    found = list(_listed(body.get("tools")))
+    items = body.get("input")
+    for item in items if isinstance(items, list) else ():
+        if isinstance(item, dict) and item.get("type") == "additional_tools":
+            found.extend(_listed(item.get("tools")))
+    return found
+
+
+def shell_tool(tools: Any) -> tuple[str, dict[str, Any] | str] | None:
+    """The shell tool ``tools`` offers (an Anthropic or a Responses list, namespaces read through), the first of
+    ``SHELL_TOOLS``, with the arguments that call it, or for Codex's freeform ``exec`` the JavaScript that runs the
+    command; None when it offers none of them."""
+    offered: dict[str, dict[str, Any] | None] = {}
+    for tool in _listed(tools):
+        if tool.get("type", "custom") not in ("custom", "function") or not isinstance(tool.get("name"), str):
             continue
         schema = tool.get("input_schema", tool.get("parameters"))
-        if isinstance(tool.get("name"), str) and isinstance(schema, dict):
+        if isinstance(schema, dict):
             offered.setdefault(tool["name"], schema)
+        elif tool.get("type") == "custom" and tool["name"] == "exec":
+            offered.setdefault("exec", None)
     for name in SHELL_TOOLS:
         if name in offered:
-            return name, _arguments(offered[name])
+            schema = offered[name]
+            return name, CODE if schema is None else _arguments(schema)
     return None
 
 
@@ -118,12 +145,12 @@ def _brings_a_result(body: dict[str, Any], protocol: str) -> bool:
     )
 
 
-def step(body: dict[str, Any], protocol: str) -> tuple[str, tuple[str, dict[str, Any]] | None]:
+def step(body: dict[str, Any], protocol: str) -> tuple[str, tuple[str, dict[str, Any] | str] | None]:
     """What the turn answers ``body`` with: a ``final text`` once a tool's result is back, a ``tool call`` of the shell
     tool offered, or a ``text``."""
     if _brings_a_result(body, protocol):
         return "final text", None
-    tool = shell_tool(body.get("tools"))
+    tool = shell_tool(offered_tools(body))
     return ("tool call", tool) if tool is not None else ("text", None)
 
 
@@ -194,9 +221,25 @@ def responses(body: dict[str, Any]) -> Answer:
     """OpenAI's Responses API: a response whose one output item is the function call of the shell tool or the
     assistant's message, streamed as the API streams it, each event with its sequence number."""
     answered, tool = step(body, "responses")
-    if tool is not None:
-        arguments = json.dumps(tool[1])
+    if tool is not None and isinstance(tool[1], str):
+        # Codex's freeform tool: its input the code itself, streamed as the API streams a custom tool's input.
         item: dict[str, Any] = {
+            "type": "custom_tool_call",
+            "id": _id("ctc_"),
+            "call_id": _id("call_"),
+            "name": tool[0],
+            "input": tool[1],
+            "status": "completed",
+        }
+        added = item | {"input": "", "status": "in_progress"}
+        at = {"item_id": item["id"], "output_index": 0}
+        middle: list[dict[str, Any]] = [
+            {"type": "response.custom_tool_call_input.delta", **at, "delta": tool[1]},
+            {"type": "response.custom_tool_call_input.done", **at, "input": tool[1]},
+        ]
+    elif tool is not None:
+        arguments = json.dumps(tool[1])
+        item = {
             "type": "function_call",
             "id": _id("fc_"),
             "call_id": _id("call_"),
@@ -206,7 +249,7 @@ def responses(body: dict[str, Any]) -> Answer:
         }
         added = item | {"arguments": "", "status": "in_progress"}
         at = {"item_id": item["id"], "output_index": 0}
-        middle: list[dict[str, Any]] = [
+        middle = [
             {"type": "response.function_call_arguments.delta", **at, "delta": arguments},
             {"type": "response.function_call_arguments.done", **at, "arguments": arguments},
         ]

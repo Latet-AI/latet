@@ -20,6 +20,7 @@ import {
 } from './approvals'
 import { AGENT_LABEL } from './labels'
 import { useMe } from './me'
+import { useCardsWaiting } from './newParts'
 import { savedChangePending, whenStale } from './refused'
 import { DEFAULT_LIVE } from './reviewer'
 
@@ -33,9 +34,11 @@ export interface ApprovalsState extends QueueState {
   remove: (id: string) => void
   /** Takes a change to your settings out at once, after you decided on it. */
   removeChange: (id: string) => void
-  /** The batches and the change to your settings waiting for you (not what someone else decides on): the menu's count
-   * and the tab title. */
+  /** The batches, the change to your settings and the cards of what requests carried that Latet does not know yet that
+   * wait for you (not what someone else decides on): the menu's count and the tab title. */
   waiting: number
+  /** Reads again how many cards wait for you: after you decided one. */
+  reloadCards: () => void
 }
 
 const ApprovalsContext = createContext<ApprovalsState>({
@@ -46,6 +49,7 @@ const ApprovalsContext = createContext<ApprovalsState>({
   remove: () => undefined,
   removeChange: () => undefined,
   waiting: 0,
+  reloadCards: () => undefined,
 })
 
 export function useApprovals(): ApprovalsState {
@@ -105,7 +109,10 @@ export function ApprovalsProvider({ live, children }: { live: LiveReviewSettings
 
   useEffect(() => api.approvalsStream((event) => onEvent(event), setStream), [])
 
-  const count = waitingCount(queue)
+  // The cards that wait for you: a count the daemon reads with no detector, so the menu can read it every 30 seconds.
+  const cards = useCardsWaiting(true)
+  const reloadCards = cards.reload
+  const count = waitingCount(queue, cards.count)
   useEffect(() => {
     const name = t('app.name')
     document.title = count > 0 ? t('approvals.documentTitle', { count, name }) : name
@@ -134,8 +141,8 @@ export function ApprovalsProvider({ live, children }: { live: LiveReviewSettings
   const removeChange = useCallback((id: string) => setQueue((current) => withoutChange(current, id)), [])
 
   const value = useMemo<ApprovalsState>(
-    () => ({ ...queue, stream, live: shownLive, setLiveEnabled, remove, removeChange, waiting: count }),
-    [queue, stream, shownLive, setLiveEnabled, remove, removeChange, count],
+    () => ({ ...queue, stream, live: shownLive, setLiveEnabled, remove, removeChange, waiting: count, reloadCards }),
+    [queue, stream, shownLive, setLiveEnabled, remove, removeChange, count, reloadCards],
   )
   return <ApprovalsContext.Provider value={value}>{children}</ApprovalsContext.Provider>
 }

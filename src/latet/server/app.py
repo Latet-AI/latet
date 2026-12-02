@@ -145,7 +145,7 @@ from latet.server.machines import (
 from latet.server.master import MasterKey, check_master_key
 from latet.server.metrics import Metrics
 from latet.server.settings import APPS_API, SERVER_API, ServerSettings, read_secret_file
-from latet.server.shared import SharedSettings
+from latet.server.shared import SharedSettings, StaleSettings
 from latet.server.spaces import IdentityUnavailable, Spaces, SpaceUnavailable
 from latet.server.spaces import _long as space_long
 from latet.server.start_errors import SettingRefused, ValkeyUnavailable
@@ -1563,24 +1563,50 @@ def beat_said(server: Server) -> dict[str, Any]:
 
 
 # What the administration log is told once for the server, by the first instance to start with the release that brings
-# it (``server_notes``, migration 018), whatever restarts follow. 0.15.0's: a request member no request profile names is
-# read and checked by default (`unknown_members: check`), which every server moves to with no approval (the owner's
-# choice of 2026-11-16), so that an administrator who relied on the refusal finds when it changed.
-NEW_MEMBERS_NOTE = "unknown_members-default"
-NEW_MEMBERS_DEFAULTED = "setting.defaulted"
+# it (``server_notes``, migration 018), whatever restarts follow. 0.16.0's: a new request member or value waits for a
+# person's approval by default (`unknown_members: ask`), which every identity's settings on `check` move to with no
+# approval (notes/unknown-values-design.md, section 8), so that an administrator who relied on `check` finds when it
+# changed. (0.15.0's note, `unknown_members-default`, recorded the move to `check`.)
+NEW_PARTS_NOTE = "unknown_members-ask"
+NEW_PARTS_DEFAULTED = "setting.defaulted"
 _NOTED = "INSERT INTO server_notes (name, written) VALUES (%s, %s) ON CONFLICT (name) DO NOTHING RETURNING name"
 
 
-def note_new_members_default(server: Server) -> bool:
-    """0.15.0's default for new request members, recorded once for the server: the note's row and its entry of the
-    administration log in one transaction, the entry last (both kept, or neither); False when an instance wrote it
-    before. Two instances that start at once write it once: the second's row waits for the first's to commit, then
-    finds it there."""
+def note_new_parts_default(server: Server) -> bool:
+    """0.16.0's default for new request members and values, recorded once for the server: the note's row and its entry
+    of the administration log in one transaction, the entry last (both kept, or neither); False when an instance wrote
+    it before. Two instances that start at once write it once: the second's row waits for the first's to commit, then
+    finds it there. Each identity's settings move as its space is built (``PgSettings.move_to_ask``)."""
     with server.db.transaction() as conn:
-        if conn.execute(_NOTED, (NEW_MEMBERS_NOTE, float(server.clock()))).fetchone() is None:
+        if conn.execute(_NOTED, (NEW_PARTS_NOTE, float(server.clock()))).fetchone() is None:
             return False
-        details = {"value": "check", "version": __version__}
-        server.audit.record("server", NEW_MEMBERS_DEFAULTED, "unknown_members", details, conn=conn)
+        details = {"value": "ask", "version": __version__}
+        server.audit.record("server", NEW_PARTS_DEFAULTED, "unknown_members", details, conn=conn)
+    return True
+
+
+def move_shared_to_ask(server: Server) -> bool:
+    """The shared settings' `unknown_members: check`, which every row a release before 0.16.0 wrote holds (it dumped
+    each setting), moved to `ask`: a rule kept from an earlier version, in force for nobody (``shared.in_force``), that
+    0.16.0's default would have the log and `latet server rules export` name as kept. Written at the first start that
+    finds it, compared with the row as read (another write meanwhile: StaleSettings, and the next start looks again),
+    with its `shared.changed` entry in the same transaction, as the administration's writes are recorded; then
+    announced. False when there is nothing to move. Raises UnreadableShared for a row that does not open, and the
+    database's errors, nothing written."""
+    from latet.runtime import digest
+
+    stored = server.shared.stored()
+    if stored.unknown_members != "check":
+        return False
+    moved = stored.model_copy(update={"unknown_members": "ask"})
+    try:
+        with server.db.transaction() as conn:
+            # The write first: it sets the transaction's isolation, before any statement of it.
+            counter = server.shared.set(moved, actor="server", etag=digest(stored), conn=conn)
+            server.audit.record("server", "shared.changed", None, {"keys": ["unknown_members"]}, conn=conn)
+    except StaleSettings:
+        return False
+    server.shared.announce(counter)
     return True
 
 
@@ -1899,9 +1925,15 @@ def create_server_app(server: Server) -> Starlette:
             started = {"instance": server.instance, "version": __version__}
             await in_store(server.audit.record, "server", "server.started", None, started)
             try:
-                await in_store(note_new_members_default, server)
+                await in_store(move_shared_to_ask, server)
+            except Exception as exc:  # never a reason not to serve: nothing was written, and the next start moves it
+                log.warning("the shared settings' `unknown_members` is not moved to `ask` yet (%s)", type(exc).__name__)
+            try:
+                await in_store(note_new_parts_default, server)
             except Exception as exc:  # never a reason not to serve: nothing was written, and the next start writes it
-                log.warning("the default for new request members is not in the log yet (%s)", type(exc).__name__)
+                log.warning(
+                    "the default for new request members and values is not in the log yet (%s)", type(exc).__name__
+                )
             yield
         finally:
             server.launch_mutations.stop()

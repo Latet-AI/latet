@@ -148,14 +148,15 @@ zurückzukehren:
 latet upgrade --to 0.9.9
 ```
 
-Bei der Rückkehr zu der Version, unter der eine Kopie angelegt wurde, bietet es an, diese Kopie
-zurückzuspielen. Es nennt, wie viele Werte der Tresor seit der Kopie gelernt hat, die dabei
-verloren gingen, und fragt Sie in Ihrem Terminal. Standardmäßig bleiben Ihre Daten, wie sie sind: Die ältere
-Version liest sie weiterhin, wo die neuere nur etwas hinzugefügt hat. Spielen Sie die Kopie zurück,
-werden Ihre jetzigen Dateien zuerst in eine eigene Kopie gesichert; scheitert das Zurückspielen auf
-halbem Weg, kommen Ihre Dateien an ihren Platz zurück, und der Befehl meldet das. Einer älteren Version fehlen
-die Korrekturen der späteren: Ein Agent kann `latet upgrade --to` auf eine ältere Version nicht
-ausführen, das tun Sie selbst.
+Bei der Rückkehr zu der Version, unter der eine Kopie angelegt wurde, bietet es an, diese Kopie zurückzuspielen. Es
+nennt, wie viele Werte der Tresor seit der Kopie gelernt hat, die dabei verloren gingen, und fragt Sie in Ihrem
+Terminal. Standardmäßig bleiben Ihre Daten, wie sie sind: Die ältere Version liest sie weiterhin, wo die neuere nur
+etwas hinzugefügt hat. Bei der Rückkehr von 0.16.0 zu einer früheren Version setzen Sie `unknown_members` zuerst auf
+`check` oder `refuse` und bei einem Projekt mit `ask` auf `refuse`: Frühere Versionen starten nicht mit einem `ask` in
+`config.yaml` und lassen es in der `latet.yaml` eines Repositorys weg. Spielen Sie die Kopie zurück, werden Ihre
+jetzigen Dateien zuerst in eine eigene Kopie gesichert; scheitert das Zurückspielen auf halbem Weg, kommen Ihre Dateien
+an ihren Platz zurück, und der Befehl meldet das. Einer älteren Version fehlen die Korrekturen der späteren: Ein Agent
+kann `latet upgrade --to` auf eine ältere Version nicht ausführen, das tun Sie selbst.
 
 ## Mit einem KI-Agenten installieren
 

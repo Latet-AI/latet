@@ -430,14 +430,18 @@ and lose them when they leave it.
 | --- | --- | --- |
 | user | their own data, and the API keys they control | their settings, above the company's floor; a controlled key's |
 | group lead | their groups' reports | nothing |
-| security | every report | the policy, terms, approvals, SIEM |
+| security | every report; under central approvals, people's texts and a company card's values, in a company sign-in session | the policy, terms, approvals, SIEM |
 | auditor | reports, the policy's history and the administration log, read-only | nothing |
 | admin | people, groups and API keys | sign-in, roles, the license, API keys and who controls them |
 
 On the command line the roles are `group-lead`, `security`, `auditor` and `admin`. A group lead sees the reports of
-every group they are in. No role gives a view of another person's values, texts or history. An administrator who makes
-a code for someone and connects as them is recorded in the administration log and shown to that person: in a notice
-for 14 days, and in the list of their computers always (see [Connecting a computer](#connecting-a-computer)).
+every group they are in. No role gives a view of another person's vault or history. Under [central
+approvals](../approvals/), the security role opens another person's texts in the Live Reviewer and a company card's
+values of New in requests, only in a session opened with the company's sign-in, and nothing is shown before its opening
+is written to the administration log: a text's first opening by each person of the role, a company card's values once an
+hour at most for each person and card. An administrator who makes a code for someone and connects as them is recorded in
+the administration log and shown to that person: in a notice for 14 days, and in the list of their computers always (see
+[Connecting a computer](#connecting-a-computer)).
 
 A role given to a group that SCIM pushes goes to whoever holds a SCIM token too, since a token can put people in that
 group: the **People and groups** page says so. Give roles to groups made by hand where that matters.

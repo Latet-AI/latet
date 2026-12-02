@@ -1706,7 +1706,7 @@ def test_every_setting_an_apply_changes_is_put_back_as_it_ran(tmp_path, monkeypa
             change(runtime)
         made = {named: object() for named in settings}  # what an apply leaves, each its own
         # A way of reading new members is one of two (the mediator refuses any other): the one that did not run.
-        assert ran["self.mediator.unknown_members"] == "check"
+        assert ran["self.mediator.unknown_members"] == "ask"  # the default since 0.16.0
         made["self.mediator.unknown_members"] = "refuse"
         for named in settings:
             setattr(owners[named], named.rsplit(".", 1)[1], made[named])

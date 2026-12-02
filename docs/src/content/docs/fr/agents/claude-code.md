@@ -172,9 +172,10 @@ Quand `ANTHROPIC_BASE_URL` pointe vers lui, chaque requête passe par le daemon,
   requête](../../concepts/protection-scope/#chaque-partie-dune-requête)), sauf un nouvel en-tête
   `anthropic-*` ou une nouvelle valeur d'`anthropic-beta`, qui passent une fois lus par la
   vérification finale, et un nouvel en-tête `x-claude-code-*`, qu'il retire et compte ; un membre du
-  corps qu'aucun profil ne nomme encore est lu en entier et vérifié, et passe tel quel quand rien en
-  lui ne serait masqué et qu'il ne nomme rien sur quoi le fournisseur agit ([Nouveaux membres des
-  requêtes](../../getting-started/upgrading-to-0-11/#nouveaux-membres-des-requêtes)) ;
+  corps qu'aucun profil ne nomme encore, ou une nouvelle valeur, est lu en entier et vérifié, et attend
+  votre approbation dans le tableau de bord quand rien en lui ne serait masqué et qu'il ne nomme rien
+  sur quoi le fournisseur agit, ou passe tel quel sous `unknown_members: check` ([Nouveaux membres et
+  nouvelles valeurs](../../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)) ;
 - sinon, transmet le corps octet pour octet, et les en-têtes moins ceux qu'il retire et compte
   ([Les en-têtes que Latet retire](../../getting-started/upgrading-to-0-11/#les-en-têtes-que-latet-retire)) ;
 - enregistre l'échange pour le [tableau de bord](../../dashboard/), sans ses identifiants.

@@ -70,19 +70,23 @@ sendet nichts, was es nicht erfasst hat:
   geht durch, und ein neuer `x-claude-code-*`-Header wird entfernt.
 - **Der Body.** Seine Texte werden maskiert, oder geprüft, wo Latet die Anfrage nur prüft. Jedes
   andere Element muss seine Form haben (die ID eines Modells, der Name eines Tools, eine
-  Einstellung) und wird von der abschließenden Prüfung gelesen, wo es Text enthält. Ein Element, das
-  noch kein Profil nennt, wird ganz gelesen und geprüft: Es geht unverändert hinaus, wenn darin
-  nichts maskiert werden müsste und es keine Datei, keine Adresse, keine gespeicherte Unterhaltung
-  und kein Modell nennt, und sonst wird die Anfrage abgelehnt, und dem Agenten wird gesagt, wo das
-  Element stand, nie sein Name ([Neue Elemente in
-  Anfragen](../../getting-started/upgrading-to-0-11/#neue-elemente-in-anfragen)). `unknown_members:
-  refuse` lehnt solche Elemente ab wie vor 0.15.0: Eine Anfrage, die eines enthält, wird abgelehnt,
-  außer das Element enthält bei einer Anfrage, die Latet nur prüft, einen Text oder eine Liste von
-  Texten außerhalb eines Elements des Anbieters, die die abschließende Prüfung liest.
+  Einstellung) und wird von der abschließenden Prüfung gelesen, wo es Text enthält. Was noch kein
+  Profil nennt, ein neues Element oder ein neuer Wert eines Elements, das Latet kennt (ein Steuerwert,
+  eine ID oder ein Cache-Schlüssel in einer neuen Form, ein neues Modell), wird ganz gelesen und
+  geprüft: Wenn darin etwas maskiert werden müsste, es eine Adresse oder die ID einer gespeicherten
+  Ressource enthält oder der Name eines neuen Elements auf eine Datei, eine Adresse, eine gespeicherte
+  Unterhaltung oder ein Modell verweist, wird die Anfrage abgelehnt, und dem Agenten wird gesagt, wo es
+  stand, nie sein Name; sonst wartet die Anfrage, bis Sie es im Dashboard freigeben
+  ([Neue Elemente und Werte](../../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)). Das
+  ist `unknown_members: ask`, die Voreinstellung. `check` sendet es nach der Prüfung unverändert,
+  außer einem neuen Modell, das auf Ihre Freigabe wartet; `refuse` lehnt eine solche Anfrage ab wie
+  vor 0.15.0, auch wegen eines Textfelds, das kein Profil nennt, bei einer Anfrage, die Latet nur
+  prüft.
 
 Im Dashboard zeigt jeder Austausch, ob jeder Teil seiner Anfrage gelesen wurde oder was einen Teil
 durchgelassen hat: *nur geprüft* (ein Wert, den die abschließende Prüfung gelesen hat und nicht
-maskieren musste), *ein Feld, das noch kein Anfrageprofil vorsieht, gelesen und geprüft*, *durch eine
+maskieren musste), *ein Feld, das noch kein Anfrageprofil vorsieht, gelesen und geprüft*, *ein neuer Wert, den Sie
+freigegeben haben* (oder *den das Sicherheitsteam Ihres Unternehmens freigegeben hat*), *durch eine
 Regel erlaubt* (eine der eingebauten Regeln von Latet, etwa für die
 verschlüsselten Felder, die der Anbieter selbst zurückgibt) oder eine
 [Ausnahme](../../getting-started/upgrading-to-0-11/#eine-genaue-ausnahme-genehmigen), die Sie
@@ -228,8 +232,8 @@ Standort einer Websuche) und die übrigen Einstellungen der Anfrage müssen jewe
 die ihr Profil ihnen gibt, und werden von der abschließenden Prüfung gelesen, wo sie Text enthalten;
 eines, das noch kein Profil nennt, wird ganz gelesen und geprüft und stoppt die Anfrage, wenn darin
 etwas maskiert werden müsste oder es eine Datei, eine Adresse, eine gespeicherte Unterhaltung oder
-ein Modell nennt ([Neue Elemente in
-Anfragen](../../getting-started/upgrading-to-0-11/#neue-elemente-in-anfragen)). In Claude Code
+ein Modell nennt, und wartet sonst auf Ihre Freigabe ([Neue Elemente und
+Werte](../../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)). In Claude Code
 maskiert das Plugin die Beschreibungen der Tools, und die abschließende Prüfung liest `metadata`,
 das Schema einer strukturierten Ausgabe und die Schemas der Tool-Parameter (siehe unten). Ein
 anderer Client als Claude Code auf einem Weg, den Latet nur prüft (die Anmeldung eines Abonnements,

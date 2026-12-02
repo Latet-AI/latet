@@ -1,6 +1,6 @@
 """What a Latet keeps, behind protocols: the vault and the history, the conversations and the blocks they recorded,
-their texts as they left, what waits for a person, the live feeds, the dashboard's sign-ins, the settings, the AWS
-sessions and the locks of jobs.
+their texts as they left, what waits for a person, the approved new parts, the live feeds, the dashboard's sign-ins, the
+settings, the AWS sessions and the locks of jobs.
 
 On a computer they are this process's memory, SQLite and files (``latet.state.local``); on a Latet server PostgreSQL
 and Valkey (``latet.server``), so that any instance serves any request. The engine, the gateway, the bridge and the
@@ -13,19 +13,23 @@ The worker threads (the engine's, the plugin's, the recorder's, the dashboard's)
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     import asyncio
+    from datetime import datetime
 
     from latet.config import Config
     from latet.engine.pipeline import Session
     from latet.engine.types import Replacement
     from latet.engine.vault import Entity
     from latet.gateway.approvals import Batch, Change, Decision
+    from latet.gateway.approved_parts import ApprovedPart, PartState
+    from latet.gateway.cards import CardsChange, CardsKept
+    from latet.gateway.declared_parts import Declared
     from latet.gateway.sigv4 import AwsCredentials
     from latet.storage.exchanges import ExchangeRecord
 
@@ -739,6 +743,13 @@ class SettingsStore(Protocol):
         log and goes on with them."""
         ...
 
+    def move_to_ask(self) -> bool:
+        """The upgrade to 0.16.0's move (``protection.move_to_ask``) of the settings and the settings approved last as
+        they are kept, written together, before a start reads and compares them; ``load`` and ``reviewed`` read a
+        record not moved yet as moved all the same. True when anything was written. Raises ``OSError`` when it cannot
+        be written, and ``ValueError`` for what is kept and cannot be read: the start says so and goes on."""
+        ...
+
     def prepare(self, config: Config, *, strict: bool = False) -> Config:
         """The settings as they apply: ``config`` itself on a computer; on a server the shared settings with the
         identity's part of ``config`` on top. With ``strict``, raises when ``config`` drops an item set for
@@ -777,6 +788,87 @@ class AwsSessions(Protocol):
 
     def drop_session(self, session: str) -> bool:
         """Forget them; whether they were here."""
+        ...
+
+
+class PartsBackend(Protocol):
+    """The approved new parts (``gateway.approved_parts``): what a card's approval made, kept sealed (each holds a
+    request's value, a member's name, the place it was met at) for every process that serves its scope, with a counter
+    that every write moves in its own transaction and that only grows, so that whoever holds them in memory
+    (``gateway.approved_parts.ApprovedParts``, at the counter it read them at) knows when to read them again. And the
+    cards that wait for someone to decide them (``gateway.cards``), their parts' tallies and the refused parts'
+    records, sealed too, each row bound to the counter it was written at. A computer's is ``state.local.LocalParts``,
+    a server's space's ``server.space_parts.PgParts`` (whose counter every write moves, cards' too, so that the other
+    instances read both again).
+
+    Who calls: the event loop, awaiting each method (the new parts read again, a decision on a card, a revoke, a
+    renewal from the dashboard): where its store is a disk or a network away, the work runs in a thread and the loop
+    serves the other requests meanwhile."""
+
+    async def load(self) -> tuple[list[ApprovedPart], int]:
+        """Every approved part kept, and the counter they were read at. One that does not open (another root key's), is
+        not a record this version reads, or was written back over a later write of it is left out: it grants nothing."""
+        ...
+
+    async def write_approvals(self, rows: Sequence[ApprovedPart], *, card: str | None = None) -> int:
+        """Keep ``rows``, new approvals, in one transaction with the end of ``card`` (the card they decide, its row
+        gone at the write after its own); the counter after it. Raises ``ValueError`` for an id kept already, and
+        ``gateway.approved_parts.ApprovalsFull`` for approvals past their scope's bound as the store counts it then:
+        nothing is written either way. No rows: no approval written, the counter as it is."""
+        ...
+
+    async def load_cards(self) -> CardsKept:
+        """The cards that wait (``gateway.cards``), their parts' tallies and the refused parts' records, read at one
+        moment. One that does not open (another root key's), is not a record this version reads, sits under another id
+        or scope than its row's, or was written back below the highest write of it, is left out: it counts for
+        nothing."""
+        ...
+
+    async def write_cards(self, change: CardsChange) -> int:
+        """Write ``change`` in one transaction: each card, tally and refused part at its counter, one past the one kept
+        (1 for a new row), its row sealed and bound to its scope, id and counter (``<kind>:<owner>:<id>:<counter>``),
+        or gone; a card's counter row kept 30 days after it is decided or dropped, the highest counter of each only
+        growing; and the approvals of a decision (``change.approvals``), counted against their bound as
+        ``write_approvals`` counts them, which move the approvals' counter. The approvals' counter after it. Raises
+        ``gateway.cards.CardStale`` for a row not at the write it was read at (another process wrote it, or it ended),
+        and ``ApprovalsFull``: nothing is written either way."""
+        ...
+
+    async def set_state(self, id: str, state: PartState, *, actor: str | None = None) -> int | None:
+        """One approval's state (a revoke, a suspension), the counter after it; None where no approval of that id is
+        kept. A revoked one stays revoked (``ValueError``), and ``declared`` is a release's alone (``declare``:
+        ``ValueError`` here, nothing written). A revoke ends it at the store's own time (its end moved back to then,
+        never before it was granted), so that ``prune`` lets it go 30 days later. ``actor``: who revoked it, as a
+        server's administration log names them (the person, ``admin:<token id>``), always given by the caller; a
+        server's store refuses a revoke without one (``ValueError``)."""
+        ...
+
+    async def declare(self, declared: Collection[Declared], *, actor: str | None = None) -> int:
+        """Each approval a release declares moved to ``declared`` (``gateway.declared_parts.declaring``: one in force,
+        by its value, that an entry of ``declared`` names exactly), ending at the store's own time (``declared_at``),
+        so that ``prune`` lets it go 30 days later; read and written in one write, which moves the counter once. The
+        counter after it: as it was where none is. Safe to run twice, and at once: a row moved already is left as it
+        is. ``actor``: who declared it, as a server's administration log names it (``declared_parts.ACTOR``); a
+        server's store refuses a declaration without one (``ValueError``) and writes an entry for each approval it
+        moves, by kind and place, never a value (``approval.new_part.declared``)."""
+        ...
+
+    async def prune(self, before: datetime) -> int:
+        """Every approval whose end is before ``before`` (one that ended, or was revoked, by then) deleted, in one
+        write that moves the counter; the counter after it, as it was where none is. It only narrows: an approval
+        ended grants nothing."""
+        ...
+
+    async def refuse_for(self, id: str, person: str) -> int | None:
+        """A company's approval refused by ``person`` for themselves (their requests ask again), the counter after it;
+        None where no approval of that id is kept."""
+        ...
+
+    async def renew(self, id: str, ends: datetime, *, actor: str | None = None) -> int | None:
+        """One approval renewed until ``ends``, granted anew at the store's own time, never at one the caller gives: a
+        computer's clock (``LocalParts``), a server's database clock (its space's and the company's stores). An
+        ``ends`` more than 90 days past that time raises ``ValueError``, nothing written. The counter after it; None
+        where no approval of that id is kept. ``actor``: who renewed it, as ``set_state``'s."""
         ...
 
 

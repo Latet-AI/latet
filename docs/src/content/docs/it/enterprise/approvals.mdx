@@ -1,12 +1,13 @@
 ---
 title: Approvazioni centrali
-description: Su un server di Latet, le modifiche che riducono la protezione e, se la tua azienda lo sceglie, i testi del Revisore Live, decisi dal suo team di sicurezza invece che da chi li ha chiesti.
+description: Su un server di Latet, le modifiche che riducono la protezione, ciò che le richieste portano e che Latet non conosce ancora e, se la tua azienda lo sceglie, i testi del Revisore Live, decisi dal suo team di sicurezza invece che da chi li ha chiesti.
 ---
 
 import Screenshot from '../../../../components/Screenshot.astro';
 
-Senza approvazioni centrali, una modifica che riduce la protezione attende la persona di cui cambia le impostazioni, e
-il [Revisore Live](../../concepts/live-review/) chiede a quella persona cosa fare di ogni nuovo testo. Su un
+Senza approvazioni centrali, una modifica che riduce la protezione attende la persona di cui cambia le impostazioni,
+ogni persona approva ciò che le sue richieste portano e che Latet non conosce ancora, e il
+[Revisore Live](../../concepts/live-review/) chiede a quella persona cosa fare di ogni nuovo testo. Su un
 [server di Latet](../../getting-started/server/) con Latet Enterprise può decidere invece il team di sicurezza della tua
 azienda. Chi attende vede chi decide, e può ritirare ciò che ha chiesto, ma non approvarlo.
 
@@ -17,6 +18,10 @@ azienda. Chi attende vede chi decide, e può ritirare ciò che ha chiesto, ma no
   più basso, il revisore locale disattivato, una destinazione spostata. Su un server arrivano dai salvataggi della
   persona nella dashboard, importazione di regole compresa, e da ciò che il server trova ridotto quando applica di nuovo
   le sue impostazioni o crea il suo spazio. Ciò che aggiunge protezione si applica comunque subito.
+- **Ciò che le richieste portano e che Latet non conosce ancora** (un nuovo valore, una nuova forma di ID o di chiave
+  di cache, un nuovo modello o un nuovo campo), che con `unknown_members: ask`, il valore predefinito, attende
+  un'approvazione: una sola approvazione del team di sicurezza fa passare ogni persona e ogni chiave API
+  ([Novità nelle richieste](#novità-nelle-richieste)).
 - **I testi del Revisore Live**, se la tua azienda lo sceglie. È il server a mascherare, quindi i testi sono già lì.
 
 Quando un amministratore riduce le impostazioni condivise del server (`latet server config set`), ogni persona decide
@@ -72,8 +77,9 @@ latet server approvals set --changes security --live-review security
 latet server approvals show
 ```
 
-Finché non li imposti, entrambi valgono `self`: ogni persona decide sulle proprie modifiche e sui propri testi, e le
-modifiche di una chiave vanno alle altre persone che la controllano, come sopra. La licenza deve elencare `approvals`.
+Finché non li imposti, entrambi valgono `self`: ogni persona decide sulle proprie modifiche e sui propri testi, e le modifiche di una chiave vanno alle altre persone che la controllano, come sopra. `--changes security` manda al team
+di sicurezza anche le schede delle novità nelle richieste, e così fa `exceptions: company` nelle
+[regole bloccate](../locked-rules/#eccezioni) dell'azienda. La licenza deve elencare `approvals`.
 Ogni cambio di chi decide è conservato nel registro amministrativo del server (`approvals.changed`, con cosa è cambiato
 e il token che l'ha cambiato). Vale per ciò che si apre da quel momento: ciò che attende mantiene il suo percorso, anche
 quando viene chiesto di nuovo. Impostalo quando ogni istanza usa questa versione con Latet Enterprise: un'istanza di una
@@ -98,12 +104,14 @@ Con `--changes security`, disattivarlo riduce la protezione, quindi anche questo
 
 ## Cosa vede chi ha chiesto
 
-<Screenshot name="approvals-security" alt="La pagina Approvazioni di una persona per cui decide il team di sicurezza della sua azienda: una nota che nomina Daniel Okafor e Mark Ellis per le modifiche e per i testi, e un testo in attesa con un avviso che dice che lo esamina il team di sicurezza, e il solo pulsante Non inviare" caption="Approvazioni, dove decide il team di sicurezza: la persona può fermare un testo, non approvarlo." />
+<Screenshot name="approvals-security" alt="La pagina Approvazioni di una persona per cui decide il team di sicurezza della sua azienda: una nota che nomina Daniel Okafor e Mark Ellis per le modifiche e per i testi, e che dice che i nuovi valori e i nomi di campo vanno al team di sicurezza, che li approva per tutti; e un testo in attesa con un avviso che dice che lo esamina il team di sicurezza, e il solo pulsante Non inviare" caption="Approvazioni, dove decide il team di sicurezza: la persona può fermare un testo, non approvarlo." />
 
 - **Nella dashboard,** la pagina **Approvazioni** dice cosa va al team di sicurezza e chi ne fa parte, al massimo venti
-  nomi e quante altre persone, o che per ora nessuno può decidere. Una modifica vi attende con *Una modifica alle tue
+  nomi e quante altre persone, o che per ora nessuno può decidere, e che *I nuovi valori e i nomi di campo che i tuoi agenti inviano vanno al
+  team di sicurezza della tua azienda, che li approva per tutti.* Una modifica vi attende con *Una modifica alle tue
   impostazioni attende il team di sicurezza della tua azienda* e i loro nomi; un testo attende con un avviso che dice
-  che il team di sicurezza lo esamina, e lo vede. La persona può scegliere **Annullala**, o **Non inviare** per il
+  che il team di sicurezza lo esamina, e lo vede; una scheda di novità con *In attesa del team di sicurezza della tua
+  azienda*. La persona può scegliere **Annullala**, o **Non inviare** per il
   testo; approvare spetta al team di sicurezza.
 - **Un salvataggio nella dashboard** che riduce la protezione non si applica: attende come le altre modifiche, e la
   pagina lo dice, con le impostazioni in uso nel modulo.
@@ -165,6 +173,104 @@ suo interno vanno persi ed escono dalla coda come abbandonati; le modifiche rest
 disattivato o rimosso nel frattempo esce dalla coda come *decaduta*, perché nessuno può più eseguire una decisione lì:
 riattivato l'account, la persona ritira una modifica che attende ancora, e la chiede di nuovo.
 
+## Novità nelle richieste
+
+Ciò che una richiesta porta e che Latet non conosce ancora, un nuovo valore, una nuova forma di ID o di chiave di cache,
+un nuovo modello o un nuovo campo, attende un'approvazione su una scheda con `unknown_members: ask`, il valore
+predefinito ([Nuovi membri e nuovi valori](../../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)). Senza
+approvazioni centrali, ogni persona decide le schede delle proprie richieste, e la sua approvazione fa passare solo le
+sue richieste. Con le approvazioni centrali le decide il team di sicurezza, nella pagina **Approvazioni aziendali**,
+sotto *Novità nelle richieste*, e una sola approvazione vale per tutti:
+
+- **Per tutti.** Una scheda di richieste verso una destinazione integrata o condivisa è dell'azienda: le richieste di
+  ogni persona e chiave API che portano lo stesso insieme di novità si uniscono a essa, e la sua approvazione fa passare
+  ogni persona e ogni chiave API del server, per quella destinazione, con il suo nome e il suo indirizzo insieme, e quel
+  profilo di richiesta. Anche una scheda di richieste verso una destinazione propria di una persona va al team di
+  sicurezza, e la sua approvazione fa passare solo quella persona; un'approvazione aziendale non vale mai per una
+  destinazione propria di una persona, nemmeno con lo stesso nome.
+- **Cosa vede ogni persona.** La sua scheda e il suo scambio dicono *In attesa del team di sicurezza della tua azienda*,
+  e al suo agente viene detto *Your security team reviews them; you can retry once they approve.* In **Agenti
+  protetti**, un'approvazione aziendale è elencata con il tipo, la posizione e la destinazione, e il valore, come la
+  posizione di un campo nuovo, solo dove lo hanno portato le sue richieste. *Rifiuta per me* la rifiuta solo per quella
+  persona: le sue richieste che la portano tornano allora ad attendere il team di sicurezza. Solo il team di sicurezza
+  la revoca per tutti.
+- **Chiavi API.** Con le approvazioni centrali, le richieste di una chiave API si uniscono alle schede dell'azienda.
+  Senza, con una licenza che elenca `approvals`, le schede di una chiave che alcune persone controllano vanno a quelle
+  persone, e quelle di una chiave che nessun altro controlla all'amministrazione del server, che le decide con `latet
+  server new-parts`; senza una licenza del genere, le schede di ogni chiave vanno all'amministrazione. In ogni caso
+  un'approvazione fa passare solo quella chiave, e si decide in base a tipi, posizioni e conteggi.
+
+<Screenshot name="company-new-parts" alt="Approvazioni aziendali, Novità nelle richieste: una scheda per tutti di richieste verso chatgpt con i valori mostrati, un nuovo valore xhigh in /reasoning/effort e un nuovo campo che contiene plain, ciascuno visto da 14 persone in 52 richieste, il campo anche con Approva qualsiasi testo qui; una scheda con un nuovo modello i cui valori non sono mostrati, che anche chi decide ha inviato; e sotto le approvazioni del team di sicurezza, una di un nuovo campo per qualsiasi testo, con Revoca" caption="Novità nelle richieste in Approvazioni aziendali: una sola approvazione per ogni persona e chiave API." />
+
+### Chi può decidere
+
+Una scheda va alle persone del ruolo Sicurezza, e nessuno approva qualcosa che avrebbe potuto creare da sé. Chi ha
+chiesto una parte sono tutte le persone le cui richieste l'hanno portata, e tutte quelle che controllano una chiave API
+le cui richieste l'hanno portata. Una persona del team di sicurezza che è tra chi ha chiesto una parte la approva solo
+quando almeno altre due persone l'hanno inviata, nessuna tramite una chiave che controlla chi decide: una nuova versione
+di un agente arriva a molte persone insieme, mentre qualcosa che una persona si è inventata arriva solo a lei. La scheda
+dice allora *L'hai inviato anche tu: lo decide un'altra persona del team di sicurezza, oppure prima devono inviarlo
+altre due persone.* Chi ha chiesto una parte viene contato da ciò che Latet ne conserva, ed è un limite della regola.
+Per un solo valore contano solo le schede in attesa: chi ha avuto una scheda di quel valore che non c'è più (decisa,
+rifiutata, o scartata perché la sua più vecchia, oltre le sue 16 o mentre le 512 dell'azienda sono piene) non viene
+contato. Per qualsiasi testo contano anche i registri delle parti rifiutate e le approvazioni ancora elencate in quel
+campo, il registro di una parte rifiutata solo finché l'ambito lo conserva (i suoi 256 registri più recenti, per i loro
+30 giorni): chi ha avuto la scheda scartata, o il registro spinto fuori da rifiuti più recenti, non viene contato. Dove
+nessuno del team di sicurezza può approvare una parte, perché ciascuno l'ha inviata, la scheda lo dice, e un
+amministratore può aggiungere qualcuno al ruolo. Dai il ruolo ad almeno due persone, come per il resto delle
+approvazioni centrali.
+
+### I valori, e le loro garanzie
+
+L'elenco mostra ogni scheda per tipi, posizioni e conteggi (*un nuovo valore* in `/reasoning/effort`, *visto da 14
+persone in 52 richieste*), mai un valore, e un campo nuovo senza nome né posizione, perché la sua posizione è fatta dei
+nomi che il client ha scelto: *Il nome e la posizione si vedono con i valori.* Per decidere su un nuovo modello, però,
+il team di sicurezza deve vederne il nome. **Mostra i valori** mostra i valori di una scheda aziendale come le
+richieste li hanno inviati (un valore, la forma di un ID o di una chiave di cache, il nome di un modello), con le
+garanzie dei testi del Revisore Live:
+
+- solo a una persona del ruolo Sicurezza, dalle pagine del server stesso, in una sessione della dashboard aperta con
+  l'account aziendale ([accesso unico](../sign-in/#accesso-unico)): una sessione aperta con `latet dashboard` elenca
+  le schede e non apre nessun valore, e decide comunque in base a tipi, posizioni e conteggi, a meno che le impostazioni
+  di accesso non chiedano l'account aziendale per ciò che vale per tutti (`company_changes: sso`): allora non decide
+  nulla;
+- ogni apertura è scritta nel registro amministrativo prima che si mostri qualcosa: `approval.opened`, di tipo
+  `new-parts`, che nomina la scheda e mai un valore, al massimo una volta all'ora per ogni persona che decide e per ogni
+  scheda. Una scheda la cui apertura non si può scrivere lì non mostra nulla (503);
+- a ogni persona viene detto, nella sua dashboard e nella nota di aggiornamento, che i nuovi valori e i nomi di campo
+  che i suoi agenti inviano vanno al team di sicurezza, anche con la sua cronologia su `off`: questa tiene quei valori
+  fuori dalla sua dashboard, non da una scheda aziendale che il team di sicurezza apre.
+
+Gli amministratori, gli auditor e chi controlla una chiave API vedono solo tipi, posizioni e conteggi:
+nessuna scheda di una chiave API mostra i suoi valori. Dove la legge richiede un accordo prima di usare uno strumento
+che consente di controllare i dipendenti (in Italia e in Germania, per esempio), l'azienda conclude prima
+quell'accordo, come per i testi del Revisore Live.
+
+Ogni valore viene controllato di nuovo con le regole e la cassaforte di chi l'ha chiesto quando la scheda viene mostrata
+e quando viene decisa: una parte che ora un rilevatore ferma non viene mostrata né approvata, e la scheda la conta.
+*Approva* e *Approva tutto* approvano le parti mostrate; *Rifiuta* rifiuta la scheda per 30 giorni, finché il suo
+registro resta tra i 256 più recenti che l'azienda conserva (per una destinazione propria di una persona, quella
+persona), e agli agenti delle sue richieste viene detto che l'ha rifiutata il team di sicurezza. Le richieste di una
+persona che porta per la prima volta una parte rifiutata dopo il rifiuto, o che arriva dopo i 64 richiedenti che una
+scheda conserva, vengono rifiutate anch'esse per il resto di quei 30 giorni, senza nulla elencato sotto i suoi
+*Rifiutati*; le parole dette al suo agente dicono comunque che l'ha rifiutata il team di sicurezza. Sotto le schede,
+*Approvati dal team di sicurezza* elenca le approvazioni dell'azienda: cosa lascia passare ciascuna, dove, per chi,
+quante persone l'hanno rifiutata per sé, e il suo stato, ognuna per 90 giorni al massimo: da questo elenco non si
+rinnova, e una volta scaduta, la richiesta successiva che la porta apre una nuova scheda. *Revoca* ne ferma una subito
+per tutti quelli a cui si applicava, su ogni istanza, dalla richiesta e dal frame successivi, anche con le approvazioni
+centrali disattivate. L'azienda ha al massimo 512 approvazioni, e 512 schede attendono alla volta.
+
+Accanto a un campo nuovo il cui valore è un testo, *Approva qualsiasi testo qui* approva qualsiasi testo in quella
+posizione, per tutti (sulla destinazione propria di una persona, per quella persona; sulla scheda di una chiave API,
+solo per quella chiave), così un campo il cui valore breve cambia a ogni richiesta non resta più in attesa. Questa
+approvazione segue ogni regola che segue ogni altra: la regola di chi l'ha chiesto (che conta chiunque abbia inviato
+quel campo con qualsiasi valore su una scheda in attesa, nel registro di una parte rifiutata o in un'approvazione ancora
+elencata, perché l'approvazione li raggiunge tutti), i 90 giorni, la revoca per tutti e gli stati della licenza
+descritti più sotto. Non viene mai offerto per un valore nuovo di un campo che Latet conosce, un ID, una chiave di cache
+o un modello; non conserva alcun valore, e *Approvati dal team di sicurezza* lo elenca come *Qualsiasi testo*. Ogni
+rilevatore legge comunque ogni valore in ogni richiesta, e ciò che trova ferma ancora la richiesta; una parola che
+nessun rilevatore riconosce esce da quel campo senza che nessuno l'abbia vista ([Sicurezza](../../security/)).
+
 ## Quando la licenza cambia
 
 Quando la licenza scade o è in pausa, ciò che attende mantiene il suo percorso e il team di sicurezza continua a
@@ -185,6 +291,18 @@ approvazioni mentre il server ha una chiave API, le cui modifiche vanno allora a
 invece che alle altre persone che la controllano. La pagina **Licenza**, `latet server license install` e
 `latet server license remove` chiedono conferma prima, e la voce nel registro amministrativo dice che le approvazioni
 centrali smettono di valere.
+
+Le schede delle novità seguono gli stessi stati. Quando la licenza scade o viene sospesa, il team di sicurezza continua
+a deciderle, e le approvazioni dell'azienda e quelle di chi controlla una chiave API continuano a valere. Quando una
+prova finisce, nessuno le decide: attendono, nessun valore si apre, e le approvazioni dell'azienda e di chi controlla le
+chiavi smettono di valere, mostrate come sospese, e smettono di valere anche finché il file della licenza non si può
+usare (modificato o illeggibile), fino a quando non viene sistemato. Quando la licenza viene rimossa, o non elenca più
+le approvazioni, le schede tornano a ogni persona, quelle di una chiave API all'amministrazione, e quelle approvazioni
+smettono di valere. Se le approvazioni centrali vengono disattivate con la licenza ancora valida (`--changes self`), le
+schede dell'azienda in attesa vengono scartate, e la richiesta successiva di ogni persona apre una scheda sua; le
+approvazioni dell'azienda continuano a valere finché non vengono revocate, cosa che il team di sicurezza può ancora
+fare, o scadono. Finché le schede di una persona vanno al team di sicurezza, un'approvazione che quella persona aveva
+dato prima per sé non fa passare nulla.
 
 Diverso è il caso di un'eccezione di richiesta finché la licenza elenca ancora le regole bloccate e le direttive
 dicono `exceptions: company`: quando la licenza non elenca più le approvazioni, un'eccezione chiesta di nuovo resta in
@@ -224,6 +342,15 @@ scrivere non viene eseguita (503), e la pagina lo dice. Una modifica o un testo 
 quando si apre non attende: il salvataggio viene rifiutato (503) e non si applica nulla, oppure il testo non viene
 inviato.
 
+Approvare le novità è nel registro amministrativo come `approval.new_part`, scritto nella stessa transazione: l'id
+dell'approvazione, il suo tipo, la sua posizione (non quella di un campo nuovo, che è fatta dei nomi del client), il nome
+della sua destinazione, il suo profilo di richiesta, il suo ambito, chi l'ha data e la decisione (`approve` o `renew`),
+mai un valore; il suo autore è chi ha deciso, la persona sulla propria scheda o il token dell'amministrazione. Una
+revoca è `approval.new_part.revoked`. Quando una versione di Latet impara ciò che un'approvazione faceva passare, il suo
+primo avvio scrive `approval.new_part.declared`, da parte di `server`, con la versione che l'ha dichiarato (`since`):
+l'approvazione non fa più passare nulla. L'apertura dei valori di una scheda è `approval.opened`, di tipo `new-parts`,
+come sopra.
+
 Anche l'apertura del testo di un'altra persona è nel registro amministrativo, scritta prima che se ne mostri qualcosa:
 `approval.opened`, una volta per ogni persona che decide e per ogni testo, che apra il testo stesso o una delle sue
 immagini, e indipendentemente da quante volte lo apra. La voce dice chi l'ha aperto e di chi è il testo, mai il testo né un'immagine. Un testo
@@ -256,3 +383,7 @@ decidere.
 | `latet server log --action approval.decided` | Le decisioni del team di sicurezza, da chi e quando |
 | `latet server log --action key.approval.decided` | Le decisioni di chi controlla le chiavi API |
 | `latet server log --action key.approval.admin-decided` | Le decisioni degli amministratori sulle chiavi che nessun altro controlla |
+| `latet server log --action 'approval.new_part*'` | Le approvazioni delle novità, le loro revoche e quelle dichiarate da una versione |
+| `latet server new-parts list` | Le schede che attendono l'amministrazione (di una chiave API), per tipi, posizioni e conteggi |
+| `latet server new-parts approve CARD`, `refuse CARD` | Ne decide una, intera o per parti (`--part`), un campo nuovo che contiene un testo per qualsiasi testo (`--any-text`), solo per quella chiave |
+| `latet server new-parts approved`, `revoke ID` | Le novità approvate delle chiavi, e la revoca immediata di una |

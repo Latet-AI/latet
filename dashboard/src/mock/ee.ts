@@ -184,6 +184,8 @@ export function mockEdition(tutorial: boolean): Edition {
       text_deciders: ROUTED ? [...MOCK_DECIDERS] : [],
       text_deciders_more: 0,
     },
+    // What the person's agents send that Latet does not know yet goes to the security team with ?mock-routed (0.16.0).
+    new_parts_to_security: ROUTED,
   }
 }
 

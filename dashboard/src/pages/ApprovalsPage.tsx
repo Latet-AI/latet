@@ -1,6 +1,7 @@
 // The Live Reviewer: what your agents are about to send, waiting for your approval. You approve a
-// batch as Latet masked it, mask more first, or stop it. Two tabs: the texts waiting (Texts), and the change to
-// your settings waiting (Settings). Below 1100 px, one text at a time with its decision in a bar at the bottom.
+// batch as Latet masked it, mask more first, or stop it. Three tabs: the texts waiting (Texts), the cards of what
+// requests carried that Latet does not know yet (New in requests, components/NewPartsCard), and the change to your
+// settings waiting (Settings). Below 1100 px, one text at a time with its decision in a bar at the bottom.
 // Keyboard shortcuts, off until you turn them on, decide the texts too (lib/shortcuts); Enter approves nothing. A text
 // is decided only once it has shown 400 ms, and after a decision the focus is on the text that shows next.
 // `embedded` is the queue and the batch alone, for another page to show (the tutorial's): no header, no tabs, no
@@ -18,6 +19,7 @@ import { ClassLegend } from '../components/exchange/Legend'
 import { DocsWhyLink } from '../components/DocsLinks'
 import { Icon } from '../components/Icon'
 import { LiveReviewSwitch } from '../components/LiveReviewEditor'
+import { NewPartsPanel } from '../components/NewPartsCard'
 import { PendingChanges } from '../components/SettingsChange'
 import { TeamReviewsBanner, WhoDecidesNote } from '../components/WhoDecides'
 import { tabIds, Tabs } from '../components/Tabs'
@@ -64,6 +66,7 @@ import {
   type Shown,
 } from '../lib/approvalsView'
 import { formatRelative } from '../lib/format'
+import { useNewParts } from '../lib/newParts'
 import { choiceFor, imageChanges, sentMark, type ImageChoice } from '../lib/images'
 import { isJudgement, KIND_LABEL } from '../lib/labels'
 import { useDeploymentKey, useMe } from '../lib/me'
@@ -101,6 +104,7 @@ const NOTIFY_ON_HELP = tk('approvals.notify.onHelp')
 
 const TAB_LABEL: Record<ApprovalsTab, string> = {
   texts: tk('approvals.tabs.texts'),
+  new: tk('approvals.tabs.new'),
   settings: tk('approvals.tabs.settings'),
 }
 
@@ -146,14 +150,21 @@ export function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
   // Below 1100 px, one text at a time: a counter and the project menu above it, its decision in a bar at the bottom.
   const narrowWindow = useNarrow()
   const narrow = narrowWindow && !embedded
-  // The tab: the one a link names (`#settings`), else the one chosen once as the queue loads. A change or a text
-  // arriving later only changes the counts: the tab under you never moves by itself.
+  // What requests carried that Latet does not know yet: read as the page opens, as its tab opens, after each decision,
+  // and at most every 30 seconds while this tab of the browser is visible (each read runs every detector on what the
+  // cards show). Not in another page's queue (the tutorial's).
+  const newParts = useNewParts(!embedded)
+  // The tab: the one a link names (`#settings`), else the one chosen once as the queue and the cards load. A change, a
+  // text or a card arriving later only changes the counts: the tab under you never moves by itself.
   const location = useLocation()
   const navigate = useNavigate()
   const [openedOn, setOpenedOn] = useState<ApprovalsTab | null>(null)
-  if (openedOn === null && loaded) setOpenedOn(initialApprovalsTab(batches, changes))
+  if (openedOn === null && loaded && newParts.settled) setOpenedOn(initialApprovalsTab(batches, changes, newParts.cards))
   const tab = approvalsTabNamed(location.hash) ?? openedOn ?? 'texts'
-  const pickTab = (id: string) => navigate({ search: location.search, hash: `#${id}` }, { replace: true })
+  const pickTab = (id: string) => {
+    if (id === 'new' && tab !== 'new') newParts.reload()
+    navigate({ search: location.search, hash: `#${id}` }, { replace: true })
+  }
   const waitingIn = projectsWaiting(batches)
   const shown = inProject(batches, filter)
   const decidable = shown.filter((b) => !othersDecide(b)) // approve-all leaves the others' (the daemon approves only these)
@@ -422,7 +433,13 @@ export function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
   }
 
   const textsIds = tabIds(TABS_ID, 'texts')
+  const newIds = tabIds(TABS_ID, 'new')
   const settingsIds = tabIds(TABS_ID, 'settings')
+  const counts: Record<ApprovalsTab, number | undefined> = {
+    texts: loaded ? batches.length : undefined,
+    new: newParts.loaded ? newParts.cards.length : undefined,
+    settings: loaded ? changes.length : undefined,
+  }
   return (
     <>
       <PageHeader title={t('approvals.title')} description={t(words.page)} actions={<NotifyButton />} docs="page.approvals" />
@@ -444,7 +461,7 @@ export function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
           tabs={APPROVALS_TABS.map((id) => ({
             id,
             label: t(TAB_LABEL[id]),
-            count: loaded ? (id === 'texts' ? batches.length : changes.length) : undefined,
+            count: counts[id],
             // A change that lowers protection is easy to miss while the page shows the texts: its count is warm.
             countTone: id === 'settings' && loaded && changes.length > 0 ? WARM : undefined,
           }))}
@@ -477,6 +494,10 @@ export function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
         </div>
 
         {content}
+      </div>
+
+      <div id={newIds.panel} role="tabpanel" aria-labelledby={newIds.tab} hidden={tab !== 'new'}>
+        <NewPartsPanel state={newParts} />
       </div>
 
       <div id={settingsIds.panel} role="tabpanel" aria-labelledby={settingsIds.tab} hidden={tab !== 'settings'}>

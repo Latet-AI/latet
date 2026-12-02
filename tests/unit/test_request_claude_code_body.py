@@ -18,7 +18,14 @@ import json
 
 import pytest
 
-from latet.gateway.body_coverage import NEW_MEMBER_RULE, BodyRefused, Ledger, UnknownMembers, inspect_body
+from latet.gateway.body_coverage import (
+    D6,
+    NEW_MEMBER_RULE,
+    BodyRefused,
+    Ledger,
+    UnknownMembers,
+    inspect_body,
+)
 from latet.gateway.routes import DEFAULT_UPSTREAMS
 from latet.protocols.base import BodyScan
 
@@ -77,12 +84,50 @@ def _read_by_the_new_rule(body: dict, *, verify: bool) -> bool:
 @pytest.mark.parametrize("verify", [True, False])
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
 def test_claude_code_2_1_323_s_body_passes_at_every_effort(effort, verify):
-    """Checked only, as Claude Code's is, and masked, as another agent's would be with the same members. Where Latet
-    masks, ``thinking.display`` is not declared (Claude Code's own request reads it as text, checked)."""
-    body = claude_code_body(effort)
-    if not verify:
-        del body["thinking"]["display"]
-    assert _said(body, verify=verify) is None
+    """Checked only, as Claude Code's is, and masked, as another agent's would be with the same members."""
+    assert _said(claude_code_body(effort), verify=verify, unknown_members="refuse") is None
+
+
+@pytest.mark.parametrize("verify", [True, False])
+@pytest.mark.parametrize("display", ["summarized", "omitted", "updates"])
+def test_thinking_display_takes_the_values_the_messages_api_documents(display, verify):
+    """Claude Code 2.1.331 sends ``display`` on every request: the daily check named it a member no profile declared."""
+    body = claude_code_body()
+    body["thinking"]["display"] = display
+    assert _said(body, verify=verify, unknown_members="refuse") is None
+
+
+@pytest.mark.parametrize("verify", [True, False])
+def test_thinking_between_tools_is_a_documented_type(verify):
+    body = claude_code_body()
+    body["thinking"] = {"type": "between_tools"}
+    assert _said(body, verify=verify, unknown_members="refuse") is None
+
+
+@pytest.mark.parametrize("verify", [True, False])
+def test_a_display_value_claude_code_adds_later_is_a_new_value(verify):
+    """A short token outside the documented three is a new value (0.16.0), where Latet only checks as where it masks:
+    read by the new rule under ``unknown_members: check``, a new part under ``ask``, refused under ``refuse``."""
+    body = claude_code_body()
+    body["thinking"]["display"] = "headlines"
+    inspection = inspect_body(body, "anthropic", ANTHROPIC, BodyScan(), verify, Ledger())
+    assert inspection.problem is None and NEW_MEMBER_RULE in inspection.rules and D6 not in inspection.rules
+    assert "headlines" in inspection.new_members and "headlines" not in inspection.checked
+    asked = inspect_body(body, "anthropic", ANTHROPIC, BodyScan(), verify, Ledger(), unknown_members="ask")
+    assert [(part.kind, part.place, part.shown) for part in asked.new_parts] == [
+        ("value", "/thinking/display", "headlines")
+    ]
+    said = _said(body, verify=verify, unknown_members="refuse")
+    assert said == "request body refused (new value in thinking control)"
+
+
+@pytest.mark.parametrize("verify", [True, False])
+def test_an_address_as_a_display_value_is_refused_as_no_control_value(verify):
+    """A value no short token holds is no new value: refused as a control value outside its list, in every mode."""
+    body = claude_code_body()
+    body["thinking"]["display"] = f"to {EMAIL}"
+    for mode in ("check", "ask", "refuse"):
+        assert _said(body, verify=verify, unknown_members=mode) == "request body refused (control)"
 
 
 @pytest.mark.parametrize("verify", [True, False])
@@ -145,8 +190,6 @@ def _with(path: tuple, value) -> dict:
 
 # A declared member's value outside what Claude Code sends: refused by its profile, whatever reads new members.
 OUTSIDE = [
-    (("output_config", "effort"), "ultra"),
-    (("messages", 1, "output_config", "effort"), "ultra"),
     (("messages", 1, "output_config", "effort"), "mario.rossi@example.com"),
     (("messages", 1, "output_config"), "high"),
     (("context_management",), {"edits": [{"type": "clear_tool_uses_20250919", "keep": "all"}]}),
@@ -174,6 +217,19 @@ def test_a_member_outside_what_claude_code_sends_is_refused(path, value, verify,
     del body["thinking"]["display"]
     said = _said(body, verify=verify, unknown_members=mode)
     assert said is not None and "mario.rossi" not in said
+
+
+@pytest.mark.parametrize("path", [("output_config", "effort"), ("messages", 1, "output_config", "effort")])
+@pytest.mark.parametrize("verify", [True, False])
+def test_an_effort_claude_code_adds_later_is_a_new_value(path, verify):
+    """A short token outside the five (0.16.0): read by the new rule under ``unknown_members: check``, a new part that
+    waits under ``ask``, refused under ``refuse``, never by its value."""
+    body = _with(path, "ultra")
+    del body["thinking"]["display"]
+    assert _read_by_the_new_rule(body, verify=verify)
+    asked = inspect_body(body, "anthropic", ANTHROPIC, BodyScan(), verify, Ledger(), unknown_members="ask")
+    assert asked.problem is None and [(part.kind, part.shown) for part in asked.new_parts] == [("value", "ultra")]
+    assert _said(body, verify=verify, unknown_members="refuse") == "request body refused (new value in output settings)"
 
 
 @pytest.mark.parametrize(("path", "value"), ADDED)

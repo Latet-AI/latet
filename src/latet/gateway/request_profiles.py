@@ -14,11 +14,13 @@ from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import parse_qsl, unquote_to_bytes, urlencode, urlsplit
 
+from latet.config import UnknownMembers
 from latet.engine.response_guard import safe_text
 from latet.gateway.cloud import BedrockUpstream, VertexUpstream, vertex_host
 from latet.gateway.coverage import NAMED_WORD, EnvelopeRefused, Inventory
 from latet.gateway.headers import DROP_PREFIXES, REQUEST_DROP, WS_HANDSHAKE_DROP
 from latet.gateway.model_ids import OPENAI, path_model
+from latet.gateway.new_parts import NewPart, new_path_model
 from latet.gateway.routes import Upstream, readable_path
 
 REVISION = "http-envelope-1"
@@ -42,7 +44,8 @@ def opaque_scope(upstream: Upstream, method: str, path: str, protocol: str, quer
     from latet.gateway.provenance import EchoScope
 
     try:
-        profile = _profile(upstream, method, path)
+        # A path's new model is read as one here, never refused: what the request is admitted by is its admission's.
+        profile = _profile(upstream, method, path, mode="check", parts=[])
         resolved = upstream.resolve(method, path, "")
     except (EnvelopeRefused, ValueError):
         return None
@@ -345,6 +348,10 @@ class Admission:
     # Each header the open list let through (D4 (b), ``_open``), by its lowered name, in wire order, with the refusal
     # it had without it: passed checked or removed here, refused by the preparation of a request Latet rewrites.
     open: tuple[tuple[str, EnvelopeRefused], ...] = ()
+    # What its path carries that Latet does not know yet (``_model``: a new model, under unknown_members check and ask),
+    # in reading order, which its preparation carries (``Prepared.new_parts``). The client's text: this class's repr
+    # leaves it out, as it leaves out every value it holds.
+    new_parts: tuple[NewPart, ...] = ()
 
     @property
     def rules(self) -> tuple[str, ...]:
@@ -381,10 +388,23 @@ def _expected(upstream: Upstream, role: str, value: str) -> None:
         raise EnvelopeRefused("envelope-resource")
 
 
-def _model(upstream: Upstream, kind: str, value: str, role: str = "model") -> None:
-    # A provider's documented model id passes by its grammar (model_ids); anything else, an ARN included, needs a row.
-    if not path_model(kind, value):
-        _expected(upstream, role, value)
+def _model(
+    upstream: Upstream, kind: str, value: str, role: str = "model", *, mode: UnknownMembers, parts: list[NewPart]
+) -> None:
+    """A model in the path. A provider's documented model id passes by its grammar (model_ids), one an owner listed by
+    its row. Outside them, a model that keeps a family Latet reads (``new_parts.new_path_model``) is a new model
+    (notes/unknown-values-design.md §1), judged here alone, the vocabulary unchanged: a part in ``parts`` under
+    ``mode`` ``check`` and ``ask`` (§2: a new model asks under ``check`` too), and refused as ``envelope-new-model``
+    under ``refuse``. Its name is shown, word-like or not (Ruling R19: Vertex's dated snapshot, a Bedrock id past 64
+    characters), since the grammar that read it is bounded and holds no free text, and a model part is approved by
+    its name alone. Anything else (an ARN, a project's path, a new family, an inference profile) needs a row."""
+    if path_model(kind, value) or (role, value) in upstream.envelope_expected:
+        return
+    if not new_path_model(kind, value):
+        raise EnvelopeRefused("envelope-resource")
+    if mode == "refuse":
+        raise EnvelopeRefused("envelope-new-model")
+    parts.append(NewPart("model", "path", "", "string", value, len(value), f"path.{kind}"))
 
 
 def _decoded(raw: bytes, *, plus: bool = False) -> str:
@@ -399,8 +419,10 @@ def _decoded(raw: bytes, *, plus: bool = False) -> str:
     return text
 
 
-def _profile(upstream: Upstream, method: str, path: str) -> Profile:
-    profile = _selected(upstream, method, path)
+def _profile(upstream: Upstream, method: str, path: str, *, mode: UnknownMembers, parts: list[NewPart]) -> Profile:
+    """The profile of a request's method and path. ``mode`` and ``parts``: how its path's model step reads a new model
+    (``_model``), and where it puts the parts it finds."""
+    profile = _selected(upstream, method, path, mode=mode, parts=parts)
     prefixes, exact = FAMILY_REMOVABLE.get(profile.family, ((), ()))
     if not prefixes and not exact:
         return profile
@@ -411,12 +433,13 @@ def refused_template(upstream: Upstream, method: str, wire: str) -> str:
     """The route template a request refused for its envelope is recorded under (D4, R-79): its profile's, which no
     request-supplied token is part of, or the unsupported route's placeholder when no profile names its route."""
     try:
-        return _profile(upstream, method, readable_path(wire)).template
+        # A path's new model is read as one here: it gives its profile's template, which never names it.
+        return _profile(upstream, method, readable_path(wire), mode="check", parts=[]).template
     except (ValueError, LookupError):  # EnvelopeRefused, or a path no profile reads
         return "/{destination}/{unsupported-route}"
 
 
-def _selected(upstream: Upstream, method: str, path: str) -> Profile:
+def _selected(upstream: Upstream, method: str, path: str, *, mode: UnknownMembers, parts: list[NewPart]) -> Profile:
     rest = path[len(upstream.prefix) :] or "/"
     family = upstream.name
     if upstream.request_profile != "standard":
@@ -432,7 +455,7 @@ def _selected(upstream: Upstream, method: str, path: str) -> Profile:
         if method == "POST" and (
             call := re.fullmatch(r"/model/([^/]+)/(invoke|invoke-with-response-stream|count-tokens)", rest)
         ):
-            _model(upstream, "bedrock", _decoded(call[1].encode("ascii")))
+            _model(upstream, "bedrock", _decoded(call[1].encode("ascii")), mode=mode, parts=parts)
             return Profile(f"bedrock.{call[2]}.1", family, method, "/bedrock/{region}/model/{model}/{operation}")
         if method == "GET" and rest == "/inference-profiles":
             return Profile(
@@ -444,7 +467,8 @@ def _selected(upstream: Upstream, method: str, path: str) -> Profile:
                 True,
             )
         if method == "GET" and rest.startswith("/inference-profiles/") and rest.count("/") == 2:
-            _model(upstream, "bedrock-profile", _decoded(rest.rsplit("/", 1)[1].encode("ascii")), "inference-profile")
+            profile_id = _decoded(rest.rsplit("/", 1)[1].encode("ascii"))
+            _model(upstream, "bedrock-profile", profile_id, "inference-profile", mode=mode, parts=parts)
             return Profile(
                 "bedrock.inference-profile.1",
                 family,
@@ -470,7 +494,7 @@ def _selected(upstream: Upstream, method: str, path: str) -> Profile:
             r"/publishers/anthropic/models/([^/:]+)(?::|%3[Aa])(rawPredict|streamRawPredict)", rest
         )
         if anthropic and method == "POST" and version == "v1" and located:
-            _model(upstream, "vertex", _decoded(anthropic[1].encode("ascii")))
+            _model(upstream, "vertex", _decoded(anthropic[1].encode("ascii")), mode=mode, parts=parts)
             return Profile(
                 f"vertex.anthropic.{anthropic[2]}.1",
                 "anthropic",
@@ -479,12 +503,12 @@ def _selected(upstream: Upstream, method: str, path: str) -> Profile:
             )
         if rest.startswith("/publishers/google/"):
             rest = rest[len("/publishers/google") :]
-        return _google(upstream, method, rest, version, vertex=True)
+        return _google(upstream, method, rest, version, vertex=True, mode=mode, parts=parts)
     elif family == "vertex-express":
         # GenAI's Vertex AI express mode (an API key, no project), under latet run's Gemini base URL: Vertex's own
         # publishers/google/models/{model}:{operation}, a model id by grammar, the key a credential (VERTEX_EXPRESS).
         if rest.startswith("/google/"):
-            return _google(upstream, method, rest[len("/google") :], "v1beta1", vertex=True)
+            return _google(upstream, method, rest[len("/google") :], "v1beta1", vertex=True, mode=mode, parts=parts)
     elif family == "chatgpt":
         if method == "GET" and rest == "/models":
             return Profile(
@@ -500,7 +524,7 @@ def _selected(upstream: Upstream, method: str, path: str) -> Profile:
             return Profile("chatgpt.codex.responses.1", family, method, "/backend-api/codex/responses")
     else:
         if family not in {"anthropic", "openai", "openrouter", "gemini"}:
-            company_cloud = _company_cloud(upstream, method, rest)
+            company_cloud = _company_cloud(upstream, method, rest, mode=mode, parts=parts)
             if company_cloud is not None:
                 return company_cloud
         base_path = urlsplit(upstream.base_url).path.rstrip("/")
@@ -521,7 +545,7 @@ def _selected(upstream: Upstream, method: str, path: str) -> Profile:
             and re.match(r"/(v1beta|v1beta1)/(models|cachedContents)(?:/|$)", rest)
         ):
             version, _, tail = rest.lstrip("/").partition("/")
-            return _google(upstream, method, "/" + tail, version)
+            return _google(upstream, method, "/" + tail, version, mode=mode, parts=parts)
         selected = {
             ("POST", "/v1/messages"): ("anthropic", "messages"),
             ("POST", "/v1/messages/count_tokens"): ("anthropic", "count_tokens"),
@@ -555,7 +579,7 @@ def _selected(upstream: Upstream, method: str, path: str) -> Profile:
             return Profile(f"{protocol}.models.1", protocol, method, "/{destination}/v1/models", query, True)
         if method == "GET" and (model := re.fullmatch(r"/v1/models/([^/]+)", rest)):
             protocol = "anthropic" if family == "anthropic" else "openai"
-            _model(upstream, protocol, _decoded(model[1].encode("ascii")))
+            _model(upstream, protocol, _decoded(model[1].encode("ascii")), mode=mode, parts=parts)
             return Profile(f"{protocol}.model.1", protocol, method, "/{destination}/v1/models/{model}", bodyless=True)
     raise EnvelopeRefused("envelope-route", template="/{destination}/{unsupported-route}")
 
@@ -604,13 +628,15 @@ def _destination_profile(upstream: Upstream, method: str, rest: str) -> Profile:
     )
 
 
-def _company_cloud(upstream: Upstream, method: str, rest: str) -> Profile | None:
+def _company_cloud(
+    upstream: Upstream, method: str, rest: str, *, mode: UnknownMembers, parts: list[NewPart]
+) -> Profile | None:
     """Exact existing cloud inference paths on a configured destination; they confer no cloud-host authority."""
     if method != "POST":
         return None
     call = re.fullmatch(r"/model/([^/]+)/(invoke|invoke-with-response-stream|count-tokens)", rest)
     if call:
-        _model(upstream, "bedrock", _decoded(call[1].encode("ascii")))
+        _model(upstream, "bedrock", _decoded(call[1].encode("ascii")), mode=mode, parts=parts)
         return Profile(f"company.bedrock.{call[2]}.1", "bedrock", method, "/{destination}/model/{model}/{operation}")
     vertex = re.fullmatch(
         r"/v1/projects/([^/]+)/locations/([^/]+)/publishers/anthropic/models/([^/:]+):(rawPredict|streamRawPredict)",
@@ -620,7 +646,7 @@ def _company_cloud(upstream: Upstream, method: str, rest: str) -> Profile | None
         if vertex[2] not in VERTEX_LOCATIONS:
             raise EnvelopeRefused("envelope-location")
         _expected(upstream, "project", _decoded(vertex[1].encode("ascii")))
-        _model(upstream, "vertex", _decoded(vertex[3].encode("ascii")))
+        _model(upstream, "vertex", _decoded(vertex[3].encode("ascii")), mode=mode, parts=parts)
         return Profile(
             f"company.vertex.{vertex[4]}.1",
             "anthropic",
@@ -630,7 +656,16 @@ def _company_cloud(upstream: Upstream, method: str, rest: str) -> Profile | None
     return None
 
 
-def _google(upstream: Upstream, method: str, rest: str, version: str, *, vertex: bool = False) -> Profile:
+def _google(
+    upstream: Upstream,
+    method: str,
+    rest: str,
+    version: str,
+    *,
+    vertex: bool = False,
+    mode: UnknownMembers,
+    parts: list[NewPart],
+) -> Profile:
     if version not in ({"v1", "v1beta1"} if vertex else {"v1", "v1beta"}):
         raise EnvelopeRefused("envelope-route", template="/{destination}/{unsupported-route}")
     query = ("key", "alt")
@@ -644,7 +679,7 @@ def _google(upstream: Upstream, method: str, rest: str, version: str, *, vertex:
             True,
         )
     if method == "GET" and (model := re.fullmatch(r"/models/([^/:]+)", rest)):
-        _model(upstream, "google", _decoded(model[1].encode("ascii")))
+        _model(upstream, "google", _decoded(model[1].encode("ascii")), mode=mode, parts=parts)
         return Profile(
             f"gemini.{version}.model.1", "gemini", method, "/{destination}/{version}/models/{model}", query, True
         )
@@ -653,7 +688,7 @@ def _google(upstream: Upstream, method: str, rest: str, version: str, *, vertex:
         rest,
     )
     if method == "POST" and call:
-        _model(upstream, "google", _decoded(call[1].encode("ascii")))
+        _model(upstream, "google", _decoded(call[1].encode("ascii")), mode=mode, parts=parts)
         return Profile(
             f"gemini.{version}.{call[2]}.1",
             "gemini",
@@ -916,7 +951,11 @@ def _name_forms(name: str) -> tuple[str, str, str]:
     return name, name.upper(), "-".join(word.capitalize() for word in name.split("-"))
 
 
-def admit(raw: Inventory, upstream: Upstream) -> Admission:
+def admit(raw: Inventory, upstream: Upstream, *, unknown_members: UnknownMembers = "check") -> Admission:
+    """A request's envelope admitted by its profile, or refused (``EnvelopeRefused``). ``unknown_members``: how the
+    settings in use read what Latet does not know yet, here a new model in its path (``_model``): a part of its
+    admission's ``new_parts`` under ``check`` and ``ask``, refused under ``refuse``; its project, once its preparation
+    knows it, may only make that stricter."""
     envelope = raw.envelope
     websocket = envelope.transport == "ws-handshake"
     if envelope.transport not in {"http", "ws-handshake"} or envelope.destination != upstream.name:
@@ -949,8 +988,10 @@ def admit(raw: Inventory, upstream: Upstream) -> Admission:
         # Every row is tied to this destination identity and exact configured/selected authority.
         upstream = replace(upstream, envelope_expected=expected)
     # Reserved escapes remain wire bytes for exact profile matching (Bedrock ARN and Gemini colon).
+    parts: list[NewPart] = []
     try:
-        profile = _profile(upstream, "POST" if websocket else envelope.method, readable_path(path.decode("ascii")))
+        read_as = "POST" if websocket else envelope.method  # a handshake is read as its POST
+        profile = _profile(upstream, read_as, readable_path(path.decode("ascii")), mode=unknown_members, parts=parts)
         if websocket:
             if (
                 envelope.method != "GET"
@@ -1084,4 +1125,5 @@ def admit(raw: Inventory, upstream: Upstream) -> Admission:
         tuple(granted),
         frozenset(unread),
         tuple(opened),
+        tuple(parts),
     )

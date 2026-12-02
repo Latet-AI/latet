@@ -68,20 +68,22 @@ envía nada que no haya comprobado:
   (Claude Code, Bedrock, Vertex): ahí pasan, leídos por la comprobación final, una cabecera
   `anthropic-*` nueva o un valor nuevo de `anthropic-beta`, y se quita una cabecera
   `x-claude-code-*` nueva.
-- **El cuerpo.** Sus textos se enmascaran, o se comprueban donde Latet solo comprueba la petición.
-  Cualquier otro miembro debe tener su forma (el ID de un modelo, el nombre de una herramienta, un
-  ajuste) y lo lee la comprobación final donde contiene texto. Un miembro que ningún perfil nombra
-  todavía se lee entero y se comprueba: sale tal como llegó cuando nada en él se enmascararía y no
-  nombra ningún archivo, dirección, conversación guardada ni modelo, y si no la petición se rechaza,
-  y al agente se le dice dónde estaba el miembro, nunca su nombre ([Nuevos miembros de las
-  peticiones](../../getting-started/upgrading-to-0-11/#nuevos-miembros-de-las-peticiones)).
-  `unknown_members: refuse` rechaza miembros así como antes de la 0.15.0: una petición que lleva uno
-  se rechaza, salvo que, en una petición que Latet solo comprueba, el miembro contenga un texto o
-  una lista de textos fuera de un elemento del proveedor, que la comprobación final lee.
+- **El cuerpo.** Sus textos se enmascaran, o se comprueban donde Latet solo comprueba la petición. Cualquier otro
+  miembro debe tener su forma (el ID de un modelo, el nombre de una herramienta, un ajuste) y lo lee la comprobación
+  final donde contiene texto. Lo que ningún perfil nombra todavía, un miembro nuevo o un valor nuevo de un miembro que
+  Latet conoce (un valor de control, un ID o una clave de caché de una forma nueva, un modelo nuevo), se lee entero y se
+  comprueba: cuando algo en él se enmascararía, contiene una dirección o el ID de un recurso guardado, o el nombre de un
+  miembro nuevo apunta a un archivo, una dirección, una conversación guardada o un modelo, la petición se rechaza, y al
+  agente se le dice dónde estaba, nunca su nombre; si no, la petición espera hasta que lo apruebes en el panel ([Nuevos
+  miembros y valores](../../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores)). Es `unknown_members: ask`,
+  el valor predeterminado. `check` lo envía tal como llegó una vez comprobado, salvo un modelo nuevo, que espera tu
+  aprobación; `refuse` rechaza una petición así como antes de la 0.15.0, también por un campo de texto que ningún perfil
+  nombra en una petición que Latet solo comprueba.
 
 En el panel, cada intercambio dice si se leyó cada parte de su petición, o qué dejó pasar una parte:
 *solo comprobada* (un valor que la comprobación final leyó sin tener que enmascararlo), *un campo que
-ningún perfil de petición prevé todavía, leído y comprobado*, *permitida por una regla* (una de las
+ningún perfil de petición prevé todavía, leído y comprobado*, *un valor nuevo que aprobaste* (o *que
+aprobó el equipo de seguridad de tu empresa*), *permitida por una regla* (una de las
 reglas integradas de Latet, como la de los campos cifrados que devuelve el
 propio proveedor), o una
 [excepción](../../getting-started/upgrading-to-0-11/#aprobar-una-excepción-exacta) que aprobaste. Un rechazo le dice al agente que no se envió nada. Cuando se rechaza un segundo
@@ -223,8 +225,8 @@ cabeceras de un servidor MCP remoto, la ubicación de una búsqueda web) y los d
 petición deben tener cada uno la forma que les da su perfil, y los lee la comprobación final donde
 contienen texto; uno que ningún perfil nombra todavía se lee entero y se comprueba, y detiene la
 petición cuando algo en él se enmascararía o nombra un archivo, una dirección, una conversación
-guardada o un modelo ([Nuevos miembros de las
-peticiones](../../getting-started/upgrading-to-0-11/#nuevos-miembros-de-las-peticiones)). En Claude
+guardada o un modelo, y si no espera tu aprobación ([Nuevos miembros y
+valores](../../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores)). En Claude
 Code, el plugin enmascara las descripciones de las herramientas, y la comprobación final lee
 `metadata`, el esquema de una salida estructurada y los esquemas de los parámetros de las
 herramientas (consulta más abajo). Un cliente distinto de Claude Code en una ruta que Latet solo

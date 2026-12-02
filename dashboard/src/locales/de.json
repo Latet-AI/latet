@@ -486,6 +486,7 @@
       "labelOthers": "Was auf eine Entscheidung wartet",
       "label": "Was auf Sie wartet",
       "texts": "Texte",
+      "new": "Neu in Anfragen",
       "settings": "Einstellungen"
     },
     "settingsEmpty": {
@@ -520,6 +521,7 @@
       "changesSecurity": "Änderungen Ihrer Einstellungen, die den Schutz verringern, gehen an das Sicherheitsteam Ihres Unternehmens: {{names}}.",
       "changesControllers": "Änderungen der Einstellungen dieses API-Schlüssels, die den Schutz verringern, gehen an die Personen, die ihn steuern: {{names}}.",
       "texts": "Ihre neuen Texte im Live-Prüfer gehen an das Sicherheitsteam Ihres Unternehmens: {{names}}. Es sieht jeden Text so wie Sie, einschließlich der Werte.",
+      "newParts": "Neue Werte und Feldnamen, die Ihre Agenten senden, gehen an das Sicherheitsteam Ihres Unternehmens, das sie für alle freigibt.",
       "nobody": "bisher kann niemand entscheiden, fragen Sie Ihren Latet-Administrator",
       "more_one": "eine weitere Person",
       "more_other": "{{count}} weitere Personen",
@@ -1906,6 +1908,7 @@
       "newMembers": "Neue Elemente in Anfragen",
       "newMembersChecked": "Gelesen und geprüft",
       "newMembersRefused": "Abgelehnt",
+      "newMembersAsked": "Warten auf Ihre Freigabe",
       "reviewer": "Lokaler Prüfer"
     },
     "repo": {
@@ -2043,8 +2046,9 @@
     },
     "newMembers": {
       "title": "Neue Elemente in Anfragen",
-      "help": "Ein Feld einer Anfrage, das noch kein Anfrageprofil vorsieht, etwa eines, das eine neue Version eines Agenten hinzufügt. Gelesen und geprüft: Latet liest es ganz und sendet es unverändert, wenn darin nichts maskiert werden müsste und es keine Datei, keine Adresse, keine gespeicherte Unterhaltung und kein Modell nennt; sonst wird die Anfrage abgelehnt. Abgelehnt: Die Anfrage wird abgelehnt, wie Latet es bisher tat; in einer Anfrage, die Latet nur prüft, geht ein Feld, das nur Text enthält, nach der Prüfung weiterhin durch. Die Einstellungen eines Projekts und die latet.yaml seines Repositorys können solche Felder nur ablehnen (`unknown_members: refuse`).",
+      "help": "Ein Feld einer Anfrage, das noch kein Anfrageprofil vorsieht, etwa eines, das eine neue Version eines Agenten hinzufügt, oder ein neuer Wert. Gelesen und geprüft: Latet liest es ganz und sendet es unverändert, wenn darin nichts maskiert werden müsste und es keine Datei, keine Adresse, keine gespeicherte Unterhaltung und kein Modell nennt; sonst wird die Anfrage abgelehnt. Fragen: Die Anfrage wartet, bis Sie freigeben, was darin neu ist. Abgelehnt: Die Anfrage wird abgelehnt, wie Latet es bisher tat, auch wegen eines Felds, das nur Text enthält, in einer Anfrage, die Latet nur prüft. Die Einstellungen eines Projekts und die latet.yaml seines Repositorys können solche Felder nur zur Freigabe vorlegen oder ablehnen (`unknown_members: ask` oder `refuse`).",
       "check": "Gelesen und geprüft",
+      "ask": "Fragen: die Anfrage anhalten, bis ich sie freigebe",
       "refuse": "Abgelehnt"
     },
     "ruleStrict": "Strikter Datenmodus: {{field}}",
@@ -2609,6 +2613,7 @@
         "images": "Bilder und PDFs, mindestens: {{images}}",
         "ocr": "Der Text in Bildern wird immer gelesen",
         "unknownMembers": "Neue Elemente in Anfragen bleiben abgelehnt (unknown_members: refuse)",
+        "unknownMembersAsk": "Neue Elemente und Werte in Anfragen warten auf eine Freigabe oder werden abgelehnt, wenn Sie das wählen (unknown_members: ask)",
         "project": "Latet bleibt in diesem Projekt eingeschaltet"
       }
     },
@@ -3111,10 +3116,10 @@
     },
     "companyApprovals": {
       "title": "Unternehmensfreigaben",
-      "description": "Änderungen, die den Schutz verringern, und Texte des Live-Prüfers, über die Sie für Ihr Unternehmen entscheiden. Eine Änderung zeigt, was sie verringert, nie einen Wert; ein Text erscheint so, wie die Person ihn sieht, einschließlich der Werte.",
+      "description": "Hier entscheiden Sie für Ihr Unternehmen über Änderungen, die den Schutz verringern, über Texte des Live-Prüfers und über das, was Anfragen enthielten und Latet noch nicht kennt. Eine Änderung zeigt, was sie verringert, nie einen Wert; ein Text erscheint so, wie die Person ihn sieht, einschließlich der Werte; was Anfragen enthielten, erscheint nach Arten, Stellen und Zahlen.",
       "empty": {
         "title": "Nichts wartet auf Ihre Entscheidung",
-        "body": "Hier erscheinen Änderungen, die den Schutz verringern, und die Texte, die Ihr Unternehmen an das Sicherheitsteam schickt. Das Menü zeigt, wie viele warten; mit eingeschalteten Benachrichtigungen meldet der Browser, wenn etwas ankommt."
+        "body": "Hier erscheinen Änderungen, die den Schutz verringern, die Texte, die Ihr Unternehmen an das Sicherheitsteam schickt, und was Anfragen enthalten, das Latet noch nicht kennt. Das Menü zeigt, wie viele Änderungen und Texte warten; mit eingeschalteten Benachrichtigungen meldet der Browser, wenn etwas ankommt."
       },
       "changes": {
         "title": "Änderungen an Einstellungen",
@@ -3159,6 +3164,50 @@
       "companySignInDecide": "Eine Entscheidung für Ihr Unternehmen erfordert eine Sitzung, die mit Ihrem Unternehmenskonto geöffnet wurde.",
       "textAfterTrial": "Die Testphase ist beendet: Niemand kann über einen Text entscheiden, deshalb wird keiner geöffnet. Wer ihn gesendet hat, kann ihn weiterhin anhalten.",
       "readFailed": "Die Liste konnte nicht erneut gelesen werden: Was hier steht, hat sich inzwischen vielleicht geändert.",
+      "parts": {
+        "title": "Neu in Anfragen",
+        "label": "Was Anfragen enthielten und Latet noch nicht kennt",
+        "help": "Was Anfragen enthielten und Latet noch nicht kennt. Für alle freigegeben, lässt es jede Person und jeden API-Schlüssel des Servers durch, für dieses Ziel und dieses Anfrageprofil. Die Liste zeigt Arten, Stellen und Zahlen; die Werte öffnen Sie Karte für Karte.",
+        "empty": {
+          "title": "Nichts Neues wartet",
+          "body": "Enthält eine Anfrage etwas, das Latet noch nicht kennt, wartet ihre Karte hier."
+        },
+        "cardTitle_one": "Anfragen enthielten {{count}} Angabe, die Latet noch nicht kennt",
+        "cardTitle_other": "Anfragen enthielten {{count}} Angaben, die Latet noch nicht kennt",
+        "forEveryone": "Für alle",
+        "forPerson": "Nur für {{name}}, auf einem eigenen Ziel",
+        "forKey": "Nur für den API-Schlüssel {{name}}",
+        "fieldHidden": "Name und Stelle erscheinen mit den Werten.",
+        "requesters": "Sie haben dies selbst gesendet: Darüber entscheidet eine andere Person Ihres Sicherheitsteams, oder zuerst senden es zwei weitere Personen.",
+        "nobodyMay": "Niemand in Ihrem Sicherheitsteam darf dies freigeben: Alle haben es selbst gesendet. Die Administratoren können jemanden zur Rolle hinzufügen.",
+        "others_one": "Dazu {{count}} weitere, die ein Detektor jetzt anhält: Sie wird weder angezeigt noch freigegeben.",
+        "others_other": "Dazu {{count}} weitere, die ein Detektor jetzt anhält: Sie werden weder angezeigt noch freigegeben.",
+        "showValues": "Werte anzeigen",
+        "opening": "Wird geöffnet…",
+        "valuesHelp": "Das Öffnen wird ins Administrationsprotokoll geschrieben.",
+        "valuesShown": "So angezeigt, wie die Anfragen sie gesendet haben. Dieses Öffnen steht im Administrationsprotokoll.",
+        "companySignIn": "Die Werte einer Karte öffnen sich nur in einer Sitzung, die mit Ihrem Unternehmenskonto geöffnet wurde. Auch ohne sie können Sie nach Arten, Stellen und Zahlen entscheiden.",
+        "refuseHelp": "Einmal abgelehnt, bleibt es 30 Tage lang abgelehnt: Eine Anfrage, die es enthält, wird abgelehnt, und ihr Agent erfährt, dass das Sicherheitsteam es abgelehnt hat.",
+        "approved": "Freigegeben: Anfragen, die es enthalten, werden deswegen nicht mehr angehalten.",
+        "approvedAnyText": "Für jeden Text in diesem Feld freigegeben: Anfragen werden wegen dessen, was sie dort enthalten, nicht mehr angehalten.",
+        "refused": "Abgelehnt. Es bleibt 30 Tage lang abgelehnt.",
+        "approvedTitle": "Vom Sicherheitsteam freigegeben",
+        "approvedHelp": "Jede Freigabe lässt dasselbe durch, auf dem Anfrageprofil eines Ziels, höchstens 90 Tage lang. Widerrufen, endet sie sofort für alle, für die sie galt.",
+        "refusedBy_one": "Von {{count}} Person nur für sich abgelehnt",
+        "refusedBy_other": "Von {{count}} Personen jeweils nur für sich abgelehnt",
+        "revokeHelp": "Widerrufen, endet sie sofort für alle, für die sie galt.",
+        "revoked": "Für alle widerrufen: Eine Anfrage, die es enthält, wartet wieder auf Freigabe.",
+        "answer": {
+          "requesters": "Sie haben dies selbst gesendet und dürfen es deshalb nicht freigeben: Darüber entscheidet eine andere Person Ihres Sicherheitsteams, oder zuerst senden es zwei weitere Personen.",
+          "notYours": "Darüber entscheiden Sie nicht: Es wartet auf jemand anderen.",
+          "notRouted": "Ihr Sicherheitsteam entscheidet nicht mehr darüber: Jetzt entscheidet jede Person über ihre eigenen, und diese Karte wurde verworfen.",
+          "stale": "Es wartet nicht mehr so, wie es aufgeführt war: Darüber wurde an anderer Stelle entschieden, oder es wurde verworfen.",
+          "full": "Für einen weiteren freigegebenen neuen Wert ist kein Platz: Widerrufen Sie zuerst einige, die nicht mehr gebraucht werden.",
+          "openingUnrecorded": "Das Öffnen der Werte konnte nicht ins Administrationsprotokoll geschrieben werden, deshalb werden sie nicht angezeigt: Versuchen Sie es erneut.",
+          "unread": "Die Karten können gerade nicht gelesen werden: Versuchen Sie es erneut.",
+          "unreached": "Der Bereich des API-Schlüssels ist von dieser Instanz des Servers gerade nicht erreichbar: Versuchen Sie es erneut."
+        }
+      },
       "answer": {
         "yours": "Sie haben das angefordert: Jemand anderes entscheidet darüber. Sie können es zurückziehen.",
         "notYours": "Darüber entscheiden Sie nicht mehr: Inzwischen hat sich geändert, wer darüber entscheidet.",
@@ -3324,6 +3373,12 @@
       "state": "Ein Zustand, den Latet für die Entscheidung braucht, konnte nicht gelesen werden.",
       "settings": "Die Einstellungen haben sich geändert, während sie vorbereitet wurde, daher wurde sie nicht gesendet.",
       "masking": "Das Maskieren ist fehlgeschlagen.",
+      "new-value": "Sie enthielt etwas, das Latet noch nicht kennt: einen neuen Wert, eine neue Form von ID oder Cache-Schlüssel oder ein neues Modell.",
+      "waiting": "Sie enthielt etwas, das Latet noch nicht kennt und das auf Freigabe wartet.",
+      "part-refused": "Sie enthielt etwas, das Sie abgelehnt hatten.",
+      "part-refused-security": "Sie enthielt etwas, das das Sicherheitsteam abgelehnt hatte.",
+      "part-refused-others": "Sie enthielt etwas, das abgelehnt worden war.",
+      "parts-limit": "Sie enthielt etwas, das Latet noch nicht kennt, und es konnte keine Karte dafür geöffnet werden: zu viele neue Dinge in einer Anfrage, zu viele neue Karten in der letzten Stunde oder schon zu viele wartende.",
       "other": "Die Regeln von Latet lassen sie nicht hinaus."
     },
     "remedy": {
@@ -3336,6 +3391,8 @@
       "websocket": "Ein WebSocket nimmt in dieser Version von Latet keine Anfrageausnahme an.",
       "strict": "`unknown_members: refuse`, in Ihren Einstellungen, in denen dieses Projekts oder in den Vorgaben Ihres Unternehmens, lehnt solche Elemente ab. Mit `unknown_members: check` liest Latet ein solches Element ganz und sendet es, wenn darin nichts maskiert werden müsste und es keine Datei, keine Adresse, keine gespeicherte Unterhaltung und kein Modell nennt.",
       "strictDocsLink": "Was diese Einstellung bewirkt",
+      "strict-new": "`unknown_members: refuse`, in Ihren Einstellungen, in denen dieses Projekts oder in den Vorgaben Ihres Unternehmens, lehnt ab, was Latet noch nicht kennt. Mit `unknown_members: ask` wartet es stattdessen auf Ihre Freigabe.",
+      "approvals": "Unter Freigaben ansehen",
       "none": "Keine Anfrageausnahme kann dies durchlassen."
     },
     "outcome": {
@@ -3353,7 +3410,9 @@
       "model-written": "Text, den das Modell geschrieben hat",
       "provider-echo": "ein opakes Element des Anbieters, das er früher in dieser Unterhaltung gesendet hat, ungelesen durchgelassen",
       "provider-encrypted": "durch eine Regel erlaubt: ein verschlüsseltes Feld des Anbieters, ungelesen durchgelassen",
-      "exception": "eine Anfrageausnahme, die Sie genehmigt haben"
+      "exception": "eine Anfrageausnahme, die Sie genehmigt haben",
+      "approved": "ein neuer Wert, den Sie freigegeben haben",
+      "approved-company": "ein neuer Wert, den das Sicherheitsteam Ihres Unternehmens freigegeben hat"
     },
     "launch": {
       "launched": "Von Latet gestartet, Schlüssel geprüft",
@@ -3458,5 +3517,147 @@
       "lasts_one": "Sie gilt nach der Genehmigung {{count}} Tag lang.",
       "lasts_other": "Sie gilt nach der Genehmigung {{count}} Tage lang."
     }
+  },
+  "newParts": {
+    "label": "Was Ihre Agenten gesendet haben und Latet noch nicht kennt",
+    "empty": {
+      "title": "Nichts Neues wartet",
+      "body": "Sendet ein Agent etwas, das Latet noch nicht kennt, wartet es hier auf Ihre Freigabe."
+    },
+    "card": {
+      "title_one": "{{agent}} hat {{count}} Angabe gesendet, die Latet noch nicht kennt",
+      "title_other": "{{agent}} hat {{count}} Angaben gesendet, die Latet noch nicht kennt",
+      "yourAgent": "Ihr Agent",
+      "others_one": "Dazu {{count}} weitere, die nur Anfragen anderer Personen enthielten und die Sie nicht sehen.",
+      "others_other": "Dazu {{count}} weitere, die nur Anfragen anderer Personen enthielten und die Sie nicht sehen.",
+      "approveAll": "Alle freigeben",
+      "approve": "Freigeben",
+      "refuse": "Ablehnen",
+      "approving": "Wird freigegeben…",
+      "refusing": "Wird abgelehnt…",
+      "partlyHelp": "Geben Sie nur einen Teil frei, wartet der Rest erneut, sobald eine Anfrage ihn wieder enthält.",
+      "approveAnyText": "Jeden Text hier freigeben",
+      "anyTextHelp": "Jeden Text hier freigeben: Ab jetzt geht jeder Text durch, den dieses Feld enthält, nur an dieser Stelle. Die Detektoren von Latet lesen trotzdem jeden Wert, und was sie finden, hält die Anfrage weiterhin an.",
+      "refuseHelp": "Einmal abgelehnt, bleibt es 30 Tage lang abgelehnt: Eine Anfrage, die es enthält, wird abgelehnt, und nichts wartet auf Sie.",
+      "waitingSecurity": "Wartet auf das Sicherheitsteam Ihres Unternehmens",
+      "waitingAdministration": "Wartet auf die Administration",
+      "waitingControllers": "Wartet auf die Personen, die diesen API-Schlüssel steuern"
+    },
+    "kind": {
+      "member": "ein neues Feld",
+      "value": "ein neuer Wert",
+      "id": "eine neue Form von ID",
+      "cache-key": "eine neue Form von Cache-Schlüssel",
+      "model": "ein neues Modell"
+    },
+    "shown": {
+      "text_one": "ein Text aus {{count}} Zeichen, geprüft, nichts gefunden",
+      "text_other": "ein Text aus {{count}} Zeichen, geprüft, nichts gefunden",
+      "number": "eine Zahl, geprüft",
+      "example": "zum Beispiel"
+    },
+    "shape": {
+      "uuid": "{{prefix}}, gefolgt von einer UUID",
+      "hex": "{{prefix}}, gefolgt von {{count}} Hexadezimalziffern",
+      "alnum": "{{prefix}}, gefolgt von {{count}} Buchstaben und Ziffern",
+      "bareUuid": "eine UUID",
+      "bareHex": "{{count}} Hexadezimalziffern",
+      "bareAlnum": "{{count}} Buchstaben und Ziffern"
+    },
+    "met": "von {{people}} in {{requests}} gesendet",
+    "people_one": "{{count}} Person",
+    "people_other": "{{count}} Personen",
+    "requests_one": "{{count}} Anfrage",
+    "requests_other": "{{count}} Anfragen",
+    "alone": "Nur eine Person hat dies gesendet",
+    "unnamedProfile": "ein Anfrageprofil",
+    "refused": {
+      "title": "Abgelehnt",
+      "help": "Solange eine Ablehnung gilt, wird eine Anfrage, die das Abgelehnte enthält, abgelehnt, und nichts wartet auf Sie. Sie können einmal erneut fragen: Die nächste Anfrage, die es enthält, wartet dann hier.",
+      "helpOthers": "Solange eine Ablehnung gilt, wird eine Anfrage, die das Abgelehnte enthält, abgelehnt, und nichts wartet. Sie können einmal erneut fragen: Die nächste Anfrage, die es enthält, wartet dann wieder auf Freigabe.",
+      "until": "Abgelehnt bis {{date}}",
+      "untilSecurity": "Vom Sicherheitsteam abgelehnt bis {{date}}",
+      "untilAdministration": "Von der Administration des Servers abgelehnt bis {{date}}",
+      "untilControllers": "Von den Personen, die diesen API-Schlüssel steuern, abgelehnt bis {{date}}",
+      "askAgain": "Erneut fragen",
+      "asking": "Wird gefragt…",
+      "asked": "Erneut gefragt: Die nächste Anfrage, die es enthält, wartet hier"
+    },
+    "decided": {
+      "anyText": "Für jeden Text in diesem Feld freigegeben. Die nächsten Versuche des Agenten werden wegen dessen, was er dort sendet, nicht mehr angehalten.",
+      "approved": "Freigegeben. Der nächste Versuch des Agenten wird deswegen nicht mehr angehalten.",
+      "partly": "Teilweise freigegeben. Was nicht freigegeben wurde, wartet erneut, sobald eine Anfrage es wieder enthält.",
+      "refused": "Abgelehnt. Es bleibt 30 Tage lang abgelehnt.",
+      "nothingApproved": "Nichts wurde freigegeben: Die Detektoren von Latet finden jetzt etwas darin, deshalb bleibt es abgelehnt.",
+      "askedAgain": "Erneut gefragt. Die nächste Anfrage, die es enthält, wartet hier auf Ihre Freigabe."
+    },
+    "errors": {
+      "stale": "Es wartet nicht mehr: Darüber wurde an anderer Stelle entschieden, oder es wurde verworfen.",
+      "notYours": "Darüber entscheidet jemand anderes.",
+      "full": "Sie haben bereits so viele freigegebene neue Werte, wie Sie gleichzeitig haben können (128). Widerrufen Sie zuerst einige unter Geschützte Agenten.",
+      "asked": "Es wurde bereits erneut gefragt."
+    },
+    "exchange": {
+      "waiting": "Wartet auf Freigabe",
+      "waitingDetail": "Die Anfrage enthielt etwas, das Latet noch nicht kennt, und nichts wurde gesendet. Sobald es freigegeben ist, wird der nächste Versuch des Agenten deswegen nicht mehr angehalten.",
+      "refused": "Sie haben dies abgelehnt.",
+      "refusedDetail": "Nichts wurde gesendet. Um es doch freizugeben, fragen Sie unter Freigaben erneut: Die nächste Anfrage, die es enthält, wartet dann auf Ihre Freigabe.",
+      "refusedSecurity": "Das Sicherheitsteam Ihres Unternehmens hat dies abgelehnt.",
+      "refusedAdministration": "Die Administration des Servers hat dies abgelehnt.",
+      "refusedControllers": "Die Personen, die diesen API-Schlüssel steuern, haben dies abgelehnt.",
+      "refusedOthersDetail": "Nichts wurde gesendet. Es bleibt 30 Tage lang abgelehnt. Soll es doch freigegeben werden, fragen Sie unter Freigaben erneut: Die nächste Anfrage, die es enthält, wartet dann auf Freigabe.",
+      "limit": "Zu viele neue Dinge warten. Entscheiden Sie zuerst über einige.",
+      "limitDetail": "Die Anfrage enthielt etwas, das Latet noch nicht kennt, und nichts wurde gesendet: Unter Freigaben war kein Platz dafür, solange so vieles wartet.",
+      "limitSecurity": "Zu viele neue Dinge warten auf das Sicherheitsteam Ihres Unternehmens.",
+      "limitAdministration": "Zu viele neue Dinge warten auf die Administration des Servers.",
+      "limitControllers": "Zu viele neue Dinge warten auf die Personen, die diesen API-Schlüssel steuern.",
+      "limitOthersDetail": "Die Anfrage enthielt etwas, das Latet noch nicht kennt, und nichts wurde gesendet: Solange so vieles wartet, konnte keine Karte dafür geöffnet werden. Versuchen Sie es erneut, sobald über einige entschieden wurde.",
+      "limitHour": "In der letzten Stunde wurden zu viele neue Dinge zur Prüfung zurückgehalten.",
+      "limitHourDetail": "Die Anfrage enthielt etwas, das Latet noch nicht kennt, und nichts wurde gesendet: Latet öffnet für die Anfragen einer Person oder eines API-Schlüssels höchstens 12 neue Karten pro Stunde. Versuchen Sie es in einer Stunde erneut; über die wartenden Karten zu entscheiden, ändert daran nichts.",
+      "limitRequest": "Diese Anfrage enthielt zu viele neue Dinge.",
+      "limitRequestDetail": "Sie enthielt mehr als 64 Dinge, die Latet noch nicht kennt, mehr als eine Karte aufnimmt, und nichts wurde gesendet. Teilen Sie die Arbeit auf kleinere Anfragen auf, und versuchen Sie es dann erneut.",
+      "limitUnknown": "Für diese Anfrage konnte keine Karte geöffnet werden.",
+      "limitUnknownDetail": "Sie enthielt etwas, das Latet noch nicht kennt, und nichts wurde gesendet. Eine Anfrage nimmt höchstens 64 neue Dinge auf: Teilen Sie größere auf. Für die Anfragen einer Person oder eines API-Schlüssels werden höchstens 12 neue Karten pro Stunde geöffnet: Versuchen Sie es in einer Stunde erneut. Andernfalls warteten schon zu viele: Versuchen Sie es erneut, sobald über einige entschieden wurde."
+    }
+  },
+  "approvedParts": {
+    "anyText": "Jeder Text",
+    "title": "Freigegebene neue Werte",
+    "help": "Jeder lässt auf dem Anfrageprofil eines Ziels durch, was unter Freigaben freigegeben wurde, höchstens 90 Tage lang. Er wird nie in Ihre Einstellungen geschrieben.",
+    "empty": "Noch nichts freigegeben.",
+    "actions": "Aktionen",
+    "scope": {
+      "identity": "Ihre Anfragen",
+      "key": "Die Anfragen dieses API-Schlüssels",
+      "company": "Alle in Ihrem Unternehmen"
+    },
+    "issuedBy": {
+      "you": "Von Ihnen freigegeben",
+      "security": "Vom Sicherheitsteam Ihres Unternehmens freigegeben",
+      "administration": "Von der Administration des Servers freigegeben",
+      "controllers": "Von einer Person freigegeben, die diesen API-Schlüssel steuert"
+    },
+    "state": {
+      "active": "In Gebrauch bis {{date}}",
+      "suspended": "Muss neu freigegeben werden (Profil überarbeitet)",
+      "declared": "Latet jetzt bekannt",
+      "revoked": "Widerrufen",
+      "ended": "Abgelaufen am {{date}}",
+      "refused-for-you": "Für Sie abgelehnt"
+    },
+    "revoke": "Widerrufen",
+    "renew": "Verlängern",
+    "refuseForMe": "Für mich ablehnen",
+    "revoking": "Wird widerrufen…",
+    "renewing": "Wird verlängert…",
+    "refusing": "Wird abgelehnt…",
+    "revokeOne": "Freigabe {{id}} widerrufen",
+    "renewOne": "Freigabe {{id}} verlängern",
+    "refuseOne": "Freigabe {{id}} für Sie ablehnen",
+    "renewHelp": "Verlängert gilt sie 90 Tage ab jetzt.",
+    "revoked": "Widerrufen. Eine Anfrage, die es enthält, wartet wieder auf Freigabe.",
+    "renewed": "Verlängert bis {{date}}.",
+    "refusedForYou": "Für Sie abgelehnt. Ihre Anfragen, die es enthalten, warten wieder auf Freigabe.",
+    "stale": "Es hat sich inzwischen geändert: Die Liste zeigt es jetzt, wie es ist."
   }
 }

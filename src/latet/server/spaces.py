@@ -58,7 +58,7 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -85,6 +85,7 @@ from latet.server.launch_open import ProtectedLaunchOpen
 from latet.server.live import WRITER_CLOSE, ValkeyEchoes
 from latet.server.master import root_key
 from latet.server.shared import OwnSettings
+from latet.server.space_parts import DatabaseClock, PgParts, parts_owner
 from latet.server.space_settings import settings_owner
 from latet.server.vault import INDEX_TOO_LARGE, PRINTS_UNMADE, Forgotten, NotRecorded, UnreadableEntry
 from latet.waiting import shielded
@@ -96,6 +97,7 @@ if TYPE_CHECKING:
     from latet.server.db import Database
     from latet.server.identities import Identity
     from latet.server.vault import PgVaultStore
+    from latet.state import IdentityRef
 
 log = logging.getLogger(__name__)
 
@@ -351,6 +353,8 @@ class _Built:
     shared_counts: _Counts
     tokens: frozenset[str]
     hooks: _Hooks
+    parts_clock: DatabaseClock | None = None  # the database's clock as its new parts last read it
+    parts_routed: Routed | None = None  # whom its cards go to, and whether the company's approvals apply
 
 
 @dataclass(eq=False, repr=False)
@@ -369,6 +373,11 @@ class Space:
     shared_counts: _Counts = field(default_factory=lambda: _Counts(0))  # the shared settings', applied
     # Its identity's tokens when it was built: one gone since (revoked, a key rotated) closes it, as the message would.
     tokens: frozenset[str] = frozenset()
+    # The database's clock as its new parts last read it (``space_parts.DatabaseClock``), told each freshness read.
+    parts_clock: DatabaseClock | None = None
+    # Whom its new parts' cards go to and whether the company's approvals apply (``Routed``), weighed with each
+    # freshness read in its worker thread, never on the event loop.
+    parts_routed: Routed | None = None
     busy: int = 0  # requests it serves now: never closed for the budget then
     size: int = 0  # what it weighed last (space_size)
     # What it weighed last but its values and its projects (``_fixed``), over which each value is weighed as it comes.
@@ -801,15 +810,16 @@ def _exception_logged(server: Server, identity_id: str, details: Mapping[str, An
     server.audit.record(actor, "exception.permanent", identity_id, entry)
 
 
-# An approval that moves `unknown_members` from `refuse` to `check`, in the administration log (design §3).
+# An approval that moves `unknown_members` down its rank (`refuse` to `ask`, either to `check`), in the administration
+# log (design §3).
 SETTING_LOOSENED = "setting.loosened"
 
 
 def _setting_logged(server: Server, identity_id: str, details: Mapping[str, Any]) -> None:
-    """An approval in the identity's space that moves `unknown_members` from `refuse` to `check`, in the administration
-    log (design §3): the setting, its value, its scope's category and how many projects stop refusing, never a folder;
-    the identity its target, and its actor whoever approved it: the decider of the company's (``by``: its security
-    team, or an API key's other controllers, Latet Enterprise), else the identity."""
+    """An approval in the identity's space that moves `unknown_members` down its rank, in the administration log
+    (design §3): the setting, the value it moves to, its scope's category and how many projects move down, never a
+    folder; the identity its target, and its actor whoever approved it: the decider of the company's (``by``: its
+    security team, or an API key's other controllers, Latet Enterprise), else the identity."""
     entry = dict(details)
     actor = entry.pop("by", None) or identity_id
     server.audit.record(actor, SETTING_LOOSENED, identity_id, entry)
@@ -834,19 +844,94 @@ def _index_again(server: Server, identity_id: str, config: Any, read_at: int | N
         )
 
 
-def _counts_and_now(db: Any, owner: str) -> tuple[datetime, int, int]:
-    """RC-REC-3's one statement: PostgreSQL's clock, the identity's settings count and the shared settings' (owner
-    ``''``), read together, so that what decides an exception and the time it is judged at are one reading."""
+def _parts_logged(
+    server: Server, identity_id: str, conn: Any, actor: str, action: str, details: Mapping[str, Any]
+) -> None:
+    """An approved new part made, renewed or revoked in the identity's space, in the administration log, in the
+    transaction of its write (``space_parts``: kinds and places, a member's left out; never a value): its actor whoever
+    approved it (the person, or the administration's token), the identity its target."""
+    server.audit.record(actor, action, identity_id, dict(details), conn=conn)
+
+
+@dataclass(eq=False)
+class Routed:
+    """Whom a space's cards of new parts wait for (``Edition.parts_go_to``: without Latet Enterprise a person decides
+    their own, ``self``, and an API key's go to the administration; with it, the security team under central approvals,
+    a key's controllers otherwise) and whether the company's approvals apply (``Edition.company_parts_apply``), as last
+    weighed: at the space's build and with each freshness read, in the space's worker thread (they may read PostgreSQL
+    and the license), never on the event loop, where the space's ``NewParts`` reads them at each use. Each field is set
+    in one step."""
+
+    route: str
+    applies: bool
+
+
+def _routed(server: Server, ref: IdentityRef) -> tuple[str, bool]:
+    """In a worker thread: whom ``ref``'s cards go to and whether the company's approvals apply, as the edition says
+    now."""
+    edition = server.edition
+    return edition.parts_go_to(ref), edition.company_parts_apply()
+
+
+def _fresh_reading(
+    server: Server, ref: IdentityRef, owner: str, parts: str, company: str | None
+) -> tuple[datetime, int, int, int, int | None, tuple[str, bool]]:
+    """In a worker thread: RC-REC-3's one statement (``_counts_and_now``), then whom ``ref``'s cards go to and whether
+    the company's approvals apply now (``_routed``): what a request or a frame is judged with, read before it is
+    judged."""
+    now, settings, shared, counted, theirs = _counts_and_now(server.db, owner, parts, company)
+    return now, settings, shared, counted, theirs, _routed(server, ref)
+
+
+def _new_parts(server: Server, identity: Identity, key: bytes, runtime: Runtime) -> tuple[DatabaseClock, Routed]:
+    """In the thread that builds the space: its new parts' cards and approvals (``NewParts``) over PostgreSQL
+    (``PgParts``), judged and stamped by the database's clock as last read (seeded now), whom its cards wait for said
+    by the edition (``Routed``, weighed here first), the company's approvals applying where it says and its
+    cards and approvals beside the space's own (``company_parts``: Latet Enterprise's, one for every space here), each
+    part re-checked with every detector by the identity's own rules and vault, a write that narrows moving its content
+    epoch, and every approval and revoke in the administration log. The clock and the routing, which the space's
+    freshness read keeps telling."""
+    from latet.gateway.parts_service import NewParts, detectors_recheck
+
+    clock = DatabaseClock(database_now(server.db))
+    kind: Literal["identity", "key"] = "key" if identity.kind == "key" else "identity"
+    logged = functools.partial(_parts_logged, server, identity.id)
+    store = PgParts(server.db, identity.id, key, kind=kind, clock=clock, audit=logged)
+    routed = Routed(*_routed(server, identity.ref()))
+    runtime.new_parts = runtime.gateway.new_parts = NewParts(
+        store,
+        clock=clock,
+        changed=lambda: runtime.mediator.live_changed(),
+        routing=lambda _requester: routed.route,
+        company_counts=lambda: routed.applies,
+        recheck=detectors_recheck(runtime.mediator),
+        kind=kind,
+        company=server.edition.company_parts(),
+    )
+    return clock, routed
+
+
+def _counts_and_now(
+    db: Any, owner: str, parts: str, company: str | None = None
+) -> tuple[datetime, int, int, int, int | None]:
+    """RC-REC-3's one statement: PostgreSQL's clock, the identity's settings count, the shared settings' (owner ``''``)
+    and the count of the identity's new parts (``parts``, ``space_parts.parts_owner``: its cards' and approvals'
+    writes), and, with Latet Enterprise, the version of the company's (``company``: the expression that reads it, its
+    store's ``version``), read together, so that what decides an exception or an approved new part and the time it is
+    judged at are one reading."""
+    statement = (
+        "SELECT clock_timestamp(),"
+        " COALESCE((SELECT counter FROM change_counters WHERE owner = %s), 0),"
+        " COALESCE((SELECT counter FROM change_counters WHERE owner = ''), 0),"
+        " COALESCE((SELECT counter FROM change_counters WHERE owner = %s), 0)"
+    )
+    if company is not None:
+        statement += f", {company}"
     with db.connection() as conn:
-        row = conn.execute(
-            "SELECT clock_timestamp(),"
-            " COALESCE((SELECT counter FROM change_counters WHERE owner = %s), 0),"
-            " COALESCE((SELECT counter FROM change_counters WHERE owner = ''), 0)",
-            (owner,),
-        ).fetchone()
+        row = conn.execute(statement, (owner, parts)).fetchone()
     if row is None or not isinstance(row[0], datetime) or row[0].tzinfo is None:
         raise OSError("the database gave no time")
-    return row[0], int(row[1]), int(row[2])
+    return row[0], int(row[1]), int(row[2]), int(row[3]), (int(row[4]) if company is not None else None)
 
 
 def database_now(db: Any) -> datetime:
@@ -1493,9 +1578,12 @@ class Spaces:
         # What a request's body may decode to: the server's bound on the wire, once decoded too (Task 14's C1).
         runtime.mediator.body_limit = server.settings.max_request_mb * 1024 * 1024
         parts.conversations.learn = functools.partial(_learn_ids, runtime, parts.vault)
+        clock, routed = _new_parts(server, found, key, runtime)
         # Its values matched now, a part at a time, in this thread: no request of its waits for all to be compiled.
         runtime.built.vault.matchers.current()
-        return _Built(found, runtime, parts, origin, vault_counts, settings_counts, shared_counts, tokens, hooks)
+        return _Built(
+            found, runtime, parts, origin, vault_counts, settings_counts, shared_counts, tokens, hooks, clock, routed
+        )
 
     async def _open(self, identity: Identity) -> Space:
         identity_id = identity.id
@@ -1761,7 +1849,8 @@ class Spaces:
             raise
         space = Space(
             built.identity, built.runtime, app, built.parts, stack, time.monotonic(), built.origin, built.vault_counts,
-            built.settings_counts, built.shared_counts, built.tokens,
+            built.settings_counts, built.shared_counts, built.tokens, parts_clock=built.parts_clock,
+            parts_routed=built.parts_routed,
         )  # fmt: skip
         built.hooks.loop, built.hooks.space = asyncio.get_running_loop(), space
         # RC-REC-3: a request that may be decided by a stored exception reads the settings' counts first.
@@ -1822,6 +1911,16 @@ class Spaces:
             self._missed[identity_id].append((_UPDATED, {}))
         elif (space := self._spaces.get(identity_id)) is not None:
             self._enqueue(space, _UPDATED, {})
+
+    def parts_narrowed(self, whom: frozenset[str] | None = None) -> None:
+        """The company's approvals of new parts narrowed (Latet Enterprise: a revoke, a refusal for oneself, an
+        approval let go, here or read from another instance): the content epoch moves in the spaces built here that it
+        reaches (``whom``: those identities'; None, every space: a company's approval let through everyone's), so that
+        no body verified before it is reused by them (design §5), and no other space's is set back (Ruling R28). On the
+        event loop, where they are judged."""
+        for space in list(self._spaces.values()):
+            if whom is None or space.identity.id in whom:
+                space.runtime.mediator.live_changed()
 
     def floor_changed(self) -> None:
         """The edition's floor changed (Latet Enterprise: a server's policy heard on Valkey, read again at its check,
@@ -1921,13 +2020,29 @@ class Spaces:
                 space.pending.discard(kind)  # over: the beat may queue another of its kind
 
     async def exceptions_fresh(self, space: Space) -> tuple[datetime, bool]:
-        """RC-REC-3, for a request that may be decided by a stored exception: PostgreSQL's clock and the counts of the
-        identity's settings and of the shared settings, in one statement; whichever is ahead of what the space applied
-        is read again now (the shared settings, this instance's copy of them forgotten first), before the request is
-        decided, so that an exception revoked, or added, on another instance or worker counts at once, its message
-        lost or not. The time, and whether the settings were read again. A store that does not answer raises: the
-        request is refused (503)."""
-        now, settings, shared = await self._run(_counts_and_now, self.server.db, settings_owner(space.identity.id))
+        """RC-REC-3, for a request that may be decided by a stored exception or an approved new part: PostgreSQL's
+        clock and the counts of the identity's settings, of the shared settings and of its new parts, in one statement;
+        whichever is ahead of what the space applied is read again now (the shared settings, this instance's copy of
+        them forgotten first; the new parts' approvals and cards, ``NewParts.refresh``, never the settings), before the
+        request is decided, so that an exception or an approval revoked, or added, on another instance or worker counts
+        at once, with no message between them. The time, and whether the settings were read again. A store that does
+        not answer raises: the request is refused (503)."""
+        identity = space.identity.id
+        new_parts = space.runtime.new_parts
+        company = new_parts.company if new_parts is not None else None
+        version = getattr(company.backend, "version", None) if company is not None else None
+        now, settings, shared, parts, theirs, routed = await self._run(
+            _fresh_reading, self.server, space.identity.ref(), settings_owner(identity), parts_owner(identity), version
+        )
+        if space.parts_clock is not None:
+            space.parts_clock.seen(now)
+        if space.parts_routed is not None:  # whom its cards go to, and the company's approvals, as weighed now
+            space.parts_routed.route, space.parts_routed.applies = routed
+        if new_parts is not None and parts != new_parts.approved.version:
+            await new_parts.refresh(cards=True)  # what another instance (or this one's cards) wrote since
+        if company is not None and theirs is not None and theirs != company.approved.version:
+            # The company's, which every space here shares: what narrows moves the content epoch of each of them.
+            await company.refresh(cards=True)
         settings_behind = settings > space.settings_counts.applied
         shared_behind = shared > space.shared_counts.applied
         if not settings_behind and not shared_behind:

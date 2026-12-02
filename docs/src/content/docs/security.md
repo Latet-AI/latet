@@ -92,6 +92,19 @@ See [Projects](../concepts/projects/#trusted-and-claimed).
 - A part of a request Latet does not read: its path, query, headers and body are each read, taken
   off by a declared rule, or let through by an exception you approved, or the request is not sent, on
   a computer as on a server ([Every part of a request](../concepts/protection-scope/#every-part-of-a-request)).
+- Something a new version of an agent sends that Latet does not know yet (a new member, a new value,
+  an ID or a cache key of a new form, a new model): it is read with every detector, a finding
+  refuses the request in every mode, and under `unknown_members: ask`, the default, nothing of the
+  request leaves until a person approves what is new. Approving needs the person: a card is decided
+  only in the dashboard's session (on a server, the person's sign-in), never with an agent's launch
+  key. On a server with Latet Enterprise and central approvals, the security team decides, for
+  everyone, and nobody approves what they could have made themselves, unless two other people met it
+  too, as the cards that wait count them (for any text, the refused parts' records and the approvals
+  at that field too). That is a limit of the rule: for one value, a person whose card of it has
+  ended is not counted; for any text, a refused part's record counts only while the scope keeps it
+  (its 256 most recent, for their 30 days), so a person whose card was dropped as their oldest, or
+  whose record newer refusals pushed out, is not counted ([New members and
+  values](../getting-started/upgrading-to-0-11/#new-members-and-values)).
 
 ## Out of scope
 
@@ -99,12 +112,34 @@ See [Projects](../concepts/projects/#trusted-and-claimed).
 - **A compromised machine.** Malware, other users of your account, or a malicious plugin or agent
   can read your files directly. Latet is not a sandbox.
 - **An agent determined to turn Latet down, or misled into it.** A change to the settings that
-  lowers protection waits for your approval, and commands that turn Latet off refuse to run in an
-  agent: a guardrail against mistakes, not a lock. An agent runs as you, so one set on getting around
-  it, or misled by a prompt injection, can read what Latet reads and approve its own change through
-  the daemon's local interface. A real boundary needs Latet running as another user, or on another
-  machine ([Latet on a server](../concepts/server/)). See
-  [Agents and your settings](../concepts/agents-and-settings/).
+  lowers protection waits for your approval, so does a card of something new, and commands that turn
+  Latet off refuse to run in an agent: a guardrail against mistakes, not a lock. An agent runs as you,
+  so one set on getting around it, or misled by a prompt injection, can read what Latet reads and,
+  through the daemon's local interface, open a dashboard session and approve its own change, or the
+  card its own request opened. A real boundary needs Latet running as another user, or on another
+  machine ([Latet on a server](../concepts/server/)), where a card is approved only in the person's
+  signed-in session. See [Agents and your settings](../concepts/agents-and-settings/).
+- **Something new, once approved.** Under `unknown_members: ask`, a person decides on what a new
+  version of an agent sends that Latet does not know yet, and these risks stay:
+  - a short word no detector recognizes, such as a project's code name inside a value, leaves once a
+    person approves it: the person, or the security team, decides on what they see;
+  - a person who approves without reading lets it through: alone, the reviewer is the person who
+    works; on a server, central approvals move the decision to the security team;
+  - a value a card cannot show (anything but lowercase words and numbers) is approved by its kind
+    alone, not seen: once approved, any such value at that place passes, whatever its length, read by
+    every detector on each request;
+  - a new field approved for any text (*Approve any text here*) lets any text at that place through,
+    read by every detector on each request but seen by no one: a word no detector recognizes, such
+    as a project's code name, leaves from that field, as it does under an exception written by hand;
+  - until someone approves, the agent stops: that is the point;
+  - on a request Latet only checks (Claude Code, Bedrock, Vertex), a text field no request profile
+    names passes under `check` with the final check alone, which looks for no names and applies no
+    field rules there; under `ask` one made of lowercase words is approved by its value, and read by
+    every detector on each request;
+  - whoever can write the vault's database (on a server, PostgreSQL) can bring back an approval
+    revoked since, by writing back a whole older copy of the database, or a row with the counter row
+    of its time: the sealing stops them from forging an approval or copying one to another person or
+    API key.
 - **Exfiltration through tools.** Originals are restored in tool-call arguments so the agent's work
   is correct on disk. A prompt-injected instruction could make the agent pass a surrogate to a
   command that sends data over the network, such as `curl`; the restored original would then leave
@@ -184,6 +219,16 @@ See [Projects](../concepts/projects/#trusted-and-claimed).
   they would have left), encrypted under the same key, for 14 days by default. Set
   `history: metadata` (counts and timings only) or `history: off` in the
   [configuration](../reference/configuration/) to keep less.
+- A card of *New in requests*, a refused part's record and an approval made from a card keep the
+  values and field names the card shows of what a request carried (lowercase words and numbers alone,
+  an ID's form): they are the places, besides the agent's error, where Latet keeps a name or a value
+  the client chose. All three are sealed with the vault's key (on a server, with the identity's key,
+  or the server's master key for the company's) and bounded. A card is deleted once decided or
+  dropped, and a refused part's record after its 30 days; an approval is kept while it lasts (90 days
+  at most), then 30 more days listed as ended, revoked or *Now known to Latet*. **Protected agents**
+  shows an approval's value only where your own requests carried it, among the first 64 people whose
+  requests did, and only while your history is not `off`. Never in the logs, the history or the
+  administration log.
 
 **Backups**
 

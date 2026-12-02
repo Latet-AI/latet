@@ -16,12 +16,17 @@ latet server --server https://latet.acme.lan status
 
 `status` lists every instance of the server that is alive, each worker of each machine on a line of its
 own: its id, its worker number, whether it is ready, its memory and its vaults' indexes in MiB, its
-spaces and its version; what an instance did not say is shown as unknown or left out. A line of its own,
-`new request members:`, says how a request member no request profile names yet is read for every
-identity: `read and checked` (`unknown_members: check`, where an identity's own settings may set
-`refuse`), `refused for every identity` where the company's policy locks `refuse`, or `cannot be said
-now` when the server cannot read its shared settings or the policy at that moment ([New request
-members](../../getting-started/upgrading-to-0-11/#new-request-members)). An instance of Latet 0.10 or
+spaces and its version; what an instance did not say is shown as unknown or left out, and one of a release
+before 0.16.0, which cannot read `unknown_members: ask`, is told `stop it and start it with 0.16.0`. A
+line of its own, `new request members:`,
+says how a request member no request profile names yet, or a new value, is read for every identity:
+`ask` (`unknown_members: ask`, where an identity's own settings may set `refuse`), `read and checked`
+(`unknown_members: check`, where an identity's own settings may set `ask` or `refuse`), `refused for
+every identity` where the company's policy locks `refuse`, or `cannot be said now` when the server cannot
+read its shared settings or the policy at that moment ([New members and
+values](../../getting-started/upgrading-to-0-11/#new-members-and-values)). Another, `new parts:`, says how
+many cards wait, and of them how many for the administration (an API key's, which
+`latet server new-parts list` shows) and for the people who control an API key. An instance of Latet 0.10 or
 older says nothing of itself: when an instance of 0.11 answers, it lists one of 0.10 still alive by its
 id, as Latet 0.10 or older; a server still on 0.10 answers with the instance that answered alone. Before
 an upgrade, `latet server migrate` is the check: it changes no table while an instance of any version is
@@ -137,6 +142,33 @@ asked, forgotten and not in the vault, never a value. It works on a disabled key
 application does the same with a token given `--forget` (`keys add-token "Shop" erasure --forget`),
 which no other permission brings: see [forgetting values](../../applications/forget/).
 
+## New parts of an API key
+
+A program with an API key cannot approve what its requests carry that Latet does not know yet
+([New members and values](../../getting-started/upgrading-to-0-11/#new-members-and-values)). Without
+a license that lists `approvals` (Latet Enterprise), and for a key nobody controls, its cards wait for
+the administration, which decides them from any computer:
+
+```sh
+latet server --server https://latet.acme.lan new-parts list --key "Shop"
+latet server --server https://latet.acme.lan new-parts approve c3f1a9e2b70 --part 0
+latet server --server https://latet.acme.lan new-parts approve c08d4b6a1e2 --any-text 1
+latet server --server https://latet.acme.lan new-parts approved --key "Shop"
+latet server --server https://latet.acme.lan new-parts revoke a7c2e91f0b3
+```
+
+`list` shows each card by kind, place and counts, never a value nor a new field's name: the
+administration decides by those alone. `approve` and `refuse` decide a card whole, or one part for
+each `--part`; an approval lets that key alone through, for 90 days at most, and a refusal refuses
+the key's requests that carry it for 30 days. `--any-text` approves a new field holding a text (the
+list says *a new field, a text*) for any text there: from then on whatever text the key sends at
+that place passes, each value still read by every detector; the approval keeps no value, and is
+listed as *any text*. `approved` lists the keys' approvals, newest first, with their state (`in
+use`, or `now known to Latet` once a release of Latet knows the part), and `revoke` takes one away
+at once, on every instance. Deciding and revoking refuse an agent, and each is in the administration
+log (`approval.new_part`, `approval.new_part.revoked`). With a license that lists `approvals`, a key
+that people control sends its cards to them, and under central approvals to the security team.
+
 ## Reading the administration log
 
 `latet server log --limit 100000 --json` reads successive pages, newest timestamp first,
@@ -151,14 +183,27 @@ Actions name what changed (`person.added`, `code.issued`, `token.added`, `token.
 recorded under the call's name (`status.read`, `log.read`): `--action 'admin-token.*'` selects every
 change of the administration tokens.
 
-Two actions record how a request member no request profile names yet is read (`unknown_members`),
-never a folder or a member's name. `setting.defaulted` is written once for the server, by `server`, at
-the first start of 0.15.0: its target `unknown_members`, the value `check` that every identity moved
-to, and the version. `setting.loosened` is an approval that moves a person's or an API key's settings
-from `refuse` to `check`: the setting, the value, the kind of its scope (`identity` when the settings
-themselves move, `project` when a project stops refusing) and how many projects; its actor is the
-identity whose change it is, or the person who decided it for them. The administration's own save of
-an API key's settings is `settings.changed`, as before.
+Two actions record how a request member no request profile names yet, or a new value, is read
+(`unknown_members`), never a folder or a member's name. `setting.defaulted` is written once for the
+server, by `server`, at the first start of a release that changed the default: its target
+`unknown_members`, the value every identity moved to, and the version (`check` at 0.15.0's,
+`{"value": "ask", "version": "0.16.0"}` at 0.16.0's). `setting.loosened` is an approval that moves a
+person's or an API key's settings down from `refuse` to `ask`, or to `check`: the setting, the value,
+the kind of its scope (`identity` when the settings themselves move, `project` when a project stops
+refusing or asking) and how many projects; its actor is the identity whose change it is, or the person
+who decided it for them. The administration's own save of an API key's settings is
+`settings.changed`, as before.
+
+Four actions record what requests carried that Latet did not know yet, by kinds and places alone,
+never a value nor a new field's name or place. `approval.new_part` is an approval of a card's part,
+or its renewal: the approval's id, its kind, its place, its destination's name, its request profile,
+its scope, who issued it, the decision (`approve`, `renew`) and `any_text` for one approved for any
+text at a new field's place; its actor is whoever decided (a person, or the administration's token
+for an API key's card). `approval.new_part.revoked` is a revoke, by whoever revoked it.
+`approval.new_part.declared` is an approval a release of Latet made unneeded, written at its first
+start by `server`, with the release that declared it (`since`). `approval.opened`, of kind
+`new-parts`, is someone of the security team opening a company card's values (Latet Enterprise): the
+card (`item`) and the route, once an hour at most for each decider and card.
 
 An API key's tokens are named by their id, never by their secret or their name: `token.added` gives
 the new token and its permissions, `key.rotated` the token that stands (`token`) and the one it

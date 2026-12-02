@@ -48,12 +48,14 @@ predeterminado de Latet, escríbelo en el archivo.
   persona.
 - **También en cada proyecto:** Latet sigue activado en cada proyecto, y los ajustes propios de un proyecto nunca lo
   bajan del mínimo.
-- **Nuevos miembros de las peticiones:** `unknown_members: refuse` rechaza, para cada persona y cada clave de API, un
-  miembro de una petición que ningún perfil de petición nombra todavía, como hacía Latet antes de la 0.15.0, mientras que
-  un texto o una lista de textos fuera de un elemento del proveedor sigue pasando, en una petición que Latet solo
-  comprueba (Claude Code, Bedrock, Vertex), una vez que la comprobación final lo ha leído ([Nuevos miembros de las
-  peticiones](../../getting-started/upgrading-to-0-11/#nuevos-miembros-de-las-peticiones)); `unknown_members: check` no
-  bloquea nada, porque cualquiera puede rechazarlos.
+- **Nuevos miembros y valores:** `unknown_members: ask` hace que una petición que lleva algo que Latet aún no conoce
+  (un miembro que ningún perfil de petición nombra, un valor nuevo, una forma nueva de ID o de clave de caché, un modelo
+  nuevo) espere una aprobación, para cada persona y cada clave de API, y nadie puede poner `check`;
+  `unknown_members: refuse` rechaza una petición así para todos, como hacía Latet antes de la 0.15.0, también por un
+  campo de texto que ningún perfil nombra en una petición que Latet solo comprueba (Claude Code, Bedrock, Vertex)
+  ([Nuevos miembros y valores](../../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores)).
+  `unknown_members: check` no bloquea nada, porque cualquiera puede preguntar o rechazar. Con aprobaciones centrales, lo
+  que espera lo decide el equipo de seguridad, para todos ([Nuevo en las peticiones](../approvals/#nuevo-en-las-peticiones)).
 
 `latet policy check policy.yaml` lee un archivo antes de ponerlo en vigor: qué bloquea, qué deja a cada persona, de
 quién cuentan las excepciones y qué no se pudo leer en él. Un ajuste con un error, o escrito sin valor (`ocr:` solo),
@@ -122,6 +124,11 @@ sin ella, `company` sigue bloqueando todas las demás excepciones. Guardar los a
 administración sigue aprobando las excepciones que añade. Con cualquiera de los dos valores, una excepción en espera no
 concede nada y nunca se rechaza como si quedara por debajo de las directrices: lo que juzgan las directrices es su
 aprobación, cuando llega.
+
+Con `company`, y una licencia que incluye `approvals`, lo que llevan las peticiones y Latet aún no conoce va también al
+equipo de seguridad, como con `--changes security`, y una sola aprobación suya deja pasar a cada persona y cada clave de
+API ([Nuevo en las peticiones](../approvals/#nuevo-en-las-peticiones)); las aprobaciones que una persona se dio a sí
+misma para esas cosas nuevas ya no dejan pasar nada.
 
 ## En un servidor de Latet
 

@@ -250,12 +250,16 @@ Der Teil in Klammern nennt die Art:
   und den Tag. Verlängern Sie sie.
 - `request body refused (unknown member in top-level)`, `(unknown member in message content block)`,
   `(unknown member in tool definition)`...: ein Element des Bodys, das kein Profil nennt, und wo es
-  steht. Seit 0.15.0 geht ein solches Element durch, sobald es gelesen und geprüft ist, wenn darin
-  nichts maskiert werden müsste und es nichts nennt, worauf der Anbieter handelt ([Neue Elemente in
-  Anfragen](../getting-started/upgrading-to-0-11/#neue-elemente-in-anfragen)): Diese Ablehnung sagt,
-  dass es eine Datei, eine Adresse, eine gespeicherte Unterhaltung oder ein Modell nennt, kodierte
-  Daten enthält oder in einem eigenen Element des Anbieters mehr als kurze Tokens trägt, oder dass
-  Ihre Einstellungen `unknown_members: refuse` sagen, was das Dashboard dann nennt. Ein sensibler
+  steht. Seit 0.16.0 wartet ein solches Element auf Ihre Freigabe, oder geht unter
+  `unknown_members: check` durch, sobald es gelesen und geprüft ist, wenn darin nichts maskiert werden
+  müsste und es nichts nennt, worauf der Anbieter handelt ([Neue Elemente und
+  Werte](../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)): Diese Ablehnung sagt, dass
+  es eine Datei, eine Adresse, eine gespeicherte Unterhaltung oder ein Modell nennt, kodierte Daten
+  enthält oder in einem eigenen Element des Anbieters mehr als kurze Tokens trägt, dass sein Name einer
+  ist, den eine Karte nicht zeigen kann (unter `ask`), oder dass Ihre Einstellungen
+  `unknown_members: refuse` sagen, was das Dashboard dann nennt. Unter `refuse` wird auch ein
+  Textfeld, das kein Profil nennt, bei einer Anfrage, die Latet nur prüft (Claude Code, Bedrock,
+  Vertex), so abgelehnt. Ein sensibler
   Wert in einem solchen Element stoppt die Anfrage mit den Worten der abschließenden Prüfung, wie in
   jedem anderen Text. Eine genaue Ausnahme kann ein abgelehntes Element über seinen JSON-Pointer
   nennen: Das Dashboard zeichnet seine Ablehnung als `body-unknown-member` auf. In einem eigenen
@@ -263,11 +267,63 @@ Der Teil in Klammern nennt die Art:
   (`inline image`) und in jedem WebSocket-Frame kann keine Ausnahme es erreichen: Die Ablehnung wird
   als `body-unknown-member-no-exception` aufgezeichnet, und das Dashboard sagt, dass keine Ausnahme
   es erreicht. Ein solches Element wird abgelehnt, bis eine Version von Latet es liest.
+- `request body refused (new value in reasoning control)`, `(new ID form in input item)`, `(new cache
+  key form ...)`, `(new model ...)`, aufgezeichnet als `body-new-value`, `body-new-id`,
+  `body-new-cache-key` und `body-new-model`, und `request envelope refused (envelope-new-model)` für
+  ein Modell im Pfad: etwas, das Latet noch nicht kennt, abgelehnt unter `unknown_members: refuse`.
+  Setzen Sie `ask`, um es stattdessen freizugeben
+  ([Einen anderen Modus wählen](../getting-started/upgrading-to-0-11/#einen-anderen-modus-wählen)), oder
+  warten Sie auf eine Version von Latet, die es kennt. Unter `ask` ist `body-new-value` ein Steuerwert,
+  den eine Karte nicht so zeigen kann, wie er gesendet wurde, etwa einer mit Großbuchstaben: Er wird
+  auch in diesem Modus abgelehnt und geht unter `check` nach der Prüfung durch.
 - `Latet cannot read this document, audio or remote media, so it does not send it`: Geben Sie dem
   Agenten stattdessen den Text.
 
 [Umstieg auf 0.11](../getting-started/upgrading-to-0-11/) sagt, was in jedem Fall zu tun ist und wie
 Sie eine Ausnahme genehmigen.
+
+### Eine Anfrage wartet auf Freigabe
+
+Eine neue Version eines Agenten kann etwas senden, das Latet noch nicht kennt: einen neuen Wert, eine
+ID oder einen Cache-Schlüssel in einer neuen Form, ein neues Modell oder ein Feld, das kein
+Anfrageprofil nennt. Unter `unknown_members: ask`, der Voreinstellung seit 0.16.0, wartet seine
+Anfrage, und nichts von ihr wird gesendet, bis Sie freigeben, was neu ist. Der Agent zeigt die Worte
+von Latet, die für Sie geschrieben sind:
+
+```text
+Latet stopped this request: Codex sent 2 things this version of Latet does not know yet, and nothing was sent. You can review them in Latet's dashboard, under Approvals.
+```
+
+Führen Sie `latet dashboard` aus und öffnen Sie **Freigaben**, *Neu in Anfragen*: Die Karte zeigt jedes
+Ding, seine Stelle und was gesendet wurde. Geben Sie es frei, wenn es das ist, was Sie vom Agenten
+erwarten, und versuchen Sie es dann erneut: Der nächste Versuch wird deswegen nicht mehr angehalten
+([Freigeben, was neu ist](../getting-started/upgrading-to-0-11/#freigeben-was-neu-ist)).
+`latet doctor` nennt, wie viele Karten warten. Das Dashboard zeichnet diese Anfragen so auf:
+
+- `body-new-parts-waiting`: Sie wartet auf ihrer Karte, unter `ask`, oder bei einem neuen Modell auch
+  unter `check`. Auf einem Server sagen die Worte, auf wen sie wartet: *Your security team reviews
+  them; you can retry once they approve*, die Administration des Servers oder die Personen, die den
+  API-Schlüssel steuern. Fragen Sie sie.
+- `body-new-part-refused`: Sie enthielt etwas, das abgelehnt wurde, und die Ablehnung gilt 30 Tage,
+  solange ihr Geltungsbereich den Eintrag aufbewahrt (seine 256 jüngsten Ablehnungen). Der Agent
+  erfährt, wer es abgelehnt hat. Wenn Sie es selbst abgelehnt haben, lässt **Erneut fragen** unter
+  *Abgelehnt* die nächste Anfrage, die es enthält, wieder auf Sie warten.
+- `body-new-parts-limit`: Für sie konnte keine Karte geöffnet werden, und die Worte an den Agenten sagen, warum und was
+  hilft. *In der letzten Stunde wurden zu viele neue Dinge zur Prüfung zurückgehalten*: Für ihren Absender wurden in der
+  letzten Stunde schon 12 Karten geöffnet; versuchen Sie es in einer Stunde erneut, denn über die wartenden Karten zu
+  entscheiden, hebt diese Grenze nicht auf. Ein neues Feld, dessen Wert sich mit jeder Anfrage ändert, erreicht sie
+  bald: Geben Sie auf seiner Karte jeden Text dort frei ([Freigeben, was neu
+  ist](../getting-started/upgrading-to-0-11/#freigeben-was-neu-ist)). *Zu viele neue Dinge warten*: Die 512 Karten des
+  Unternehmens warteten alle, und keine davon war die des Absenders (Latet Enterprise); versuchen Sie es erneut, sobald
+  über einige entschieden wurde. *Eine Anfrage kann höchstens 64 neue Dinge zur Prüfung enthalten*: Sie enthielt mehr
+  als 64 neue Dinge auf einmal; teilen Sie die Arbeit auf kleinere Anfragen auf. Innerhalb dieser Grenzen öffnet sich
+  eine neue Karte: Wenn der Absender schon 16 hat, verschwindet die älteste, und solange die 512 des Unternehmens voll
+  sind, auch schon vor 16.
+
+Etwas, das ein Detektor im Neuen findet, lehnt die Anfrage in jedem Modus ab, mit den Worten der
+abschließenden Prüfung, und keine Freigabe kann es durchlassen. Damit Neues nach der Prüfung
+durchgeht, wie vor 0.16.0, setzen Sie `unknown_members: check`, eine Änderung, die auf Ihre Freigabe
+wartet.
 
 ### Der Auto-Modus meldet, sein Prüfer sei vorübergehend nicht verfügbar
 

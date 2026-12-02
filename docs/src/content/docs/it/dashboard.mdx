@@ -131,16 +131,34 @@ richiesta ([Ogni parte di una richiesta](../concepts/protection-scope/#ogni-part
   provider, la sorgente di un'immagine o un turno WebSocket)*. Un membro rifiutato con
   `unknown_members: refuse` dice che questa impostazione, nelle tue impostazioni, in quelle del
   progetto o nelle direttive della tua azienda, rifiuta membri del genere, e cosa ne farebbe
-  `unknown_members: check`, con un collegamento a [Nuovi membri delle
-  richieste](../getting-started/upgrading-to-0-11/#nuovi-membri-delle-richieste); dove un'eccezione
+  `unknown_members: check`, e per un nuovo valore, una nuova forma di ID o di chiave di cache o un
+  nuovo modello rifiutato così, che `unknown_members: ask` lo farebbe invece attendere la tua
+  approvazione, con un collegamento a [Nuovi membri e nuovi
+  valori](../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori); dove un'eccezione
   può arrivare al membro, lo scambio dice ancora come approvarne una. Non ne viene proposta nessuna
   per una credenziale, una destinazione, una parte che Latet non ha potuto leggere o un limite di
   lavoro, né su un WebSocket: *In questa versione di Latet un WebSocket non accetta eccezioni di
   richiesta.*
+- **In attesa di approvazione,** per una richiesta che portava qualcosa che Latet non conosce ancora
+  (con `unknown_members: ask`, o un nuovo modello con `check`): non è stato inviato nulla, e una
+  volta approvato ciò che è nuovo, il tentativo successivo dell'agente non viene più fermato per
+  questo. *Vedilo in Approvazioni* apre la sua scheda ([Novità nelle
+  richieste](#novità-nelle-richieste)), via HTTP come su un WebSocket. Su un server, lo scambio dice
+  invece chi attende: *In attesa del team di sicurezza della tua azienda*, *In attesa
+  dell'amministrazione* o *In attesa delle persone che controllano questa chiave API*. Una richiesta
+  che portava qualcosa di rifiutato dice *L'hai rifiutato.* (o chi l'ha rifiutato), e una per cui
+  non si è potuta aprire nessuna scheda dice perché, con ciò che aiuta: *Nell'ultima ora sono state
+  messe in attesa troppe novità.* (riprova tra un'ora), *Troppe novità sono in attesa. Decidine
+  prima qualcuna.* (o chi deve deciderle), oppure *Questa richiesta conteneva troppe novità.*
+  (dividila in richieste più piccole); dove la cronologia non ha conservato le parole dette
+  all'agente, *Per questa richiesta non è stato possibile aprire una scheda.*, con ogni causa e ciò
+  che aiuta.
 - **Ogni parte letta,** oppure **letta e lasciata passare da** ciò che viene indicato: *solo
   controllato* (valori che il controllo finale ha letto senza doverli mascherare), *un campo che
   nessun profilo di richiesta prevede ancora, letto e controllato* (solo per la sua categoria, mai
-  per il suo nome), *consentito da una regola* (il resto di un'immagine di cui è stato letto il
+  per il suo nome), *un nuovo valore che hai approvato* o *un nuovo valore approvato dal team di
+  sicurezza della tua azienda* (qualcosa che Latet non conosce ancora, approvato sulla sua scheda),
+  *consentito da una regola* (il resto di un'immagine di cui è stato letto il
   testo, o un campo cifrato di un provider), un elemento opaco che il provider ha inviato prima in
   questa conversazione, testo già inviato in questa conversazione, testo scritto dal modello, o
   un'eccezione che hai approvato. Ciò che è uscito senza essere letto non viene mai mostrato come
@@ -163,6 +181,8 @@ verificato: non ha inviato niente da sé, e la richiesta che ha letto è uno sca
 
 <Screenshot name="coverage" alt="La copertura di uno scambio: cosa ha lasciato passare alcune sue parti senza leggerle, come è stata associata la sua sessione, il suo progetto attendibile, l'header che Latet ha rimosso e il suo profilo di richiesta" caption="Copertura: come Latet ha reso conto di ogni parte di una richiesta." />
 
+<Screenshot name="exchange-waiting" alt="Uno scambio la cui richiesta è in attesa di approvazione: un avviso che dice che conteneva qualcosa che Latet non conosce ancora e che non è stato inviato nulla, con Vedilo in Approvazioni, e la sua copertura che dice che è stata fermata prima dell'invio, con lo stesso collegamento" caption="In attesa di approvazione: non è stato inviato nulla, e la sua scheda attende in Approvazioni." />
+
 ### Eccezioni di richiesta
 
 **Agenti protetti** elenca le tue
@@ -180,23 +200,83 @@ nuova, o allargata, rinnovata o resa permanente, attende in **Approvazioni**, ne
 
 <Screenshot name="exceptions" alt="Le eccezioni di richiesta in Agenti protetti: cosa lascia passare ciascuna, la sua destinazione e il suo profilo di richiesta, chi copre e il suo stato, con Revoca" caption="Eccezioni di richiesta: cosa lascia passare ciascuna, dove, per chi e il suo stato." />
 
+### Nuovi valori approvati
+
+**Agenti protetti** elenca, sotto *Nuovi valori approvati*, ciò che hai approvato su una scheda di
+[Novità nelle richieste](#novità-nelle-richieste): cosa lascia passare ciascuno (*un nuovo valore*
+`ultra` in `/reasoning/effort`, *una nuova forma di ID* con la sua forma, *un nuovo campo* con la
+sua posizione), dove (la sua destinazione e il suo profilo di richiesta), per chi (*Le tue
+richieste*, o *Tutti nella tua azienda* per le approvazioni del team di sicurezza su un server), chi
+l'ha approvato, e il suo stato: *In uso fino al* giorno in cui scade, *Da approvare di nuovo
+(profilo rivisto)*, *Ora noto a Latet* (una versione di Latet lo ha imparato, quindi l'approvazione
+non fa più passare nulla), *Revocato*, *Scaduto il* suo giorno, o *Rifiutato per te*. *Revoca* ne
+toglie uno subito: una richiesta che lo porta torna ad attendere un'approvazione. *Rinnova* fa
+durare uno che hai approvato 90 giorni da quel momento. Un'approvazione aziendale ha invece *Rifiuta
+per me*: le tue richieste che la portano tornano ad attendere un'approvazione, e solo il team di
+sicurezza la revoca per tutti. Un valore si vede solo dove lo hanno portato le tue richieste, tra le
+prime 64 persone le cui richieste lo hanno portato, e solo finché la tua cronologia non è `off`; lo
+stesso vale per la posizione di un campo nuovo che il team di sicurezza ha approvato per tutti.
+Un'approvazione data con *Approva qualsiasi testo qui* dice *Qualsiasi testo* sotto il suo campo, e
+non mostra alcun valore. Un'approvazione non viene mai scritta nelle tue impostazioni ([Approvare
+ciò che è nuovo](../getting-started/upgrading-to-0-11/#approvare-ciò-che-è-nuovo)).
+
+<Screenshot name="approved-parts" alt="I nuovi valori approvati in Agenti protetti: un nuovo modello, un nuovo valore, un nuovo campo approvato per qualsiasi testo, un nuovo campo, una nuova forma di chiave di cache, una nuova forma di ID e un altro nuovo valore, ciascuno con la sua posizione, la destinazione e il profilo di richiesta, per le tue richieste, approvato da te, e il suo stato, con Revoca e Rinnova" caption="Nuovi valori approvati: cosa lascia passare ciascuno, dove, per chi e il suo stato." />
+
 ### Approvazioni
 
-Due schede, ciascuna con il numero di ciò che attende. In *Testi*, con il
+Tre schede, ciascuna con il numero di ciò che attende. In *Testi*, con il
 [Revisore Live](../concepts/live-review/) attivo, ogni nuovo testo attende prima di uscire:
 l'originale accanto a ciò che verrà inviato, da approvare, in cui mascherare altro, o da fermare;
 un'immagine con i riquadri dove i suoi valori sono coperti, per coprirne altri a mano o non
 inviarla. In *Impostazioni* attende una modifica alle tue impostazioni che riduce la protezione,
 chiunque l'abbia fatta (il comando di un agente, `config.yaml` modificato a mano), con ciò che
 riduce e, prima e dopo, le indicazioni per il revisore locale che la modifica scrive
-([Gli agenti e le tue impostazioni](../concepts/agents-and-settings/)). La pagina si apre su
-*Testi*, o su *Impostazioni* quando attende solo una modifica; una modifica che arriva mentre
-rivedi i testi aumenta il numero di *Impostazioni* e ti lascia dove sei. In una finestra più
+([Gli agenti e le tue impostazioni](../concepts/agents-and-settings/)). In *Novità nelle richieste*, le schede di ciò che le richieste dei tuoi
+agenti portavano e che Latet non conosce ancora ([più sotto](#novità-nelle-richieste)). La pagina si
+apre su *Testi* quando attende un testo, altrimenti su *Novità nelle richieste* quando attende una
+scheda, altrimenti su *Impostazioni* quando attende una modifica; una modifica, un testo o una scheda
+che arriva mentre sei lì aumenta il numero della sua scheda e ti lascia dove sei. In una finestra più
 stretta di 1100 px (mezzo schermo, un telefono), *Testi* mostra un testo alla volta: il suo numero su
 quanti ne attendono, l'originale sopra ciò che verrà inviato, e in fondo una barra con *Approva*,
 *Non inviare*, e il testo precedente e il successivo. Un testo si può decidere dopo che è rimasto
 in vista per 0,4 secondi, così un doppio clic su *Approva* non approva il successivo senza che tu
 lo veda; dopo una decisione, il focus della tastiera è sul testo che compare dopo.
+
+### Novità nelle richieste
+
+Quando una richiesta porta qualcosa che Latet non conosce ancora (un nuovo valore, una nuova forma di
+ID o di chiave di cache, un nuovo modello o un nuovo campo), attende lì te sotto forma di scheda, con
+`unknown_members: ask`, il valore predefinito
+([Nuovi membri e nuovi valori](../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)).
+Una scheda nomina l'agente (*Il tuo agente* quando Latet non sa dire quale), la destinazione e il
+profilo di richiesta a parole (*ChatGPT Codex Responses API*), e quando è arrivata; poi ogni parte: il
+suo tipo, la sua posizione nella richiesta, ciò che è stato inviato (un valore di parole minuscole
+così com'è, la forma di un ID a parole con un esempio troncato, *un testo di 41 caratteri, controllato,
+nulla trovato* per il resto) e quante persone e richieste l'hanno inviata (*visto da 1 persona in 3
+richieste*). Ogni valore viene controllato di nuovo con le tue regole e la tua cassaforte quando la
+scheda compare: uno che ora un rilevatore ferma non viene mostrato, e resta rifiutato.
+
+*Approva* fa passare una parte, e *Approva tutto* l'intera scheda; ciò che non hai approvato torna in
+attesa la prossima volta che una richiesta lo porta. *Rifiuta* rifiuta le parti della scheda per 30
+giorni: una richiesta che ne porta una viene rifiutata, e nulla resta in attesa per te. Sono elencate
+sotto *Rifiutati*, con il giorno in cui ciascuna finisce e *Chiedi di nuovo*, una sola volta, dopo cui
+la richiesta successiva che la porta torna ad attendere qui. Ciò che approvi viene elencato in
+**Agenti protetti** ([Nuovi valori approvati](#nuovi-valori-approvati)).
+
+Accanto a un campo nuovo il cui valore è un testo, *Approva qualsiasi testo qui* approva qualsiasi
+testo in quella posizione, per quella destinazione e quel profilo di richiesta, così un campo il cui
+valore breve cambia a ogni richiesta (`turn-12`) non resta più in attesa: ogni rilevatore legge
+comunque ogni valore, e ciò che trova ferma ancora la richiesta. Non viene mai offerto per un valore
+nuovo di un campo che Latet conosce, un ID, una chiave di cache o un modello, che si approvano per
+il loro valore.
+
+Su un server, una scheda che non decidi tu dice chi attende: *In attesa del team di sicurezza della
+tua azienda* ([Approvazioni centrali](../enterprise/approvals/#novità-nelle-richieste)), *In attesa
+dell'amministrazione* o *In attesa delle persone che controllano questa chiave API*. Mostra solo ciò
+che hanno portato le tue richieste, e quante altre cose hanno portato soltanto le richieste di altre
+persone, che non vedi.
+
+<Screenshot name="new-parts" alt="Approvazioni, Novità nelle richieste: una scheda con tre cose che il tuo agente ha inviato alla ChatGPT Codex Responses API di chatgpt, un nuovo valore ultra in /reasoning/effort, una nuova forma di ID trc_ seguito da 24 lettere e cifre e un nuovo campo che contiene un testo di 41 caratteri, ciascuna con Approva, il campo anche con Approva qualsiasi testo qui, e in fondo Rifiuta e Approva tutto; una seconda scheda con un nuovo modello e un nuovo campo che contiene un numero; e sotto l'elenco dei Rifiutati" caption="Novità nelle richieste: ciò che i tuoi agenti hanno inviato e che Latet non conosce ancora, parte per parte." />
 
 ### Sessioni
 
@@ -262,7 +342,7 @@ cui riconoscere i numeri identificativi, i tuoi termini personalizzati e i tuoi
 [riconoscitori](../concepts/custom-recognizers/) (con un pannello *Provalo*), valori consentiti e
 criteri, [dati di produzione](../concepts/production-data/) (modalità dati rigorosa, regole di
 campo, protezione dai dump, [immagini](../concepts/images/) e riconoscimento del testo, e come vengono
-letti i [nuovi membri delle richieste](../getting-started/upgrading-to-0-11/#nuovi-membri-delle-richieste)), il
+letti i [nuovi membri delle richieste](../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)), il
 [revisore locale](../concepts/llm-review/) (con le tue indicazioni, le sue istruzioni mostrate in
 sola lettura così come vengono inviate, *Provalo* su un esempio o su un tuo testo, e
 *Bozza da una descrizione* per i riconoscitori), il rilevamento locale dei nomi, cosa può ricevere

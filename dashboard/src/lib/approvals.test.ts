@@ -123,6 +123,12 @@ describe('a change to your settings', () => {
     expect(waitingCount(EMPTY_QUEUE)).toBe(0)
   })
 
+  it('counts the cards that wait for your decision too, on the menu and in the tab title (0.16.0)', () => {
+    const state = applyEvent(EMPTY_QUEUE, { type: 'snapshot', batches: [batch('b1', 10)], changes: [], viewers: 1 })
+    expect(waitingCount(state, 2)).toBe(3)
+    expect(waitingCount(EMPTY_QUEUE, 1)).toBe(1)
+  })
+
   it('waits once, and leaves when settled', () => {
     let state = applyEvent(EMPTY_QUEUE, { type: 'snapshot', batches: [], changes: [], viewers: 1 })
     state = applyEvent(state, { type: 'change', change: change('c1', 10) })

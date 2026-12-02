@@ -967,6 +967,25 @@ const codex: MockExchange[] = [
   }),
 ]
 
+// Codex's next turn carried something Latet does not know yet (a new effort value, an ID of a new form, a new field),
+// so it waits on its card, under Approvals' New in requests, and nothing of it was sent (0.16.0, `unknown_members: ask`).
+const codexWaiting: MockExchange = makeExchange({
+  ...codexCommon,
+  transport: 'http',
+  ts: NOW - 4 * MIN,
+  status: 400,
+  latency: 3,
+  overhead: null,
+  tokens: null,
+  slots: [
+    ...resent(codex[codex.length - 1]!.slots),
+    slot('$.input[8].content[0].text', 'user_text', ['Now add a test for the credit note PDF too.']),
+  ],
+  flags: ['blocked'],
+  blockReason: 'body-new-parts-waiting',
+  response: null,
+})
+
 // ---- OpenCode through OpenRouter (rewrite, HTTP) ---------------------------------------------------
 
 export const OC_SESSION = 'conv:5d1f8a2c9b7e4f3a1c6d8e0b'
@@ -1140,7 +1159,7 @@ function coverageVariants(): void {
 }
 coverageVariants()
 
-export const initialExchanges: MockExchange[] = [...cc, ...ccOld, ...codex, ...opencode, ...others].sort(
+export const initialExchanges: MockExchange[] = [...cc, ...ccOld, ...codex, codexWaiting, ...opencode, ...others].sort(
   (a, b) => b.summary.ts - a.summary.ts,
 )
 

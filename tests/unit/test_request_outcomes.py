@@ -568,7 +568,9 @@ def test_the_built_in_rules_cannot_be_configured(monkeypatch, turns):
     assert (
         request_policy.current() is request_policy.CHECK_POLICY
         and set(request_policy.CHECK_POLICY.rules) == request_policy.BUILT_IN
-        and set(request_policy.current("refuse").rules) == request_policy.BUILT_IN - {request_policy.NEW_MEMBER_RULE}
+        and set(request_policy.current("refuse").rules)
+        == request_policy.BUILT_IN
+        - {request_policy.NEW_MEMBER_RULE, request_policy.APPROVED_RULE, request_policy.COMPANY_APPROVED_RULE}
     )
     with pytest.raises(ValueError, match="built-in rules alone"):
         request_policy.PolicySnapshot(rules=("forward-everything",))

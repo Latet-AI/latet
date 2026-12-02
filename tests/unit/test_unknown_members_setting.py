@@ -1,11 +1,15 @@
-"""`unknown_members`: how a request member no request profile names is read. `check` (the default, and what every
-installation moves to on upgrade, with no approval) reads it whole and checks it; `refuse` refuses the request, as
-Latet did before 0.15.0. Moving to `check` lowers protection and waits for approval; a project, a repository's
-latet.yaml too, may only set `refuse`; a company's floor may force `refuse`. `latet doctor` and `latet server status`
-say which value is in force."""
+"""`unknown_members`: how a request member no request profile names is read, in order of strictness. `check` reads it
+whole and checks it; `ask` (Latet 0.16.0, the default since then: the upgrade's move is tested in
+test_unknown_members_upgrade_016.py) stops the request until a person approves what is new; `refuse` refuses the
+request, as Latet did before 0.15.0. A move towards `check`
+lowers protection and waits for approval; a move towards `refuse` applies at once. A project, a repository's latet.yaml
+too, may set `ask` or `refuse`, never `check`; a company's floor may force `ask` or `refuse`. The strictest of them
+is in force. `latet doctor` and `latet server status` say which value is."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_args
 
 import pytest
 import yaml
@@ -16,6 +20,7 @@ from latet.config import (
     IdentityConfig,
     ProjectEntry,
     ProjectSettings,
+    UnknownMembers,
     config_path,
     data_dir,
     load_config,
@@ -23,9 +28,19 @@ from latet.config import (
 )
 from latet.doctor import checks
 from latet.floor import BelowFloor, raised_to
-from latet.project_file import _project_settings
-from latet.projects import effective_config, repo_settings
-from latet.protection import _repositories, effective_unknown_members, loosened, lowered_in_project
+from latet.project_file import PROJECT_FILE, _project_settings
+from latet.projects import effective_config, read_project_file, repo_settings
+from latet.protection import (
+    MODE_RANK,
+    NEW_MEMBERS_ASKED,
+    NEW_MEMBERS_CHECKED,
+    _repositories,
+    effective_unknown_members,
+    loosened,
+    lowered_in_project,
+    new_members_checked,
+    stricter,
+)
 from latet.runtime import make_runtime
 from latet.server.spaces import _setting_logged
 from latet.state.local import LocalSettings
@@ -36,68 +51,289 @@ from ..floors import FloorEdition
 from .conftest import run_cli
 from .state.test_settings import _reload
 
-LOWERED = "new request members: passed after a check instead of refused"
-CHECK, REFUSE = Config(), Config(unknown_members="refuse")
+LOWERED = "new request members, values, ID forms and cache key forms pass after the check, with no approval"
+ASKED = "new request members, values, ID forms, cache key forms and models can be approved instead of refused"
+# At revision 1, as 0.16.0 writes them: `check` chosen since the upgrade, which moves nothing (``protection.move_to_ask``).
+CHECK = Config(unknown_members="check", settings_revision=1)
+ASK, REFUSE = Config(unknown_members="ask", settings_revision=1), Config(unknown_members="refuse", settings_revision=1)
 SHOP = "C:/work/shop"
 
 
-class RefuseFloor:
-    """A company's floor that forces `unknown_members: refuse` (as Latet Enterprise's does, ``ee/policy.py``), so that
-    the free code's side is tested without ee/."""
+class ModeFloor:
+    """A company's floor that forces `unknown_members` to ``mode`` at least (as Latet Enterprise's does,
+    ``ee/policy.py``), so that the free code's side is tested without ee/."""
 
     locks_terms = carves_terms = decides_exceptions = False
+
+    def __init__(self, mode: UnknownMembers = "refuse") -> None:
+        self.mode: UnknownMembers = mode
 
     def below(self, config: Config) -> list[str]:
         return loosened(self.raise_to(config), config)
 
     def raise_to(self, config: Config) -> Config:
-        return config.model_copy(update={"unknown_members": "refuse"})
+        return config.model_copy(update={"unknown_members": stricter(config.unknown_members, self.mode)})
 
 
 # --- the setting and the upgrade -----------------------------------------------------------------------------------
 
 
-def test_settings_without_the_key_read_as_check_and_the_upgrade_waits_for_no_approval(computer):
+def test_settings_without_the_key_read_as_ask_and_the_upgrade_waits_for_no_approval(computer):
     """An installation from before 0.15.0 has no value: its config.yaml and the settings it approved last read as
-    `check`, and moving to this version lowers nothing that waits (the owner's choice of 2026-11-16)."""
+    `ask`, the default since 0.16.0 (moved from 0.15.0's `check`, design section 8), and moving to this version lowers
+    nothing that waits."""
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("profile: balanced\nhistory: full\n", "utf-8")
-    assert load_config(path).unknown_members == "check"
-    assert Config.model_validate({}).unknown_members == "check"
+    assert load_config(path).unknown_members == "ask"
+    assert Config.model_validate({}).unknown_members == "ask"
     data_dir().mkdir(parents=True, exist_ok=True)
     (data_dir() / "config.reviewed.json").write_text('{"profile": "balanced"}', "utf-8")
     approved = LocalSettings(None, data_dir()).reviewed()
-    assert approved is not None and approved.unknown_members == "check"
+    assert approved is not None and approved.unknown_members == "ask"
     assert loosened(approved, load_config(path)) == []
 
 
-def test_only_check_and_refuse_are_values():
+def test_ask_is_a_mode_and_the_default():
+    """Three values, in order of strictness; `ask` is the default since 0.16.0, whose upgrade moves settings on `check`
+    there (design section 8)."""
+    assert get_args(UnknownMembers) == ("check", "ask", "refuse") and list(MODE_RANK) == ["check", "ask", "refuse"]
+    assert [MODE_RANK[mode] for mode in get_args(UnknownMembers)] == [0, 1, 2]
+    assert Config().unknown_members == "ask" and Config.model_validate({}).unknown_members == "ask"
+    assert Config.model_validate({"unknown_members": "check", "settings_revision": 1}).unknown_members == "check"
+    assert Config.model_validate({"unknown_members": "ask"}).unknown_members == "ask"
+    assert ProjectSettings().unknown_members is None
     with pytest.raises(ValidationError):
         Config.model_validate({"unknown_members": "allow"})
-    assert "unknown_members" in Config.model_fields and Config.model_fields["unknown_members"].description
+    described = Config.model_fields["unknown_members"].description
+    assert described and "`ask`" in described and "`check`" in described and "`refuse`" in described
+    assert "`ask`" in (ProjectSettings.model_fields["unknown_members"].description or "")
+
+
+def test_the_strictest_mode_wins():
+    assert stricter("check", "ask") == stricter("ask", "check") == "ask"
+    assert stricter("ask", "refuse") == stricter("refuse", "ask") == "refuse"
+    assert stricter("check", "refuse") == "refuse" and stricter("ask", "ask") == "ask"
+    assert effective_unknown_members(ASK, ProjectSettings(unknown_members="refuse")) == "refuse"
+    assert effective_unknown_members(CHECK, ProjectSettings(unknown_members="ask")) == "ask"
+    assert effective_unknown_members(REFUSE, ProjectSettings(unknown_members="ask")) == "refuse"  # never lowered
+    assert effective_unknown_members(ASK, ProjectSettings()) == effective_unknown_members(ASK, None) == "ask"
+    # The same through a project's rules, as a conversation reads them: a project's `ask` never lowers your `refuse`.
+    assert effective_config(REFUSE, None, ProjectEntry(path=SHOP, unknown_members="ask"))[0].unknown_members == "refuse"
+    assert effective_config(CHECK, ProjectSettings(unknown_members="ask"), None)[0].unknown_members == "ask"
+    repo, mine = ProjectSettings(unknown_members="refuse"), ProjectEntry(path=SHOP, unknown_members="ask")
+    assert effective_config(CHECK, repo, mine)[0].unknown_members == "refuse"
+
+
+PROJECT_CHECK = "projects entry 1, unknown_members `check` is left out: a project may only set `ask` or `refuse`"
+
+
+def test_a_project_may_set_ask_or_refuse_never_check(tmp_path):
+    for mode in ("ask", "refuse"):
+        entry = ProjectEntry(path=SHOP, unknown_members=mode)
+        assert effective_config(CHECK, None, entry)[0].unknown_members == mode
+        assert ProjectSettings.model_validate({"unknown_members": mode}).unknown_members == mode
+    assert effective_config(REFUSE, None, ProjectEntry(path=SHOP))[0].unknown_members == "refuse"
+    with pytest.raises(ValidationError):
+        ProjectEntry(path=SHOP, unknown_members="check")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        ProjectSettings.model_validate({"unknown_members": "check"})
+    # A config.yaml edited by hand whose project says `check`: left out, with today's notice; its `ask` kept.
+    notices: list[str] = []
+    config = load_config(_hand_edited(tmp_path, "check"), notices)
+    assert config.projects[0].unknown_members is None and notices == [PROJECT_CHECK]
+    notices.clear()
+    config = load_config(_hand_edited(tmp_path, "check", "ask"), notices)
+    assert config.projects[0].unknown_members == "ask" and notices == []
+    # A repository's latet.yaml: `ask` binds there, `check` is a notice and ignored.
+    settings, said = repo_settings({"unknown_members": "ask"})
+    assert settings.unknown_members == "ask" and said == []
+    loose, [notice] = _project_settings(b"unknown_members: check\n")
+    assert loose is not None and loose.unknown_members is None and notice.level == "ignored"
+    assert "`ask`" in notice.message and "`refuse`" in notice.message
+
+
+# --- `ask` is kept wherever it is written (a value no release before 0.16.0 reads) --------------------------------------
+
+WRITTEN = {"identity": {"enabled": False}, "ner": "off", "unknown_members": "ask"}
+
+
+def _written(tmp_path, **more) -> Path:
+    """A config.yaml holding `unknown_members: ask`, among ``more``."""
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({**WRITTEN, **more}), "utf-8")
+    return path
+
+
+def test_ask_in_config_yaml_is_kept_and_said_nowhere(tmp_path, caplog):
+    """No notice: `ask` is a value of this version's, read as written, the settings' own and each project's."""
+    notices: list[str] = []
+    config = load_config(_written(tmp_path), notices)
+    assert config.unknown_members == "ask" and effective_unknown_members(config, None) == "ask"
+    assert notices == [] and [r for r in caplog.records if r.name == "latet.config"] == []
+    projects = [{"path": SHOP, "unknown_members": "ask"}, {"path": "C:/work/billing", "unknown_members": "refuse"}]
+    written = _written(tmp_path, unknown_members="check", settings_revision=1, projects=projects)  # chosen on 0.16.0
+    config = load_config(written, notices)
+    assert config.unknown_members == "check" and [e.unknown_members for e in config.projects] == ["ask", "refuse"]
+    assert notices == []
+
+
+def test_a_project_s_ask_is_kept():
+    assert ProjectSettings.model_validate({"unknown_members": "ask"}).unknown_members == "ask"
+    entry = ProjectEntry.model_validate({"path": SHOP, "unknown_members": "ask"})
+    assert entry.unknown_members == "ask"
+    assert effective_config(CHECK, None, entry)[0].unknown_members == "ask"
+
+
+def test_a_repository_s_ask_is_kept(tmp_path):
+    """A repository's latet.yaml binds `ask` where it applies, as the helper that reads the repositories remembered sends
+    it (``_project_settings``) and as a conversation reads it."""
+    (tmp_path / PROJECT_FILE).write_text("unknown_members: ask\nprofile: max\n", "utf-8")
+    settings, notices = read_project_file(tmp_path / PROJECT_FILE)
+    assert settings is not None and settings.unknown_members == "ask" and settings.profile == "max"
+    assert notices == []
+    assert effective_config(CHECK, settings, None)[0].unknown_members == "ask"
+    assert effective_unknown_members(CHECK, settings) == "ask"
+    sent, _ = _project_settings(b"unknown_members: ask\n")
+    assert sent is not None and sent.model_dump(mode="json")["unknown_members"] == "ask"
+
+
+def test_a_rules_file_s_ask_is_imported_as_ask():
+    """Imported, `ask` is added at once over `check` (a tightening), and held back over `refuse` (a loosening)."""
+    imported, notices = read_rules("latet_rules: 1\nunknown_members: ask\n")
+    assert imported.unknown_members == "ask" and notices == []
+    merged = merge_rules(CHECK, imported)
+    assert merged.protective.unknown_members == "ask" and merged.report.held == []
+    assert merged.report.added == ["new request members: ask (yours: check)"]
+    # `ask`, the default since 0.16.0, is left out of an exported file as every default is; `refuse` is carried.
+    assert "unknown_members" not in export_rules(merged.protective)[0]
+    kept = merge_rules(REFUSE, imported)
+    assert kept.protective.unknown_members == "refuse" and kept.report.added == []
+    assert kept.report.held == ["new request members: ask (yours: refuse)"]
+
+
+def test_a_snapshot_of_ask_beside_a_config_of_ask_opens_no_change(tmp_path):
+    """config.yaml and the settings you approved both hold `ask`: the same settings, and the start opens no change for
+    you to approve; the daemon runs `ask`."""
+    path = _written(tmp_path)
+    data = tmp_path / "data"
+    LocalSettings(None, data).save_reviewed(load_config(path))
+    assert json.loads((data / "config.reviewed.json").read_text("utf-8"))["unknown_members"] == "ask"
+    rt = make_runtime(data=data, config_file=path, root_key=ROOT_KEY)
+    try:
+        assert not rt.mediator.approvals.changes
+        assert rt.config.unknown_members == "ask" and rt.unknown_members() == "ask"
+        assert rt.mediator.unknown_members == "ask"
+    finally:
+        rt.close()
+
+
+def test_a_save_after_reading_ask_writes_ask(tmp_path):
+    """What Latet saves holds `ask` where it read `ask`: config.yaml (a command's save, the dashboard's) and the settings
+    you approved."""
+    path = _written(tmp_path, projects=[{"path": SHOP, "unknown_members": "ask"}])
+    save_config(load_config(path), path)
+    saved = yaml.safe_load(path.read_text("utf-8"))
+    assert saved["unknown_members"] == "ask" and saved["projects"][0]["unknown_members"] == "ask"
+    rt = make_runtime(data=tmp_path / "data", config_file=path, root_key=ROOT_KEY)
+    try:
+        approved = json.loads((tmp_path / "data" / "config.reviewed.json").read_text("utf-8"))
+        assert approved["unknown_members"] == "ask" and approved["projects"][0]["unknown_members"] == "ask"
+        rt.update_config(lambda c: c.model_copy(update={"dump_guard": 50}), from_dashboard=True)
+        saved = yaml.safe_load(path.read_text("utf-8"))
+        assert saved["dump_guard"] == 50 and saved["unknown_members"] == "ask"
+        assert saved["projects"][0]["unknown_members"] == "ask"
+    finally:
+        rt.close()
+
+
+def test_an_unknown_mode_is_still_refused(tmp_path):
+    """A mode this version knows nothing of is a mistake, as before."""
+    for model, data in ((Config, {}), (ProjectSettings, {}), (ProjectEntry, {"path": SHOP})):
+        with pytest.raises(ValidationError):
+            model.model_validate({**data, "unknown_members": "sometimes"})
+    with pytest.raises(ValueError, match="unknown_members"):
+        load_config(_written(tmp_path, unknown_members="sometimes"))
 
 
 # --- what lowers protection ----------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("old", "new", "loosens"),
+    [
+        ("check", "ask", False),
+        ("ask", "refuse", False),
+        ("check", "refuse", False),
+        ("refuse", "ask", True),
+        ("ask", "check", True),
+        ("refuse", "check", True),
+    ],
+)
+def test_moving_towards_check_waits_for_approval(tmp_path, old, new, loosens):
+    """A move down the rank is a loosening, said in its words (to `check`, from `refuse` to `ask`), and on a server
+    written to the administration log with the value it moves to; a move up applies at once."""
+    before, after = Config(unknown_members=old), Config(unknown_members=new)
+    reasons = loosened(before, after)
+    assert reasons == ([LOWERED if new == "check" else ASKED] if loosens else [])
+    assert lowered_in_project(before, after) == reasons
+    details = new_members_checked(before, after)
+    assert details == ({"setting": "unknown_members", "value": new, "scope": "identity"} if loosens else None)
+    assert (NEW_MEMBERS_CHECKED, NEW_MEMBERS_ASKED) == (LOWERED, ASKED)
+    mine = Config(identity=IdentityConfig(enabled=False), ner="off", unknown_members=old)
+    rt = make_runtime(mine, data=tmp_path / "data", config_file=tmp_path / "config.yaml")
+    try:
+        change = rt.propose(rt.config.model_copy(update={"unknown_members": new}), "command")
+        assert (change is not None) == loosens and rt.config.unknown_members == old  # waiting, or free to apply
+        if change is not None:
+            assert change.loosened == reasons and rt.unknown_members() == old
+            assert rt.decide_change(change.id, True) == "approved"
+            assert rt.config.unknown_members == new == rt.unknown_members() == rt.mediator.unknown_members
+    finally:
+        rt.close()
+
+
+def _on_check(*entries: ProjectEntry) -> Config:
+    """Settings on `check`, chosen since the upgrade to 0.16.0, with ``entries``."""
+    return CHECK.model_copy(update={"projects": list(entries)})
+
+
+def test_a_project_of_yours_moving_down_the_rank_is_counted_with_the_value_it_moves_to():
+    """In the administration log, never a folder: how many projects an entry's own change lowers, and the lowest value
+    they move to."""
+    strict = _on_check(ProjectEntry(path=SHOP, unknown_members="refuse"))  # 0.15.0's rule: the settings on `check`
+    asking = _on_check(ProjectEntry(path=SHOP, unknown_members="ask"))
+    assert loosened(strict, asking) == [f"project shop: {ASKED}"]
+    assert new_members_checked(strict, asking) == {
+        "setting": "unknown_members", "value": "ask", "scope": "project", "projects": 1
+    }  # fmt: skip
+    assert new_members_checked(asking, _on_check(ProjectEntry(path=SHOP)))["value"] == "check"  # type: ignore[index]
+    # The settings moving down too: one entry, said by the settings' scope; a project that keeps its own value is not
+    # counted, whatever the settings lower around it.
+    assert new_members_checked(REFUSE.model_copy(update={"projects": asking.projects}), asking) == {
+        "setting": "unknown_members", "value": "check", "scope": "identity"
+    }  # fmt: skip
+    assert new_members_checked(asking, strict) is None
+
+
 def test_moving_to_check_is_a_loosening_said_in_its_words_and_moving_to_refuse_is_not():
     assert loosened(REFUSE, CHECK) == [LOWERED]
     assert loosened(CHECK, REFUSE) == []
-    assert loosened(CHECK, CHECK) == loosened(REFUSE, REFUSE) == []
+    assert loosened(CHECK, CHECK) == loosened(REFUSE, REFUSE) == loosened(ASK, ASK) == []
 
 
 def test_a_projects_rules_weigh_it_too():
     assert lowered_in_project(REFUSE, CHECK) == [LOWERED]
-    assert lowered_in_project(CHECK, REFUSE) == []
+    assert lowered_in_project(REFUSE, ASK) == [ASKED]
+    assert lowered_in_project(CHECK, REFUSE) == lowered_in_project(CHECK, ASK) == []
 
 
 def test_a_project_of_yours_that_stops_refusing_is_a_loosening_of_that_project():
     """``_projects``: an entry of yours that sets `refuse`, taken away, lowers that project alone; one added lowers
     nothing; the top moving to `check` is said once, never again for each folder, and not for a folder that keeps
     refusing on its own."""
-    strict_shop = Config(projects=[ProjectEntry(path=SHOP, unknown_members="refuse")])
-    plain_shop = Config(projects=[ProjectEntry(path=SHOP)])
+    strict_shop = _on_check(ProjectEntry(path=SHOP, unknown_members="refuse"))
+    plain_shop = _on_check(ProjectEntry(path=SHOP))
     assert loosened(strict_shop, plain_shop) == [f"project shop: {LOWERED}"]
     assert loosened(plain_shop, strict_shop) == []
     many = [ProjectEntry(path=f"C:/work/shop{n}", profile="max") for n in range(5)]
@@ -140,22 +376,12 @@ def test_a_repository_file_that_says_check_is_a_notice_and_ignored():
     assert applied.unknown_members == "refuse"  # the file loosens nothing of yours
 
 
-def test_your_own_settings_for_a_project_may_only_set_refuse():
-    entry = ProjectEntry(path=SHOP, unknown_members="refuse")
-    assert effective_config(CHECK, None, entry)[0].unknown_members == "refuse"
-    assert effective_config(REFUSE, None, ProjectEntry(path=SHOP))[0].unknown_members == "refuse"
-    with pytest.raises(ValidationError):
-        ProjectEntry(path=SHOP, unknown_members="check")  # type: ignore[arg-type]
-
-
-PROJECT_CHECK = "projects entry 1, unknown_members `check` is left out: a project may only set `refuse`"
-
-
 def _hand_edited(tmp_path, top: str, project_value: str = "check") -> Path:
-    """A config.yaml edited by hand whose project entry says `check`, which a project cannot set."""
+    """A config.yaml edited by hand whose project entry says `check`, which a project cannot set (one 0.16.0 wrote: a
+    `top` of `check` is chosen, never moved)."""
     path = tmp_path / "config.yaml"
     project = {"path": SHOP, "unknown_members": project_value, "profile": "max"}
-    data = {"identity": {"enabled": False}, "unknown_members": top, "projects": [project]}
+    data = {"identity": {"enabled": False}, "unknown_members": top, "projects": [project], "settings_revision": 1}
     path.write_text(yaml.safe_dump(data), "utf-8")
     return path
 
@@ -217,37 +443,45 @@ def test_a_rules_file_carries_refuse_and_its_import_adds_it_at_once():
 # --- the value in force -----------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("top", ["check", "refuse"])
-@pytest.mark.parametrize("project", [None, "unset", "refuse"])
-@pytest.mark.parametrize("floored", [False, True])
-def test_refuse_is_in_force_where_the_settings_the_project_or_the_floor_says_so(top, project, floored):
+@pytest.mark.parametrize("top", ["check", "ask", "refuse"])
+@pytest.mark.parametrize("project", [None, "unset", "ask", "refuse"])
+@pytest.mark.parametrize("floored", [None, "ask", "refuse"])
+def test_the_strictest_value_is_in_force_of_the_settings_the_project_and_the_floor(top, project, floored):
     config = Config(unknown_members=top)
     settings = None if project is None else ProjectSettings() if project == "unset" else ProjectSettings(
-        unknown_members="refuse"
+        unknown_members=project
     )  # fmt: skip
-    in_use = raised_to(RefuseFloor() if floored else None, config)
-    expected = "refuse" if "refuse" in (top, project) or floored else "check"
+    in_use = raised_to(ModeFloor(floored) if floored else None, config)
+    said = [mode for mode in (top, project, floored) if mode in MODE_RANK]
+    expected = max(said, key=MODE_RANK.__getitem__)
     assert effective_unknown_members(in_use, settings) == expected
     if settings is not None:  # the same through the project's rules as a conversation reads them
         assert effective_unknown_members(effective_config(in_use, settings, None)[0], None) == expected
 
 
 def test_a_floor_that_forces_refuse_finds_check_below_it():
-    floor = RefuseFloor()
+    floor = ModeFloor("refuse")
     assert floor.below(CHECK) == [LOWERED] and floor.below(REFUSE) == []
+    assert floor.below(ASK) == [ASKED]
+
+
+def test_a_floor_that_forces_ask_finds_check_below_it_and_leaves_refuse():
+    floor = ModeFloor("ask")
+    assert floor.below(CHECK) == [LOWERED] and floor.below(ASK) == floor.below(REFUSE) == []
+    assert floor.raise_to(CHECK).unknown_members == "ask" and floor.raise_to(REFUSE).unknown_members == "refuse"
 
 
 def test_the_runtime_reads_it_from_the_settings_in_use_and_refuses_a_change_below_the_floor(tmp_path):
     """``Runtime.unknown_members``: what the gateway asks, from the settings raised to the company's floor (yours as you
     set them) and the project's own; your `refuse` taken away below a floor that forces it is refused, never held."""
-    mine = Config(identity=IdentityConfig(enabled=False), ner="off")
+    mine = Config(identity=IdentityConfig(enabled=False), ner="off", unknown_members="check", settings_revision=1)
     plain = make_runtime(mine, data=tmp_path / "plain", edition=FloorEdition(None))
     try:
         assert plain.unknown_members() == "check"
         assert plain.unknown_members(ProjectSettings(unknown_members="refuse")) == "refuse"
     finally:
         plain.close()
-    floored = make_runtime(mine, data=tmp_path / "floored", edition=FloorEdition(RefuseFloor()))
+    floored = make_runtime(mine, data=tmp_path / "floored", edition=FloorEdition(ModeFloor("refuse")))
     try:
         assert floored.config.unknown_members == "check" and floored.unknown_members() == "refuse"
         with pytest.raises(BelowFloor, match="new request members"):
@@ -259,6 +493,17 @@ def test_the_runtime_reads_it_from_the_settings_in_use_and_refuses_a_change_belo
 # --- what the doctor and the server's status say --------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _no_daemon(monkeypatch):
+    """No daemon answers here, whatever runs on this computer's port: the doctor's line says no count of cards."""
+    from latet.service import daemon
+
+    monkeypatch.setattr(daemon, "status", lambda port=None: SimpleNamespace(running=False))
+
+
+ASKED_HERE = "`unknown_members: ask`: new request members and values wait for your approval in the dashboard (ask)"
+
+
 def _line():
     found = checks.check_unknown_members()
     assert [check.title for check in found] == ["New request members"], found
@@ -266,40 +511,38 @@ def _line():
     return found[0].detail
 
 
-DEFAULT_SINCE = (
-    "the default since 0.15.0 (before, such a request was refused): `unknown_members: refuse` in config.yaml"
-)
+@pytest.fixture
+def told(computer):
+    """This computer's Latet, the upgrade to 0.16.0 told already (``checks.NEW_PARTS_TOLD``, tested in
+    test_unknown_members_upgrade_016.py): the line says the value in force alone."""
+    data_dir().mkdir(parents=True, exist_ok=True)
+    (data_dir() / checks.NEW_PARTS_TOLD).write_bytes(b"")
+    return computer
 
 
-def test_the_doctor_says_the_value_in_force(computer):
+def test_the_doctor_says_the_value_in_force(told):
     assert "check_unknown_members" in checks.COMPUTER_GROUPS
-    assert "`unknown_members: check`" in _line()  # nothing written: the default
+    assert _line() == ASKED_HERE  # nothing written: the default since 0.16.0
     save_config(REFUSE, config_path())
     assert "`unknown_members: refuse`" in _line()
-    # D6's string case still passes under `refuse` (body_coverage runs it before the refusal): the line says so.
-    assert "Claude Code, Bedrock and Vertex a field of text alone" in _line()
+    # D6's string case is refused under `refuse` too, since 0.16.0 (body_coverage._d6): the line says so.
+    assert "a field of text alone on Claude Code, Bedrock and Vertex included" in _line()
+    save_config(CHECK, config_path())
+    assert _line().startswith("`unknown_members: check`")
 
 
-def test_the_doctor_says_check_came_with_the_upgrade_until_config_yaml_names_it(computer):
-    """The spec's "says it once after the upgrade": while config.yaml has no `unknown_members` key, the line says `check`
-    is the default since 0.15.0 and how to refuse again; once the key is written, whatever its value, it says the value
-    alone."""
+def test_the_doctor_reads_a_config_yaml_without_the_key_as_ask(told):
+    """A config.yaml with no `unknown_members` key (as an installation from before 0.15.0 left it) reads as `ask`, the
+    default since 0.16.0; with the key taken out while `refuse` is what you approved, that `ask` waits for you."""
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("profile: balanced\n", "utf-8")  # as an installation from before 0.15.0 left it
-    said = _line()
-    assert said.startswith("`unknown_members: check`") and DEFAULT_SINCE in said
-    path.write_text("profile: balanced\nunknown_members: check\n", "utf-8")
-    assert _line().startswith("`unknown_members: check`") and "0.15.0" not in _line()
-    path.write_text("profile: balanced\nunknown_members: refuse\n", "utf-8")
-    assert _line().startswith("`unknown_members: refuse`") and "0.15.0" not in _line()
-    path.write_text("profile: balanced\n", "utf-8")  # the key taken out while `refuse` is what you approved
+    path.write_text("profile: balanced\n", "utf-8")
+    assert _line() == ASKED_HERE
     LocalSettings(None, data_dir()).save_reviewed(REFUSE)
-    said = _line()
-    assert said.startswith("`unknown_members: refuse`") and "waits for your approval" in said and "0.15.0" not in said
+    assert _line() == f"{_NEW_MEMBERS_REFUSE}; config.yaml's `ask` waits for your approval"
 
 
-def test_the_doctor_says_what_the_daemon_runs_and_what_waits(computer):
+def test_the_doctor_says_what_the_daemon_runs_and_what_waits(told):
     """The settings you approved last are what the daemon runs: config.yaml's `check` waits for you meanwhile, and its
     `refuse` applies once the daemon reads it."""
     save_config(CHECK, config_path())
@@ -310,6 +553,57 @@ def test_the_doctor_says_what_the_daemon_runs_and_what_waits(computer):
     LocalSettings(None, data_dir()).save_reviewed(CHECK)
     said = _line()
     assert said.startswith("`unknown_members: check`") and "latet reload" in said
+
+
+def test_doctor_and_status_name_ask(told, monkeypatch):
+    """`latet doctor` says `ask` in its own words, and what waits against what the daemon runs, by their rank;
+    `latet server status` says it for every identity."""
+    save_config(ASK, config_path())
+    assert _line() == ASKED_HERE
+    LocalSettings(None, data_dir()).save_reviewed(REFUSE)  # `ask` written over the `refuse` you approved: it waits
+    assert _line() == f"{_NEW_MEMBERS_REFUSE}; config.yaml's `ask` waits for your approval"
+    LocalSettings(None, data_dir()).save_reviewed(CHECK)  # `ask` over `check`: a tightening, applied once read
+    assert _line().startswith("`unknown_members: check`")
+    assert _line().endswith("; config.yaml's `ask` applies once the daemon reads it (`latet reload`)")
+    save_config(CHECK, config_path())
+    LocalSettings(None, data_dir()).save_reviewed(ASK)
+    assert _line() == f"{ASKED_HERE}; config.yaml's `check` waits for your approval"
+    monkeypatch.setenv("LATET_SERVER_URL", "https://latet.acme.lan")
+    monkeypatch.setenv("LATET_SERVER_ADMIN_TOKEN", "latet_adm_" + "r" * 43)
+    monkeypatch.setattr("latet.cli.server.admin_call", lambda method, path, body=None, **kwargs: _status(
+        unknown_members="ask"
+    ))  # fmt: skip
+    done = run_cli("server", "status")
+    assert done.exit_code == 0, done.output
+    assert "new request members: ask (blocked until approved" in done.output
+    assert done.output.count("new request members") == 1
+
+
+def test_doctor_counts_waiting_cards(told, monkeypatch):
+    """Beside the mode, `latet doctor` says how many cards wait for your approval (design §7), as the running daemon
+    counts them, a warning while one waits: an agent's request is stopped until you decide. Nothing of them when the
+    daemon does not run, or does not say (one older than 0.16.0)."""
+    from latet.service import daemon
+
+    save_config(ASK, config_path())
+    status = SimpleNamespace(running=True, cards=2)
+    monkeypatch.setattr(daemon, "status", lambda port=None: status)
+    [check] = checks.check_unknown_members()
+    assert check.status == checks.WARN and check.title == "New request members"
+    assert check.detail == f"{ASKED_HERE}; 2 cards wait for your approval in the dashboard, under Approvals"
+    status.cards = 1
+    assert checks.check_unknown_members()[0].detail.endswith(
+        "; 1 card waits for your approval in the dashboard, under Approvals"
+    )
+    status.cards = 0
+    assert _line() == f"{ASKED_HERE}; no card waits"
+    status.cards = None  # an older daemon's health says nothing of cards
+    assert _line() == ASKED_HERE
+    status.running = False
+    assert _line() == ASKED_HERE
+
+
+_NEW_MEMBERS_REFUSE = checks._NEW_MEMBERS["refuse"]
 
 
 def _status(**more):
@@ -324,8 +618,10 @@ def _status(**more):
     ("value", "said"),
     [
         ("check", "new request members: read and checked (`unknown_members: check`"),
+        ("ask", "new request members: ask (blocked until approved"),
         ("refuse", "new request members: refused for every identity (`unknown_members: refuse`"),
         (None, "new request members: cannot be said now"),
+        ("sometimes", "new request members: cannot be said now"),
     ],
 )
 def test_the_servers_status_says_the_value_in_force(computer, monkeypatch, value, said):
@@ -357,11 +653,13 @@ KEY = SimpleNamespace(id="u_billingci2", name="Billing CI", kind="key")
 @pytest.fixture
 def spaced(tmp_path):
     """A space of ``who``'s on these settings, as a server builds one (its identity, an edition given), its approvals
-    written to ``logged`` as the server's hook writes them to the administration log (``None``: no hook, a computer)."""
+    written to ``logged`` as the server's hook writes them to the administration log (``None``: no hook, a computer).
+    The settings are 0.16.0's (revision 1), on `check` unless said: what they keep is read back as they hold it."""
     made = []
 
     def make(who=HERS, logged=(), **settings):
-        config = Config(identity=IdentityConfig(enabled=False), ner="off", **settings)
+        settings = {"unknown_members": "check", **settings}
+        config = Config(identity=IdentityConfig(enabled=False), ner="off", settings_revision=1, **settings)
         folder = tmp_path / f"{who.id}-{len(made)}"
         rt = make_runtime(config, data=folder, config_file=folder / "config.yaml", identity=who, edition=FloorEdition())
         rt.setting_log = None if logged is None else logged.append  # type: ignore[union-attr]

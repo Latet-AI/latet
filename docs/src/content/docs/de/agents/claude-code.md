@@ -175,10 +175,10 @@ Wenn `ANTHROPIC_BASE_URL` auf den Daemon zeigt, läuft jede Anfrage über ihn. D
   abgelehnt ([Jeder Teil einer Anfrage](../../concepts/protection-scope/#jeder-teil-einer-anfrage)),
   außer einem neuen `anthropic-*`-Header oder einem neuen `anthropic-beta`-Wert, die durchgehen,
   sobald die abschließende Prüfung sie gelesen hat, und einem neuen `x-claude-code-*`-Header, den er
-  entfernt und zählt; ein Element des Bodys, das noch kein Profil nennt, wird ganz gelesen und
-  geprüft und geht unverändert durch, wenn darin nichts maskiert werden müsste und es nichts nennt,
-  worauf der Anbieter handelt ([Neue Elemente in
-  Anfragen](../../getting-started/upgrading-to-0-11/#neue-elemente-in-anfragen));
+  entfernt und zählt; ein Element des Bodys, das noch kein Profil nennt, oder ein neuer Wert, wird
+  ganz gelesen und geprüft und wartet im Dashboard auf Ihre Freigabe, wenn darin nichts maskiert werden
+  müsste und es nichts nennt, worauf der Anbieter handelt, oder geht unter `unknown_members: check`
+  unverändert durch ([Neue Elemente und Werte](../../getting-started/upgrading-to-0-11/#neue-elemente-und-werte));
 - leitet sonst den Body Byte für Byte weiter, und die Header bis auf jene, die er entfernt und zählt
   ([Header, die Latet entfernt](../../getting-started/upgrading-to-0-11/#header-die-latet-entfernt));
 - zeichnet den Austausch für das [Dashboard](../../dashboard/) auf, ohne seine Zugangsdaten.

@@ -246,12 +246,16 @@ La partie entre parenthèses dit de quel type il s'agit :
   et en donne la date. Renouvelez-la.
 - `request body refused (unknown member in top-level)`, `(unknown member in message content block)`,
   `(unknown member in tool definition)`... : un membre du corps qu'aucun profil ne nomme, et
-  l'endroit où il se trouve. Depuis la 0.15.0, un tel membre passe une fois lu et vérifié quand rien
-  en lui ne serait masqué et qu'il ne nomme rien sur quoi le fournisseur agit ([Nouveaux membres des
-  requêtes](../getting-started/upgrading-to-0-11/#nouveaux-membres-des-requêtes)) : ce refus dit
-  qu'il nomme un fichier, une adresse, une conversation enregistrée ou un modèle, contient des
-  données encodées ou porte plus que de courts jetons dans un élément propre au fournisseur, ou que
-  vos réglages disent `unknown_members: refuse`, ce que le tableau de bord indique alors. Une valeur
+  l'endroit où il se trouve. Depuis la 0.16.0, un tel membre attend votre approbation, ou passe une
+  fois lu et vérifié sous `unknown_members: check`, quand rien en lui ne serait masqué et qu'il ne
+  nomme rien sur quoi le fournisseur agit ([Nouveaux membres et nouvelles
+  valeurs](../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)) : ce refus
+  dit qu'il nomme un fichier, une adresse, une conversation enregistrée ou un modèle, contient des
+  données encodées ou porte plus que de courts jetons dans un élément propre au fournisseur, que son
+  nom est de ceux qu'une carte ne peut pas montrer (sous `ask`), ou que vos réglages disent
+  `unknown_members: refuse`, ce que le tableau de bord indique alors. Sous `refuse`, un champ de texte
+  qu'aucun profil ne nomme sur une requête que Latet ne fait que vérifier (Claude Code, Bedrock,
+  Vertex) est refusé ainsi lui aussi. Une valeur
   sensible dans un tel membre arrête la requête avec les mots de la vérification finale, comme dans
   tout autre texte. Une exception exacte peut nommer un membre refusé par son pointeur JSON : le
   tableau de bord enregistre son refus sous `body-unknown-member`. Dans un élément propre au
@@ -259,11 +263,63 @@ La partie entre parenthèses dit de quel type il s'agit :
   image`), et dans toute trame WebSocket, aucune ne peut l'atteindre : le refus est enregistré sous
   `body-unknown-member-no-exception`, et le tableau de bord dit qu'aucune exception ne peut
   l'atteindre. Un tel membre est refusé jusqu'à ce qu'une version de Latet le lise.
+- `request body refused (new value in reasoning control)`, `(new ID form in input item)`, `(new cache
+  key form ...)`, `(new model ...)`, enregistrés sous `body-new-value`, `body-new-id`,
+  `body-new-cache-key` et `body-new-model`, et `request envelope refused (envelope-new-model)` pour un
+  modèle dans le chemin : quelque chose que Latet ne connaît pas encore, refusé sous
+  `unknown_members: refuse`. Indiquez `ask` pour l'approuver plutôt
+  ([Choisir un autre mode](../getting-started/upgrading-to-0-11/#choisir-un-autre-mode)), ou attendez
+  une version de Latet qui le connaisse. Sous `ask`, `body-new-value` est une valeur de contrôle
+  qu'une carte ne peut pas montrer telle qu'elle a été envoyée, comme une valeur avec des majuscules :
+  elle est refusée dans ce mode aussi, et passe une fois vérifiée sous `check`.
 - `Latet cannot read this document, audio or remote media, so it does not send it` : donnez plutôt
   le texte à l'agent.
 
 [Passer à la 0.11](../getting-started/upgrading-to-0-11/) dit quoi faire dans chaque cas, et comment
 approuver une exception.
+
+### Une requête attend une approbation
+
+Une nouvelle version d'un agent peut envoyer quelque chose que Latet ne connaît pas encore : une
+nouvelle valeur, un identifiant ou une clé de cache d'une forme nouvelle, un nouveau modèle, ou un
+champ qu'aucun profil de requête ne nomme. Sous `unknown_members: ask`, la valeur par défaut depuis la
+0.16.0, sa requête attend, et rien d'elle n'est envoyé, jusqu'à ce que vous approuviez ce qui est
+nouveau. L'agent affiche les mots de Latet, écrits pour vous :
+
+```text
+Latet stopped this request: Codex sent 2 things this version of Latet does not know yet, and nothing was sent. You can review them in Latet's dashboard, under Approvals.
+```
+
+Lancez `latet dashboard` et ouvrez **Approbations**, *Nouveau dans les requêtes* : la carte montre
+chaque nouveauté, son emplacement et ce qui a été envoyé. Approuvez-la si c'est ce que vous attendez de
+l'agent, puis réessayez : le prochain essai n'est plus arrêté pour cela
+([Approuver ce qui est nouveau](../getting-started/upgrading-to-0-11/#approuver-ce-qui-est-nouveau)).
+`latet doctor` dit combien de cartes attendent. Le tableau de bord enregistre ces requêtes sous :
+
+- `body-new-parts-waiting` : elle attend sur sa carte, sous `ask`, ou pour un nouveau modèle sous
+  `check` aussi. Sur un serveur, les mots disent qui elle attend : *Your security team reviews them;
+  you can retry once they approve*, l'administration du serveur, ou les personnes qui contrôlent la clé
+  d'API. Demandez-leur.
+- `body-new-part-refused` : elle portait quelque chose qui a été refusé, et le refus dure 30 jours,
+  tant que sa portée en garde l'enregistrement (ses 256 refus les plus récents). L'agent apprend qui
+  l'a refusé. Si vous l'avez refusé vous-même, **Redemander** sous *Refusés* fait que la prochaine
+  requête qui le porte vous attend de nouveau.
+- `body-new-parts-limit` : aucune carte n'a pu être ouverte pour elle, et les mots donnés à l'agent disent pourquoi et
+  ce qui aide. *Trop de nouveautés ont été mises en attente au cours de la dernière heure* : 12 cartes de la personne
+  qui l'a envoyée avaient déjà été ouvertes dans la dernière heure ; réessayez dans une heure, car décider des cartes en
+  attente ne lève pas cette limite. Un nouveau champ dont la valeur change à chaque requête l'atteint vite : approuvez
+  tout texte dans ce champ sur sa carte ([Approuver ce qui est
+  nouveau](../getting-started/upgrading-to-0-11/#approuver-ce-qui-est-nouveau)). *Trop de nouveautés attendent* : les
+  512 cartes de l'entreprise attendaient toutes et aucune n'était celle de cette personne (Latet Enterprise) ; réessayez
+  une fois que certaines ont été décidées. *Une requête peut porter au plus 64 nouveautés* : elle portait plus de 64
+  nouveautés à la fois ; répartissez le travail en requêtes plus petites. En deçà de ces limites, une nouvelle carte
+  s'ouvre : quand cette personne en a déjà 16, la plus ancienne s'en va, et tant que les 512 de l'entreprise sont
+  pleines, elle s'en va même avant 16.
+
+Ce qu'un détecteur trouve dans ce qui est nouveau refuse la requête dans tous les modes, avec les mots
+de la vérification finale, et aucune approbation ne peut le laisser passer. Pour que les nouveautés
+passent une fois vérifiées, comme avant la 0.16.0, indiquez `unknown_members: check`, une modification
+qui attend votre approbation.
 
 ### Le mode auto dit que son relecteur est temporairement indisponible
 

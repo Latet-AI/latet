@@ -201,17 +201,18 @@ def restore(
 
 
 def _restored_config(raw: bytes | None, remaps: list[str]) -> Any:
-    """The backup's settings for this machine: its port, its identity added, no paths of the other one."""
+    """The backup's settings for this machine: its port, its identity added, no paths of the other one; those of a
+    release before 0.16.0 moved to `ask` as its start moves them (``config.read_as_0_16``)."""
     import yaml
     from pydantic import ValidationError
 
-    from latet.config import Config, config_path, detect_identity, in_container, load_yaml, yaml_error_at
+    from latet.config import Config, config_path, detect_identity, in_container, load_yaml, read_as_0_16, yaml_error_at
     from latet.projects import norm_path
 
     text = ""
     try:
         text = raw.decode("utf-8") if raw else ""
-        config = Config.model_validate(load_yaml(text) or {})
+        config = Config.model_validate(read_as_0_16(load_yaml(text)))
     except yaml.YAMLError as exc:  # where, never what: PyYAML's words quote the line
         typer.secho(f"Nothing was restored: its settings are not valid YAML{yaml_error_at(exc, text)}.", fg="red")
         raise typer.Exit(1) from None
@@ -289,12 +290,13 @@ def _summary(opened: Any, restored: Any, data: Path) -> None:
 
 
 def _current(data: Path) -> Any:
-    """The settings this machine runs with: those you approved last, else config.yaml."""
-    from latet.config import Config, load_config
+    """The settings this machine runs with: those you approved last, else config.yaml (each as 0.16.0 reads it)."""
+    from latet.config import Config, load_config, read_as_0_16
     from latet.runtime import REVIEWED_FILE
 
     try:
-        return Config.model_validate(json.loads((data / REVIEWED_FILE).read_text("utf-8")))
+        found = json.loads((data / REVIEWED_FILE).read_text("utf-8"))
+        return Config.model_validate(read_as_0_16(found) if isinstance(found, dict) else found)
     except (OSError, ValueError):
         return load_config()
 

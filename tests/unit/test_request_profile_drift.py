@@ -8,8 +8,8 @@ outcome, through the computer's actual ingress to the recording transport (S1-S4
   saying where it is (`body-unknown-member`: "unknown member in top-level", "in message", "in message content
   block"...), nothing sent; a Gemini part's member too (root's ruling 6);
 - a request checked only (Claude Code, Bedrock, Vertex) lets a new member through when its value is a text or a list
-  of texts, which the final check reads (D6), in either mode; an object by the new rule, or refused where new members
-  are; a text that carries a sensitive value, never;
+  of texts, which the final check reads (D6), where new members are read (refused where they are refused, since
+  0.16.0); an object by the new rule, or refused where new members are; a text that carries a sensitive value, never;
 - a header or a query parameter no profile names is refused naming it, never its value (D4, root's ruling 5), over HTTP
   and at a WebSocket's handshake (closed 1008), and the history records the refusal by its category;
 - a WebSocket frame's unknown member is read by the new rule, or, where new members are refused, refused in an error

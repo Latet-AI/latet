@@ -1,8 +1,9 @@
 // Company approvals (Latet Enterprise): what waits for you to decide for your company, the changes that lower
-// protection and the texts of the Live Reviewer, and what was decided lately. For the people who decide something:
-// the security team, a key's controllers, the admins. A decider's own requests show too, marked: they may withdraw
-// them, never approve them. Another person's text, values included, opens only in a session the company's sign-in
-// opened [D6]; once a trial ended, nothing is decided and no text is opened.
+// protection, the texts of the Live Reviewer and the cards of what requests carried that Latet does not know yet (New
+// in requests, ee/components/CompanyParts.tsx), and what was decided lately. For the people who decide something: the
+// security team, a key's controllers, the admins. A decider's own requests show too, marked: they may withdraw them,
+// never approve them. Another person's text, values included, and a card's values open only in a session the company's
+// sign-in opened [D6]; once a trial ended, nothing is decided and nothing is opened.
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -23,6 +24,7 @@ import { useAsync } from '../../lib/useAsync'
 import { useFormat } from '../../lib/useFormat'
 import { BatchView, NotifyButton } from '../../pages/ApprovalsPage'
 import { approvalsApi } from '../api'
+import { CompanyNewParts, notOurs, useCompanyNewParts } from '../components/CompanyParts'
 import { CompanySignInWay } from '../components/CompanyWay'
 import { useEnterpriseReadOnly } from '../components/TrialEnded'
 import {
@@ -71,6 +73,7 @@ export function CompanyApprovalsPage() {
   const { queue, error, reload, watch } = useCompanyApprovals()
   useEffect(() => watch(), [watch]) // the queue is asked while this page is open, and only then (R39)
   const history = useAsync('ee.approvals.history', (signal) => approvalsApi.history(signal))
+  const parts = useCompanyNewParts()
   const now = useNow()
   // What was decided lately follows the queue: an item that left it (decided elsewhere, withdrawn) is read there again.
   const listed = queue ? waitingItems(queue).map((item) => item.id).join(' ') : null
@@ -100,7 +103,9 @@ export function CompanyApprovalsPage() {
     reload()
     history.reload()
   }
-  const empty = queue.changes.length === 0 && queue.batches.length === 0
+  // Nothing waits: no change, no text, and no card of new parts (or none of them is this person's to see).
+  const noCards = notOurs(parts) || parts.data?.cards.length === 0
+  const empty = queue.changes.length === 0 && queue.batches.length === 0 && noCards
   return (
     <>
       {header}
@@ -133,6 +138,8 @@ export function CompanyApprovalsPage() {
         </section>
       )}
       {queue.batches.length > 0 && <CompanyBatches batches={queue.batches} now={now} onDecided={decided} />}
+      {/* The security team's approvals show under it whatever waits; its own "nothing waits" only when the page says none. */}
+      {!notOurs(parts) && <CompanyNewParts list={parts} quiet={empty} />}
       {queue.more > 0 && (
         // Past the 200 listed: they show as these are decided (oldest first).
         <p role="status" className="mb-6 flex items-start gap-2 text-ui text-ink-2">

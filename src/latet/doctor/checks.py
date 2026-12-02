@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import os
@@ -147,7 +148,7 @@ def check_folders() -> list[Check]:
                 f'`setx {variable} "DOMAIN\\name"`, or in the system settings, then open a new terminal'
             )
             out.append(Check(WARN, "Trusted accounts", detail))
-    data = data_dir() if data_dir().is_absolute() else Path.cwd() / data_dir()
+    data = _data_folder()
     parents: list[tuple[Path, os.stat_result]] = []
     for parent in reversed(data.parents):
         try:
@@ -558,13 +559,17 @@ def user_name_checks(agent: ClaudeCode) -> list[Check]:
     return [Check(WARN, agent.name, f"{detail}: `latet agents apply claude`, then restart Claude Code")]
 
 
+def _data_folder() -> Path:
+    """Latet's data folder as this process reads it (LATET_DATA_DIR, or the system's), made absolute."""
+    return data_dir() if data_dir().is_absolute() else Path.cwd() / data_dir()
+
+
 def _approved_settings() -> Any:
     """The settings you approved last (config.reviewed.json): those the daemon runs while a change waits. None when
     there are none yet, or they cannot be read."""
     from latet.state.local import LocalSettings
 
-    data = data_dir() if data_dir().is_absolute() else Path.cwd() / data_dir()
-    return LocalSettings(None, data).reviewed()
+    return LocalSettings(None, _data_folder()).reviewed()
 
 
 def check_exceptions() -> list[Check]:
@@ -629,39 +634,83 @@ def check_upgrade() -> list[Check]:
 _NEW_MEMBERS = {
     "check": "`unknown_members: check`: a field no request profile names yet is read and checked, and sent when "
     "nothing in it would be masked",
-    "refuse": "`unknown_members: refuse`: a request with a field no request profile names yet is refused, save on "
-    "Claude Code, Bedrock and Vertex a field of text alone, which passes once checked",
+    "ask": "`unknown_members: ask`: new request members and values wait for your approval in the dashboard (ask)",
+    "refuse": "`unknown_members: refuse`: a request with a field no request profile names yet, or a new value, is "
+    "refused, a field of text alone on Claude Code, Bedrock and Vertex included",
 }
-# Said while config.yaml has no `unknown_members` key and `check` runs: what the upgrade to 0.15.0 changed, once the
-# key is written (by hand, or by any save of Latet's, which writes every key) no more.
-_NEW_MEMBERS_DEFAULT = (
-    "; the default since 0.15.0 (before, such a request was refused): `unknown_members: refuse` in config.yaml refuses "
-    "it again"
+# Said once after the upgrade to 0.16.0, while `ask` runs: what it changed, and how to have `check` again. Once said
+# (or once seen while another value runs), the marker file in the data folder keeps it from being said again.
+_NEW_PARTS_DEFAULT = (
+    "; the default since 0.16.0, to which the upgrade moved settings on `check` (before, such a request was read and "
+    "checked): `unknown_members: check` in config.yaml has it read and checked again, once you approve it"
+)
+NEW_PARTS_TOLD = "new-parts-told"
+# The same, on a server's machine (`latet doctor` there reads no settings): what the first start of 0.16.0 did.
+_NEW_PARTS_SERVER = (
+    "the default since 0.16.0 is `unknown_members: ask`, new request members and values held until approved: each "
+    "identity's settings on `check` moved to it as its space was first built, which the administration log records "
+    "once (`setting.defaulted`); `latet server status` says the value in force, and an identity's settings may set "
+    "`check` again, a loosening approved as any other"
 )
 
 
+def _cards_waiting(port: int) -> int | None:
+    """How many cards wait for your approval, as the running daemon counts them (its health); None when it does not
+    run, or does not say (older than 0.16.0)."""
+    from latet.service import daemon
+
+    current = daemon.status(port)
+    cards = getattr(current, "cards", None) if current.running else None
+    return cards if type(cards) is int else None
+
+
+def _cards_said(count: int) -> str:
+    if count == 0:
+        return "; no card waits"
+    cards = "1 card waits" if count == 1 else f"{count} cards wait"
+    return f"; {cards} for your approval in the dashboard, under Approvals"
+
+
+def _told_once(folder: Path) -> bool:
+    """Whether the upgrade to 0.16.0 is yet to be told for the data folder ``folder``: True the first time it is asked,
+    the marker file (``NEW_PARTS_TOLD``) then written there; True again next time if it cannot be looked at or written
+    (no such folder yet, or none this account may read or write in), never a failure of the doctor's checks."""
+    told = folder / NEW_PARTS_TOLD
+    with contextlib.suppress(OSError):  # unreadable, missing or not writable: said again next time
+        if told.exists():
+            return False
+        told.write_bytes(b"")
+    return True
+
+
 def check_unknown_members() -> list[Check]:
-    """How the daemon reads a request member no request profile names (``unknown_members``, 0.15.0): as the settings
-    you approved last say, which it runs, else as config.yaml does; and what config.yaml says otherwise, which waits for
-    you (`check`) or applies once the daemon reads it (`refuse`). While config.yaml has no such key and `check` runs,
-    that it is the default since 0.15.0 and how to refuse again. A computer has no company floor. (A server's
-    machine reads no settings in `latet doctor`: `latet server status` says the server's value.)"""
-    from latet.protection import effective_unknown_members
+    """How the daemon reads a request member no request profile names (``unknown_members``, 0.15.0), or a new value: as
+    the settings you approved last say, which it runs, else as config.yaml does; and what config.yaml says otherwise,
+    which waits for you (a looser value, down ``protection.MODE_RANK``) or applies once the daemon reads it (a stricter
+    one). Once after the upgrade to 0.16.0, while `ask` runs, that it is the default since 0.16.0, to which settings on
+    `check` moved, and how to have `check` again (design §8). Beside the mode, how many cards wait for your approval, as
+    the running daemon counts them (design §7), a warning while one does: an agent's request is stopped until you
+    decide. A computer has no company floor. (A server's machine reads no settings in `latet doctor`: `latet server
+    status` says the server's value, and the administration log the server's move, `setting.defaulted`.)"""
+    from latet.protection import MODE_RANK, effective_unknown_members
 
     config = load_config()
     written = effective_unknown_members(config, None)
     approved = _approved_settings()
     running = effective_unknown_members(approved, None) if approved is not None else written
     detail = _NEW_MEMBERS[running]
-    if running == "check" and "unknown_members" not in config.model_fields_set:  # the key not in the file
-        detail += _NEW_MEMBERS_DEFAULT
+    if _told_once(_data_folder()) and running == "ask":
+        detail += _NEW_PARTS_DEFAULT
     if written != running:
         detail += (
-            "; config.yaml's `check` waits for your approval"
-            if written == "check"
-            else "; config.yaml's `refuse` applies once the daemon reads it (`latet reload`)"
+            f"; config.yaml's `{written}` waits for your approval"
+            if MODE_RANK[written] < MODE_RANK[running]
+            else f"; config.yaml's `{written}` applies once the daemon reads it (`latet reload`)"
         )
-    return [Check(OK, "New request members", detail)]
+    waiting = _cards_waiting(config.port)
+    if waiting is not None:
+        detail += _cards_said(waiting)
+    return [Check(WARN if waiting else OK, "New request members", detail)]
 
 
 def check_recognizers() -> list[Check]:
@@ -936,6 +985,12 @@ def check_server_machine(*, _selection: _ServerMachine | None = None) -> list[Ch
         out.append(Check(FAIL, "Server settings", f"settings cannot be safely inspected ({type(exc).__name__})"))
         return out
     out.append(Check(OK, "Server settings", "selected server-machine settings inspected"))
+    # Once after the upgrade, as a computer's doctor says it (design section 8): its marker in the data folder of the
+    # account that runs the doctor, never in the service's own folders, whose every entry the service's installation
+    # checks (a file in them, with the access its folder gives, makes `latet server service install` refuse the
+    # folder: Ruling R44). Told once for each account.
+    if _told_once(_data_folder()):
+        out.append(Check(OK, "New request members", _NEW_PARTS_SERVER))
     boolean = TypeAdapter(bool)
     for key, detail in (
         ("database_private_network", "on: PostgreSQL relies on private network isolation instead of checked TLS"),

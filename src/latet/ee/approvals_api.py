@@ -10,7 +10,7 @@ that cannot be written decides nothing."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 from starlette.requests import Request
@@ -74,6 +74,7 @@ _REFUSALS: Final = {
 _NOT_TAKEN: Final = {"stale": STALE, "gone": GONE, APPROVED_UNAPPLIED: UNAPPLIED}
 log = logging.getLogger(__name__)
 _UNRECORDED = Paced()
+_UNOPENED = Paced()  # an opening not written, of a text or of a card's values
 
 
 def _refused(why: str) -> Refused:
@@ -145,21 +146,49 @@ def has_api_keys(conn: Any) -> bool:
     return conn.execute("SELECT 1 FROM identities WHERE kind = 'key' LIMIT 1").fetchone() is not None
 
 
-def opened_before(conn: Connection[Any], actor: str, row: Row) -> bool:
-    """In an opening's transaction: whether ``actor`` opened ``row``'s text before, as the administration log has it
-    (since the text began to wait, give or take ``_SKEW``). The openings of one decider and one text are taken one at a
-    time (a lock of the transaction's, by both), so that the words and the images the page reads together find each
-    other's entry and write one."""
-    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"latet:{OPENED}:{row.id}:{actor}",))
-    found = conn.execute(
-        "SELECT 1 FROM audit WHERE action = %s AND ts >= %s AND actor = %s AND target = %s AND details->>'item' = %s "
-        "LIMIT 1",
-        (OPENED, row.created - _SKEW, actor, row.identity_id, row.id),
-    ).fetchone()
-    return found is not None
+def opened_since(
+    conn: Connection[Any], actor: str, item: str, since: float, *, target: str | None = None, kind: str | None = None
+) -> bool:
+    """In an opening's transaction: whether ``actor`` opened ``item`` since ``since``, as the administration log has it
+    (an ``OPENED`` entry naming it, of ``target`` and of ``kind`` where they are given). The openings of one decider and
+    one item are taken one at a time (a lock of the transaction's, by both), so that two readings at once (a text's
+    words and its images, a card's values on two instances) find each other's entry and write one. A text's opening is
+    looked for since the text began to wait, give or take ``_SKEW``; a card's values', in the last hour
+    (``new_parts_api.OPENED_FOR``)."""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"latet:{OPENED}:{item}:{actor}",))
+    query = "SELECT 1 FROM audit WHERE action = %s AND ts >= %s AND actor = %s AND details->>'item' = %s"
+    params: list[object] = [OPENED, since, actor, item]
+    if target is not None:
+        query += " AND target = %s"
+        params.append(target)
+    if kind is not None:
+        query += " AND details->>'kind' = %s"
+        params.append(kind)
+    return conn.execute(query + " LIMIT 1", params).fetchone() is not None
 
 
-def _from_our_pages(request: Request) -> None:
+async def write_opening(who: Who, opening: Callable[[Changing], None], what: str) -> None:
+    """An opening kept in the administration log before anything of it is shown (N2; a card's values, design §6):
+    ``opening`` run in a transaction of its own (``who.change``: the license weighed there, as for a decision), which
+    writes its entry. A refusal it raises is answered as it is; any other failure shows nothing (503
+    ``opening-unrecorded``), a line naming ``what`` was opened and the failure's type alone (its words can name the
+    database's address), as a decision whose entry cannot be written is not carried out (R50)."""
+    try:
+        await who.change(opening)
+    except Refused:
+        raise
+    except Exception as exc:
+        if count := _UNOPENED.due():
+            log.warning(
+                "opening %s on Company approvals was not recorded (%s): nothing of it was shown%s",
+                what,
+                type(exc).__name__,
+                f" ({count} times since the line before)" if count > 1 else "",
+            )
+        raise Refused(503, UNLOGGED, code="opening-unrecorded") from None
+
+
+def from_our_pages(request: Request) -> None:
     """The re-review of the fix rounds, R2: a text or its image opens, and its opening is written, only for a request of
     the server's own pages (``Sec-Fetch-Site: same-origin``, the dashboard's fetch and its ``<img>`` alike), or one that
     says nothing of where it comes from (a client with no fetch metadata). Another site's page (the server's door
@@ -170,7 +199,7 @@ def _from_our_pages(request: Request) -> None:
         raise Refused(403, NOT_OUR_PAGE, code="not-our-page")
 
 
-def _company_sign_in(request: Request) -> None:
+def opened_by_company_sign_in(request: Request) -> None:
     """[D6] (the plan review's H1): another person's text, values included, is opened from a dashboard session the
     company's sign-in opened, never one `latet dashboard`'s one-time code opened (an agent at the computer can ask for
     one), whatever the sign-in settings say."""
@@ -243,6 +272,8 @@ class ApprovalsApi:
                 conn=within.conn,
             ).approvals  # fmt: skip
             fields = sorted(key for key in WHO_DECIDES if getattr(before, key) != getattr(after, key))
+            if before.changes == "security" and after.changes == "self":
+                self._drop_cards(within.conn)
             within.note("approvals.changed", "approvals", {"fields": fields, **after.model_dump(mode="json")})
             within.after.append(lambda: store.changed("approvals"))  # every instance told once it commits
             return after.model_dump(mode="json")
@@ -252,6 +283,27 @@ class ApprovalsApi:
         except EnterpriseSettingsError as exc:  # by field and kind of error, never what was given
             raise Refused(400, f"not changed: {exc}") from None
         return JSONResponse({"approvals": approvals, "problems": await who.run(not_routing, self.server)})
+
+    def _drop_cards(self, conn: Any) -> None:
+        """Central approvals turned off, in the change's transaction (0.16.0, design §4): the company's cards of new
+        parts that wait for the security team dropped, each person's next blocked request opening their own; its
+        approvals keep applying. Kept while the company's floor still has it decide on request exceptions (the cards
+        still go to the security team then), and while that floor cannot be said."""
+        from latet.floor import company_decides
+
+        company = self.edition.new_parts
+        if company is None:
+            return
+        try:
+            if company_decides(self.edition.floor(None)):
+                return
+        except Exception as exc:  # by its type: the cards wait as they are
+            why = type(exc).__name__
+            log.warning("the company's floor could not be read: its cards of new parts are kept (%s)", why)
+            return
+        drop = getattr(company.backend, "drop_pending", None)
+        if drop is not None:
+            drop(conn=conn)
 
     async def _decider(self, who: Who) -> IdentityRef:
         identity_id = who.identity_id
@@ -330,34 +382,23 @@ class ApprovalsApi:
         """N2 (the final security review, the owner's decision): a decider's opening of another person's text, its
         words or an image of it, kept in the administration log before anything of it is shown, in a transaction of
         its own (the license weighed there, as for a decision): one entry (``OPENED``) for each decider and each text,
-        naming them and whose text it is, with no text and no image in it (``opened_before``); none for whoever asked.
-        An opening that cannot be written shows nothing (503), as a decision whose entry cannot be written is not
-        carried out (R50)."""
+        naming them and whose text it is, with no text and no image in it (``opened_since``); none for whoever asked.
+        An opening that cannot be written shows nothing (503, ``write_opening``), as a decision whose entry cannot be
+        written is not carried out (R50)."""
         if own(row, me.id):
             return
 
         def opening(within: Changing) -> None:
             within.people = False  # it names a person and changes nothing of them (R38)
-            if not opened_before(within.conn, within.actor, row):
+            if not opened_since(within.conn, within.actor, row.id, row.created - _SKEW, target=row.identity_id):
                 # OPENED as a literal, so what the change touches can be read from it (tests/ee/people/test_people.py)
                 within.note("approval.opened", row.identity_id, {"kind": row.kind, "item": row.id, "route": row.route})
 
-        try:
-            await who.change(opening)
-        except Refused:
-            raise
-        except Exception as exc:  # its words can name the database's address
-            if count := _UNRECORDED.due():
-                log.warning(
-                    "opening a text on Company approvals was not recorded (%s): nothing of it was shown%s",
-                    type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
-                )
-            raise Refused(503, UNLOGGED, code="opening-unrecorded") from None
+        await write_opening(who, opening, "a text")
 
     async def batch(self, request: Request, who: Who) -> Response:
-        _from_our_pages(request)  # R2, before anything is read
-        _company_sign_in(request)  # [D6], before anything is read
+        from_our_pages(request)  # R2, before anything is read
+        opened_by_company_sign_in(request)  # [D6], before anything is read
         me = await self._decider(who)
         row = await self._row(who, me, request.path_params["id"], "batch", None)
         found = await self._reached(self.central.batch(row, who.run))
@@ -371,8 +412,8 @@ class ApprovalsApi:
         return JSONResponse({**found.summary(), **asked, "version": version})
 
     async def image(self, request: Request, who: Who) -> Response:
-        _from_our_pages(request)  # R2
-        _company_sign_in(request)  # [D6]
+        from_our_pages(request)  # R2
+        opened_by_company_sign_in(request)  # [D6]
         me = await self._decider(who)
         try:
             item = int(request.path_params["item"])
@@ -406,7 +447,7 @@ class ApprovalsApi:
         if action not in ("approve", "reject") or not isinstance(masks, list) or not isinstance(images, list):
             raise Refused(400, "action is approve or reject; masks and images lists")
         approve, item_id = action == "approve", request.path_params["id"]
-        _company_sign_in(request)  # [D6]: deciding a text is reading it
+        opened_by_company_sign_in(request)  # [D6]: deciding a text is reading it
         me = await self._decider(who)
         version = data.get("version")
         if approve:  # the text as it was read, and its masks, checked before anything is recorded

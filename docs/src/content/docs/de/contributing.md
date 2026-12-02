@@ -69,6 +69,9 @@ uv run python scripts/gen_reference.py --check
   `dashboard/` und in `docs/` aus und erzeugen sie dann mit `uv run python scripts/gen_notices.py`
   neu. Fügen Sie `--check` hinzu, um zu prüfen, ob die Datei aktuell ist, ohne sie neu zu schreiben;
   die CI führt diese Prüfung aus.
+- **Ein Test, der nicht endet.** In der CI hält ein Test, der 15 Minuten nach seinem Beginn noch
+  läuft, die Tests dort an, und der Job schlägt mit dem Namen des Tests und dem Stack jedes Threads
+  fehl. Setzen Sie `LATET_TEST_HANG_SECONDS=900`, um dasselbe auf Ihrem Computer zu erhalten.
 
 Grundregel: Tests verwenden nur synthetische Daten. Committen Sie nie echte geheime Werte, echte
 personenbezogene Daten oder Mitschnitte des Datenverkehrs.

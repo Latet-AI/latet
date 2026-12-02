@@ -122,17 +122,32 @@ Each exchange has a *Coverage* section that says how Latet accounted for every p
   says how to approve one, unless the member is *where no exception can reach it (inside a
   provider's item, an image's source, or a WebSocket turn)*. A member refused under
   `unknown_members: refuse` says that this setting, in your settings, in the project's or in your
-  company's policy, refuses such members, and what `unknown_members: check` would do with it, with a
-  link to [New request members](../getting-started/upgrading-to-0-11/#new-request-members); where an
-  exception can reach the member, the exchange still says how to approve one. None is offered for a
-  credential, a destination, a part Latet could not read or a work limit, nor on a WebSocket: *A
-  WebSocket takes no request exception in this version of Latet.*
+  company's policy, refuses such members, and what `unknown_members: check` would do with it, and a
+  new value, ID form, cache key form or model refused there that `unknown_members: ask` would have it
+  wait for your approval instead, with a link to [New members and
+  values](../getting-started/upgrading-to-0-11/#new-members-and-values); where an exception can reach
+  the member, the exchange still says how to approve one. None is offered for a credential, a
+  destination, a part Latet could not read or a work limit, nor on a WebSocket: *A WebSocket takes no
+  request exception in this version of Latet.*
+- **Waiting for approval,** for a request that carried something Latet does not know yet (under
+  `unknown_members: ask`, or a new model under `check`): nothing was sent, and once what is new is
+  approved, the agent's next try is no longer stopped for it. *Review it in Approvals* opens its
+  card ([New in requests](#new-in-requests)), over HTTP and on a WebSocket alike. On a server, the
+  exchange says whom it waits for instead: *Waiting for your security team*, *Waiting for the
+  administration* or *Waiting for the people who control this API key*. A request that carried
+  something refused says *You refused this.* (or who refused it), and one for which no card could be
+  opened says why, with what helps: *Too many new things were held for review in the last hour.*
+  (retry in an hour), *Too many new things are waiting. Decide some first.* (or whom they wait for),
+  or *This request carried too many new things.* (split it into smaller requests); where the history
+  did not keep the agent's words, *No card could be opened for this request.*, with each cause and
+  what helps it.
 - **Every part read,** or **read, and let through by** what is named: *checked only* (values the
   final check read and did not need to mask), *a field no request profile names yet, read and
-  checked* (by its category alone, never its name), *allowed by rule* (the rest of an image whose
-  text was read, or a provider's encrypted field), a provider's opaque item it sent earlier in this
-  conversation, text sent before in this conversation, text the model wrote, or a request exception
-  you approved. What left unread is never shown as verified.
+  checked* (by its category alone, never its name), *a new value you approved* or *a new value your
+  security team approved* (something Latet does not know yet, approved on its card), *allowed by
+  rule* (the rest of an image whose text was read, or a provider's encrypted field), a provider's
+  opaque item it sent earlier in this conversation, text sent before in this conversation, text the
+  model wrote, or a request exception you approved. What left unread is never shown as verified.
 - **What Latet removed:** how many headers and body members its profile declares removable (Codex's
   `client_metadata`, say); when the provider answered `401` or `403` after Latet removed a header,
   the exchange says so.
@@ -147,6 +162,8 @@ the Claude Code plugin ran inside Claude Code is shown as *A check of the Claude
 never as verified: it sent nothing itself, and the request it read is an exchange of its own.
 
 <Screenshot name="coverage" alt="An exchange's coverage: what let parts of it through unread, how its session was bound, its project trusted, the header Latet removed, and its request profile" caption="Coverage: how Latet accounted for each part of a request." />
+
+<Screenshot name="exchange-waiting" alt="An exchange whose request waits for approval: a note that it carried something Latet does not know yet and that nothing was sent, with Review it in Approvals, and its coverage saying it was stopped before it was sent, with the same link" caption="Waiting for approval: nothing was sent, and its card waits on Approvals." />
 
 ### Request exceptions
 
@@ -164,22 +181,75 @@ project, that it covers your whole identity.
 
 <Screenshot name="exceptions" alt="The request exceptions on Protected agents: what each lets through, its destination and request profile, whom it covers, and its state, with Revoke" caption="Request exceptions: what each lets through, where, for whom, and its state." />
 
+### Approved new values
+
+**Protected agents** lists, under *Approved new values*, what you approved on a card of [New in
+requests](#new-in-requests): what each lets through (*a new value* `ultra` at `/reasoning/effort`,
+*a new ID form* by its form, *a new field* by its place), where (its destination and request
+profile), for whom (*Your requests*, or *Everyone in your company* for your security team's
+approvals on a server), who approved it, and its state: *In use until* its end, *Needs approval
+again (profile revised)*, *Now known to Latet* (a release of Latet learnt it, so the approval lets
+nothing through any more), *Revoked*, *Ended on* its day, or *Refused for you*. *Revoke* takes one
+away at once: a request that carries it waits for approval again. *Renew* makes one you approved
+last 90 days from then. A company approval has *Refuse for me* instead: your requests that carry it
+wait for approval again, and only the security team revokes it for everyone. A value shows only
+where your own requests carried it, among the first 64 people whose requests did, and only while
+your history is not `off`; so does the place of a new field your security team approved for
+everyone. One approved with *Approve any text here* says *Any text* below its field, and shows no
+value. An approval is never written into your settings ([Approving what is
+new](../getting-started/upgrading-to-0-11/#approving-what-is-new)).
+
+<Screenshot name="approved-parts" alt="The approved new values on Protected agents: a new model, a new value, a new field approved for any text, a new field, a new cache key form, a new ID form and another new value, each with its place, destination and request profile, for your requests, approved by you, and its state, with Revoke and Renew" caption="Approved new values: what each lets through, where, for whom, and its state." />
+
 ### Approvals
 
-Two tabs, each with the number waiting. Under *Texts*, with the
+Three tabs, each with the number waiting. Under *Texts*, with the
 [Live Reviewer](../concepts/live-review/) on, every new text waits before it leaves: the original
 next to what will be sent, to approve, mask more in, or stop; an image with the boxes where its
 values are covered, to cover more by hand or not send. Under *Settings*, a change to your settings
 that lowers protection waits, whoever made it (an agent's command, `config.yaml` edited by hand),
 with what it lowers, and the local reviewer's guidance it writes before and after
-([Agents and your settings](../concepts/agents-and-settings/)). The page opens on *Texts*, or on
-*Settings* when only a change waits; a change that arrives while you review texts adds to the
-count of *Settings* and leaves you where you are. In a window narrower than 1100 px (half a
+([Agents and your settings](../concepts/agents-and-settings/)). Under *New in requests*, the cards
+of what your agents' requests carried that Latet does not know yet ([below](#new-in-requests)). The
+page opens on *Texts* when a text waits, else on *New in requests* when a card waits, else on
+*Settings* when a change waits; a change, a text or a card that arrives while you are there adds to
+its tab's count and leaves you where you are. In a window narrower than 1100 px (half a
 screen, a phone), *Texts* shows one text at a time: which it is of how many wait, the original
 above what will be sent, and a bar at the bottom with *Approve*, *Don't send*, and the previous
 and the next text. A text can be decided once it has shown for 0.4 seconds, so that a double
 click on *Approve* does not approve the next one unseen; after a decision, the keyboard focus is
 on the text that shows next.
+
+### New in requests
+
+When a request carries something Latet does not know yet (a new value, ID form, cache key form,
+model or field), it waits there for you as a card, under `unknown_members: ask`, the default
+([New members and values](../getting-started/upgrading-to-0-11/#new-members-and-values)). A card
+names the agent (*Your agent* when Latet cannot tell which), the destination and the request profile
+in words (*ChatGPT Codex Responses API*), and when it arrived; then each part: its kind, its place in
+the request, what was sent (a value of lowercase words as it is, an ID's form in words with an
+example cut short, *a text of 41 characters, checked, nothing found* for the rest) and how many
+people and requests met it (*met by 1 person in 3 requests*). Each value is checked again with your
+rules and your vault when the card shows: one a detector stops now is not shown, and stays refused.
+
+*Approve* lets one part through, and *Approve all* the whole card; what you did not approve waits
+again the next time a request carries it. *Refuse* refuses the card's parts for 30 days: a request
+that carries one is refused, and nothing waits for you. They are listed under *Refused*, with the
+day each ends and *Ask again*, once, after which the next request that carries it waits here again.
+What you approve is listed on **Protected agents** ([Approved new values](#approved-new-values)).
+
+Beside a new field whose value is a text, *Approve any text here* approves any text at that place,
+for that destination and request profile, so that a field whose short value changes with each
+request (`turn-12`) waits no more: every detector still reads each value, and what it finds still
+stops the request. It is never offered for a new value of a field Latet knows, an ID, a cache key or
+a model, which are approved by their value.
+
+On a server, a card you do not decide says whom it waits for: *Waiting for your security team*
+([Central approvals](../enterprise/approvals/#new-in-requests)), *Waiting for the administration* or
+*Waiting for the people who control this API key*. It shows only what your own requests carried,
+and how many more things only other people's requests carried, which you do not see.
+
+<Screenshot name="new-parts" alt="Approvals, New in requests: a card of three things your agent sent to chatgpt's ChatGPT Codex Responses API, a new value ultra at /reasoning/effort, a new ID form trc_ followed by 24 letters and digits, and a new field holding a text of 41 characters, each with Approve, the field with Approve any text here too, and Refuse and Approve all at its foot; a second card with a new model and a new field holding a number; and the Refused list below" caption="New in requests: what your agents sent that Latet does not know yet, part by part." />
 
 ### Sessions
 
@@ -240,7 +310,7 @@ countries whose ID numbers to recognise, your custom terms and
 [recognizers](../concepts/custom-recognizers/) (with a *Try it* panel), allow lists and policies,
 [production data](../concepts/production-data/) (strict data mode, field rules, the dump guard,
 [images](../concepts/images/) and text recognition, and how
-[new request members](../getting-started/upgrading-to-0-11/#new-request-members) are read), the [local reviewer](../concepts/llm-review/) (with your guidance, its own
+[new request members](../getting-started/upgrading-to-0-11/#new-members-and-values) are read), the [local reviewer](../concepts/llm-review/) (with your guidance, its own
 instructions shown read-only as they are sent, *Try it* on a sample or a text of yours, and *Draft
 from a description* for recognizers), local name detection, what Claude Code's
 [auto mode reviewer](../agents/claude-code/) may

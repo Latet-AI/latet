@@ -131,9 +131,10 @@ Klartext gesendet.
   den kein Profil nennt: Ihre eigenen `default_headers` in einem SDK zum Beispiel, bis eine [genaue
   Ausnahme](../../getting-started/upgrading-to-0-11/#eine-genaue-ausnahme-genehmigen) sie
   durchlässt. Ein Element des Bodys, das noch kein Profil nennt, etwa eines in den `extra_body`
-  eines SDKs, wird ganz gelesen und geprüft und geht unverändert durch, wenn darin nichts maskiert
-  werden müsste und es nichts nennt, worauf der Anbieter handelt ([Neue Elemente in
-  Anfragen](../../getting-started/upgrading-to-0-11/#neue-elemente-in-anfragen)). Die eigenen
+  eines SDKs, wird ganz gelesen und geprüft und wartet im Dashboard auf Ihre Freigabe, wenn darin nichts maskiert
+  werden müsste und es nichts nennt, worauf der Anbieter handelt, oder geht unter
+  `unknown_members: check` unverändert durch ([Neue Elemente und
+  Werte](../../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)). Die eigenen
   Telemetrie- und Tracing-Header der SDKs (`x-stainless-*`, `traceparent`...) werden entfernt und
   gezählt. Was Latet auf den Routen von Google liest, steht unter [Gemini CLI und Google
   GenAI](../gemini/#was-das-gateway-liest).

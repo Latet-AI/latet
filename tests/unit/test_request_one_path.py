@@ -27,6 +27,10 @@ else:
         # A computer's local launch, its carrier taken and its refusals answered (P2-6a), as the app is built.
         "[Middleware(LocalLaunchIngress, owner=config.launch_keys)] if on_server is None else []",
         "[Middleware(LocalLaunchDispatch)] if on_server is None else []",
+        # As the app is built, by the whole statement (0.16.0's new parts): whose requests these are, and what the
+        # health says of the cards that wait; the request path is handed the result.
+        'requester = on_server.identity if on_server is not None else ""',
+        "cards_waiting = partial(_cards_waiting, config) if on_server is None else _no_count",
     ],
     "bridge/api.py": [
         "partial(mediator.verifier.wrote, reported=True) if on_server is None else _no_model_report",
@@ -282,6 +286,24 @@ def test_the_launch_authoritys_construction_choices_are_allowed_and_a_per_reques
     ]:
         assert machine_branches(per_request, "bridge/api.py"), per_request
     assert machine_branches("[Middleware(LocalLaunchIngress)] if on_server is None else []", "gateway/app.py")
+
+
+def test_the_requester_and_the_healths_count_are_chosen_as_the_app_is_built():
+    """Whose requests a gateway's are (the cards of new parts they open are a server's identity's) and what its health
+    says of the cards that wait are chosen once, as the app is built, each by its whole statement; the same choice made
+    as a request's argument or in its answer is still a machine branch."""
+    for built in [
+        'requester = on_server.identity if on_server is not None else ""',
+        "cards_waiting = partial(_cards_waiting, config) if on_server is None else _no_count",
+    ]:
+        assert machine_branches(built, "gateway/app.py") == [], built
+    for per_request in [
+        'relay(websocket, routes, requester=on_server.identity if on_server is not None else "")',
+        'Forwarder(routes, requester=on_server.identity if on_server is not None else "")',
+        'answer = {"new_parts": await _cards_waiting(config.new_parts) if on_server is None else None}',
+        "answer = {'new_parts': await (partial(_cards_waiting, config) if on_server is None else _no_count)()}",
+    ]:
+        assert machine_branches(per_request, "gateway/app.py"), per_request
 
 
 def test_bridge_rehydration_has_one_content_path():

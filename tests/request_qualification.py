@@ -6,7 +6,7 @@
   query name (and a removable header where the family declares one), each with its documented outcome: an added body
   member read by the new rule and sent, the history naming its pass (0.15.0, notes/unknown-members-design.md), or,
   under ``unknown_members: refuse`` (``Fixture.strict``), a refusal naming the path's category; D4's header rule; D6
-  where a request is checked only, in either mode.
+  where a request is checked only, under ``check`` (under ``refuse``, a refusal since 0.16.0).
 
 Every case goes through the actual ingress of a cell (``tests/request_coverage.py``: a computer's runtime, or a server's
 gate and an API key's space) to the recording transport at S1-S4: no provider is called. A case that carries the canary
@@ -557,12 +557,13 @@ DRIFT: dict[str, tuple[Fixture, ...]] = {
     ),
     "claude-code": (
         # D6: a request checked only lets a new member through when its value is a text or a list of texts, read by the
-        # final check, in either mode; the new rule an object (refused where new members are refused); a text carrying a
-        # sensitive value is refused.
+        # final check, under `check` (refused under `refuse` since 0.16.0); the new rule an object (refused where new
+        # members are refused); a text carrying a sensitive value is refused.
         Fixture(
             "top",
             _http("d-cc-top", "/anthropic/v1/messages?beta=true", CLAUDE_CODE, anthropic(extra={"drift_member": "x"})),
             SENT,
+            unknown("top-level"),
         ),
         Fixture(
             "top",
@@ -573,6 +574,7 @@ DRIFT: dict[str, tuple[Fixture, ...]] = {
                 anthropic(extra={"drift_member": ["a", "b"]}),
             ),
             SENT,
+            unknown("top-level"),
         ),
         Fixture(
             "top",
@@ -594,6 +596,7 @@ DRIFT: dict[str, tuple[Fixture, ...]] = {
                 anthropic(extra={"drift_member": SAID}),
             ),
             LEAK_REFUSED,
+            unknown("top-level"),  # under `refuse` the walk refuses it before the final check reads it
         ),
         Fixture(
             "nested",
@@ -601,6 +604,7 @@ DRIFT: dict[str, tuple[Fixture, ...]] = {
                 "d-cc-nested", "/anthropic/v1/messages?beta=true", CLAUDE_CODE, anthropic(message={"drift_member": "x"})
             ),
             SENT,
+            unknown("message"),
         ),
         Fixture(
             "nested",
@@ -619,6 +623,7 @@ DRIFT: dict[str, tuple[Fixture, ...]] = {
                 ),
             ),
             SENT,
+            unknown("message content block"),
         ),
         Fixture(
             "header",
@@ -910,6 +915,7 @@ DRIFT: dict[str, tuple[Fixture, ...]] = {
             "top",
             _http("d-bedrock-top", f"{BEDROCK_MODEL}/invoke", BEDROCK, bedrock(extra={"drift_member": "x"})),
             SENT,
+            unknown("top-level"),
         ),
         Fixture(
             "nested",
@@ -949,6 +955,7 @@ DRIFT: dict[str, tuple[Fixture, ...]] = {
                 computer=True,
             ),
             SENT,
+            unknown("top-level"),
         ),
         Fixture(
             "nested",

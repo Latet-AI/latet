@@ -74,7 +74,8 @@ REPO_KEYS = (
 _ONLY_LOOSENS = {
     "unknown_members": (
         "check",
-        "a repository file can only refuse new request members (`refuse`): `check` is set in your config.yaml",
+        "a repository file can only make new request members wait for approval (`ask`) or refuse them (`refuse`): "
+        "`check` is set in your config.yaml",
     ),
 }
 _LOOSENING = {

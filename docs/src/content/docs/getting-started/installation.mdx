@@ -142,11 +142,13 @@ latet upgrade --to 0.9.9
 
 Going back to the version a copy was taken under, it offers to put that copy back. It says how many
 values the vault has learnt since the copy, which would be lost, and asks you at your terminal. The
-default keeps your data as it is: the older version still reads it where the newer one only added
-to it. Put back, your files as they are now are copied first, in a copy of their own; if putting
-the copy back fails half way, your files go back in their place, and it says so. An older release
-lacks the fixes of the ones after it: an agent cannot run `latet upgrade --to` one, you run it
-yourself.
+default keeps your data as it is: the older version still reads it where the newer one only added to
+it. Going back from 0.16.0 to an earlier release, first set `unknown_members` to `check` or
+`refuse`, and a project's `ask` to `refuse`: an earlier release does not start on an `ask` in
+`config.yaml`, and leaves out one in a repository's `latet.yaml`. Put back, your files as they are
+now are copied first, in a copy of their own; if putting the copy back fails half way, your files go
+back in their place, and it says so. An older release lacks the fixes of the ones after it: an agent
+cannot run `latet upgrade --to` one, you run it yourself.
 
 ## Install with an AI agent
 

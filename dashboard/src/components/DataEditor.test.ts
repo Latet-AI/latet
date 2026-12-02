@@ -20,6 +20,24 @@ function headings(layer: DataLayer): string[] {
   return [...html.matchAll(/<h3[^>]*>(.*?)<\/h3>/g)].map((match) => match[1] ?? '')
 }
 
+/** The new request members' selector of the global layer, with the company's lock at `atLeast`. */
+function newMembers(value: DataDraft, atLeast: 'ask' | 'refuse' | null = null): string {
+  const html = renderToStaticMarkup(h(DataEditor, { value, set: () => undefined, layer: 'global', newMembersAtLeast: atLeast }))
+  const group = html.slice(html.indexOf(`aria-label="${i18n.t('data.newMembers.title')}"`))
+  expect(group).not.toBe(html)
+  return group
+}
+
+/** The values a selector offers, in order. */
+function offered(group: string): string[] {
+  return [...group.matchAll(/<input[^>]*value="(check|ask|refuse)"/g)].map((match) => match[1] ?? '')
+}
+
+/** The value a selector has chosen. */
+function chosen(group: string): string | undefined {
+  return (/<input[^>]*value="(check|ask|refuse)"[^>]*checked=""/.exec(group) ?? /<input[^>]*checked=""[^>]*value="(check|ask|refuse)"/.exec(group))?.[1]
+}
+
 describe('DataEditor', () => {
   const t = i18n.t.bind(i18n)
 
@@ -31,37 +49,39 @@ describe('DataEditor', () => {
   })
 
   it('shows how new request members are read in your settings, the value in force chosen, and in no project layer', () => {
-    for (const mode of ['check', 'refuse'] as const) {
-      const html = renderToStaticMarkup(h(DataEditor, { value: { ...draft, unknown_members: mode }, set: () => undefined, layer: 'global' }))
-      const group = html.slice(html.indexOf(`aria-label="${t('data.newMembers.title')}"`))
-      expect(group).not.toBe(html)
-      const chosen = /<input[^>]*value="(check|refuse)"[^>]*checked=""/.exec(group)?.[1] ?? /<input[^>]*checked=""[^>]*value="(check|refuse)"/.exec(group)?.[1]
-      expect(chosen).toBe(mode)
+    for (const mode of ['check', 'ask', 'refuse'] as const) {
+      const group = newMembers({ ...draft, unknown_members: mode })
+      expect(chosen(group)).toBe(mode)
+      expect(offered(group)).toEqual(['check', 'ask', 'refuse'])
       expect(group).toContain(t('data.newMembers.check'))
+      expect(group).toContain(t('data.newMembers.ask'))
       expect(group).toContain(t('data.newMembers.refuse'))
     }
+    expect(t('data.newMembers.ask')).toBe('Ask: stop the request until I approve it')
     expect(headings('global')).toContain(t('data.newMembers.title'))
     expect(headings('personal')).not.toContain(t('data.newMembers.title'))
     expect(headings('repo')).not.toContain(t('data.newMembers.title'))
   })
 
   it('offers refuse alone where the company locks it (Latet Enterprise)', () => {
-    const html = renderToStaticMarkup(
-      h(DataEditor, { value: { ...draft, unknown_members: 'refuse' }, set: () => undefined, layer: 'global', newMembersLocked: true }),
-    )
-    const group = html.slice(html.indexOf(`aria-label="${t('data.newMembers.title')}"`))
-    expect(group).toContain('value="refuse"')
-    expect(group).not.toContain('value="check"')
+    const group = newMembers({ ...draft, unknown_members: 'refuse' }, 'refuse')
+    expect(offered(group)).toEqual(['refuse'])
   })
 
-  it('shows refuse chosen while the company locks it, even where your own settings say check (fix round 1, I-4)', () => {
-    // GET /config answers your own value (what a save sends back); in use, the lock raises it to `refuse`.
-    const html = renderToStaticMarkup(
-      h(DataEditor, { value: { ...draft, unknown_members: 'check' }, set: () => undefined, layer: 'global', newMembersLocked: true }),
-    )
-    const group = html.slice(html.indexOf(`aria-label="${t('data.newMembers.title')}"`))
-    expect(/<input[^>]*value="refuse"[^>]*checked=""|<input[^>]*checked=""[^>]*value="refuse"/.test(group)).toBe(true)
-    expect(group).not.toContain('value="check"')
+  it('offers ask and refuse where the company locks ask, your refuse kept (Latet Enterprise)', () => {
+    for (const mode of ['ask', 'refuse'] as const) {
+      const group = newMembers({ ...draft, unknown_members: mode }, 'ask')
+      expect(offered(group)).toEqual(['ask', 'refuse'])
+      expect(chosen(group)).toBe(mode)
+    }
+  })
+
+  it('shows the locked value chosen while the company locks it, even where your own settings are looser (fix round 1, I-4)', () => {
+    // GET /config answers your own value (what a save sends back); in use, the lock raises it.
+    expect(chosen(newMembers({ ...draft, unknown_members: 'check' }, 'refuse'))).toBe('refuse')
+    expect(chosen(newMembers({ ...draft, unknown_members: 'ask' }, 'refuse'))).toBe('refuse')
+    expect(chosen(newMembers({ ...draft, unknown_members: 'check' }, 'ask'))).toBe('ask')
+    expect(chosen(newMembers({ ...draft }, 'ask'))).toBe('ask')
   })
 
   it('lets a repository file add files and web addresses, never choose the tools', () => {

@@ -45,6 +45,14 @@ describe('project drafts', () => {
     expect(sameSettings(draftOf({ unknown_members: 'refuse' }), draftOf({}))).toBe(false)
   })
 
+  it('saves back an ask of new request members too, never a check a project cannot set', () => {
+    // Dropped, a save would move the project from asking to your settings' value unseen.
+    expect(settingsOf(draftOf({ unknown_members: 'ask', terms: [] }), true)).toEqual({ unknown_members: 'ask' })
+    expect(personalOf(personalDraftOf({ unknown_members: 'ask' }))).toEqual({ unknown_members: 'ask' })
+    expect(sameSettings(draftOf({ unknown_members: 'ask' }), draftOf({ unknown_members: 'refuse' }))).toBe(false)
+    expect(settingsOf(draftOf({ unknown_members: 'check' as never }), false)).toEqual({})
+  })
+
   it('compares drafts by what they would save', () => {
     expect(sameSettings(draftOf({ pii: [] }), draftOf({}))).toBe(true)
     expect(sameSettings(draftOf({ pii: ['IBAN'] }), draftOf({}))).toBe(false)

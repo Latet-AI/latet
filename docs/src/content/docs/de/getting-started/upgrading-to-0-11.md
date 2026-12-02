@@ -72,9 +72,10 @@ kein Profil nannte, abgelehnt, mit der Angabe, wo es steht (`top-level`, `messag
 Latet: request body refused (unknown member in top-level). Nothing was sent; run `latet dashboard` to see where it was
 ```
 
-Seit 0.15.0 wird ein solches Element ganz gelesen und geprüft, und es geht unverändert durch, wenn
+Seit 0.15.0 wird ein solches Element ganz gelesen und geprüft, und seit 0.16.0 wartet die Anfrage
+dann, bis Sie das Element freigeben, oder geht unter `unknown_members: check` unverändert durch, wenn
 darin nichts maskiert werden müsste und es nichts nennt, worauf der Anbieter handelt: siehe
-[Neue Elemente in Anfragen](#neue-elemente-in-anfragen). Mit denselben Worten abgelehnt wird es
+[Neue Elemente und Werte](#neue-elemente-und-werte). Mit denselben Worten abgelehnt wird es
 weiterhin, wenn es eine Datei, eine Adresse, eine gespeicherte Unterhaltung oder ein Modell nennt,
 kodierte Daten enthält oder in einem eigenen Element des Anbieters mehr als kurze Tokens trägt; und
 mit `unknown_members: refuse` wird es abgelehnt wie in 0.11.
@@ -88,10 +89,11 @@ Element, das kein Anfrageprofil vorsieht, an einer Stelle, die keine Ausnahme er
 Element des Anbieters, der Quelle eines Bildes oder einer Runde über WebSocket).*
 
 Eine Anfrage, die Latet nur prüft (Claude Code, Bedrock, Vertex), wird nie umgeschrieben, daher gilt
-dort eine Regel mehr: Ein neues Element, dessen Wert ein Text oder eine Liste von Texten ist, geht
-durch, sobald die abschließende Prüfung seinen Namen und seinen Text gelesen hat, und das Dashboard
-zeigt es als *nur geprüft*. Ein verschachteltes oder anderes neues Element wird so gelesen, wie
-[Neue Elemente in Anfragen](#neue-elemente-in-anfragen) es beschreibt.
+dort eine Regel mehr: Unter `unknown_members: check` geht ein neues Element, dessen Wert ein Text
+oder eine Liste von Texten ist, durch, sobald die abschließende Prüfung seinen Namen und seinen Text
+gelesen hat, und das Dashboard zeigt es als *nur geprüft*; unter `ask` wartet es auf Ihre Freigabe,
+und unter `refuse` wird es abgelehnt. Ein verschachteltes oder anderes neues Element wird so gelesen,
+wie [Neue Elemente und Werte](#neue-elemente-und-werte) es beschreibt.
 `client_metadata` von Codex, das den Pfad und die Remotes des Repositorys wiederholt, wird aus der
 Anfrage entfernt, bevor sie maskiert wird.
 
@@ -150,24 +152,37 @@ der Agent es, und der Austausch sagt, dass dieser Header einer sein kann, den de
 Latet: the provider answered 401 after Latet removed 2 SDK/tracing headers
 ```
 
-## Neue Elemente in Anfragen
+## Neue Elemente und Werte
 
-Eine neue Version eines Agenten fügt seinen Anfragen oft ein Element hinzu: einen Modus, ein Flag,
-eine eigene Einstellung. Vor 0.15.0 lehnte Latet eine Anfrage mit einem Element ab, das kein
-Anfrageprofil nennt, außer das Element enthielt bei einer Anfrage, die Latet nur prüft, nur Text: Der
-Agent blieb stehen, bis eine Version von Latet das Element nannte. Seit 0.15.0 liest Latet ein
-solches Element ganz, jeden Namen und jeden Wert darin, prüft es so streng wie einen Text, den es
-maskiert, und sendet es unverändert, wenn darin nichts maskiert werden müsste und es nichts nennt,
-worauf der Anbieter handelt. Das ist `unknown_members: check`, die Voreinstellung, bei jeder
-Anfrage: bei denen, die Latet nur prüft (Claude Code, Bedrock, Vertex), und bei denen, die es
-umschreibt (Codex, OpenCode, Gemini CLI, Hermes Agent, die SDKs). Ein solches Element wird nie
-maskiert: Es geht unverändert hinaus, oder die Anfrage stoppt.
+Eine neue Version eines Agenten sendet oft etwas, das Latet noch nicht kennt: ein Element ihrer
+Anfragen, das kein Anfrageprofil nennt (einen Modus, ein Flag, eine eigene Einstellung), oder einen
+neuen Wert eines Elements, das Latet kennt: einen Steuerwert außerhalb seiner Liste
+(`"effort": "ultra"`), eine ID oder einen Cache-Schlüssel in einer neuen Form (`at_` gefolgt von
+einer UUID) oder ein Modell, das Latet noch nicht kennt, aus einer Familie, die es liest
+(`gpt-6.3-sol`). Vor 0.15.0 lehnte Latet eine solche Anfrage ab, bis eine Version von Latet das Neue
+nannte; 0.15.0 las ein neues Element und sendete es nach der Prüfung. Seit 0.16.0 wird eine Anfrage,
+die etwas Neues enthält, gelesen wie bisher und wartet dann, bis Sie freigeben, was darin neu ist:
+`unknown_members: ask`, die Voreinstellung.
 
-**Was durchgeht:** ein Element aus Steuerwerten, etwa `{"mode": "compact", "level": 2, "on": true}`:
-ein Modus, ein Flag, eine Zahl, ein kurzes Token oder ein Objekt oder eine Liste davon.
+Unter `ask` und `check` liest Latet ein neues Element ganz, jeden Namen und jeden Wert darin, und
+einen neuen Wert zusammen mit seinem Schlüssel, und prüft sie so streng wie einen Text, den es
+maskiert, bei jeder Anfrage: bei denen, die Latet nur prüft (Claude Code, Bedrock, Vertex), und bei
+denen, die es umschreibt (Codex, OpenCode, Gemini CLI, Hermes Agent, die SDKs). Neues wird nie
+maskiert: Es geht unverändert hinaus, oder die Anfrage stoppt. Danach gilt:
 
-**Was die Anfrage weiterhin stoppt,** mit den Worten und Codes von 0.11, wo immer es im Element
-steht:
+| Modus | Etwas Neues, gelesen und ohne Befund |
+| --- | --- |
+| `ask`, die Voreinstellung | Die Anfrage wartet, und nichts von ihr wird gesendet, bis Sie freigeben, was darin neu ist. Freigegeben, geht es durch, bei jeder Anfrage gelesen und geprüft. |
+| `check` | Es geht nach dem Lesen und Prüfen durch, wie in 0.15.0, außer einem neuen Modell, das wie unter `ask` auf Ihre Freigabe wartet. |
+| `refuse` | Die Anfrage wird abgelehnt, und nichts wartet auf eine Freigabe. |
+
+**Was freigegeben werden kann oder unter `check` durchgeht:** ein Element aus Steuerwerten, etwa
+`{"mode": "compact", "level": 2, "on": true}`: ein Modus, ein Flag, eine Zahl, ein kurzes Token oder
+ein Objekt oder eine Liste davon; ein neuer Steuerwert, eine neue Form von ID oder Cache-Schlüssel,
+ein neues Modell.
+
+**Was die Anfrage weiterhin stoppt,** in jedem Modus und ohne Freigabe, die es durchlassen könnte,
+mit den Worten und Codes von 0.11, wo immer es im Element steht:
 
 - eine Webadresse oder eine andere URI, auch eine `data:`-URI, oder die ID einer Datei, einer
   Unterhaltung, einer gespeicherten Antwort oder einer anderen Ressource, die der Anbieter aufbewahrt
@@ -194,58 +209,172 @@ steht:
 
 Ein Text eines solchen Elements, der einmal hinausging, geht in derselben Unterhaltung wieder
 durch, wie schon gesendeter Text, auch nachdem Latet einen Wert darin gelernt hat: Eine Unterhaltung
-bleibt nie daran hängen. Im Dashboard führt ein Austausch, der eines durchgelassen hat, *ein Feld,
-das noch kein Anfrageprofil vorsieht, gelesen und geprüft* unter dem auf, was ihn durchgelassen hat.
-Der Name eines Elements wird nie aufgezeichnet, protokolliert oder angezeigt.
+bleibt nie daran hängen. Das beendet nie das Warten von etwas, das nicht mehr freigegeben ist. Im
+Dashboard führt ein Austausch unter dem, was ihn durchgelassen hat, *ein Feld, das noch kein
+Anfrageprofil vorsieht, gelesen und geprüft* (unter `check`), *ein neuer Wert, den Sie freigegeben
+haben* oder *ein neuer Wert, den das Sicherheitsteam Ihres Unternehmens freigegeben hat* auf. Der
+Name eines Elements wird nie aufgezeichnet, protokolliert oder angezeigt, außer auf seiner Karte.
 
-### Sie wieder ablehnen
+### Freigeben, was neu ist
 
-`unknown_members: refuse` lehnt ein solches Element ab, wie Latet es vor 0.15.0 tat: Eine Anfrage,
-die eines enthält, wird abgelehnt, außer das Element enthält bei einer Anfrage, die Latet nur
-prüft, nur Text. In `config.yaml`:
+Eine wartende Anfrage sagt es dem Agenten, mit Worten, die für Sie geschrieben sind, nicht für den
+Agenten, und mit einer Anzahl allein, nie einem Namen oder einem Wert:
 
-```yaml
-unknown_members: refuse
+```text
+Latet stopped this request: Codex sent 2 things this version of Latet does not know yet, and nothing was sent. You can review them in Latet's dashboard, under Approvals.
 ```
 
-oder im Dashboard unter *Neue Elemente in Anfragen* bei den Produktionsdaten von **Regeln**. Der
-Wechsel zu `refuse` gilt sofort. Der Wechsel zurück zu `check` senkt den Schutz: In `config.yaml`
-oder von einem Agenten vorgenommen, wartet er auf Ihre Freigabe unter **Freigaben**; im Dashboard
-vorgenommen, ist das Speichern Ihre Freigabe. Auf einem Latet-Server, dessen [zentrale
-Freigaben](../../enterprise/approvals/) (Latet Enterprise) solche Änderungen an das Sicherheitsteam
-Ihres Unternehmens geben, wartet er stattdessen auf dessen Entscheidung, auch wenn Sie im Dashboard
-speichern. Wo die Vorgaben Ihres Unternehmens `unknown_members: refuse` sperren, bleibt `refuse` in
-Kraft, was immer Ihre Einstellungen sagen, und das Dashboard bietet nur diesen Wert an. Eine unter
-`refuse` abgelehnte Anfrage sagt im Dashboard, dass `unknown_members: refuse`, in Ihren
-Einstellungen, in denen des Projekts oder in den Vorgaben Ihres Unternehmens, solche Elemente
-ablehnt, und was `check` tun würde, mit einem Link zu diesem Abschnitt; wo eine genaue Ausnahme das
-Element erreichen kann, sagt sie weiterhin, wie Sie eine genehmigen, da eine Ausnahme vor dieser
-Einstellung gelesen wird.
+Ihre Karte wartet unter **Freigaben**, bei *Neu in Anfragen*. Eine Karte ist genau die Menge neuer
+Dinge, die eine Anfrage enthielt, an ein Ziel mit einem Anfrageprofil; Anfragen mit derselben Menge
+kommen hinzu, und die Karte sagt, wie viele Personen und Anfragen jedes Ding gesendet haben. Für
+jedes zeigt sie die Art (*ein neuer Wert*, *eine neue Form von ID*, *eine neue Form von
+Cache-Schlüssel*, *ein neues Modell*, *ein neues Feld*), die Stelle in der Anfrage
+(`/reasoning/effort`) und das, was gesendet wurde:
 
-- **Ein Projekt kann sie nur ablehnen.** `unknown_members: refuse` in Ihren Einstellungen für ein
+- einen Wert aus kleingeschriebenen Wörtern und Zahlen (`ultra`, `gpt-6.3-sol`) so, wie er ist;
+- eine ID oder einen Cache-Schlüssel mit seiner Form (`trc_` gefolgt von 24 Buchstaben und Ziffern)
+  und einem gekürzten Beispiel;
+- alles andere mit Art und Länge (*ein Text aus 41 Zeichen, geprüft, nichts gefunden*), eine Zahl als
+  *eine Zahl, geprüft*.
+
+Jeder Wert wird mit Ihren Regeln und Ihrem Tresor erneut geprüft, wenn die Karte angezeigt wird und
+wenn Sie entscheiden: Einer, den jetzt ein Detektor stoppt, verschwindet von der Karte, und seine
+Anfrage bleibt abgelehnt. Mit `history: off` zeigt eine Karte nur Arten und Stellen. Unter `ask`
+bekommt ein neues Feld, dessen Name etwas anderes als Buchstaben, Ziffern, `_`, `.`, `:` und `-`
+enthält, keine Karte: Seine Anfrage wird abgelehnt, wie ein neues Element vor 0.15.0, und nur eine
+von Hand geschriebene [genaue Ausnahme](#eine-genaue-ausnahme-genehmigen) lässt es durch, wo sie es
+erreichen kann.
+
+- **Alle freigeben** oder **Freigeben** für einen Teil: Der nächste Versuch des Agenten wird deswegen
+  nicht mehr angehalten. Was Sie nicht freigegeben haben, wartet wieder, wenn eine Anfrage es das
+  nächste Mal enthält.
+- **Jeden Text hier freigeben**, neben einem neuen Feld, dessen Wert ein Text ist: Von da an geht an
+  dieser Stelle jeder Text durch, wie unter einer von Hand geschriebenen Ausnahme vom Typ `string`,
+  und jeder Detektor liest trotzdem jeden Wert bei jeder Anfrage. Ein Feld, dessen kurzer Wert sich
+  mit jeder Anfrage ändert, wird so ein einziges Mal freigegeben. Ein neuer Wert eines Felds, das
+  Latet kennt, eine ID, ein Cache-Schlüssel und ein Modell werden nur nach ihrem Wert freigegeben.
+- **Ablehnen:** 30 Tage lang wird eine Anfrage, die es enthält, abgelehnt, ihr Agent erfährt, dass es
+  abgelehnt wurde, und nichts wartet auf Sie. Unter *Abgelehnt* lässt **Erneut fragen**, ein einziges
+  Mal, die nächste Anfrage, die es enthält, wieder auf Sie warten.
+
+Eine Freigabe lässt genau das durch, was ihre Karte zeigte: einen Wert nach seinem Wert, eine ID
+oder einen Cache-Schlüssel nach seiner Form, ein Modell nach seinem Namen, ein neues Feld nach
+seiner Stelle, der Art seines Werts und dem Wert selbst, wo die Karte ihn zeigte, einen Wert, den
+die Karte nicht zeigen konnte (einen langen Text, eine Zahl), allein nach seiner Art, und jeden Text
+an der Stelle eines neuen Felds, wo Sie **Jeden Text hier freigeben** gewählt haben, was keinen Wert
+aufbewahrt; jeder Detektor liest jeden Wert bei jeder Anfrage. Ein neues Feld, dessen Wert sich mit
+jeder Anfrage ändert, wartet daher bei jedem neuen Wert erneut, es sei denn, Sie geben dort jeden
+Text frei ([Was es nicht abdeckt](#was-es-nicht-abdeckt)). Sie gilt
+für ein Ziel und ein Anfrageprofil, in jedem Ihrer Projekte, über HTTP wie in einer Runde von Codex
+über WebSocket, höchstens 90 Tage lang, und sie wird nie in Ihre Einstellungen geschrieben.
+**Geschützte Agenten** führt die Freigaben unter *Freigegebene neue Werte* auf, wo **Widerrufen**
+eine ab der nächsten Anfrage wegnimmt und **Verlängern** sie ab dann 90 Tage gelten lässt. Wenn eine
+Version von Latet lernt, was eine Freigabe durchließ, sagt die Freigabe *Latet jetzt bekannt*: Sie
+lässt nichts mehr durch, da Latet es nun selbst kennt, und verschwindet 30 Tage später aus der
+Liste. Eine Freigabe, deren Stelle eine neue Revision des Anfrageprofils verschoben hat, sagt *Muss
+neu freigegeben werden (Profil überarbeitet)*, und eine Anfrage, die sie enthält, wartet wieder. Sie
+haben höchstens 128 Freigaben: Darüber hinaus widerrufen Sie zuerst einige.
+
+Freigeben braucht Sie: Eine Karte wird nur im Dashboard entschieden, das ein Computer mit
+`latet dashboard` und ein Server mit Ihrer Anmeldung öffnet, nie mit dem Startschlüssel eines
+Agenten, und die Worte an den Agenten nennen keinen Befehl, den er ausführen könnte. Auf einem
+Computer läuft ein Agent allerdings als Sie und könnte das Dashboard über die lokale Schnittstelle von
+Latet öffnen: siehe [Sicherheit](../../security/#außerhalb-des-geltungsbereichs).
+
+Karten sind begrenzt, damit ein Agent, der in jeder Anfrage etwas Neues sendet, die Seite nicht
+füllen kann: 16 Ihrer Karten warten gleichzeitig, die älteste verschwindet, wenn sich eine weitere
+öffnet, und Sie öffnen höchstens 12 neue pro Stunde; mit Latet Enterprise hält das Unternehmen 512,
+und solange diese voll sind, verschwindet Ihre älteste Karte schon, bevor Sie 16 haben. Jenseits
+dieser Grenzen wird die Anfrage abgelehnt, und ihr Agent erfährt, warum: über die 12 der Stunde
+hinaus *In der letzten Stunde wurden zu viele neue Dinge zur Prüfung zurückgehalten*, versuchen Sie
+es also in einer Stunde erneut, denn über die wartenden Karten zu entscheiden, hebt diese Grenze
+nicht auf; wenn die Karten des Unternehmens voll mit denen anderer Personen sind, *Zu viele neue
+Dinge warten*, bis über einige entschieden ist; bei mehr als 64 neuen Dingen in einer Anfrage *Eine
+Anfrage kann höchstens 64 neue Dinge zur Prüfung enthalten*, teilen Sie die Arbeit also auf kleinere
+Anfragen auf. `latet doctor` nennt, wie viele Karten warten, mit einer Warnung, solange eine wartet.
+
+Auf einem Latet-Server entscheidet jede Person die Karten ihrer eigenen Anfragen in ihrem Dashboard.
+Mit Latet Enterprise und [zentralen Freigaben](../../enterprise/approvals/#neu-in-anfragen) entscheidet
+stattdessen das Sicherheitsteam, und eine einzige Freigabe lässt jede Person und jeden API-Schlüssel
+des Servers durch. Die Karten eines API-Schlüssels warten auf die Personen, die ihn steuern, oder auf
+die Administration des Servers, die sie mit `latet server new-parts` entscheidet.
+
+### Einen anderen Modus wählen
+
+In `config.yaml`:
+
+```yaml
+unknown_members: check
+```
+
+oder im Dashboard unter *Neue Elemente in Anfragen* bei den Produktionsdaten von **Regeln**:
+*Gelesen und geprüft*, *Fragen: die Anfrage anhalten, bis ich sie freigebe* oder *Abgelehnt*. Ein
+Wechsel in Richtung `refuse` (von `check` zu `ask`, von `ask` zu `refuse`) gilt sofort. Ein Wechsel in
+die andere Richtung senkt den Schutz: In `config.yaml` oder von einem Agenten vorgenommen, wartet er
+auf Ihre Freigabe unter **Freigaben**; im Dashboard vorgenommen, ist das Speichern Ihre Freigabe. Auf
+einem Latet-Server, dessen [zentrale Freigaben](../../enterprise/approvals/) (Latet Enterprise) solche
+Änderungen an das Sicherheitsteam Ihres Unternehmens geben, wartet er stattdessen auf dessen
+Entscheidung, auch wenn Sie im Dashboard speichern. Wo die Vorgaben Ihres Unternehmens `ask` oder
+`refuse` sperren, bleibt dieser Wert in Kraft, was immer Ihre Einstellungen sagen, und das Dashboard
+bietet nur ihn und die strengeren an.
+
+Eine `config.yaml`, die außerhalb von Latet geschrieben wird, etwa eine Vorlage oder eine Datei, die
+ein Container einbindet, und `unknown_members: check` setzt, setzt auch `settings_revision: 1`: Ohne
+diese Angabe liest Latet die Datei als eine, die eine Version vor 0.16.0 geschrieben hat, deren
+`check` damals nur die Voreinstellung war, und stellt sie beim Start auf `ask` um. Latet schreibt
+`settings_revision` selbst, sobald es die Datei speichert.
+
+**`refuse` lehnt die neuen Textfelder von Claude Code ab.** Bei einer Anfrage, die Latet nur prüft
+(Claude Code, Bedrock, Vertex), wartet ein Textfeld, das kein Anfrageprofil nennt, unter `ask` auf
+Ihre Freigabe wie alles Neue und geht unter `check` durch, sobald die abschließende Prüfung es gelesen
+hat. Unter `refuse` wird es abgelehnt, damit `refuse` nichts durchlässt, was `ask` anhält: Claude Code
+bleibt bei seinem nächsten neuen Textfeld stehen, bis eine Version von Latet es nennt. Setzen Sie
+`ask`, um solche Felder stattdessen freizugeben.
+
+Eine unter `refuse` abgelehnte Anfrage sagt im Dashboard, dass `unknown_members: refuse`, in Ihren
+Einstellungen, in denen des Projekts oder in den Vorgaben Ihres Unternehmens, ablehnt, was Latet noch
+nicht kennt, und was `check` oder `ask` tun würden, mit einem Link zu diesem Abschnitt; wo eine genaue
+Ausnahme ein Element erreichen kann, sagt sie weiterhin, wie Sie eine genehmigen, da eine Ausnahme vor
+dieser Einstellung gelesen wird.
+
+- **Ein Projekt kann nur fragen oder ablehnen.** `ask` oder `refuse` in Ihren Einstellungen für ein
   Projekt (sein Eintrag unter `projects` in `config.yaml`) oder in der `latet.yaml` seines
-  Repositorys lehnt sie nur in diesem Projekt ab. `check` steht allein Ihren Einstellungen zu: Der
-  Eintrag eines Projekts in `config.yaml` nimmt nur `refuse` an (ein dort von Hand geschriebenes
-  `check` wird ausgelassen, und `latet reload` und das Log des Daemons nennen den Eintrag), und eine
-  `latet.yaml`, die `check` sagt, wird unter *Was nicht oder anders als geschrieben angewendet wird*
-  aufgeführt.
-- **Das `refuse` eines Repositorys bindet ein vertrauenswürdiges oder behauptetes Projekt.** Wie jede
-  Regel eines Projekts, die Schutz hinzufügt, gilt es für die Anfragen, die Latet diesem Projekt
+  Repositorys gilt nur in diesem Projekt, wo der strengere von diesem und Ihrem eigenen Wert in Kraft
+  ist. `check` steht allein Ihren Einstellungen zu: Der Eintrag eines Projekts in `config.yaml` nimmt
+  es nie an (ein dort von Hand geschriebenes `check` wird ausgelassen, und `latet reload` und das Log
+  des Daemons nennen den Eintrag), und eine `latet.yaml`, die `check` sagt, wird unter *Was nicht
+  oder anders als geschrieben angewendet wird* aufgeführt.
+- **Der Wert eines Repositorys bindet ein vertrauenswürdiges oder behauptetes Projekt.** Wie jede
+  Regel eines Projekts, die Schutz hinzufügt, gilt er für die Anfragen, die Latet diesem Projekt
   zuordnet, ob es das Projekt für vertrauenswürdig hält oder eine Anfrage es behauptet: Ein Client,
   der einen anderen Ordner nennt, ist nicht daran gebunden, außer sein Startschlüssel bindet ihn an
   das Projekt (siehe [Ordner, die eine Anfrage nennt](#ordner-die-eine-anfrage-nennt)).
-- **Auf einem Latet-Server** hat jede Person und jeder API-Schlüssel einen eigenen Wert, `check`,
-  außer sie setzen `refuse`, und `latet server status` nennt den geltenden Wert
-  (`new request members: …`). Mit Latet Enterprise können die Vorgaben des Unternehmens
-  `unknown_members: refuse` für jede Person und jeden API-Schlüssel sperren
-  ([Gesperrte Regeln](../../enterprise/locked-rules/)); wie jede gesperrte Regel bleibt es in Kraft,
+- **Auf einem Latet-Server** hat jede Person und jeder API-Schlüssel einen eigenen Wert, `ask`, außer
+  sie setzen einen anderen, und `latet server status` nennt den geltenden Wert
+  (`new request members: …`) und wie viele Karten warten. Mit Latet Enterprise können die Vorgaben
+  des Unternehmens `ask` oder `refuse` für jede Person und jeden API-Schlüssel sperren
+  ([Gesperrte Regeln](../../enterprise/locked-rules/)); wie jede gesperrte Regel bleibt dies in Kraft,
   wenn die Lizenz endet.
-- **`latet doctor`** nennt den geltenden Wert unter *New request members* und, solange
-  `config.yaml` kein `unknown_members` enthält, dass `check` die Voreinstellung ist und wie Sie
-  solche Elemente wieder ablehnen.
+- **`latet doctor`** nennt den geltenden Wert unter *New request members* und wie viele Karten warten.
 
 ### Was es nicht abdeckt
 
+- **Was in jedem Modus geschlossen bleibt,** abgelehnt, bis eine Version von Latet es liest, wie
+  bisher: der Typ eines Elements oder eines Blocks (`type`) und die Rolle einer Nachricht (`role`),
+  die sagen, wie der Rest gelesen wird; die Werte, die ändern, wie die Daten behandelt oder gelesen
+  werden (ein Medientyp, die Lebensdauer eines Caches, die API-Version, die Detailstufe eines
+  Bildes, die Syntax einer Grammatik); die IDs von Ressourcen, die ein Anbieter speichert (`file-…`,
+  `conv_…`, `resp_…`); eine neue Familie oder ein neuer Hersteller von Modellen; und die Modelle
+  eines Kontos oder eines Projekts (`ft:`-Modelle, Bedrock-ARNs, Vertex-Projekte), die in
+  `request_resources` gehören. Ebenso eine ID oder ein Cache-Schlüssel ohne eine Form, die Latet
+  benennen kann, etwa ein Cache-Schlüssel, den Codex aus einem neuen Wort, einem Doppelpunkt und
+  einer UUID bildet (wie seine `guardian:`-Schlüssel), oder eine neue datierte Form wie die
+  Sitzungs-IDs von Hermes Agent (`20261112_143005_a1b2c3`), und ein Steuerwert, der kein kurzes
+  Token ist.
+- **Ein Wert, den eine Karte nicht zeigen kann,** etwa einer mit Großbuchstaben, wird unter `ask`
+  abgelehnt, wenn er ein Steuerwert ist, da ein solcher Wert allein nach seinem Wert freigegeben wird:
+  Die Werte von `taskType` bei Gemini sind ganz in Großbuchstaben, daher wird ein neuer unter `ask` und
+  `refuse` abgelehnt und geht unter `check` nach der Prüfung durch.
 - **Der lokale Prüfer**, das Sprachmodell, das Texte nach Kategorien liest, liest diese Elemente
   nicht: Das tun die Detektoren von Latet und Ihr Tresor.
 - **Der strikte Datenmodus** liest diese Elemente nicht: Er deckt die Tool-Ausgaben, Dateien und
@@ -258,15 +387,30 @@ Einstellung gelesen wird.
   die Anfrage, statt als Ersatzwert hinauszugehen, jedes Mal, wenn sie erneut gesendet wird, außer er
   ging in dieser Unterhaltung schon hinaus. Ein Client, der die Werte, die Latet wiederhergestellt
   hat, in ein neues Element kopiert, bleibt stehen, bis eine Version von Latet dieses Element nennt.
-- **Bei einer Anfrage, die Latet nur prüft,** behält ein neues Element, dessen Wert ein Text oder
-  eine Liste von Texten ist, außerhalb eines Elements des Anbieters die Regel von 0.11 (*nur
+- **Bei einer Anfrage, die Latet nur prüft,** behält unter `check` ein neues Element, dessen Wert ein
+  Text oder eine Liste von Texten ist, außerhalb eines Elements des Anbieters die Regel von 0.11 (*nur
   geprüft*): Die abschließende Prüfung stoppt darin Geheimnisse, Ihre Begriffe, Ihre Identität und
   personenbezogene Daten, sucht aber keine Namen und wendet dort weder Ihre Feldregeln noch den
-  strikten Datenmodus an, damit nichts, was vor 0.15.0 gesendet wurde, jetzt abgelehnt wird.
-- **Das `refuse` eines Repositorys** bindet nur die Anfragen, die Latet seinem Projekt zuordnet,
-  wie oben.
-- **Das Update hat jede Installation auf `check` umgestellt**, Server eingeschlossen, ohne
-  Freigabe: Wenn Sie sich auf die Ablehnung verlassen haben, setzen Sie `unknown_members: refuse`.
+  strikten Datenmodus an. Unter `ask` wird ein solcher Text gelesen wie jedes neue Element, bevor er
+  auf Ihre Freigabe wartet, und bei jeder Anfrage, die eine Freigabe durchlässt.
+- **Eine lange Unterhaltung,** in der jedes Element eine ID in einer neuen Form trägt, zählt jede davon
+  zu dem, was Latet von einer Anfrage liest: Über diese Grenzen hinaus wird die Anfrage abgelehnt, wie
+  eine, deren neue Elemente Latet nicht ganz lesen kann.
+- **Ein neues Feld, dessen Wert sich mit jeder Anfrage ändert,** etwa eine kurze ID aus
+  Kleinbuchstaben und Ziffern (`"ab12cd34"`), ein Datum oder die Nummer einer Runde (`"turn-12"`), ist
+  jedes Mal etwas Neues, solange es nach seinem Wert freigegeben wird: Jeder Wert wartet auf eine
+  eigene Freigabe, und ein Agent, der in jeder Anfrage einen neuen sendet, erreicht bald die 12 neuen
+  Karten einer Stunde. **Jeden Text hier freigeben** auf seiner Karte gibt jeden Text an dieser Stelle
+  ein einziges Mal frei ([Freigeben, was neu ist](#freigeben-was-neu-ist)); ein Wort, das kein
+  Detektor erkennt, etwa der Codename eines Projekts, verlässt dann dieses Feld, ohne dass jemand es
+  gesehen hat, wie unter einer von Hand geschriebenen [genauen
+  Ausnahme](#eine-genaue-ausnahme-genehmigen).
+- **Der Wert eines Repositorys** bindet nur die Anfragen, die Latet seinem Projekt zuordnet, wie
+  oben.
+- **Das Update auf 0.16.0 hat jede Installation mit `check` auf `ask` umgestellt**, Server
+  eingeschlossen, ohne Freigabe, wie 0.15.0 jede Installation auf `check` umgestellt hatte: Wenn neue
+  Elemente wieder nach der Prüfung durchgehen sollen, setzen Sie `unknown_members: check`, eine
+  Änderung, die auf Ihre Freigabe wartet.
 
 ## Was `latet doctor` prüft
 
@@ -511,7 +655,7 @@ gäbe es keine freigegebenen Einstellungen: Eine Änderung an `config.yaml` wür
 Ihre Freigabe zu warten. Wenn Sie eines gewählt haben, spielen Sie die Kopie zurück, die das Upgrade
 auf 0.11 angelegt hat und die beide Dateien so enthält, wie sie vorher waren: `latet upgrade --to`
 bietet sie beim Zurückgehen an (sie liegt im Datenordner unter `backups/before-<Version>-<Zeit>`,
-benannt nach der installierten Version, zum Beispiel `before-0.15.2-…`). Ohne
+benannt nach der installierten Version, zum Beispiel `before-0.16.0-…`). Ohne
 diese Kopie (0.11 mit dem Installationsskript installiert, das keine anlegt) entfernen Sie den
 Schlüssel vor dem Zurückgehen aus beiden Dateien: die Zeilen `request_profile:` aus `config.yaml` und
 jedes Element `"request_profile": "…"` aus `config.reviewed.json`, sodass die Datei gültiges JSON bleibt.

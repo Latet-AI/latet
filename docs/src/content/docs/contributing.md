@@ -64,6 +64,9 @@ uv run python scripts/gen_reference.py --check
 - **Third-party notices.** After changing dependencies, run `npm ci` in `dashboard/` and in
   `docs/`, then regenerate them with `uv run python scripts/gen_notices.py`. Add `--check` to verify
   that the file is up to date without rewriting it; CI runs that check.
+- **A test that never ends.** In CI, a test still running 15 minutes after it began stops the tests
+  there, and the job fails with the test's name and the stack of every thread. Set
+  `LATET_TEST_HANG_SECONDS=900` to get the same on your computer.
 
 Ground rule: tests use synthetic data only. Never commit real secrets, real personal data or
 traffic captures.

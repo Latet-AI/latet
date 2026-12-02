@@ -519,16 +519,22 @@ aktualisieren](../../applications/#einen-server-aktualisieren)).
 Latet liest jede Anfrage nach dem Profil ihrer Route, das jedes Feld, jeden Header und jeden
 Abfrageparameter nennt, den sie trägt. Bei jeder neuen Version von Latet, und mindestens alle zwei
 Wochen, laufen die neuesten Versionen der Agenten, die Latet unterstützt, durch die Anfragen, die diese
-Profile beschreiben. Ein neues Element des Bodys wird ganz gelesen und geprüft und geht unverändert
-durch, wenn darin nichts maskiert werden müsste und es nichts nennt, worauf der Anbieter handelt ([Neue
-Elemente in Anfragen](../../getting-started/upgrading-to-0-11/#neue-elemente-in-anfragen)). Bei einer
+Profile beschreiben. Ein neues Element des Bodys oder ein neuer Wert eines Elements, das Latet kennt (ein Steuerwert, eine ID oder ein
+Cache-Schlüssel in einer neuen Form, ein neues Modell), wird ganz gelesen und geprüft und wartet, wenn darin nichts
+maskiert werden müsste und es nichts nennt, worauf der Anbieter handelt, auf einer Karte auf eine Freigabe: die der
+Person, die des Sicherheitsteams mit Latet Enterprise und zentralen Freigaben oder, für einen API-Schlüssel, die der
+Personen, die ihn steuern, oder der Administration (`latet server new-parts`). Unter `unknown_members: check` geht es
+stattdessen unverändert durch, außer einem neuen Modell
+([Neue Elemente und Werte](../../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)). Bei einer
 Anfrage, die Latet nur prüft (Claude Code, Bedrock, Vertex), gehen ein neuer `anthropic-*`-Header und
 ein neuer `anthropic-beta`-Wert durch, sobald die abschließende Prüfung sie gelesen hat, und ein neuer
 `x-claude-code-*`-Header wird entfernt. Wenn das Update eines Agenten etwas anderes sendet, das kein
 Profil nennt, etwa einen anderen Header oder ein Element des Bodys, das eine Ressource nennt, erscheint
 die neue Revision des Profils in einer Patch-Version; bis Sie sie installieren, wird diese Anfrage
-abgelehnt, mit ihrer Kategorie, und nichts davon wird gesendet. Halten Sie die Instanzen innerhalb ihrer
-Version auf dem neuesten Patch-Stand.
+abgelehnt, mit ihrer Kategorie, und nichts davon wird gesendet. Eine Version, die lernt, was vorher freigegeben
+wurde, beendet diese Freigaben bei ihrem ersten Start, jede im Administrationsprotokoll als
+`approval.new_part.declared` festgehalten. Halten Sie die Instanzen innerhalb ihrer Version auf dem neuesten
+Patch-Stand.
 
 Die Instanzen teilen sich dieselben Tabellen, und eine Instanz startet nur auf Tabellen ihrer eigenen Version.
 Die Datenbank zu sichern ist Ihre Sache: Latet kopiert nichts davon. Bevor Sie ein neues Image laden und
@@ -567,6 +573,24 @@ latet server migrate --check
   Neustart zusammen aufgebaut werden, die ersten Aufrufe aller anderen Bereiche auf dieser Instanz aufhalten:
   Senden Sie jedem großen Schlüssel einen Aufruf, einen Schlüssel nach dem anderen, bevor der Verkehr
   zurückkommt.
+
+**Auf 0.16.0.** Latet 0.16.0 schreibt `unknown_members: ask` in die Einstellungen jeder Identität, deren Wert `check`
+war, und in die gemeinsamen Einstellungen, und eine frühere Version kann `ask` nicht lesen: Sie hält den Bereich jeder
+Identität an, deren Einstellungen es sagen. 0.16.0 ändert außerdem die Tabellen, deshalb gehen die Instanzen gemeinsam
+auf 0.16.0: Halten Sie jede Instanz an, führen Sie `latet server migrate` einmal mit 0.16.0 aus und starten Sie alle
+damit. `latet server status` sagt *stop it and start it with 0.16.0* in der Zeile jeder laufenden Instanz mit einer
+früheren Version. Bei ihrem ersten Start schreibt 0.16.0 einen Eintrag `setting.defaulted` ins Administrationsprotokoll,
+und die Einstellungen jeder Identität werden auf `ask` umgestellt, sobald ihr Bereich zum ersten Mal angelegt wird. Mit
+Latet Enterprise und zentralen Freigaben informieren Sie die Personen vorher: Was ihre Agenten senden und Latet noch
+nicht kennt, geht an das Sicherheitsteam, einschließlich der Werte
+([Zentrale Freigaben](../../enterprise/approvals/#neu-in-anfragen)). Um zu einer Version vor 0.16.0 zurückzukehren,
+spielen Sie die vor dem Update erstellte Kopie wieder ein, wie bei jeder Version, die die Tabellen ändert: Sie enthält
+die Einstellungen so, wie sie vor der Umstellung auf `ask` waren, und eine frühere Version kann sie lesen.
+
+**Eine Version, die etwas deklariert, das vorher freigegeben wurde** (ihr Änderungsprotokoll sagt es): Ersetzen Sie
+alle Instanzen zusammen. Eine Instanz der älteren Version hält einen solchen Teil noch für freigabepflichtig, während
+die neuere seine Freigabe auf *Latet jetzt bekannt* umgestellt hat; die ältere findet also keine, und ihre Anfragen, die
+den Teil enthalten, warten.
 
 Mit Latet Enterprise gelten die [Vorgaben](../../enterprise/locked-rules/) des Servers auf jeder Instanz, sobald sie
 aktualisiert ist: Eine Instanz einer früheren Version oder ohne die Enterprise Edition wendet keine an. Während Sie

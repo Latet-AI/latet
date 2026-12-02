@@ -24,7 +24,7 @@ import weakref
 from collections import Counter, defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from statistics import quantiles
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeGuard, cast
@@ -64,6 +64,20 @@ from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, MaskingError, Vault
 from latet.floor import BelowFloor, FloorUnavailable, company_decides, unavailable
 from latet.gateway.approvals import NOT_YOURS, Change, MaskError, NotYours, Waits
+from latet.gateway.approved_parts import ApprovalsFull, ApprovedPart, carried
+from latet.gateway.cards import (
+    ANY_TEXT_WORDS,
+    AnyTextChosen,
+    Card,
+    CardNotYours,
+    CardStale,
+    CardView,
+    PartsChosen,
+    PartView,
+    RefusedPart,
+)
+from latet.gateway.parts_service import PARTS_MOST, NotRenewable
+from latet.gateway.profile_ids import profile_label
 from latet.gateway.recorder import original_range, reconstruct, replacement_dicts, restored_source
 from latet.gateway.request_audit import MAX_SNAPSHOT_BYTES, RequestAudit, SnapshotWork
 from latet.http_inputs import bounded_body, same_etag
@@ -654,6 +668,173 @@ def _waits(waits: Waits) -> JSONResponse:
     return JSONResponse(body, status_code=409)
 
 
+# --- new parts: cards, refused parts and approvals (notes/unknown-values-design.md §3, §6, §7) -----------------------
+
+# A card decided, an approval revoked or renewed, a refused part asked about again, refused: fixed words with a code the
+# dashboard words in the reader's language (Ruling R6), never a part's.
+_NOT_OUR_PAGE = "this is decided only from the dashboard's own pages"
+_NOT_YOURS_PART = "this is not yours to decide"
+_STALE_PART = "it no longer waits as it was shown: read the list again"
+_FULL_PARTS = "no room for another approved part: revoke one you no longer need first"
+_NO_CARD = "no card waits with that id"
+_NO_APPROVAL = "no approved new part has that id"
+_NO_REFUSED = "no refused part has that id"
+_ASKED = "it was asked about again already"
+_PARTS_UNREAD = "the new parts cannot be read now: try again in a moment"
+_PARTS_CHOSEN = "action is approve or refuse; parts, when given, the indices of the card's parts, each once"
+# What an approval issued by each says it was issued by (``ApprovedView.issued_by``): you, Latet Enterprise's security
+# team, a server's administration (for an API key), or an API key's controllers.
+_ISSUED_BY = {
+    "owner": "you",
+    "person": "you",
+    "security": "security",
+    "administration": "administration",
+    "controllers": "controllers",
+}
+
+
+def _coded(message: str, status: int, code: str) -> JSONResponse:
+    return JSONResponse({"error": message, "code": code}, status_code=status)
+
+
+def _from_our_pages(request: Request) -> Response | None:
+    """A deciding call (a card approved or refused, an approval revoked or renewed, a refused part asked about again)
+    only from the dashboard's own pages (``Sec-Fetch-Site: same-origin``) or from a client that says nothing of where
+    it comes from, as Latet Enterprise's deciders' routes (``ee/approvals_api.from_our_pages``): another site's page
+    (``_guarded`` refuses it already), a page of the same site on another port (``same-site``) and a link opened from
+    outside the page (``none``) decide nothing. 403, before anything is read; None otherwise."""
+    site = request.headers.get("sec-fetch-site")
+    if site is not None and site.lower() != "same-origin":
+        return _coded(_NOT_OUR_PAGE, 403, "not-our-page")
+    return None
+
+
+def _part_view(part: PartView) -> dict[str, Any]:
+    return {
+        "index": part.index,
+        "kind": part.kind,
+        "place": part.place,
+        "holder": part.holder,
+        "leaf": part.leaf,
+        "shown": part.shown,
+        "example": part.example,
+        "length": part.length,
+        "people": part.people,
+        "requests": part.requests,
+        "alone": part.alone,
+    }
+
+
+def card_view(view: CardView, card: Card) -> dict[str, Any]:
+    """A card as the dashboard shows it (``CardView``), with its request profile in Latet's words."""
+    return {
+        "id": view.id,
+        "label": view.label,
+        "destination": view.destination,
+        "profile_label": profile_label(card.profile),
+        "scope_kind": view.scope_kind,
+        "waiting_for": view.waiting_for,
+        "parts": [_part_view(part) for part in view.parts],
+        "others": view.others,
+        "opened": view.opened.isoformat(),
+    }
+
+
+def refused_view(record: RefusedPart, *, history_on: bool, days: int, by: str = "you") -> dict[str, Any]:
+    """A refused part's record as the dashboard shows it (Ruling R6's ``RefusedView``): what it shows of the part only
+    with the history on, until when it lasts (``days`` after it was refused), and who refused it (``refused_by``: whom
+    the viewer's cards wait for, whose records the list shows: ``you``, your security team, the server's
+    administration or the people who control the API key)."""
+    part = record.part
+    return {
+        "id": record.id,
+        "kind": part.kind,
+        "place": part.place,
+        "holder": part.holder,
+        "shown": part.shown if history_on else None,
+        "destination": record.destination.name,
+        "profile_label": profile_label(record.profile),
+        "refused": record.refused.isoformat(),
+        "until": (record.refused + timedelta(days=days)).isoformat(),
+        "asked_again": record.asked_again,
+        "refused_by": by,
+    }
+
+
+def _approval_state(row: ApprovedPart, viewer: str, now: datetime, grants: bool = True) -> str:
+    """An approval's state as it applies now: ``revoked`` and ``declared`` (now known to Latet) as kept; a company's
+    that ``viewer`` refused for themselves ``refused-for-you``; ``suspended`` as kept, where this version no longer
+    carries it (R-100: it needs approval again), or where it grants them nothing now (``grants`` False: one they issued
+    while their cards go to someone else, a company's once its approvals stop applying, ``NewParts.grants``); ``ended``
+    past its end;
+    ``active`` otherwise."""
+    if row.state in ("revoked", "declared"):
+        return row.state
+    if row.scope.kind == "company" and viewer in row.refused_by:
+        return "refused-for-you"
+    if row.state == "suspended" or not carried(row) or not grants:
+        return "suspended"
+    return "active" if now < row.ends else "ended"
+
+
+def approved_view(
+    row: ApprovedPart, *, viewer: str, history_on: bool, now: datetime, grants: bool = True
+) -> dict[str, Any]:
+    """An approval as the dashboard lists it (``ApprovedView``): its kind, place, holder and destination, what it shows
+    only where ``viewer``'s own requests met it and the history is on (§6), who issued it, when, until when, its state
+    now (``grants``: whether it counts for the viewer by who issued it, ``_approval_state``) and whether it lets any
+    text through at its place (``any_text``, design §4a: it shows no value then). A new field's place
+    is the name a client chose: none for a viewer whose requests did not meet it (a company approval of another
+    person's field, which nobody sees outside a company sign-in), the dashboard saying "a new field"."""
+    part = row.part
+    return {
+        "id": row.id,
+        "kind": part.kind,
+        "place": part.place if part.kind != "member" or viewer in row.requesters else None,
+        "holder": part.holder,
+        "shown": part.shown if history_on and viewer in row.requesters else None,
+        "destination": row.destination.name,
+        "profile_label": profile_label(row.profile),
+        "scope_kind": row.scope.kind,
+        "issued_by": _ISSUED_BY[row.issuer],
+        "granted": row.granted.isoformat(),
+        "ends": row.ends.isoformat(),
+        "state": _approval_state(row, viewer, now, grants),
+        "any_text": row.any_text,
+    }
+
+
+def _indices(given: object) -> list[int] | None:
+    """A list of a card's parts' indices, each once and at most ``PARTS_MOST`` of them; None for anything else."""
+    if (
+        type(given) is not list
+        or len(given) > PARTS_MOST
+        or any(type(index) is not int or index < 0 for index in given)
+        or len(set(given)) != len(given)
+    ):
+        return None
+    return given
+
+
+def _chosen_parts(data: dict[str, Any]) -> tuple[bool, list[int] | None, list[int] | None] | None:
+    """A card's decision as its body says it (``{action: "approve" | "refuse", parts?: [int], any_text?: [int]}``):
+    whether it approves, the parts chosen (None: all of them), and those of them approved as any text there (design
+    §4a; None: none). None for a body that says neither, or whose parts are not indices. Raises ``AnyTextChosen`` for
+    an ``any_text`` that is not a list of indices, each once, among the parts chosen where they are named, or given
+    with a refusal: whether each is a new field whose value is a string is the card's to say (``CardBook.decide``)."""
+    action, parts, wide = data.get("action"), data.get("parts"), data.get("any_text")
+    if action not in ("approve", "refuse"):
+        return None
+    if parts is not None and (_indices(parts) is None or not parts):
+        return None
+    if wide is not None:
+        if _indices(wide) is None or (wide and action != "approve"):
+            raise AnyTextChosen()
+        if parts is not None and not set(wide) <= set(parts):
+            raise AnyTextChosen()
+    return action == "approve", parts, wide
+
+
 async def image_response(found: tuple[str, str] | None, run: Callable[..., Awaitable[Any]]) -> Response:
     """An image of a batch waiting in the Live Reviewer, as its queue gives it (base64 and its media type), decoded in
     ``run``'s threads (a batch's images weigh 16 MiB, which would hold the event loop); 404 when there is none. Served
@@ -1106,6 +1287,15 @@ class Dashboard:
             Route(f"{API}/approvals/{{id}}/images/{{item}}", guarded(self.approval_image), methods=["GET"]),
             Route(f"{API}/changes", guarded(self.changes), methods=["GET"]),
             Route(f"{API}/changes/{{id}}", guarded(self.decide_change), methods=["POST"]),
+            # What a request carried that Latet does not know yet: its cards, refused parts and approvals (design §3,
+            # §6, §7). The dashboard's signed-in session alone decides: no route under /_latet/admin/ does.
+            Route(f"{API}/new-parts", guarded(self.new_parts), methods=["GET"]),
+            Route(f"{API}/new-parts/count", guarded(self.new_parts_count), methods=["GET"]),
+            Route(f"{API}/new-parts/{{card}}", guarded(self.decide_card), methods=["POST"]),
+            Route(f"{API}/refused-parts/{{id}}/ask-again", guarded(self.ask_again), methods=["POST"]),
+            Route(f"{API}/approved-parts", guarded(self.approved_parts), methods=["GET"]),
+            Route(f"{API}/approved-parts/{{id}}", guarded(self.revoke_approved_part), methods=["DELETE"]),
+            Route(f"{API}/approved-parts/{{id}}/renew", guarded(self.renew_approved_part), methods=["POST"]),
             *(self.tutorial.routes(guarded) if self.tutorial is not None else []),
             *self.rt.edition.dashboard_routes(self),
             Route(f"{API}/{{rest:path}}", guarded(self.not_found), methods=["GET", "POST", "PUT", "DELETE"]),
@@ -1339,6 +1529,213 @@ class Dashboard:
         if self.rt.gateway.work is not None:
             return await self._saved(decided)
         return await asyncio.to_thread(decided)
+
+    # --- new parts: cards, refused parts and approvals ----------------------------------------------------------
+
+    def _history_on(self) -> bool:
+        """Whether your history keeps what a card shows (design §3: with it off, kinds and places only)."""
+        return self.rt.config.history != "off"
+
+    async def _parts_fresh(self) -> Response | None:
+        """On a server, what the space holds of its new parts read again where another instance wrote them since
+        (``Spaces.exceptions_fresh``: their counter read with the database's clock), before a list is shown or a card,
+        a refused part or an approval decided: a card a request opened on another instance is listed here, and one it
+        decided is not decided again. 503 with ``Retry-After: 1`` when the database does not answer; None otherwise,
+        and always on a computer, whose new parts this process alone writes."""
+        fresh = self.rt.gateway.exception_fresh
+        if self.rt.gateway.on_server is None or fresh is None:
+            return None
+        try:
+            await fresh()
+        except Exception as exc:  # by its type: its words can name the database
+            log.warning("the new parts could not be read now (%s)", type(exc).__name__)
+            return JSONResponse({"error": _PARTS_UNREAD}, status_code=503, headers={"Retry-After": "1"})
+        return None
+
+    def _part_issuer(self) -> Literal["owner", "person"]:
+        """Who issues an approval you make from a card: you on your computer (``owner``), a person on a server."""
+        return "owner" if self.rt.gateway.on_server is None else "person"
+
+    async def new_parts(self, request: Request) -> Response:
+        """``{cards: CardView[], refused: RefusedView[]}``: the cards that wait and the refused parts that last, each
+        with only the parts your own requests met, every value and name read again with your rules and vault as they
+        are now (``NewParts.shown_cards``): a part a detector now stops is not shown (design §3, Review Focus 5). Empty
+        where no new parts are kept (a server's space, until it keeps them)."""
+        parts = self.rt.new_parts
+        if parts is None:
+            return JSONResponse({"cards": [], "refused": []})
+        if (unread := await self._parts_fresh()) is not None:
+            return unread
+        viewer, history_on = self._subject(), self._history_on()
+        cards = await parts.shown_cards(viewer=viewer, history_on=history_on)
+        refused = await parts.shown_refused(viewer=viewer)
+        # The records listed are those of the book the viewer's cards go to (the company's under central approvals):
+        # whoever decides that book's cards refused them.
+        days, by = parts.cards.limits.refused_days, parts.waits_for(viewer)
+        return JSONResponse(
+            {
+                "cards": [card_view(view, card) for view, card in cards],
+                "refused": [refused_view(record, history_on=history_on, days=days, by=by) for record in refused],
+            }
+        )
+
+    async def new_parts_count(self, request: Request) -> Response:
+        """``{waiting}``: how many cards wait for your own decision, the menu's badge (``NewParts.to_decide``): from the
+        cards as kept, no value read and no detector run, so it is cheap to read often; 0 where no new parts are
+        kept."""
+        parts = self.rt.new_parts
+        if parts is None:
+            return JSONResponse({"waiting": 0})
+        if (unread := await self._parts_fresh()) is not None:
+            return unread
+        return JSONResponse({"waiting": await parts.to_decide(viewer=self._subject())})
+
+    async def decide_card(self, request: Request) -> Response:
+        """``{action: "approve" | "refuse", parts?: [int], any_text?: [int]}``: a card approved or refused, whole or by
+        the indices of its parts (``PartView.index``), by you (``NewParts.decide_card``: each part read again with
+        every detector before it is approved), ``any_text`` naming those of them approved as any text there (design
+        §4a). ``{ok, state}``, ``state`` approved, refused or partly; 400 ``any-text`` for any text that is not among
+        the parts approved or not a new field whose value is a text, 403 ``not-yours`` for a card that waits for
+        someone else, 409 ``stale`` for one that no longer waits, 409 ``full`` past the approvals you may hold at once
+        (nothing written then)."""
+        if (refused := _from_our_pages(request)) is not None:
+            return refused
+        parts = self.rt.new_parts
+        if parts is None:
+            return _error(_NO_CARD, 404)
+        if (unread := await self._parts_fresh()) is not None:
+            return unread
+        try:
+            chosen = _chosen_parts(await self._json(request) or {})
+        except AnyTextChosen:
+            return _coded(ANY_TEXT_WORDS, 400, "any-text")
+        if chosen is None:
+            return _error(_PARTS_CHOSEN, 400)
+        approve, indices, wide = chosen
+        try:
+            decided = await parts.decide_card(
+                request.path_params["card"],
+                approve=approve,
+                parts=indices,
+                decider=self._subject(),
+                issuer=self._part_issuer(),
+                any_text=wide,
+            )
+        except AnyTextChosen:  # not among the parts approved, or not a new field's text: nothing written
+            return _coded(ANY_TEXT_WORDS, 400, "any-text")
+        except CardNotYours:
+            return _coded(_NOT_YOURS_PART, 403, "not-yours")
+        except CardStale:
+            return _coded(_STALE_PART, 409, "stale")
+        except ApprovalsFull:
+            return _coded(_FULL_PARTS, 409, "full")
+        except PartsChosen:  # parts that are not the card's: nothing written
+            return _error(_PARTS_CHOSEN, 400)
+        return JSONResponse({"ok": True, "state": decided.state})
+
+    async def ask_again(self, request: Request) -> Response:
+        """A refused part asked about again, once per record: its next request opens a card. Only a record the list
+        shows (``NewParts.shown_refused``): one whose part a detector now stops is asked about no more. ``{ok}``; 404
+        for no record of yours that lasts and is shown with that id, 409 ``already-asked`` once it was asked about."""
+        if (refused := _from_our_pages(request)) is not None:
+            return refused
+        parts = self.rt.new_parts
+        if parts is None:
+            return _error(_NO_REFUSED, 404)
+        if (unread := await self._parts_fresh()) is not None:
+            return unread
+        record_id, viewer = request.path_params["id"], self._subject()
+        held = next((row for row in await parts.shown_refused(viewer=viewer) if row.id == record_id), None)
+        if held is None:
+            return _error(_NO_REFUSED, 404)
+        if held.asked_again:
+            return _coded(_ASKED, 409, "already-asked")
+        try:
+            lifted = await parts.ask_again(record_id, requester=viewer)
+        except CardNotYours:
+            return _coded(_NOT_YOURS_PART, 403, "not-yours")
+        if not lifted:  # asked about, or gone, meanwhile
+            return _coded(_ASKED, 409, "already-asked")
+        return JSONResponse({"ok": True})
+
+    async def approved_parts(self, request: Request) -> Response:
+        """``{approved: ApprovedView[]}``: your approved new parts and the company's, newest first, each with its state
+        now by the clock approvals are judged by (``NewParts.now``: this computer's, a server's database clock as the
+        space last read it, never read on the event loop), what it shows only where your own requests met it and the
+        history is on (design §6); one of yours that grants you nothing now is not said to be in use."""
+        parts = self.rt.new_parts
+        if parts is None:
+            return JSONResponse({"approved": []})
+        if (unread := await self._parts_fresh()) is not None:
+            return unread
+        await parts.ready()
+        viewer, history_on, now = self._subject(), self._history_on(), parts.now()
+        rows = parts.held_rows(viewer)
+        rows.sort(key=lambda row: (row.granted, row.id), reverse=True)
+        return JSONResponse(
+            {
+                "approved": [
+                    approved_view(row, viewer=viewer, history_on=history_on, now=now, grants=parts.grants(row, viewer))
+                    for row in rows
+                ]
+            }
+        )
+
+    async def revoke_approved_part(self, request: Request) -> Response:
+        """Your approval revoked, or the company's refused for you alone (your requests ask again); either applies at
+        once (``NewParts.revoke``, ``NewParts.refuse_for``: they narrow, so the content epoch moves). ``{ok}``, again
+        for one already revoked or refused; 404 for no approval of that id among yours and the company's (another
+        person's is answered so too: nothing says it is there), 409 ``stale`` when its write found it gone."""
+        if (refused := _from_our_pages(request)) is not None:
+            return refused
+        parts = self.rt.new_parts
+        if parts is None:
+            return _error(_NO_APPROVAL, 404)
+        if (unread := await self._parts_fresh()) is not None:
+            return unread
+        await parts.ready()
+        approval, viewer = request.path_params["id"], self._subject()
+        row = parts.held(approval, viewer)
+        if row is None:
+            return _error(_NO_APPROVAL, 404)
+        try:
+            if row.scope.kind == "company":
+                done = viewer in row.refused_by or await parts.refuse_for(approval, viewer)
+            else:
+                done = row.state == "revoked" or await parts.revoke(approval, viewer)
+        except CardNotYours:
+            return _coded(_NOT_YOURS_PART, 403, "not-yours")
+        if not done:
+            return _coded(_STALE_PART, 409, "stale")
+        return JSONResponse({"ok": True})
+
+    async def renew_approved_part(self, request: Request) -> Response:
+        """Your approval, one you issued, renewed for 90 days from now (``NewParts.renew``). ``{ok, ends}``; 404 for no
+        approval of that id among yours and the company's (another person's is answered so too), 403 ``not-yours`` for
+        one you did not issue (the company's, your security team's), 409 ``stale`` for one revoked or now known to
+        Latet."""
+        if (refused := _from_our_pages(request)) is not None:
+            return refused
+        parts = self.rt.new_parts
+        if parts is None:
+            return _error(_NO_APPROVAL, 404)
+        if (unread := await self._parts_fresh()) is not None:
+            return unread
+        await parts.ready()
+        approval = request.path_params["id"]
+        held = parts.held(approval, self._subject())
+        if held is None:
+            return _error(_NO_APPROVAL, 404)
+        try:
+            renewed = await parts.renew(approval, self._subject())
+        except CardNotYours:
+            return _coded(_NOT_YOURS_PART, 403, "not-yours")
+        except NotRenewable:  # revoked or declared: never renewed
+            return _coded(_STALE_PART, 409, "stale")
+        row = parts.held(approval, self._subject())
+        if not renewed or row is None:
+            return _error(_NO_APPROVAL, 404)
+        return JSONResponse({"ok": True, "ends": row.ends.isoformat()})
 
     async def user_name_surrogate(self, request: Request) -> Response:
         """``auto_mode_review.user_name: surrogate``: the OS user name's surrogate, which
@@ -2139,8 +2536,9 @@ class Dashboard:
             "fields": [f.model_dump(exclude_defaults=True) for f in c.fields],
             "dump_guard": c.dump_guard,
             "images": c.images,
-            # How a request member no request profile names yet is read, `check` or `refuse`: your own value, what a
-            # save sends back; a company's policy that locks `refuse` raises it in use (Rules then shows `refuse`).
+            # How a request member no request profile names yet is read, `check`, `ask` or `refuse`: your own value,
+            # what a save sends back; a company's policy that locks `ask` or `refuse` raises it in use (Rules then shows
+            # the stricter of the two).
             "unknown_members": c.unknown_members,
             "ocr": c.ocr,
             "ocr_status": self._ocr_status(),
@@ -2632,7 +3030,7 @@ class Dashboard:
                 "fields": [f.model_dump(exclude_defaults=True) for f in c.fields],
                 "dump_guard": c.dump_guard,
                 "images": c.images,
-                # Every layer together: a project, or its repository's file, may only refuse them.
+                # Every layer together, the strictest: a project, or its repository's file, may only ask or refuse.
                 "unknown_members": c.unknown_members,
                 "llm_review": c.llm_review.mode(),
             },

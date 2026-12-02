@@ -74,9 +74,10 @@ ne nommait était refusé, avec l'endroit où il se trouve (`top-level`, `messag
 Latet: request body refused (unknown member in top-level). Nothing was sent; run `latet dashboard` to see where it was
 ```
 
-Depuis la 0.15.0, un tel membre est lu en entier et vérifié, et il passe tel quel quand rien en lui
-ne serait masqué et qu'il ne nomme rien sur quoi le fournisseur agit : voir
-[Nouveaux membres des requêtes](#nouveaux-membres-des-requêtes). Il est encore refusé, avec les
+Depuis la 0.15.0, un tel membre est lu en entier et vérifié, et depuis la 0.16.0 la requête attend
+ensuite que vous approuviez le membre, ou passe telle quelle sous `unknown_members: check`, quand rien
+en lui ne serait masqué et qu'il ne nomme rien sur quoi le fournisseur agit : voir
+[Nouveaux membres et nouvelles valeurs](#nouveaux-membres-et-nouvelles-valeurs). Il est encore refusé, avec les
 mêmes mots, quand il nomme un fichier, une adresse, une conversation enregistrée ou un modèle,
 contient des données encodées ou porte plus que de courts jetons dans un élément propre au
 fournisseur ; et avec `unknown_members: refuse`, il est refusé comme dans la 0.11.
@@ -90,10 +91,11 @@ membre qu'aucun profil de requête ne prévoit, là où aucune exception ne peut
 élément du fournisseur, la source d'une image ou un tour WebSocket).*
 
 Une requête que Latet ne fait que vérifier (Claude Code, Bedrock, Vertex) n'est jamais réécrite, donc
-une règle de plus s'y applique : un nouveau membre dont la valeur est un texte ou une liste de textes
-passe une fois que la vérification finale a lu son nom et son texte, et le tableau de bord l'affiche
-comme *seulement vérifiée*. Un nouveau membre imbriqué, ou d'un autre type, est lu comme le dit
-[Nouveaux membres des requêtes](#nouveaux-membres-des-requêtes).
+une règle de plus s'y applique : sous `unknown_members: check`, un nouveau membre dont la valeur est
+un texte ou une liste de textes passe une fois que la vérification finale a lu son nom et son texte,
+et le tableau de bord l'affiche comme *seulement vérifiée* ; sous `ask`, il attend votre approbation,
+et sous `refuse`, il est refusé. Un nouveau membre imbriqué, ou d'un autre type, est lu comme le dit
+[Nouveaux membres et nouvelles valeurs](#nouveaux-membres-et-nouvelles-valeurs).
 Le `client_metadata` de Codex, qui répète le chemin et les remotes du dépôt, est retiré de la requête
 avant qu'elle soit masquée.
 
@@ -152,25 +154,37 @@ besoin :
 Latet: the provider answered 401 after Latet removed 2 SDK/tracing headers
 ```
 
-## Nouveaux membres des requêtes
+## Nouveaux membres et nouvelles valeurs
 
-Une nouvelle version d'un agent ajoute souvent un membre à ses requêtes : un mode, un indicateur, un
-réglage qui lui est propre. Avant la 0.15.0, Latet refusait une requête qui contenait un membre
-qu'aucun profil de requête ne nomme, sauf si, dans une requête qu'il ne fait que vérifier, le membre
-ne contenait que du texte : l'agent s'arrêtait jusqu'à ce qu'une version de Latet nomme ce membre.
-Depuis la 0.15.0, Latet lit un tel membre en entier, chaque nom et chaque valeur qu'il contient, le
-vérifie avec la même rigueur qu'un texte qu'il masque, et l'envoie tel quel quand rien en lui ne
-serait masqué et qu'il ne nomme rien sur quoi le fournisseur agit. C'est `unknown_members: check`,
-la valeur par défaut, sur chaque requête : celles que Latet ne fait que vérifier (Claude Code,
-Bedrock, Vertex) et celles qu'il réécrit (Codex, OpenCode, Gemini CLI, Hermes Agent, les SDK). Un
-tel membre n'est jamais masqué : il part tel quel, ou la requête s'arrête.
+Une nouvelle version d'un agent envoie souvent quelque chose que Latet ne connaît pas encore : un
+membre de ses requêtes qu'aucun profil de requête ne nomme (un mode, un indicateur, un réglage qui
+lui est propre), ou une nouvelle valeur d'un membre que Latet connaît : une valeur de contrôle hors
+de sa liste (`"effort": "ultra"`), un identifiant ou une clé de cache d'une forme nouvelle (`at_`
+suivi d'un UUID), ou un modèle que Latet ne connaît pas encore dans une famille qu'il lit
+(`gpt-6.3-sol`). Avant la 0.15.0, Latet refusait une telle requête jusqu'à ce qu'une version de
+Latet nomme ce qui était nouveau ; la 0.15.0 lisait un nouveau membre et l'envoyait une fois vérifié.
+Depuis la 0.16.0, une requête qui porte quelque chose de nouveau est lue comme avant, puis attend que
+vous approuviez ce qu'elle contient de nouveau : `unknown_members: ask`, la valeur par défaut.
 
-**Ce qui passe :** un membre fait de valeurs de contrôle, comme
+Sous `ask` et `check`, Latet lit un nouveau membre en entier, chaque nom et chaque valeur qu'il
+contient, et une nouvelle valeur avec sa clé, et les vérifie avec la même rigueur qu'un texte qu'il
+masque, sur chaque requête : celles que Latet ne fait que vérifier (Claude Code, Bedrock, Vertex) et
+celles qu'il réécrit (Codex, OpenCode, Gemini CLI, Hermes Agent, les SDK). Ce qui est nouveau n'est
+jamais masqué : il part tel quel, ou la requête s'arrête. Ensuite :
+
+| Mode | Quelque chose de nouveau, lu et trouvé sans rien |
+| --- | --- |
+| `ask`, la valeur par défaut | La requête attend, et rien d'elle n'est envoyé, jusqu'à ce que vous approuviez ce qu'elle contient de nouveau. Une fois approuvé, cela passe, lu et vérifié sur chaque requête. |
+| `check` | Cela passe une fois lu et vérifié, comme dans la 0.15.0, sauf un nouveau modèle, qui attend votre approbation comme sous `ask`. |
+| `refuse` | La requête est refusée, et rien n'attend d'approbation. |
+
+**Ce qui peut être approuvé, ou passe sous `check` :** un membre fait de valeurs de contrôle, comme
 `{"mode": "compact", "level": 2, "on": true}` : un mode, un indicateur, un nombre, un jeton court,
-ou un objet ou une liste de ceux-ci.
+ou un objet ou une liste de ceux-ci ; une nouvelle valeur de contrôle, une nouvelle forme
+d'identifiant ou de clé de cache, un nouveau modèle.
 
-**Ce qui arrête encore la requête,** avec les mots et les codes de la 0.11, où que ce soit dans le
-membre :
+**Ce qui arrête encore la requête,** dans tous les modes et sans approbation qui puisse le laisser
+passer, avec les mots et les codes de la 0.11, où que ce soit dans le membre :
 
 - une adresse web ou tout autre URI, y compris un URI `data:`, ou l'identifiant d'un fichier, d'une
   conversation, d'une réponse enregistrée ou d'une autre ressource que le fournisseur conserve
@@ -196,57 +210,174 @@ membre :
 
 Un texte d'un tel membre déjà parti passe à nouveau dans la même conversation, comme du texte déjà
 envoyé, même après que Latet a appris une valeur qu'il contient : une conversation n'y reste jamais
-bloquée. Dans le tableau de bord, un échange qui en a laissé passer un indique *un champ qu'aucun
-profil de requête ne prévoit encore, lu et vérifié* parmi ce qui l'a laissé passer. Le nom d'un
-membre n'est jamais enregistré, journalisé ni affiché.
+bloquée. Cela ne met jamais fin à l'attente de ce qui n'est plus approuvé. Dans le tableau de bord, un
+échange indique parmi ce qui l'a laissé passer *un champ qu'aucun profil de requête ne prévoit
+encore, lu et vérifié* (sous `check`), *une nouvelle valeur que vous avez approuvée* ou *une nouvelle
+valeur que l'équipe de sécurité de votre entreprise a approuvée*. Le nom d'un membre n'est jamais
+enregistré, journalisé ni affiché, sauf sur sa carte.
 
-### Les refuser à nouveau
+### Approuver ce qui est nouveau
 
-`unknown_members: refuse` refuse un tel membre comme Latet le faisait avant la 0.15.0 : une requête
-qui en contient un est refusée, sauf si, dans une requête que Latet ne fait que vérifier, le membre
-ne contient que du texte. Dans `config.yaml` :
+Une requête qui attend le dit à l'agent, avec des mots écrits pour vous, pas pour l'agent, et un
+simple décompte, jamais un nom ni une valeur :
+
+```text
+Latet stopped this request: Codex sent 2 things this version of Latet does not know yet, and nothing was sent. You can review them in Latet's dashboard, under Approvals.
+```
+
+Sa carte attend sur **Approbations**, sous *Nouveau dans les requêtes*. Une carte est l'ensemble exact
+des nouveautés qu'une requête portait, vers une destination avec un profil de requête ; les requêtes
+qui portent le même ensemble la rejoignent, et la carte dit combien de personnes et de requêtes ont
+envoyé chaque nouveauté. Pour chacune, elle montre son type (*une nouvelle valeur*, *une nouvelle
+forme d'identifiant*, *une nouvelle forme de clé de cache*, *un nouveau modèle*, *un nouveau champ*),
+son emplacement dans la requête (`/reasoning/effort`) et ce qui a été envoyé :
+
+- une valeur faite de mots en minuscules et de nombres (`ultra`, `gpt-6.3-sol`), telle quelle ;
+- un identifiant ou une clé de cache par sa forme (`trc_` suivi de 24 lettres et chiffres), avec un
+  exemple tronqué ;
+- tout le reste par son type et sa longueur (*un texte de 41 caractères, vérifié, rien trouvé*), et un
+  nombre comme *un nombre, vérifié*.
+
+Chaque valeur est vérifiée à nouveau avec vos règles et votre coffre-fort quand la carte s'affiche et
+quand vous décidez : une valeur qu'un détecteur arrête désormais quitte la carte, et sa requête reste
+refusée. Avec `history: off`, une carte ne montre que des types et des emplacements. Sous `ask`, un
+nouveau champ dont le nom contient autre chose que des lettres, des chiffres, `_`, `.`, `:` et `-`
+n'a pas de carte : sa requête est refusée, comme l'était un nouveau membre avant la 0.15.0, et seule
+une [exception exacte](#approuver-une-exception-exacte) écrite à la main le laisse passer, là où elle
+peut l'atteindre.
+
+- **Tout approuver**, ou **Approuver** une partie : le prochain essai de l'agent n'est plus arrêté
+  pour cela. Ce que vous n'avez pas approuvé attend de nouveau la prochaine fois qu'une requête le
+  porte.
+- **Approuver tout texte ici**, à côté d'un nouveau champ dont la valeur est un texte : dès lors, tout
+  texte à cet emplacement passe, comme sous une exception de type `string` écrite à la main, et chaque
+  détecteur lit toujours chaque valeur sur chaque requête. Un champ dont la valeur courte change à
+  chaque requête s'approuve ainsi une seule fois. Une nouvelle valeur d'un champ que Latet connaît, un
+  identifiant, une clé de cache et un modèle ne s'approuvent que par leur valeur.
+- **Refuser :** pendant 30 jours, une requête qui le porte est refusée, son agent apprend que c'est
+  refusé, et rien ne vous attend. Sous *Refusés*, **Redemander**, une seule fois, fait que la prochaine
+  requête qui le porte vous attend de nouveau.
+
+Une approbation laisse passer exactement ce que sa carte montrait : une valeur par sa valeur, un
+identifiant ou une clé de cache par sa forme, un modèle par son nom, un nouveau champ par son
+emplacement, le type de sa valeur et sa valeur là où la carte la montrait, une valeur que la carte
+ne pouvait pas montrer (un long texte, un nombre) par son seul type, et tout texte à l'emplacement
+d'un nouveau champ où vous avez choisi **Approuver tout texte ici**, qui ne garde aucune valeur ;
+chaque détecteur lit chaque valeur sur chaque requête. Un nouveau champ dont la valeur change à
+chaque requête attend donc de nouveau à chaque nouvelle valeur, sauf si vous y approuvez tout texte
+([Ce que cela ne couvre pas](#ce-que-cela-ne-couvre-pas)). Elle vaut pour une
+destination et un profil de requête, dans chacun de vos projets, en HTTP comme dans un tour de Codex
+sur WebSocket, pendant 90 jours au plus, et elle n'est jamais écrite dans vos réglages. **Agents
+protégés** liste les approbations sous *Nouvelles valeurs approuvées*, où **Révoquer** en retire une
+à partir de la requête suivante, et **Renouveler** la fait durer 90 jours à partir de ce moment.
+Quand une version de Latet apprend ce qu'une approbation laissait passer, l'approbation indique
+*Désormais connue de Latet* : elle ne laisse plus rien passer, puisque Latet le connaît lui-même, et
+elle quitte la liste 30 jours plus tard. Une approbation dont une nouvelle révision du profil de
+requête a déplacé l'emplacement indique *À approuver de nouveau (profil révisé)*, et une requête qui
+la porte attend de nouveau. Vous détenez 128 approbations au plus : au-delà, révoquez-en d'abord.
+
+Approuver demande votre présence : une carte ne se décide que dans le tableau de bord, qu'un ordinateur
+ouvre avec `latet dashboard` et un serveur avec votre connexion, jamais avec la clé de lancement d'un
+agent, et les mots donnés à l'agent ne nomment aucune commande qu'il pourrait lancer. Sur un
+ordinateur, pourtant, un agent s'exécute sous votre compte et pourrait ouvrir le tableau de bord par
+l'interface locale de Latet : voir [Sécurité](../../security/#hors-du-périmètre).
+
+Les cartes sont bornées, pour qu'un agent qui envoie quelque chose de nouveau dans chaque requête ne
+puisse pas remplir la page : 16 de vos cartes attendent à la fois, la plus ancienne s'en allant
+quand une autre s'ouvre, et vous en ouvrez 12 nouvelles par heure au plus ; avec Latet Enterprise,
+l'entreprise en garde 512, et tant qu'elles sont pleines, votre carte la plus ancienne s'en va même
+avant que vous en ayez 16. Au-delà de ces bornes, la requête est refusée, et son agent apprend
+pourquoi : au-delà des 12 de l'heure, *Trop de nouveautés ont été mises en attente au cours de la
+dernière heure*, réessayez donc dans une heure, car décider des cartes en attente ne lève pas cette
+limite ; quand les cartes de l'entreprise sont pleines de celles d'autres personnes, *Trop de
+nouveautés attendent*, jusqu'à ce que certaines soient décidées ; avec plus de 64 nouveautés dans
+une seule requête, *Une requête peut porter au plus 64 nouveautés*, répartissez donc le travail en
+requêtes plus petites. `latet doctor` dit combien de cartes attendent, avec un avertissement tant
+qu'une attend.
+
+Sur un serveur Latet, chaque personne décide les cartes de ses propres requêtes dans son tableau de
+bord. Avec Latet Enterprise et les [approbations
+centralisées](../../enterprise/approvals/#nouveau-dans-les-requêtes), c'est l'équipe de sécurité qui
+les décide, et une seule approbation laisse passer chaque personne et chaque clé d'API du serveur. Les
+cartes d'une clé d'API attendent les personnes qui la contrôlent, ou l'administration du serveur, qui
+les décide avec `latet server new-parts`.
+
+### Choisir un autre mode
+
+Dans `config.yaml` :
 
 ```yaml
-unknown_members: refuse
+unknown_members: check
 ```
 
 ou dans le tableau de bord, sous *Nouveaux membres des requêtes* dans les données de production de
-**Règles**. Le passage à `refuse` s'applique aussitôt. Le retour à `check` abaisse la protection :
-fait dans `config.yaml`, ou par un agent, il attend votre approbation sur **Approbations** ; fait
-dans le tableau de bord, l'enregistrement est votre approbation. Sur un serveur Latet dont les
-[approbations centralisées](../../enterprise/approvals/) (Latet Enterprise) envoient ces
-modifications à l'équipe de sécurité de votre entreprise, il attend plutôt sa décision, un
-enregistrement dans le tableau de bord compris. Là où les directives de votre entreprise
-verrouillent `unknown_members: refuse`, `refuse` reste en vigueur quoi que disent vos réglages, et
-le tableau de bord ne propose que lui. Une requête refusée sous `refuse` dit dans le tableau de bord
-que `unknown_members: refuse`, dans vos réglages, dans ceux du projet ou dans les directives de
-votre entreprise, refuse de tels membres, et ce que ferait `check`, avec un lien vers cette
-section ; là où une exception exacte peut atteindre le membre, elle dit toujours comment en
-approuver une, puisqu'une exception est lue avant ce réglage.
+**Règles** : *Lus et vérifiés*, *Demander : bloquer la requête jusqu'à ce que je l'approuve* ou
+*Refusés*. Un passage vers `refuse` (de `check` à `ask`, de `ask` à `refuse`) s'applique aussitôt. Un
+passage dans l'autre sens abaisse la protection : fait dans `config.yaml`, ou par un agent, il attend
+votre approbation sur **Approbations** ; fait dans le tableau de bord, l'enregistrement est votre
+approbation. Sur un serveur Latet dont les [approbations centralisées](../../enterprise/approvals/)
+(Latet Enterprise) envoient ces modifications à l'équipe de sécurité de votre entreprise, il attend
+plutôt sa décision, un enregistrement dans le tableau de bord compris. Là où les directives de votre
+entreprise verrouillent `ask` ou `refuse`, cette valeur reste en vigueur quoi que disent vos réglages,
+et le tableau de bord ne propose qu'elle et les plus strictes.
 
-- **Un projet ne peut que les refuser.** `unknown_members: refuse` dans vos réglages pour un projet
-  (son entrée sous `projects` dans `config.yaml`) ou dans le `latet.yaml` de son dépôt les refuse
-  dans ce projet seulement. `check` n'appartient qu'à vos réglages : l'entrée d'un projet dans
-  `config.yaml` n'accepte que `refuse` (un `check` écrit là à la main est laissé de côté, et
-  `latet reload` et le journal du daemon disent quelle entrée), et un `latet.yaml` qui dit `check`
-  est listé sous *Ce qui n'est pas appliqué*.
-- **Le `refuse` d'un dépôt lie un projet de confiance ou déclaré.** Comme toute règle d'un projet qui
-  ajoute de la protection, il s'applique aux requêtes que Latet place dans ce projet, qu'il le tienne
+Un `config.yaml` écrit hors de Latet, comme un modèle ou un fichier qu'un conteneur monte, qui
+indique `unknown_members: check` indique aussi `settings_revision: 1` : sans cela, Latet lit le
+fichier comme écrit par une version antérieure à la 0.16.0, dont le `check` n'était alors que la
+valeur par défaut, et le fait passer à `ask` au démarrage. Latet écrit `settings_revision` lui-même
+chaque fois qu'il enregistre le fichier.
+
+**`refuse` refuse les nouveaux champs de texte de Claude Code.** Sur une requête que Latet ne fait
+que vérifier (Claude Code, Bedrock, Vertex), un champ de texte qu'aucun profil de requête ne nomme
+attend votre approbation sous `ask`, comme toute nouveauté, et passe sous `check` une fois que la
+vérification finale l'a lu. Sous `refuse`, il est refusé, pour que `refuse` ne laisse rien passer de
+ce que `ask` arrête : Claude Code s'arrête à son prochain nouveau champ de texte jusqu'à ce qu'une
+version de Latet le nomme. Indiquez `ask` pour approuver plutôt de tels champs.
+
+Une requête refusée sous `refuse` dit dans le tableau de bord que `unknown_members: refuse`, dans vos
+réglages, dans ceux du projet ou dans les directives de votre entreprise, refuse ce que Latet ne
+connaît pas encore, et ce que feraient `check` ou `ask`, avec un lien vers cette section ; là où une
+exception exacte peut atteindre un membre, elle dit toujours comment en approuver une, puisqu'une
+exception est lue avant ce réglage.
+
+- **Un projet ne peut que demander ou refuser.** `ask` ou `refuse` dans vos réglages pour un projet
+  (son entrée sous `projects` dans `config.yaml`) ou dans le `latet.yaml` de son dépôt s'applique dans
+  ce projet seulement, où la plus stricte de cette valeur et de la vôtre est en vigueur. `check`
+  n'appartient qu'à vos réglages : l'entrée d'un projet dans `config.yaml` ne l'accepte jamais (un
+  `check` écrit là à la main est laissé de côté, et `latet reload` et le journal du daemon disent
+  quelle entrée), et un `latet.yaml` qui dit `check` est listé sous *Ce qui n'est pas appliqué*.
+- **La valeur d'un dépôt lie un projet de confiance ou déclaré.** Comme toute règle d'un projet qui
+  ajoute de la protection, elle s'applique aux requêtes que Latet place dans ce projet, qu'il le tienne
   pour un projet de confiance ou qu'une requête le déclare : un client qui nomme un autre dossier n'y
   est pas lié, sauf si sa clé de lancement le lie au projet (voir
   [Les dossiers qu'une requête nomme](#les-dossiers-quune-requête-nomme)).
-- **Sur un serveur Latet**, chaque personne et chaque clé d'API a sa propre valeur, `check` à moins
-  qu'elle n'indique `refuse`, et `latet server status` donne la valeur en vigueur
-  (`new request members: …`). Avec Latet Enterprise, les directives de l'entreprise peuvent
-  verrouiller `unknown_members: refuse` pour chaque personne et chaque clé d'API
-  ([Règles verrouillées](../../enterprise/locked-rules/)) ; comme toute règle verrouillée, il reste
-  en vigueur quand la licence prend fin.
-- **`latet doctor`** donne la valeur en vigueur, sous *New request members*, et, tant que
-  `config.yaml` ne contient pas `unknown_members`, que `check` est la valeur par défaut et comment
-  les refuser à nouveau.
+- **Sur un serveur Latet**, chaque personne et chaque clé d'API a sa propre valeur, `ask` à moins
+  qu'elle n'en indique une autre, et `latet server status` donne la valeur en vigueur
+  (`new request members: …`) et le nombre de cartes qui attendent. Avec Latet Enterprise, les
+  directives de l'entreprise peuvent verrouiller `ask` ou `refuse` pour chaque personne et chaque clé
+  d'API ([Règles verrouillées](../../enterprise/locked-rules/)) ; comme toute règle verrouillée, cela
+  reste en vigueur quand la licence prend fin.
+- **`latet doctor`** donne la valeur en vigueur, sous *New request members*, et le nombre de cartes
+  qui attendent.
 
 ### Ce que cela ne couvre pas
 
+- **Ce qui reste fermé dans tous les modes,** refusé jusqu'à ce qu'une version de Latet le lise,
+  comme avant : le type d'un élément ou d'un bloc (`type`) et le rôle d'un message (`role`), qui
+  disent comment lire le reste ; les valeurs qui changent la façon dont les données sont traitées ou
+  lues (un type de média, la durée de vie d'un cache, la version de l'API, le niveau de détail d'une
+  image, la syntaxe d'une grammaire) ; les identifiants des ressources qu'un fournisseur conserve
+  (`file-…`, `conv_…`, `resp_…`) ; une nouvelle famille ou un nouveau fournisseur de modèles ; et
+  les modèles d'un compte ou d'un projet (modèles `ft:`, ARN de Bedrock, projets de Vertex), qui
+  vont dans `request_resources`. De même pour un identifiant ou une clé de cache sans forme que
+  Latet sache nommer, comme une clé de cache que Codex compose d'un mot nouveau, de deux-points et
+  d'un UUID (comme le sont ses clés `guardian:`) ou une nouvelle forme datée comme les identifiants
+  de session de Hermes Agent (`20261112_143005_a1b2c3`), et pour une valeur de contrôle qui n'est
+  pas un jeton court.
+- **Une valeur qu'une carte ne peut pas montrer,** comme une valeur avec des majuscules, est refusée
+  sous `ask` quand c'est une valeur de contrôle, puisqu'une telle valeur ne s'approuve que par sa
+  valeur : les valeurs de `taskType` de Gemini sont tout en majuscules, donc une nouvelle est refusée
+  sous `ask` et `refuse`, et passe une fois vérifiée sous `check`.
 - **Le relecteur local**, le modèle de langage qui lit les textes par catégories, ne lit pas ces
   membres : les détecteurs de Latet et votre coffre-fort le font.
 - **Le mode données strict** ne lit pas ces membres : il couvre les sorties d'outils, les fichiers
@@ -259,15 +390,28 @@ approuver une, puisqu'une exception est lue avant ce réglage.
   lieu de partir sous une valeur factice, chaque fois qu'elle est envoyée à nouveau, sauf si elle est
   déjà partie dans cette conversation. Un client qui recopie dans un nouveau membre les valeurs que
   Latet a restaurées s'arrête jusqu'à ce qu'une version de Latet nomme ce membre.
-- **Sur une requête que Latet ne fait que vérifier,** un nouveau membre dont la valeur est un texte
-  ou une liste de textes, hors d'un élément du fournisseur, garde la règle de la 0.11 (*seulement
-  vérifiée*) : la vérification finale y arrête les secrets, vos termes, votre identité et les données
-  personnelles, mais n'y cherche pas de noms et n'y applique ni vos règles de champ ni le mode
-  données strict, pour que rien de ce qui partait avant la 0.15.0 ne soit refusé maintenant.
-- **Le `refuse` d'un dépôt** ne lie que les requêtes que Latet place dans son projet, comme
-  ci-dessus.
-- **La mise à jour a fait passer chaque installation à `check`**, serveurs compris, sans
-  approbation : si vous comptiez sur le refus, indiquez `unknown_members: refuse`.
+- **Sur une requête que Latet ne fait que vérifier,** sous `check`, un nouveau membre dont la valeur
+  est un texte ou une liste de textes, hors d'un élément du fournisseur, garde la règle de la 0.11
+  (*seulement vérifiée*) : la vérification finale y arrête les secrets, vos termes, votre identité et
+  les données personnelles, mais n'y cherche pas de noms et n'y applique ni vos règles de champ ni le
+  mode données strict. Sous `ask`, un tel texte est lu comme tout nouveau membre avant d'attendre
+  votre approbation, et sur chaque requête qu'une approbation laisse passer.
+- **Une longue conversation** dont chaque élément porte un identifiant d'une forme nouvelle compte
+  chacun d'eux dans ce que Latet lit d'une requête : au-delà de ces limites, la requête est refusée,
+  comme une requête dont Latet ne peut pas lire en entier les nouveaux membres.
+- **Un nouveau champ dont la valeur change à chaque requête,** comme un identifiant court de
+  minuscules et de chiffres (`"ab12cd34"`), une date ou le numéro d'un tour (`"turn-12"`), est une
+  nouveauté à chaque fois tant qu'il s'approuve par sa valeur : chaque valeur attend une approbation à
+  elle, et un agent qui en envoie une nouvelle à chaque requête atteint vite les 12 nouvelles cartes
+  d'une heure. **Approuver tout texte ici**, sur sa carte, approuve une seule fois tout texte à cet
+  emplacement ([Approuver ce qui est nouveau](#approuver-ce-qui-est-nouveau)) ; un mot qu'aucun
+  détecteur ne reconnaît, comme le nom de code d'un projet, sort alors de ce champ sans que personne
+  l'ait vu, comme sous une [exception exacte](#approuver-une-exception-exacte) écrite à la main.
+- **La valeur d'un dépôt** ne lie que les requêtes que Latet place dans son projet, comme ci-dessus.
+- **La mise à jour vers la 0.16.0 a fait passer à `ask` chaque installation sur `check`**, serveurs
+  compris, sans approbation, comme la 0.15.0 avait fait passer chaque installation à `check` : si vous
+  voulez que les nouveaux membres passent de nouveau une fois vérifiés, indiquez
+  `unknown_members: check`, une modification qui attend votre approbation.
 
 ## Ce que vérifie `latet doctor`
 
@@ -512,7 +656,7 @@ s'appliquerait alors sans attendre votre approbation. Si vous en avez choisi un,
 que la mise à jour vers la 0.11 a faite, qui contient les deux fichiers tels qu'ils étaient avant :
 `latet upgrade --to` la propose en revenant en arrière (elle se trouve dans le dossier de données,
 dans `backups/before-<version>-<heure>`, dont le nom reprend la version installée, par exemple
-`before-0.15.2-…`). Sans cette copie (la 0.11 installée par le script
+`before-0.16.0-…`). Sans cette copie (la 0.11 installée par le script
 d'installation, qui n'en fait aucune), retirez la clé des deux fichiers avant de revenir en arrière :
 les lignes `request_profile:` de `config.yaml`, et chaque membre `"request_profile": "…"` de
 `config.reviewed.json`, en le laissant en JSON valide.

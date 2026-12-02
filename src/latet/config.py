@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 from collections.abc import Collection, Iterable, Sequence
@@ -146,17 +147,36 @@ def _say_not_made_private(path: Path, exc: OSError) -> None:
     )
 
 
+def _kept_mode(path: Path) -> int | None:
+    """On POSIX, the permission bits of the file ``path`` replaces, which the new one keeps (a config.yaml made 0600,
+    which holds your terms, never comes back readable by others at the umask's mode), but never write for its group or
+    others (one made 0666 comes back 0644); None on Windows, where a file's access follows its folder's, and where there
+    is no such file (or it cannot be looked at)."""
+    if os.name == "nt":
+        return None
+    try:
+        # Its read, write and run bits, never a set-id bit, and never group or other write.
+        return stat.S_IMODE(path.stat().st_mode) & 0o777 & ~0o022
+    except OSError:
+        return None
+
+
 def _write_atomic(path: Path, text: str, private: bool, tolerate_chmod: bool) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    kept = None if private else _kept_mode(path)
     try:
-        if private:
-            # Created for its owner alone, not made so after: at the umask's mode a key would be readable by others
-            # until the chmod below. Exclusive (on Windows too, CREATE_NEW), so that nothing already at this name (a
-            # link, a file someone else made with their access) is written through; what a run that died left there is
-            # taken away first.
+        if private or kept is not None:
+            # Created for its owner alone (or with the bits of the file it replaces), not made so after: at the
+            # umask's mode a key would be readable by others until the chmod below. Exclusive (on Windows too,
+            # CREATE_NEW), so that nothing already at this name (a link, a file someone else made with their access) is
+            # written through; what a run that died left there is taken away first.
             tmp.unlink(missing_ok=True)
-            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+            mode = 0o600 if kept is None else kept
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb") as out:
                 out.write(text.encode("utf-8"))
+            if kept is not None:
+                with contextlib.suppress(OSError):  # past the umask, as the file had them; refused: the umask's
+                    tmp.chmod(kept)
         else:
             tmp.write_bytes(text.encode("utf-8"))
         if private:
@@ -313,8 +333,9 @@ ReviewKind = Literal["user_text", "attachment", "system", "tool_result", "tool_i
 # given, what its tools fetch, and the text in images.
 REVIEW_EVERYTHING: tuple[ReviewKind, ...] = ("user_text", "attachment", "system", "tool_result", "image_text")
 ImagesSetting = Literal["allow", "mask", "block"]
-# How a request member no request profile names is read (``unknown_members``): read whole and checked, or refused.
-UnknownMembers = Literal["check", "refuse"]
+# How a request member no request profile names, or a new value, is read (``unknown_members``), in order of strictness
+# (``protection.MODE_RANK``): read whole and checked; held until a person approves it; refused.
+UnknownMembers = Literal["check", "ask", "refuse"]
 ReviewMode = Literal["off", "background", "inline"]
 REVIEW_MODES: tuple[ReviewMode, ...] = ("off", "background", "inline")  # in order of protection
 MAX_GUIDANCE = 2000  # characters of your guidance for the reviewer: the global one, and a project's
@@ -665,11 +686,12 @@ class ProjectSettings(BaseModel):
         description="`mask` sends images only with their text read and masked, `block` sends no images or documents.",
     )
     ocr: Literal["auto", "off"] | None = Field(default=None, description="Reading the text in images.")
-    unknown_members: Literal["refuse"] | None = Field(
+    unknown_members: Literal["ask", "refuse"] | None = Field(
         default=None,
-        description="`refuse`: a request here with a field no request profile names yet is refused, as `refuse` in "
-        "your settings refuses it (on Claude Code, Bedrock and Vertex a field of text alone still passes once "
-        "checked). Only `refuse`: a project cannot loosen it.",
+        description="`ask` or `refuse`, as in your settings: a request here with a field no request profile names yet, "
+        "or a new value, waits for your approval in the dashboard (`ask`) or is refused (`refuse`, a field of text "
+        "alone on Claude Code, Bedrock and Vertex included). The stricter of this and your settings' value applies: a "
+        "project cannot loosen it, and never sets `check`.",
     )
     llm_review: ReviewMode | None = Field(
         default=None,
@@ -1147,12 +1169,13 @@ class Config(BaseModel):
         "media are refused under each. The max profile sends no images either, unless this says `mask`.",
     )
     unknown_members: UnknownMembers = Field(
-        default="check",
+        default="ask",
         description="A field of a request that no request profile names yet, such as one a new release of an agent "
-        "adds: `check` reads it whole and sends it as it came when nothing in it would be masked and it names no file, "
-        "address, stored conversation or model, and refuses the request otherwise; `refuse` refuses the request, as "
-        "Latet did before 0.15.0, save on Claude Code, Bedrock and Vertex a field of text alone outside a provider's "
-        "own item, which still passes once the final check has read it. Moving to `check` waits for your approval.",
+        "adds, or a new value: `check` reads it whole and sends it as it came when nothing in it would be masked and "
+        "it names no file, address, stored conversation or model, and refuses the request otherwise; `ask` stops the "
+        "request until you approve what is new in the dashboard (a new model waits under `check` too); `refuse` "
+        "refuses the request, as Latet did before 0.15.0, a field of text alone on Claude Code, Bedrock and Vertex "
+        "included. A move towards `check` (`refuse` to `ask`, either to `check`) waits for your approval.",
     )
     llm_review: LlmReview = Field(
         default_factory=LlmReview,
@@ -1192,6 +1215,16 @@ class Config(BaseModel):
         f"approved, and lasts {EXCEPTION_DAYS} days ({EXCEPTION_DAYS_MOST} at most) unless made permanent on purpose; "
         f"at most {EXCEPTIONS_MOST}, {PROJECT_EXCEPTIONS_MOST} for one project. Never in a project's `latet.yaml`.",
     )
+    # Settings that do not hold it were written by a release before 0.16.0, whose default for `unknown_members` was
+    # `check`: each such record moves as it is read (``protection.move_to_ask``), and the move writes 1 here. A file
+    # written outside Latet that wants `check` says so with it (design section 8; Ruling R43).
+    settings_revision: int = Field(
+        default=0,
+        ge=0,
+        le=1,
+        description="Written by Latet: the revision of this file's format. A config.yaml written outside Latet that "
+        "sets `unknown_members: check` also sets `settings_revision: 1` (without it, `check` is read as `ask`).",
+    )
 
     @field_validator("request_exceptions")
     @classmethod
@@ -1229,6 +1262,14 @@ class Config(BaseModel):
         if twice:
             raise ValueError(f"{_entries(twice)} have the same name: each destination needs its own")
         return destinations
+
+    def __eq__(self, other: object) -> bool:
+        """The same settings, whatever the revision of the record each was read from or is to be written to
+        (``settings_revision``, which names the format they are kept in and no setting): settings built here, at
+        revision 0, are those read back moved at revision 1, as ``runtime.digest`` names them."""
+        if isinstance(other, Config) and other.settings_revision != self.settings_revision:
+            other = other.model_copy(update={"settings_revision": self.settings_revision})
+        return super().__eq__(other)
 
     # The terms a company locks (Latet Enterprise, locked rules), which the settings in use carry to the build: a
     # detector of their own finds them, no value or pattern of yours lets one through, and nothing you leave in clear
@@ -1360,9 +1401,9 @@ def left_out(data: Any) -> list[str]:
     more is masked), ``allow_patterns entry 2 is not a valid RE2 pattern and is left out``; a term longer than a term
     holds, which could leave no rule built at all (said, as less is masked: never silently), ``projects entry 1, terms
     entry 1 holds more than 8192 characters and is left out``; a project's ``unknown_members: check``, which a project
-    cannot set (only ``refuse``): the project follows your own value, and a ``refuse`` it was written over is taken
-    away, which waits for your approval as any loosening written in config.yaml does. A file edited by hand still
-    loads; whatever saves settings refuses all three (``AllowPattern``, ``term_errors``,
+    cannot set (only ``ask`` or ``refuse``): the project follows your own value, and an ``ask`` or a ``refuse`` it was
+    written over is taken away, which waits for your approval as any loosening written in config.yaml does. A file
+    edited by hand still loads; whatever saves settings refuses all three (``AllowPattern``, ``term_errors``,
     ``ProjectSettings.unknown_members``)."""
     if not isinstance(data, dict):
         return []
@@ -1379,10 +1420,10 @@ def left_out(data: Any) -> list[str]:
     for index, entry in enumerate(projects if isinstance(projects, list) else [], 1):
         if isinstance(entry, dict):
             notices += said(entry, f"projects entry {index}, ")
-            if entry.get("unknown_members") == "check":  # a project may only refuse: it follows your own value
+            if entry.get("unknown_members") == "check":  # a project may only tighten: it follows your own value
                 del entry["unknown_members"]
                 notices.append(f"projects entry {index}, unknown_members `check` is left out: a project may only set "
-                               "`refuse`")  # fmt: skip
+                               "`ask` or `refuse`")  # fmt: skip
     return notices
 
 
@@ -1397,12 +1438,23 @@ def settings_from(data: Any, what: str) -> Config:
     raise ConfigError(f"{what} is not valid settings: {'; '.join(problems)}")
 
 
+def read_as_0_16(data: Any) -> Any:
+    """Settings as kept (config.yaml's, the settings approved last), as 0.16.0 reads them: a record a release before it
+    wrote moved to `ask` (``protection.move_to_ask``), nothing written; nothing (an empty file) as such a record.
+    Anything else that is no record of settings is left for the settings to refuse."""
+    from latet.protection import move_to_ask  # here: protection reads this module's settings
+
+    data = data or {}
+    return (move_to_ask(data) or data) if isinstance(data, dict) else data
+
+
 def load_config(path: Path | None = None, notices: list[str] | None = None) -> Config:
-    """The settings in ``path`` (None: config.yaml). An allow pattern RE2 cannot compile, a term longer than a term
-    holds and a project's ``unknown_members: check`` are left out, each with a notice that names its place, in the log
-    and in ``notices`` when it is given (``left_out``). Raises ``ConfigError`` (a ``ValueError``) for a file that is
-    not valid YAML or not valid settings, in words that say where and never what is written there, and ``OSError`` for
-    one that cannot be read."""
+    """The settings in ``path`` (None: config.yaml), read as 0.16.0 reads them (``read_as_0_16``: a file of a release
+    before it, `unknown_members` moved to `ask`, which the start writes). An allow pattern RE2 cannot compile, a term
+    longer than a term holds and a project's ``unknown_members: check`` are left out, each with a notice that names its
+    place, in the log and in ``notices`` when it is given (``left_out``). Raises ``ConfigError`` (a ``ValueError``) for
+    a file that is not valid YAML or not valid settings, in words that say where and never what is written there, and
+    ``OSError`` for one that cannot be read."""
     path = path or config_path()
     data = None
     if path.exists():
@@ -1417,7 +1469,7 @@ def load_config(path: Path | None = None, notices: list[str] | None = None) -> C
         log.warning("%s: %s", path.name, notice)
         if notices is not None:
             notices.append(notice)
-    config = settings_from(data or {}, str(path))
+    config = settings_from(read_as_0_16(data), str(path))
     # The container is given its port from outside, so that it and the published port agree.
     if port := os.environ.get("LATET_PORT"):
         config.port = int(port)
@@ -1448,10 +1500,15 @@ def save_config(config: Config, path: Path | None = None) -> Path:
     ]
     if not data["projects"]:
         del data["projects"]
+    write_settings_file(path, data)
+    return path
+
+
+def write_settings_file(path: Path, data: dict[str, Any]) -> None:
+    """``data``, settings as a file keeps them, written to ``path`` (config.yaml) as Latet writes it."""
     # Editors that read this line (VS Code's YAML extension, for one) complete and check the file.
     header = f"# yaml-language-server: $schema={SCHEMA_URL}\n"
     write_atomic(path, header + yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
-    return path
 
 
 def _git(key: str) -> str | None:

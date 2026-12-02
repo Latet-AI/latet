@@ -6,6 +6,7 @@ import pytest
 
 from latet.gateway import model_ids
 from latet.gateway.body_coverage import Ledger, inspect_body
+from latet.gateway.new_parts import new_model
 from latet.gateway.routes import Upstream
 from latet.protocols.base import BodyScan
 
@@ -104,6 +105,37 @@ def test_a_bedrock_inference_profile_read_needs_its_geography_prefix():
     assert not model_ids.path_model("bedrock-profile", "anthropic.claude-sonnet-4-5-20250929-v1:0")
 
 
+# Every model of Codex 0.172.0's own catalog (codex-rs/models-manager/models.json at rust-v0.172.0); gpt-6.2-sol is the
+# model it asks for by default. Latet 0.15.2 refused all but gpt-5.5.
+CODEX_0_172 = [
+    "codex-auto-review",
+    "gpt-5.5",
+    "gpt-5.6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-6-astra",
+    "gpt-6-luna",
+    "gpt-6-sol",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-daybreak-blue-latest",
+    "gpt-daybreak-red-latest",
+]
+
+
+@pytest.mark.parametrize("value", CODEX_0_172)
+def test_every_model_of_codex_s_catalog_passes_on_the_responses_protocol(value):
+    assert model_ids.body_model("responses", "openai", value)
+    assert _body("responses", value).problem is None
+
+
+@pytest.mark.parametrize("value", ["gpt-6.2-mario", "gpt-daybreak-mario", "codex-auto-mario", "gpt-sol", "sol"])
+def test_the_catalog_s_words_take_no_free_text_beside_them(value):
+    assert not model_ids.body_model("responses", "openai", value)
+
+
 @pytest.mark.parametrize(("protocol", "value"), [(p, v) for p, values in FORMER.items() for v in values])
 def test_every_formerly_listed_body_model_is_inside_the_grammars(protocol, value):
     assert model_ids.body_model(protocol, "gemini" if protocol == "gemini" else "openai", value)
@@ -134,7 +166,13 @@ def test_a_documented_body_model_passes_with_stock_settings(protocol, family, mo
 @pytest.mark.parametrize("model", FREE_TEXT)
 @pytest.mark.parametrize("protocol", ["anthropic", "chat", "responses"])
 def test_an_undocumented_body_model_still_needs_its_exact_row(protocol, model):
-    assert _body(protocol, model).problem == "request body refused (model resource)"
+    """Outside the vocabulary: a resource, or, where it keeps the family its protocol reads, a new model (0.16.0), which
+    waits for a person's approval (a part its request's decision holds); the vocabulary is unchanged."""
+    found = _body(protocol, model)
+    if new_model(protocol, "openai", model):
+        assert found.problem is None and [part.kind for part in found.new_parts] == ["model"]
+    else:
+        assert found.problem == "request body refused (model resource)" and found.new_parts == []
     configured = Upstream(
         "company", "/company", "https://company.invalid", envelope_expected=frozenset({("model", model)})
     )

@@ -25,15 +25,18 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from latet.engine.pipeline import RequestScope, request_scope
 from latet.engine.vault import MaskingError
 from latet.gateway import request_policy, request_profiles, request_transport
+from latet.gateway.approved_parts import NO_PARTS, Destination, PartsAdmission, destination_origin
 from latet.gateway.aws import AwsCredentialStore, AwsError, profile_tag
 from latet.gateway.body_coverage import BodyProof
 from latet.gateway.capture import Capture, Exchange
+from latet.gateway.cards import LimitCause
 from latet.gateway.cloud import Signing, shape_of
 from latet.gateway.coverage import (
     EmptyBodyProof,
     Envelope,
     EnvelopeProof,
     EnvelopeRefused,
+    Transport,
     envelope_of,
     envelope_status,
     inventory,
@@ -51,7 +54,9 @@ from latet.gateway.mediate import (
     ResponseTransform,
     protocol_for,
 )
+from latet.gateway.new_parts import NewPart, waiting
 from latet.gateway.outcome import (
+    PARTS_WAITING,
     Attempted,
     Block,
     Execution,
@@ -65,6 +70,8 @@ from latet.gateway.outcome import (
     refuse,
     response_plan,
 )
+from latet.gateway.parts_service import PARTS_MOST, NewParts
+from latet.gateway.profile_ids import YOUR_AGENT, agent_label
 from latet.gateway.recorder import Outcome, Recorder, ResponseCapture, agent_of
 from latet.gateway.request_audit import (
     RequestAudit,
@@ -122,15 +129,20 @@ def history_coverage(decision: SendDecision) -> int:
 
 def decision_passes(decision: SendDecision) -> tuple[str, ...]:
     """What a decision rests on besides a complete proof, by fixed categories (``request_policy.PASSES``): each built-in
-    rule a ``Pass`` names, and ``exception`` when its evidence names a request exception (an envelope's or a body's:
-    a request sent under one is always a ``Pass`` that names it). Empty for a ``Forward`` and for a ``Block``; never a
-    rule's argument or an exception's id."""
+    rule a ``Pass`` names, ``exception`` when its evidence names a request exception (an envelope's or a body's: a
+    request sent under one is always a ``Pass`` that names it), and ``approved`` or ``approved-company`` when it names
+    an approved new part of the requester's own or of the company's. Empty for a ``Forward`` and for a ``Block``; never
+    a rule's argument, an exception's id or an approval's."""
     if type(decision) is not Pass:
         return ()
     categories = request_policy.PASS_CATEGORIES
     out = {categories[rule] for rule in decision.evidence.rules if rule in categories}
     if decision.evidence.exceptions:
         out.add("exception")
+    if decision.evidence.approvals:
+        out.add(categories[request_policy.APPROVED_RULE])
+    if decision.evidence.company_approvals:
+        out.add(categories[request_policy.COMPANY_APPROVED_RULE])
     return tuple(sorted(out))
 
 
@@ -173,6 +185,126 @@ def _newly_open(admission: Any, prepared: Prepared) -> EnvelopeRefused | None:
     return next((error for name, error in admission.open if name not in kept), None)
 
 
+@dataclass(slots=True)
+class RequestParts:
+    """What a request (over HTTP, or a ``response.create`` frame: ``ws.relay``) carries that Latet does not know yet,
+    as the approvals of its parts are judged (``NewParts``): the service, the requester, the destination (its name and
+    the origin it is sent to; a frame's, the HTTP origin of the URL its connection was opened to) and the profile they
+    are looked up by (a frame's, its handshake's HTTP profile), and whether that destination is the requester's own (no
+    company approval applies there).
+    ``reviewed``: the parts approved before its reviewers were asked (None until then), the only ones that may leave
+    admitted, so that what a reviewer was not shown never leaves (their keys hold what the client sent: never in its
+    repr, R-79); ``admission``: what its decision was made with; ``now``: the time it was last judged by, which its
+    send guard vets by (``current``); ``narrowed``: the content epoch moved as its approvals were first read for it
+    (on a server, another instance's revoke read then: ``Spaces.exceptions_fresh``), after its body was verified, which
+    so proves it no more (``Forwarder._parts_read``)."""
+
+    service: NewParts
+    requester: str
+    destination: Destination
+    profile: str
+    own: bool
+    reviewed: frozenset[tuple[str, str, str, str, str]] | None = field(default=None, repr=False)
+    admission: PartsAdmission = NO_PARTS
+    now: datetime | None = None
+    narrowed: bool = False
+
+    def admit(self, prepared: Prepared, now: datetime) -> PartsAdmission:
+        """Its parts that wait under its way (``new_parts.waiting``) looked up at ``now``: where it was judged before
+        its reviewers were asked, a part not approved then still waits, approved since or not."""
+        waits = waiting(prepared.unknown_members, prepared.new_parts)
+        found = self.service.admission(
+            waits, requester=self.requester, destination=self.destination, profile=self.profile, now=now, own=self.own
+        )
+        self.now = now
+        if self.reviewed is None:
+            return found
+        missing = {part.key() for part in found.missing}
+        held = tuple(part for part in waits if part.key() in missing or part.key() not in self.reviewed)
+        return PartsAdmission(found.approvals, found.company, held)
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        """The approvals its decision used: its own, then the company's."""
+        return (*self.admission.approvals, *self.admission.company)
+
+    def vetted(self, now: datetime) -> bool:
+        """Whether the approvals its decision used still count at ``now``."""
+        return self.service.vetted(self.ids, requester=self.requester, now=now, own=self.own)
+
+    def current(self) -> bool:
+        """Whether they still count as the approvals are held now, by the time it was last judged by: what its send
+        guard reads, with no clock (``outcome.sendable``)."""
+        return self.now is not None and self.vetted(self.now)
+
+
+async def carded(
+    transport: Transport, destination: str, prepared: Prepared, parts: RequestParts, missing: tuple[NewPart, ...]
+) -> Block:
+    """The refusal of a request or a frame (``transport``) to ``destination`` whose ``missing`` parts wait, its card
+    opened or joined (``NewParts.blocked``), said as the card's state is: waiting (for you, or your security team), one
+    of them refused by a record that lasts, or no card opened. Its IDs' and cache keys' examples go to the card's cut
+    alone and are dropped here. Should the card not be opened (its store failing), it waits all the same, said in the
+    log by the error's type."""
+    examples = {key: value for key, value in prepared.part_examples.items() if key in {p.key() for p in missing}}
+    prepared.part_examples = {}
+    label = agent_label(parts.profile)
+    whom = parts.service.waits_for(parts.requester)
+    by = {
+        "security": whom == "security",
+        "administration": whom == "administration",
+        "controllers": whom == "controllers",
+    }
+    try:
+        found, held = await parts.service.blocked(
+            missing,
+            requester=parts.requester,
+            destination=parts.destination,
+            profile=parts.profile,
+            label=label,
+            examples=examples,
+            own=parts.own,
+        )
+    except Exception as exc:
+        log.warning("a card for what a request carries could not be opened: %s", type(exc).__name__)
+        found, held = "waiting", None
+    finally:
+        examples.clear()
+    if found == "refused":
+        code, reason = PART_REFUSED, refused_part_words(label, **by)
+    elif found == "limit":
+        cause: LimitCause = "hour" if held == "hour" else "request" if held == "request" else "full"
+        code, reason = PARTS_LIMIT, parts_limit_words(label, len(missing), cause=cause, **by)
+    else:
+        code, reason = PARTS_WAITING, waiting_words(label, len(missing), **by)
+    return refuse(transport, destination, code, reason, envelope_status(code))
+
+
+async def approvals_ended(
+    transport: Transport, destination: str, prepared: Prepared, parts: RequestParts, now: datetime
+) -> tuple[Block, str]:
+    """The refusal of a request or a frame whose decision used approvals that no longer count at ``now`` (revoked,
+    refused for oneself, suspended or ended after it was decided), and the words its agent is told: what they admitted
+    waits again, its card opened or joined (``carded``); or, another approval admitting it now, it is refused all the
+    same, since it was decided under the one that ended and is sent under nothing. Latet's words alone, no command."""
+    missing = parts.admit(prepared, now).missing
+    if missing:
+        block = await carded(transport, destination, prepared, parts, missing)
+        return block, block.reason
+    return refuse(transport, destination, "evidence", _APPROVAL_MOVED, 400), _APPROVAL_MOVED_WORDS
+
+
+def _newly_new(admission: Any, prepared: Prepared) -> EnvelopeRefused | None:
+    """A part its envelope carries at a later reading of it (``_judged``) that it was not prepared with: a model a
+    request_resources row admitted at its admission, the row removed meanwhile. It was neither read with every detector
+    nor decided as a part, so it is refused (fails closed) as a new model in the path is under ``refuse``. None: each
+    was there at its preparation, read and decided with it."""
+    kept = {part.key() for part in prepared.envelope_parts}
+    if any(part.key() not in kept for part in admission.new_parts):
+        return EnvelopeRefused("envelope-new-model")
+    return None
+
+
 def _settings_moved(prepared: Prepared) -> bool:
     """Whether a request's route authority went stale after it was prepared: its route or its rules moved (its settings
     applied again), which is why ``finalize`` refused it, not a part left unaccounted for."""
@@ -196,39 +328,64 @@ def _unrouted(prepared: Prepared, upstream: Upstream) -> bool:
     return any(one not in rows for one in request_policy.body_exception_ids(prepared.body_rules))
 
 
-def _visible(audit: RequestAudit | None, turn: _Turn, sent_under: tuple[Any, ...]) -> bool:
-    """Each exception a request is sent under made visible first (M1): its status reserved under the reference its
-    identity's audit keeps for it (``RequestAudit.reference_for``), kept on ``turn`` until the request ends. False, with
-    what was reserved abandoned, when one cannot be (no reference made or no status reserved, the audit full): the
-    request is not sent. Without an audit owner (a test's gateway) there is nothing to reserve."""
-    if not sent_under or audit is None:
+def _visible(
+    audit: RequestAudit | None, turn: _Turn, sent_under: tuple[Any, ...], approvals: tuple[str, ...] = ()
+) -> bool:
+    """Each exception a request is sent under, and each approved new part its decision used (``approvals``, under the
+    scope ``new-part``: design §5), made visible first (M1, ``kept_visible``), its reservations kept on ``turn`` until
+    the request ends. False when one cannot be: the request is not sent."""
+    return kept_visible(audit, turn.reservations, sent_under, approvals)
+
+
+def kept_visible(
+    audit: RequestAudit | None, held: list[Any], sent_under: tuple[Any, ...], approvals: tuple[str, ...] = ()
+) -> bool:
+    """M1, over HTTP and in a WebSocket's frame alike: each exception in ``sent_under`` and each approval in
+    ``approvals`` (under the scope ``new-part``) made visible first, its status reserved under the reference its
+    identity's audit keeps for it (``RequestAudit.reference_for``), the reservation added to ``held`` until the request
+    or the frame ends (``settled``). False, with what ``held`` holds abandoned, when one cannot be (no reference made or
+    no status reserved, the audit full): it is not sent. Without an audit owner (a test's gateway) there is nothing to
+    reserve."""
+    if (not sent_under and not approvals) or audit is None:
         return True
-    for row in {row.id: row for row in sent_under}.values():
+    scopes = request_policy.EXCEPTION_SCOPES
+    used = [
+        *((row.id, scopes[row.reason]) for row in {one.id: one for one in sent_under}.values()),
+        *((one, scopes["new-part"]) for one in dict.fromkeys(approvals)),
+    ]
+    for row_id, scope in used:
         # The two calls stay back to back, with no await or hand-off to a thread between them: a reference with no
         # status row yet is let go when a reservation of it fails, so another request of the same exception taking
         # its turn in between could reserve under a reference its audit no longer keeps, splitting its status in two
         # (item 10 of the minors after 0.11; the review of Task 4, M-3).
-        reference = audit.reference_for(row.id, request_policy.EXCEPTION_SCOPES[row.reason])
+        reference = audit.reference_for(row_id, scope)
         reservation = None if reference is None else audit.reserve_exception(reference)
         if reservation is None:
-            for held in turn.reservations:
-                audit.abandon(held)
-            turn.reservations.clear()
+            for kept in held:
+                audit.abandon(kept)
+            held.clear()
             return False
-        turn.reservations.append(reservation)
+        held.append(reservation)
     return True
 
 
 def _settle(audit: RequestAudit | None, turn: _Turn, attempts: int | None, answers: int | None) -> None:
     """The exceptions' reservations of a request that ended: counted with what happened at its send, or let go."""
-    held, turn.reservations = turn.reservations, []
-    if audit is None or not held:
-        return
     sent = type(turn.decision) is Pass and attempts is not None and attempts > 0
     status = turn.reply_status if answers else None
     record = SafeDecisionRecord(source=1, outcome=2, coverage=1, attempts=attempts, answered=answers, status=status)
-    for reservation in held:
-        if not (sent and audit.finalize(reservation, record)):
+    settled(audit, turn.reservations, record if sent else None)
+
+
+def settled(audit: RequestAudit | None, held: list[Any], record: SafeDecisionRecord | None) -> None:
+    """The reservations ``held`` of a request or a frame that ended (``kept_visible``), taken from it: each counted
+    under ``record`` where it was sent under them, else (None) let go."""
+    taken = list(held)
+    held.clear()
+    if audit is None:
+        return
+    for reservation in taken:
+        if not (record is not None and audit.finalize(reservation, record)):
             audit.abandon(reservation)
 
 
@@ -396,6 +553,13 @@ _NOT_REACHED = "the server may not reach this destination for you"
 _SETTINGS_MOVED = "the settings changed while this request was prepared: send it again"
 # A request whose route the settings removed between two attempts of it (AWS's expired token): its first one left.
 _ROUTE_GONE = "the route of this request was removed while it was sent"
+# A request decided under an approval of its new parts that ended meanwhile, another one admitting them now: refused,
+# its agent told to send it again (what was decided, and made visible, is what it leaves under, or nothing).
+_APPROVAL_MOVED = "an approval this request was decided under changed while it was sent: send it again"
+_APPROVAL_MOVED_WORDS = (
+    "Latet stopped this request: an approval it was decided under changed while it was sent, and nothing was sent. "
+    "Send it again."
+)
 _SEE = ". Nothing was sent; run `latet dashboard` to see where it was"
 _SEE_IN_TUTORIAL = ". Nothing was sent; see where it was in Latet's pane"
 
@@ -412,6 +576,91 @@ def stopped(reason: str, tutorial: bool = False) -> str:
     return marked(reason.removesuffix(".") + (_SEE_IN_TUTORIAL if tutorial else _SEE))
 
 
+def waiting_words(
+    label: str, count: int, *, security: bool, administration: bool = False, controllers: bool = False
+) -> str:
+    """What an agent is told of a request blocked until someone approves what it carries that Latet does not know yet
+    (notes/unknown-values-design.md §7), written to the person, not the agent: the agent Latet knows it from (``label``,
+    ``profile_ids.agent_label``), how many things wait, that nothing was sent, and where they are reviewed: in Latet's
+    dashboard, by the security team (``security``: central approvals), by the server's administration
+    (``administration``: an API key's, on a server), or by the people who control the API key (``controllers``: an
+    Enterprise key's, without central approvals). Latet's words and a count alone: no name, no value, and no command an
+    agent could run, nor the suffix ``stopped`` adds, which names one."""
+    things, them = ("1 thing", "it") if count == 1 else (f"{count} things", "them")
+    said = f"Latet stopped this request: {_said(label)} sent {things} this version of Latet does not know yet"
+    said += ", and nothing was sent."
+    if security:
+        return f"{said} Your security team reviews {them}; you can retry once they approve."
+    if administration:
+        return f"{said} The server's administration reviews {them}; you can retry once it approves."
+    if controllers:
+        return f"{said} The people who control this API key review {them}; you can retry once they approve."
+    return f"{said} You can review {them} in Latet's dashboard, under Approvals."
+
+
+PART_REFUSED = "body-new-part-refused"
+PARTS_LIMIT = "body-new-parts-limit"
+# The refusals of a request whose new parts wait, are refused by a record or could open no card: told in Latet's own
+# words, which say what was sent and where to look themselves.
+_PARTS_CODES = frozenset({PARTS_WAITING, PART_REFUSED, PARTS_LIMIT})
+
+
+def _said(label: str) -> str:
+    return label.lower() if label == YOUR_AGENT else label  # mid-sentence; a named agent keeps its capital (R22b)
+
+
+def refused_part_words(label: str, *, security: bool, administration: bool = False, controllers: bool = False) -> str:
+    """What an agent is told of a request one of whose new parts was refused, the refusal lasting (its record, 30
+    days): Latet's words alone, no name, no value, no command."""
+    said = f"Latet stopped this request: {_said(label)} sent something that was refused in Latet, and nothing was sent."
+    if security:
+        return f"{said} Your security team refused it; it stays refused for 30 days."
+    if administration:
+        return f"{said} The server's administration refused it; it stays refused for 30 days."
+    if controllers:
+        return f"{said} The people who control this API key refused it; it stays refused for 30 days."
+    return f"{said} It stays refused for 30 days; you can ask again in Latet's dashboard, under Approvals."
+
+
+def parts_limit_words(
+    label: str,
+    count: int,
+    *,
+    cause: LimitCause,
+    security: bool,
+    administration: bool = False,
+    controllers: bool = False,
+) -> str:
+    """What an agent is told of a request whose new parts could open no card, with what helps by what stopped it
+    (``cause``, ``cards.LimitCause``): one request carrying more than a card takes, split into smaller ones
+    (``request``); past the new cards one requester opens in an hour, a retry an hour later, since deciding what waits
+    lifts nothing (``request`` and ``hour`` alike for whoever decides); a scope full of other requesters' cards, a
+    retry once some are decided, by whoever decides them (``full``). Latet's words and a count alone."""
+    things = "1 thing" if count == 1 else f"{count} things"
+    said = f"Latet stopped this request: {_said(label)} sent {things} this version of Latet does not know yet"
+    said += ", and nothing was sent."
+    if cause == "request":
+        said += f" One request can hold at most {PARTS_MOST} new things for review"
+        return f"{said}; split the work into smaller requests, then retry."
+    if cause == "hour":
+        return f"{said} Too many new things have been held for review in the last hour; you can retry in an hour."
+    said += " Too many new things are waiting"
+    if security:
+        return f"{said} for your security team; you can retry once they decide some."
+    if administration:
+        return f"{said} for the server's administration; you can retry once it decides some."
+    if controllers:
+        return f"{said} for the people who control this API key; you can retry once they decide some."
+    return f"{said}: decide some in Latet's dashboard, under Approvals, then retry."
+
+
+def refusal_words(block: Block, tutorial: bool = False) -> str:
+    """What an agent is told of a refusal, over HTTP or a WebSocket: the words of a request whose new parts wait, are
+    refused or could open no card as they are (``waiting_words``, ``refused_part_words``, ``parts_limit_words``: they
+    say what was sent and where to look themselves), any other as ``stopped`` says it."""
+    return block.reason if block.code in _PARTS_CODES else stopped(block.reason, tutorial)
+
+
 _FURTHER = "No further attempt was sent; prior delivery or processing may have occurred"
 
 
@@ -420,6 +669,19 @@ def _after_an_attempt(text: str) -> str:
     its first answered ExpiredToken): no further attempt was sent, and the first may have arrived; never that nothing
     was sent."""
     return text.replace("Nothing was sent", _FURTHER)
+
+
+_PARTS_NOTHING = ", and nothing was sent."
+_PARTS_FURTHER = ", and no further attempt was sent; prior delivery or processing may have occurred."
+
+
+def _parts_after_an_attempt(words: str) -> str:
+    """The words of a request whose parts wait again (``waiting_words``, ``refused_part_words``, ``parts_limit_words``),
+    for one an attempt of which reached its provider already (AWS's second attempt, its first answered ExpiredToken): no
+    further attempt was sent, and the first may have arrived; never that nothing was sent, nor a command."""
+    if _PARTS_NOTHING in words:
+        return words.replace(_PARTS_NOTHING, _PARTS_FURTHER, 1)
+    return f"{words.removesuffix('.')}{_PARTS_FURTHER}"
 
 
 def _run_cleanup(*steps: Callable[[], object] | None) -> BaseException | None:
@@ -533,8 +795,15 @@ class Forwarder:
         direct: httpx.AsyncClient | None = None,
         request_audit: RequestAudit | None = None,
         exception_fresh: Callable[[], Awaitable[tuple[datetime, bool]]] | None = None,
+        new_parts: NewParts | None = None,
+        requester: str = "",
     ) -> None:
         self.request_audit = request_audit  # borrowed SAME runtime owner; never Recorder authority
+        # The approved new parts and their cards (design §5): what a request whose new parts wait is judged by, and
+        # opens or joins a card of; None: none kept (each such request waits, no card opened). ``requester``: whose
+        # requests these are, the identity on a server, ``""`` (you) on a computer.
+        self.new_parts = new_parts
+        self.requester = requester
         # RC-REC-3: the decision's clock (D3: PostgreSQL's on a server) and whether the settings in force were read
         # again because PostgreSQL's counts were ahead of them; a computer's own, never behind.
         self.exception_fresh = exception_fresh or _local_fresh
@@ -565,7 +834,7 @@ class Forwarder:
         body: bytes | None = None,
         *,
         attempted: bool = False,
-    ) -> tuple[tuple[Any, ...], int] | Response:
+    ) -> tuple[tuple[Any, ...], int, datetime] | Response:
         """What a request is sent under, judged by a reading made now (I-1, R-1): the exceptions each of its components
         takes (``request_policy.granted``) by the clock of this reading, so that one that ended meanwhile is refused
         naming it, settings PostgreSQL holds newer than those it was admitted under read first (RC-REC-3: an exception
@@ -573,9 +842,10 @@ class Forwarder:
         again under them: a revoked exception refuses it as it was refused before the exception, and any other change
         of the rules refuses it at its send (its route authority is stale). A project's applies where Latet trusts
         that project alone: the folders its preparation compared, in its worker (``Prepared.excepted``), never here
-        on the event loop (I-6). Its exceptions and how many are its envelope's, or the refusal answered; an envelope
-        refusal goes to the history with ``body``'s size when ``body`` is given (``_envelope_refused``). ``attempted``:
-        an attempt of it reached its provider already, which a refusal's words say (``_after_an_attempt``)."""
+        on the event loop (I-6). Its exceptions, how many are its envelope's and the time of this reading (what the
+        approvals of its new parts are judged by), or the refusal answered; an envelope refusal goes to the history with
+        ``body``'s size when ``body`` is given (``_envelope_refused``). ``attempted``: an attempt of it reached its
+        provider already, which a refusal's words say (``_after_an_attempt``)."""
         try:
             now, refreshed = await self.exception_fresh()
         except Exception as exc:
@@ -589,7 +859,9 @@ class Forwarder:
                     return upstream_error(text, 404, shape=error_shape(upstream, prepared))
                 return JSONResponse({"error": _NO_ROUTE}, status_code=404)
             try:
-                again = request_profiles.admit(inventory(envelope), matched)
+                again = request_profiles.admit(
+                    inventory(envelope), matched, unknown_members=prepared.unknown_members
+                )  # under its own way, as it was prepared
             except EnvelopeRefused as error:
                 return self._envelope_refused(
                     turn, matched, prepared, error, method, wire, body=body, attempted=attempted
@@ -597,6 +869,10 @@ class Forwarder:
             if (opened := _newly_open(again, prepared)) is not None:
                 return self._envelope_refused(
                     turn, matched, prepared, opened, method, wire, body=body, attempted=attempted
+                )
+            if (new := _newly_new(again, prepared)) is not None:
+                return self._envelope_refused(
+                    turn, matched, prepared, new, method, wire, body=body, attempted=attempted
                 )
             if _unrouted(prepared, matched):
                 binding = EnvelopeRefused("envelope-binding")
@@ -609,7 +885,7 @@ class Forwarder:
             return self._envelope_refused(
                 turn, upstream, prepared, refusal, method, wire, body=body, attempted=attempted
             )
-        return sent_under, envelope_count
+        return sent_under, envelope_count, now
 
     async def _judged_again(
         self,
@@ -624,15 +900,18 @@ class Forwarder:
         body: bytes,
         *,
         sent: bool = False,
+        parts: RequestParts | None = None,
     ) -> Response | None:
-        """R-1: a request decided under exceptions judged once more (``_judged``) after a wait before it leaves. None
-        when the same exceptions still let it through; the refusal answered otherwise (one ended or revoked, or
-        another one would now apply: what was decided, and made visible, is what it is sent under or nothing), in the
-        history with ``body``'s size. ``sent``: before a second attempt, its first having left under them: its decision
-        and what happened at its send stay as they were, so that the use is counted as it went (M1), no further attempt
-        is made, the record its first attempt makes is its record, and its agent is told that the first may have arrived
-        (G2 review I-2)."""
-        if not sent_under:
+        """R-1: a request decided under exceptions or approved new parts (``parts``) judged once more (``_judged``)
+        after a wait before it leaves. None when the same exceptions still let it through and the approvals its
+        decision used still count at the time of this reading (``RequestParts.vetted``); the refusal answered otherwise
+        (one ended or revoked, or another one would now apply: what was decided, and made visible, is what it is sent
+        under or nothing), in the history with ``body``'s size. ``sent``: before a second attempt, its first having left
+        under them: its decision and what happened at its send stay as they were, so that the use is counted as it went
+        (M1), no further attempt is made, the record its first attempt makes is its record, and its agent is told that
+        the first may have arrived (G2 review I-2)."""
+        approvals = parts.ids if parts is not None else ()
+        if not sent_under and not approvals:
             return None
         decision, execution = turn.decision, turn.execution
         kept = None if sent else body
@@ -640,6 +919,15 @@ class Forwarder:
         if not isinstance(judged, Response) and [row.id for row in judged[0]] != [row.id for row in sent_under]:
             binding = EnvelopeRefused("envelope-binding")
             judged = self._envelope_refused(turn, upstream, prepared, binding, method, wire, body=kept, attempted=sent)
+        if not isinstance(judged, Response) and parts is not None and approvals:
+            if parts.vetted(judged[2]):
+                # Its send guard vets them by this reading's time from now on (Ruling R29): a renewal made meanwhile on
+                # another instance, granted after its decision's reading, never stops it there.
+                parts.now = judged[2]
+            else:
+                # An approval its decision used was revoked, refused for oneself, suspended or ended meanwhile: what it
+                # admitted waits again (a card opened or joined), and nothing (more) of it is sent.
+                judged = await self._parts_ended(turn, upstream, prepared, parts, judged[2], method, wire, kept, sent)
         if not isinstance(judged, Response):
             return None
         if sent:
@@ -679,13 +967,88 @@ class Forwarder:
         """A request its envelope's admission refused, in the history as any refused request is (D4, R-79; P2-8a): its
         category's code and the route template its profile names (never the request's own path or query), no header
         kept (the refused one's value never), its body's size alone. Nothing of it was sent."""
+        reason = f"request envelope refused ({error.code})"
+        self._refusal_record(upstream, error.code, reason, error.status, method, wire, body)
+
+    def _refusal_record(
+        self, upstream: Upstream, code: str, reason: str, status: int, method: str, wire: str, body: bytes
+    ) -> None:
+        """A request refused by ``code`` after its decision (its envelope read again, an approval of its new parts no
+        longer in force), in the history as any refused request is: its code, its route's template, no header, its
+        body's size alone. Nothing of it was sent."""
         if self.recorder is None:
             return
         template = request_profiles.refused_template(upstream, method, wire)
         outcome = Outcome({}, upstream.name, template, "http", time.time())
         outcome.history_code = 28  # a refusal, as ``history_coverage`` codes a Block
-        reason = f"request envelope refused ({error.code})"
-        self._refused(outcome, upstream, method, readable_path(wire), body, reason, error.status, error.code)
+        self._refused(outcome, upstream, method, readable_path(wire), body, reason, status, code)
+
+    # --- what it carries that Latet does not know yet -----------------------------------------------------------------
+
+    def _parts_of(self, prepared: Prepared, upstream: Upstream, url: str, profile: str) -> RequestParts | None:
+        """What the approvals of a request's new parts are judged with (``RequestParts``), for a request whose parts
+        wait under its way and that nothing else stops: by its destination's name and the origin of the URL it is sent
+        to (a Bedrock or Vertex call's own, whose route names no address), a destination of the identity's own apart.
+        None without the approvals kept (each part waits), or with no origin to name (refused as waiting, no card)."""
+        if self.new_parts is None or prepared.block_reason:
+            return None
+        if not waiting(prepared.unknown_members, prepared.new_parts):
+            return None
+        try:
+            where = Destination(upstream.name, destination_origin(url))
+        except ValueError:
+            return None
+        own = upstream.own or upstream.name in self.personal()
+        return RequestParts(self.new_parts, self.requester, where, profile, own)
+
+    async def _parts_read(
+        self, turn: _Turn, upstream: Upstream, prepared: Prepared, parts: RequestParts, *, attempted: bool = False
+    ) -> datetime | Response:
+        """The time the approvals are judged by (``exception_fresh``: a server's database clock, its stores' counters
+        read with it, and the approvals and cards read again where another instance wrote them since), the approvals
+        kept read first where they were not yet; the refusal answered (503, nothing sent) where either cannot be read.
+        Whether that reading moved the content epoch (approvals it narrowed: ``RequestParts.narrowed``) is noted."""
+        epoch = prepared.body_epoch
+        before = epoch.token if epoch is not None else None
+        try:
+            now, _ = await self.exception_fresh()
+            await parts.service.ready()
+        except Exception as exc:
+            return self._state_unread(turn, upstream, prepared, exc, attempted=attempted)
+        parts.narrowed = epoch is not None and epoch.token is not before
+        return now
+
+    async def _carded(
+        self, upstream: Upstream, prepared: Prepared, parts: RequestParts, missing: tuple[NewPart, ...]
+    ) -> Block:
+        """The refusal of a request whose ``missing`` parts wait, its card opened or joined (``carded``)."""
+        return await carded("http", upstream.name, prepared, parts, missing)
+
+    async def _parts_ended(
+        self,
+        turn: _Turn,
+        upstream: Upstream,
+        prepared: Prepared,
+        parts: RequestParts,
+        now: datetime,
+        method: str,
+        wire: str,
+        body: bytes | None,
+        attempted: bool,
+    ) -> Response:
+        """A request whose decision used approvals that no longer count at ``now`` (revoked, refused for oneself,
+        suspended or ended after it was decided): what they admitted waits again, its card opened or joined, and nothing
+        (more) of it is sent; in the history with ``body``'s size when it is given. ``attempted``: its first attempt
+        reached its provider (AWS's second one is never made), which its words say instead. Its words are those of a
+        request whose parts wait, are refused or could open no card (``approvals_ended``), naming no command (design
+        §7, Security 8), whether or not an attempt of it left."""
+        block, text = await approvals_ended("http", upstream.name, prepared, parts, now)
+        turn.refused(block)
+        log.warning("blocked HTTP request: %s", block.code)
+        if body is not None:
+            self._refusal_record(upstream, block.code, block.reason, block.status, method, wire, body)
+        shape = error_shape(upstream, prepared, method=method, path=readable_path(wire))
+        return upstream_error(_parts_after_an_attempt(text) if attempted else text, block.status, shape=shape)
 
     def _state_unread(
         self, turn: _Turn, upstream: Upstream, prepared: Prepared | None, exc: Exception, *, attempted: bool = False
@@ -748,12 +1111,14 @@ class Forwarder:
         body_grants: Any = None,
         envelope_open: tuple[tuple[str, EnvelopeRefused], ...] = (),
         envelope_family: str | None = None,
+        envelope_parts: tuple[NewPart, ...] = (),
     ) -> Prepared | Response:
         """The request masked (``Mediator.prepare``); or the answer that stops it, when the vault is at its limit or no
         fake is free and ``prepare`` lets it through, or when its body would decode past a server's ``max_request_mb``:
         never sent unmasked, nor decoded further, and refused (``turn.decision``). A request stopped so is recorded as
         one Latet stopped, with its reason (``_refused``). ``envelope_open``: what D4 (b)'s open list let through at its
-        envelope (its profile's ``envelope_family``), which its preparation refuses unless Latet only checks it."""
+        envelope (its profile's ``envelope_family``), which its preparation refuses unless Latet only checks it.
+        ``envelope_parts``: what its envelope carries that Latet does not know yet (its admission's ``new_parts``)."""
         assert self.mediator is not None
         try:
             # Given up while it masks: what the masking holds is released as the executor ends (RC-REC-11 (b)).
@@ -771,6 +1136,7 @@ class Forwarder:
                 **({"body_grants": body_grants} if body_grants is not None else {}),
                 envelope_open=envelope_open,
                 envelope_family=envelope_family,
+                envelope_parts=envelope_parts,
             )
         except DecodedTooLarge as error:  # a few KiB that would inflate past the limit: stopped (its words, the limit)
             log.warning("stopped %s %s: %s", request.method, path, type(error).__name__)
@@ -1054,16 +1420,22 @@ class Forwarder:
         for again in (False, True):
             refused_by: EnvelopeRefused | None = None
             try:
-                admission = request_profiles.admit(inventory(envelope), upstream)
+                # Under the settings' way, its project known only at its preparation (which may only tighten it).
+                admission = request_profiles.admit(
+                    inventory(envelope), upstream, unknown_members=self.mediator.unknown_members
+                )
             except EnvelopeRefused as error:
                 admission, refused_by = None, error
             if refused_by is not None or admission is None:
                 may_except = refused_by is not None and refused_by.code in _MAY_BE_EXCEPTED
             else:
+                # A new model in its path, which an approved new part may admit, counts as one a stored record may
+                # decide too (design §5): its stores' counters are read first, as an exception's are.
                 may_except = (
                     bool(admission.exceptions)
                     or admission.profile.id in dict(upstream.envelope_body_grants)
                     or any(error.code in _MAY_BE_EXCEPTED for _, error in admission.open)
+                    or bool(admission.new_parts)
                 )
             if not may_except or again:
                 break
@@ -1099,8 +1471,8 @@ class Forwarder:
             path = admission.profile.template  # no request-supplied resource/route token in safe records or logs
         incoming = _raw_headers(request)  # lowering is now after every raw occurrence was admitted
         lowered = {k.lower(): v for k, v in incoming}
-        started = time.time()
-        outcome = Outcome(lowered, upstream.name, path, "http", started) if self.recorder else None
+        received_at = time.time()
+        outcome = Outcome(lowered, upstream.name, path, "http", received_at) if self.recorder else None
         if outcome is not None:
             outcome.host = resolved.host
             if signing is not None:
@@ -1136,6 +1508,7 @@ class Forwarder:
                 dict(upstream.envelope_body_grants).get(admission.profile.id) if admission is not None else None,
                 admission.open if admission is not None else (),
                 admission.profile.family if admission is not None else None,
+                admission.new_parts if admission is not None else (),
             )
             if isinstance(masked, Response):
                 return masked
@@ -1173,6 +1546,21 @@ class Forwarder:
         prepared.route_authority = authority
         if prepared.lease is not None and turn.renewer is not None:
             prepared.lease.own_renewer(turn.renewer)  # it renews while the lease holds, and ends with it
+        assert admission is not None
+        # What it carries that Latet does not know yet, looked up in the approvals before any reviewer is asked: a
+        # request every part of which is approved is reviewed as any other, one any part of which waits is shown to
+        # none (design §5). Judged again after the reviews, at its decision, and after every wait before it leaves.
+        parts = None if outlasted else self._parts_of(prepared, upstream, url, admission.profile.id)
+        if parts is not None:
+            read = await self._parts_read(turn, upstream, prepared, parts)
+            if isinstance(read, Response):
+                return read
+            first = parts.admit(prepared, read)
+            missing = {part.key() for part in first.missing}
+            waits = waiting(prepared.unknown_members, prepared.new_parts)
+            parts.reviewed = prepared.parts_admitted = frozenset(p.key() for p in waits if p.key() not in missing)
+            if not prepared.waiting():  # each approved: what its local reviewer reads, as its preparation makes it
+                await self.mediator.run(self.mediator.approved_reviews, prepared)
         if prepared.reviews and not prepared.block_reason and not outlasted:  # the local reviewer reads it first
             prepared = await self.mediator.review_prepared(prepared)
         if not prepared.block_reason and not outlasted:  # then you, when the Live Reviewer is on
@@ -1189,15 +1577,20 @@ class Forwarder:
         if not prepared.block_reason and _unrouted(prepared, upstream):
             binding = EnvelopeRefused("envelope-binding")
             return self._envelope_refused(turn, upstream, prepared, binding, request.method, wire, body=body)
-        if used and not prepared.block_reason:
+        if prepared.block_reason:
+            parts = None
+        if (used or parts is not None) and not prepared.block_reason:
             # Judged now, after its preparation and its reviews (the Live Reviewer waits until you answer), and again
-            # after each wait before it leaves (``_judged``).
+            # after each wait before it leaves (``_judged``): its exceptions, and the approvals of its new parts by the
+            # same reading's time, a part not approved before its reviewers were asked still waiting.
             judged = await self._judged(
                 turn, upstream, prepared, envelope, used, envelope_count, request.method, wire, body
             )
             if isinstance(judged, Response):
                 return judged
-            sent_under, envelope_count = judged
+            sent_under, envelope_count, now = judged
+            if parts is not None:
+                parts.admission = parts.admit(prepared, now)
         proof = EnvelopeProof(
             envelope,
             len(admission.inventory.entries),
@@ -1218,11 +1611,38 @@ class Forwarder:
             policy_for(prepared),  # as it read a member no profile declares: the settings' and its project's way
             response_plan(prepared),
             envelope_proof=proof,
+            parts=parts.admission if parts is not None else NO_PARTS,
         )
         if isinstance(decision, Block) and decision.code == "proof-incomplete" and _settings_moved(prepared):
             # Its route or rules moved after it was prepared (and reviewed): the settings changed, as its agent, the
             # log, the history and the audit say, never a fault of coverage (G2 review M-2; minors after 0.11, Q-M1).
             decision = turn.decision = refuse("http", upstream.name, "settings-changed", _SETTINGS_MOVED, 400)
+        if isinstance(decision, Block) and decision.code == PARTS_WAITING and parts is not None:
+            # Its card opened or joined, said as the card is: waiting (for you, or your security team), one of its
+            # parts refused by a record that lasts, or none opened (design §3).
+            held = parts.admission.missing or waiting(prepared.unknown_members, prepared.new_parts)
+            decision = turn.decision = await self._carded(upstream, prepared, parts, held)
+        elif (
+            isinstance(decision, Block)
+            and decision.code == "proof-incomplete"
+            and parts is not None
+            and parts.narrowed
+            and parts.admission.missing
+        ):
+            # Its body was verified before approvals another instance narrowed were read here (their reading moved the
+            # content epoch: no body verified before it is sent), and its parts wait as they are judged now: refused
+            # as waiting, its card opened or joined, as a request prepared after that reading would be. Nothing of it
+            # is sent either way.
+            decision = turn.decision = await self._carded(upstream, prepared, parts, parts.admission.missing)
+        prepared.part_examples = {}  # what a card's example is cut from goes with its decision
+        if isinstance(decision, Pass) and parts is not None and parts.ids:
+            if decision.evidence.approvals or decision.evidence.company_approvals:
+                # Vetted again as it leaves (``outcome.sendable``), by the approvals as they are held then.
+                prepared.parts_current = parts.current
+            else:  # it rests on none of them: nothing to vet
+                parts = None
+        elif not isinstance(decision, Block):
+            parts = None
         if outcome is not None:
             outcome.history_code = history_coverage(decision)
             outcome.passes = decision_passes(decision)
@@ -1239,10 +1659,12 @@ class Forwarder:
             else:
                 log.warning("blocked %s %s: %s", request.method, path, decision.reason)
             self._record(outcome, status=decision.status)
-            text = stopped(decision.reason, self.tutorial)
+            text = refusal_words(decision, self.tutorial)
             return upstream_error(text, decision.status, shape=error_shape(upstream, prepared))
-        if not _visible(self.request_audit, turn, sent_under):
-            # M1: an exception in use is visible while it is used; unseen, it is not used (503, nothing sent).
+        approvals = parts.ids if parts is not None else ()
+        if not _visible(self.request_audit, turn, sent_under, approvals):
+            # M1: an exception or an approval in use is visible while it is used; unseen, it is not used (503, nothing
+            # sent).
             reason = "request exception status could not be kept visible"
             log.warning("not sent %s: %s", path, reason)
             turn.refused(refuse("http", upstream.name, "envelope-state-unavailable", reason, 503))
@@ -1260,7 +1682,7 @@ class Forwarder:
         # its AWS credentials read, AWS's second attempt), by the same reading: one that ended or was revoked meanwhile
         # sends nothing more.
         again = await self._judged_again(
-            turn, upstream, prepared, envelope, used, sent_under, request.method, wire, body
+            turn, upstream, prepared, envelope, used, sent_under, request.method, wire, body, parts=parts
         )
         if again is not None:
             return again
@@ -1282,7 +1704,7 @@ class Forwarder:
                 self._record(outcome, status=400, error=error.code)
                 return upstream_error(str(error) + ". Nothing was sent", 400, shape="bedrock")
             again = await self._judged_again(
-                turn, upstream, prepared, envelope, used, sent_under, request.method, wire, body
+                turn, upstream, prepared, envelope, used, sent_under, request.method, wire, body, parts=parts
             )
             if again is not None:
                 return again
@@ -1327,8 +1749,9 @@ class Forwarder:
                     self._record(outcome, status=400, error=error.code)
                     return upstream_error(f"{error}. {_FURTHER}", 400, shape="bedrock")
                 again = await self._judged_again(
-                    turn, upstream, prepared, envelope, used, sent_under, request.method, wire, body, sent=True
-                )
+                    turn, upstream, prepared, envelope, used, sent_under, request.method, wire, body, sent=True,
+                    parts=parts,
+                )  # fmt: skip
                 if again is not None:  # no further attempt sent; its first may have been delivered or processed
                     self._record(outcome, status=again.status_code, error="exception")
                     return again

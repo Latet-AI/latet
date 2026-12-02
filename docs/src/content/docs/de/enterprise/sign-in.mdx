@@ -483,13 +483,17 @@ einer Gruppe haben ihre Rollen und verlieren sie, wenn sie die Gruppe verlassen.
 | --- | --- | --- |
 | Benutzer | die eigenen Daten und die API-Schlüssel, die sie steuern | ihre Einstellungen, oberhalb der Untergrenze des Unternehmens; die eines gesteuerten Schlüssels |
 | Gruppenleitung | die Berichte ihrer Gruppen | nichts |
-| Sicherheit | jeden Bericht | die Vorgaben, Begriffe, Freigaben, SIEM |
+| Sicherheit | jeden Bericht; unter zentralen Freigaben die Texte der Personen und die Werte einer Karte des Unternehmens, in einer Sitzung der Unternehmensanmeldung | die Vorgaben, Begriffe, Freigaben, SIEM |
 | Auditor | Berichte, den Verlauf der Vorgaben und das Administrationsprotokoll, nur lesend | nichts |
 | Administrator | Personen, Gruppen und API-Schlüssel | Anmeldung, Rollen, die Lizenz, API-Schlüssel und wer sie steuert |
 
 Auf der Befehlszeile heißen die Rollen `group-lead`, `security`, `auditor` und `admin`. Eine Gruppenleitung sieht die
-Berichte jeder Gruppe, in der sie ist. Keine Rolle gibt Einsicht in die Werte, Texte oder den Verlauf einer anderen
-Person. Ein Administrator, der für jemanden einen Code erzeugt und sich als diese Person verbindet, wird im
+Berichte jeder Gruppe, in der sie ist. Keine Rolle gibt Einsicht in den Tresor oder den Verlauf einer anderen Person.
+Unter [zentralen Freigaben](../approvals/) öffnet die Rolle Sicherheit die Texte einer anderen Person im Live-Prüfer und
+die Werte einer Karte des Unternehmens unter Neu in Anfragen, nur in einer Sitzung, die mit der Unternehmensanmeldung
+geöffnet wurde, und nichts wird angezeigt, bevor das Öffnen im Administrationsprotokoll erfasst ist: das erste Öffnen
+eines Textes durch jede Person der Rolle, die Werte einer Karte des Unternehmens höchstens einmal pro Stunde für jede
+Person und Karte. Ein Administrator, der für jemanden einen Code erzeugt und sich als diese Person verbindet, wird im
 Administrationsprotokoll aufgezeichnet und dieser Person angezeigt: 14 Tage lang in einem Hinweis und immer in der Liste
 ihrer Rechner (siehe [Einen Rechner verbinden](#einen-rechner-verbinden)).
 

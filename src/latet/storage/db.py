@@ -4,7 +4,14 @@ is how it was found (``decoded``: 1 where the text's escapes read as what they s
 an entry kept before Latet 0.9.10 recorded it).
 
 Every statement names the columns it reads and writes, as 0.9.9's do: a vault with a column more, of a later Latet's,
-stays one an earlier Latet opens, and its new entries say nothing of how they were found (NULL)."""
+stays one an earlier Latet opens, and its new entries say nothing of how they were found (NULL).
+
+The approved new parts (``state.local.LocalParts``) are kept here too, each sealed whole (it holds a request's value, a
+member's name, its place) and bound to its id and to the write that made it, which the counter's own sealed row names:
+a row written back over a later write of it is never read. So are the cards that wait for a person (``gateway.cards``),
+their parts' tallies and the refused parts' records: each row sealed whole, bound to its scope, its id and the counter
+it was written at, and ``card_counters`` keeping, sealed, the highest counter written for each, so that a row below it
+(a decided card written back) is never read; a decided or dropped card's row goes, its counter row kept 30 days."""
 
 from __future__ import annotations
 
@@ -16,7 +23,8 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -58,6 +66,40 @@ CREATE TABLE IF NOT EXISTS image_decisions (
     data BLOB NOT NULL,            -- sealed JSON: the rectangles you drew on it, or that you withheld it
     ts REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS approved_parts (
+    id TEXT PRIMARY KEY,           -- the approval's id
+    written INTEGER NOT NULL,      -- the parts' counter at the write that made the row as it is
+    data BLOB NOT NULL             -- sealed JSON, bound to its id and written: the approval, the part it approves whole
+);
+CREATE TABLE IF NOT EXISTS parts_counter (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    counter INTEGER NOT NULL,      -- moved by every write of approved_parts, in its transaction: it only grows
+    data BLOB NOT NULL             -- sealed JSON: the counter, and the write each row of approved_parts is at
+);
+CREATE TABLE IF NOT EXISTS cards (
+    id TEXT PRIMARY KEY,           -- the card's id
+    scope TEXT NOT NULL,           -- its scope, "<kind>:<owner>" (an identity's or a key's id, never a value)
+    counter INTEGER NOT NULL,      -- the write the row is at: card_counters says the one it must be
+    data BLOB NOT NULL             -- sealed JSON, bound to its scope, id and counter: the card, its parts whole
+);
+CREATE TABLE IF NOT EXISTS part_tally (
+    id TEXT PRIMARY KEY,           -- a tally's id: who met one part of a scope, destination and profile, how often
+    scope TEXT NOT NULL,
+    counter INTEGER NOT NULL,
+    data BLOB NOT NULL             -- sealed JSON, bound as a card's: the part, its requesters, requests and example
+);
+CREATE TABLE IF NOT EXISTS refused_parts (
+    id TEXT PRIMARY KEY,           -- a refused part's record's id
+    scope TEXT NOT NULL,
+    counter INTEGER NOT NULL,
+    data BLOB NOT NULL             -- sealed JSON, bound as a card's: the part, when it was refused, asked again or not
+);
+CREATE TABLE IF NOT EXISTS card_counters (
+    id TEXT PRIMARY KEY,           -- a card's, a tally's or a refused part's id
+    counter INTEGER NOT NULL,      -- the highest write of that row: it only grows
+    ended INTEGER,                 -- when its card was decided or dropped, kept 30 days; NULL while its row lasts
+    data BLOB NOT NULL             -- sealed JSON, bound to its id: the counter and the end
+);
 """
 _REVIEW_DAYS = 90  # a text not resent for this long is reviewed again if it ever comes back
 _ENTITY = "SELECT id, etype, eclass, original, surrogate, counter, created, rule, decoded"
@@ -65,6 +107,52 @@ FORGET = "DELETE FROM entities WHERE id = ?"  # what Forget does to a vault: thi
 FORGET_ANSWER = "DELETE FROM reviews WHERE key = ?"  # and to the local reviewer's answers that hold a value forgotten
 _SETTLE_WAIT_MS = 250  # how long writing the journal into the file waits for another program's read (``settle``)
 _BUSY_MS = 5000  # the stores' own wait on another program (sqlite3.connect's five seconds)
+# What the parts' counter row is sealed with beside its JSON: its own name, so that no other sealed bytes stand in it.
+_PARTS_INDEX = b"parts-counter"
+
+
+def _part_bound(part_id: str, written: int) -> bytes:
+    """What a row of approved_parts is sealed with beside its JSON: its id and the counter it was written at, so that
+    its sealed bytes are that row's, at that write, alone."""
+    return f"approved-part:{part_id}:{written}".encode()
+
+
+# The tables of what waits for a person (gateway.cards), each row bound to its counter in card_counters.
+_CARD_TABLES = ("cards", "part_tally", "refused_parts")
+_ENDED_KEPT = 30 * 86400  # a decided or dropped card's counter row is kept this long, in seconds
+
+
+def _card_bound(scope: str, row_id: str, counter: int) -> bytes:
+    """What a row of cards, part_tally or refused_parts is sealed with beside its JSON: its scope, its id and the
+    counter it was written at (``<kind>:<owner>:<id>:<counter>``), so that its sealed bytes are that row's, at that
+    write, alone."""
+    return f"{scope}:{row_id}:{counter}".encode()
+
+
+def _counter_bound(row_id: str) -> bytes:
+    """What a row of card_counters is sealed with beside its JSON: whose counter it is."""
+    return f"card-counter:{row_id}".encode()
+
+
+class RowStale(Exception):
+    """A card's, a tally's or a refused part's row is not at the write it was read at: another write moved it, or it
+    ended. Nothing was written."""
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class CardRow:
+    """One row ``Store.write_cards`` writes: in ``table``, of ``id`` and ``scope`` (``<kind>:<owner>``), at
+    ``counter`` (one past the one kept for it, 1 for a new row), its JSON ``text`` kept sealed, or None for a row that
+    goes. Its text is the client's: its repr names its table, id, counter and whether it is kept, alone."""
+
+    table: str
+    id: str
+    scope: str
+    counter: int
+    text: str | None
+
+    def __repr__(self) -> str:
+        return f"CardRow(table={self.table!r}, id={self.id!r}, counter={self.counter}, kept={self.text is not None})"
 
 
 def settle(db: sqlite3.Connection, vacuum: bool = False) -> bool:
@@ -191,12 +279,14 @@ class Store:
             if modules.kept(rule) != rule:
                 self._db.execute("UPDATE entities SET rule = ? WHERE id = ?", (modules.kept(rule), entity_id))
 
-    def seal(self, text: str) -> bytes:
+    def seal(self, text: str, bound: bytes | None = None) -> bytes:
+        """``text`` sealed with the vault's key; ``bound``: what else it is sealed with (AES-GCM's associated data),
+        which opening it needs too, so that the sealed bytes stand for nothing else."""
         nonce = os.urandom(12)
-        return nonce + self._aead.encrypt(nonce, text.encode(), None)
+        return nonce + self._aead.encrypt(nonce, text.encode(), bound)
 
-    def open(self, blob: bytes) -> str:
-        return self._aead.decrypt(blob[:12], blob[12:], None).decode()
+    def open(self, blob: bytes, bound: bytes | None = None) -> str:
+        return self._aead.decrypt(blob[:12], blob[12:], bound).decode()
 
     def _entity(self, row: Any) -> Entity | None:
         """A row as an entity; None when it was sealed with another root key (counted in ``unreadable``)."""
@@ -325,6 +415,238 @@ class Store:
         """Every answer the local reviewer remembered: what it read is read again."""
         with self._lock:
             self._db.execute("DELETE FROM reviews")
+
+    def _parts_index(self) -> tuple[int, dict[str, int] | None]:
+        """The parts' counter as its row holds it in clear, and, from the same row sealed, the write each row of
+        approved_parts is at: None where it does not open (another root key's, or changed) or holds another counter."""
+        row = self._db.execute("SELECT counter, data FROM parts_counter WHERE one = 1").fetchone()
+        if row is None:
+            return 0, {}
+        counter = int(row[0])
+        try:
+            index = json.loads(self.open(row[1], _PARTS_INDEX))
+        except Exception:  # sealed with another root key, or changed
+            return counter, None
+        rows = index.get("rows") if isinstance(index, dict) else None
+        if (
+            not isinstance(index, dict)
+            or type(index.get("counter")) is not int
+            or index["counter"] != counter
+            or not isinstance(rows, dict)
+            or not all(type(written) is int for written in rows.values())
+        ):
+            return counter, None
+        return counter, rows
+
+    def _parts_opened(self, index: dict[str, int] | None) -> tuple[dict[str, str], int]:
+        """Each row of approved_parts that opens at the write the index names for it, by id; and how many others."""
+        opened: dict[str, str] = {}
+        others = 0
+        for part_id, written, data in self._db.execute("SELECT id, written, data FROM approved_parts").fetchall():
+            if index is None or index.get(part_id) != written:
+                others += 1  # written back over a later write of it, or named by an index that does not open
+                continue
+            try:
+                opened[part_id] = self.open(data, _part_bound(part_id, written))
+            except Exception:  # sealed with another root key, or its bytes another row's
+                others += 1
+        return opened, others
+
+    def load_parts(self) -> tuple[dict[str, str], int]:
+        """The approved new parts kept, each one's JSON opened, by id, and the parts' counter. A row that the counter's
+        index does not name at the write it holds (one written back over a later write of it), whose sealed bytes are
+        another row's, or that another root key sealed, is left out: it grants nothing. The counter's row and the rows
+        are read in one transaction, at one moment: another process writing between the two reads tears nothing."""
+        with self._lock:
+            self._db.execute("BEGIN")
+            try:
+                counter, index = self._parts_index()
+                opened, others = self._parts_opened(index)
+            finally:
+                if self._db.in_transaction:
+                    self._db.execute("COMMIT")
+        if others:
+            log.warning("%d approved new parts kept cannot be read: they grant nothing", others)
+        return opened, counter
+
+    def _parts_write(self, update: Callable[[dict[str, str]], Mapping[str, str | None]]) -> int:
+        """``write_parts``'s change, inside the transaction its caller holds: the counter after it."""
+        counter, index = self._parts_index()
+        opened, _ = self._parts_opened(index)
+        changes = dict(update(dict(opened)))
+        if not changes:
+            return counter
+        counter += 1
+        rows = {part_id: (index or {})[part_id] for part_id in opened}
+        for part_id, text in changes.items():
+            if text is None:
+                rows.pop(part_id, None)
+                continue
+            self._db.execute(
+                "INSERT OR REPLACE INTO approved_parts (id, written, data) VALUES (?, ?, ?)",
+                (part_id, counter, self.seal(text, _part_bound(part_id, counter))),
+            )
+            rows[part_id] = counter
+        # Those deleted, and those that no index names any more, which could never be read again.
+        kept = self._db.execute("SELECT id FROM approved_parts").fetchall()
+        gone = [(part_id,) for (part_id,) in kept if part_id not in rows]
+        self._db.executemany("DELETE FROM approved_parts WHERE id = ?", gone)
+        self._db.execute(
+            "INSERT OR REPLACE INTO parts_counter (one, counter, data) VALUES (1, ?, ?)",
+            (counter, self.seal(json.dumps({"counter": counter, "rows": rows}), _PARTS_INDEX)),
+        )
+        return counter
+
+    def write_parts(self, update: Callable[[dict[str, str]], Mapping[str, str | None]]) -> int:
+        """Change the approved new parts in one transaction: ``update`` is given those kept, as ``load_parts`` opens
+        them, and answers, by id, the JSON to keep for each one it changes, or None for one it deletes (should it raise,
+        nothing is written). When it changes some, the counter moves by one, each row written is bound to it, the index
+        names the write every row is at, and a row no index names any more goes. The counter after it: as it was where
+        nothing changed."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                counter = self._parts_write(update)
+                self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+        return counter
+
+    def _card_counters(self) -> dict[str, tuple[int, int | None]]:
+        """Each counter row of card_counters that opens and agrees with itself (its clear counter and end the sealed
+        ones), by id: its counter and when its row ended (None while it lasts). One that does not names nothing."""
+        kept: dict[str, tuple[int, int | None]] = {}
+        rows = self._db.execute("SELECT id, counter, ended, data FROM card_counters").fetchall()
+        for row_id, counter, ended, data in rows:
+            try:
+                sealed = json.loads(self.open(data, _counter_bound(row_id)))
+            except Exception:  # sealed with another root key, or its bytes another row's
+                sealed = None
+            if (
+                not isinstance(sealed, dict)
+                or type(sealed.get("counter")) is not int
+                or sealed["counter"] != counter
+                or sealed.get("ended") != ended
+            ):
+                continue
+            kept[row_id] = (counter, ended)
+        return kept
+
+    def load_cards(self) -> dict[str, dict[str, tuple[str, int, str]]]:
+        """The cards, tallies and refused parts kept, by table (cards, part_tally, refused_parts) and id: each row's
+        scope, counter and JSON opened. A row whose counter row does not name it at the counter it holds (written back
+        below a later write, or ended), that no counter row names, or whose sealed bytes are another row's or another
+        root key's, is left out: it counts for nothing. Read in one transaction, at one moment."""
+        found: dict[str, dict[str, tuple[str, int, str]]] = {}
+        others = 0
+        with self._lock:
+            self._db.execute("BEGIN")
+            try:
+                counters = self._card_counters()
+                for table in _CARD_TABLES:
+                    rows: dict[str, tuple[str, int, str]] = {}
+                    query = f"SELECT id, scope, counter, data FROM {table}"  # noqa: S608 (a table of _CARD_TABLES)
+                    for row_id, scope, counter, data in self._db.execute(query).fetchall():
+                        live = counters.get(row_id)
+                        if live is None or live[1] is not None or live[0] != counter:
+                            others += 1
+                            continue
+                        try:
+                            rows[row_id] = (scope, counter, self.open(data, _card_bound(scope, row_id, counter)))
+                        except Exception:  # sealed with another root key, or its bytes another row's
+                            others += 1
+                    found[table] = rows
+            finally:
+                if self._db.in_transaction:
+                    self._db.execute("COMMIT")
+        if others:
+            log.warning("%d cards, tallies or refused parts kept cannot be read: they count for nothing", others)
+        return found
+
+    def write_cards(
+        self,
+        rows: Sequence[CardRow],
+        *,
+        now: int,
+        parts: Callable[[dict[str, str]], Mapping[str, str | None]] | None = None,
+        end_cards: Iterable[str] = (),
+    ) -> int:
+        """Write ``rows`` in one transaction, with ``parts`` (``write_parts``'s change of the approved new parts, a
+        decision's approvals) and the end of ``end_cards`` (each card at the write after its own, unchecked): each row
+        at ``counter``, one past the one its counter row keeps (1 for a new row), sealed and bound to its scope, id and
+        counter, or gone: a card's counter row kept, ended at ``now``, for 30 days; a tally's or a refused part's
+        deleted with it (a row no counter row names is never read). Raises ``RowStale`` for a row not at the write it
+        was read at, or ended: nothing is written. A row no counter row names at its counter any more, and a counter
+        row that does not read, go; so do counter rows ended 30 days before ``now``. The approved parts' counter after
+        it (as it was without ``parts``)."""
+        written = list(rows)
+        ids = {row.id for row in written}
+        if len(ids) != len(written) or any(row.table not in _CARD_TABLES for row in written):
+            raise ValueError("each row once, in a table of cards, tallies or refused parts")
+        deleted = False
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                counters = self._card_counters()
+                for card_id in end_cards:
+                    live = counters.get(card_id)
+                    if live is not None and live[1] is None and card_id not in ids:
+                        written.append(CardRow("cards", card_id, "", live[0] + 1, None))
+                for row in written:
+                    live = counters.get(row.id)
+                    kept = 0 if live is None else live[0]
+                    if (live is not None and live[1] is not None) or row.counter != kept + 1:
+                        raise RowStale("a row is not at the write it was read at")
+                    ended = None if row.text is not None else now
+                    if row.text is None:
+                        self._db.execute(f"DELETE FROM {row.table} WHERE id = ?", (row.id,))  # noqa: S608
+                        deleted = True
+                        # A tally's or a refused part's counter row goes with it: no row is read without one.
+                        if row.table != "cards":
+                            self._db.execute("DELETE FROM card_counters WHERE id = ?", (row.id,))
+                            counters.pop(row.id, None)
+                            continue
+                    else:
+                        sealed = self.seal(row.text, _card_bound(row.scope, row.id, row.counter))
+                        self._db.execute(
+                            f"INSERT OR REPLACE INTO {row.table} (id, scope, counter, data) VALUES (?, ?, ?, ?)",  # noqa: S608
+                            (row.id, row.scope, row.counter, sealed),
+                        )
+                    self._db.execute(
+                        "INSERT OR REPLACE INTO card_counters (id, counter, ended, data) VALUES (?, ?, ?, ?)",
+                        (
+                            row.id,
+                            row.counter,
+                            ended,
+                            self.seal(json.dumps({"counter": row.counter, "ended": ended}), _counter_bound(row.id)),
+                        ),
+                    )
+                    counters[row.id] = (row.counter, ended)
+                # What could never be read again: a row no counter row names at its counter (written back, or left by
+                # a write that ended it), and a counter row that does not read; then the ends 30 days old.
+                for table in _CARD_TABLES:
+                    for row_id, counter in self._db.execute(f"SELECT id, counter FROM {table}").fetchall():  # noqa: S608
+                        live = counters.get(row_id)
+                        if live is None or live[1] is not None or live[0] != counter:
+                            self._db.execute(f"DELETE FROM {table} WHERE id = ?", (row_id,))  # noqa: S608
+                            deleted = True
+                for (row_id,) in self._db.execute("SELECT id FROM card_counters").fetchall():
+                    if row_id not in counters:
+                        self._db.execute("DELETE FROM card_counters WHERE id = ?", (row_id,))
+                self._db.execute(
+                    "DELETE FROM card_counters WHERE ended IS NOT NULL AND ended <= ?", (now - _ENDED_KEPT,)
+                )
+                counter = self._parts_write(parts) if parts is not None else self._parts_index()[0]
+                self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+            if deleted:  # a decided card's sealed data overwritten where it was, into the file (``settle``)
+                settle(self._db)
+        return counter
 
     def forget_entity(self, entity_id: str) -> None:
         """Forget a value: here, and in every copy `latet upgrade` took of this vault (``copies``)."""

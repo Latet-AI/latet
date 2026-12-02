@@ -87,6 +87,25 @@ communs ; le guide de publication et le reste de la documentation publique reste
 Une entrée du modèle ou une case cochée ne prouve rien à elle seule. Un bilan ne vaut que pour les sources et le
 périmètre indiqués ; signalez explicitement les campagnes incomplètes et les étapes de publication en attente.
 
+## Ce qu'une version déclare
+
+Une version peut apprendre à Latet quelque chose qu'il demandait jusque-là d'approuver : une nouvelle valeur, une
+forme d'identifiant ou de clé de cache, un modèle, ou un champ avec sa valeur. Pour chacune de ces parties, le commit
+de la version ajoute :
+
+- une entrée dans `DECLARED`, dans `src/latet/gateway/declared_parts.py` : le profil de requête, le nom de la
+  destination, le type, l'emplacement, et la valeur ou la forme exactement comme ses approbations les nomment, avec la
+  version qui la déclare ;
+- son témoin dans `WITNESSES`, dans `tests/unit/test_declared_parts.py` : un corps de requête qui porte la partie à son
+  emplacement. Les tests vérifient que chaque entrée a un témoin et que la version lit chaque témoin sans rien laisser
+  à approuver, même avec `refuse`.
+
+Au premier démarrage de la version, chaque approbation de cette partie précise, donnée pour sa valeur, apparaît comme
+**Désormais connue de Latet** : elle ne laisse plus rien passer, puisque Latet connaît la partie lui-même, et elle
+quitte la liste 30 jours plus tard. Sur un serveur, le journal d'administration consigne chacune sous
+`approval.new_part.declared`, par type et emplacement, jamais avec la valeur. Une approbation donnée pour le type seul,
+ou pour un autre emplacement, une autre destination, un autre profil de requête ou une autre valeur, reste telle quelle.
+
 ## Publications distinctes du client
 
 Les tags `sdk-python-v*` du client Python utilisent `.github/workflows/sdk-python-release.yml` et des versions

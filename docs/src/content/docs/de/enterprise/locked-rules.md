@@ -49,12 +49,14 @@ dem Standardwert von Latet zu sperren, schreiben Sie sie in die Datei.
 - **Hinweise für den lokalen Prüfer** in den Vorgaben erhält er immer, vor den Hinweisen der Person.
 - **Auch in jedem Projekt:** Latet bleibt in jedem Projekt eingeschaltet, und die eigenen Einstellungen eines Projekts
   bringen es nie unter die Untergrenze.
-- **Neue Elemente in Anfragen:** `unknown_members: refuse` lehnt für jede Person und jeden API-Schlüssel ein Element
-  einer Anfrage ab, das noch kein Anfrageprofil nennt, wie Latet es vor 0.15.0 tat, wobei ein Text oder eine Liste von
-  Texten außerhalb eines Elements des Anbieters bei einer Anfrage, die Latet nur prüft (Claude Code, Bedrock, Vertex),
-  weiterhin hinausgeht, sobald die abschließende Prüfung sie gelesen hat ([Neue Elemente in
-  Anfragen](../../getting-started/upgrading-to-0-11/#neue-elemente-in-anfragen)); `unknown_members: check` sperrt
-  nichts, da jeder sie ablehnen kann.
+- **Neue Elemente und Werte:** `unknown_members: ask` lässt für jede Person und jeden API-Schlüssel eine Anfrage, die
+  etwas enthält, das Latet noch nicht kennt (ein Element, das kein Anfrageprofil nennt, einen neuen Wert, eine neue Form
+  von ID oder Cache-Schlüssel, ein neues Modell), auf eine Freigabe warten, und niemand kann `check` setzen;
+  `unknown_members: refuse` lehnt eine solche Anfrage für alle ab, wie Latet es vor 0.15.0 tat, auch wegen eines
+  Textfelds, das kein Profil nennt, bei einer Anfrage, die Latet nur prüft (Claude Code, Bedrock, Vertex)
+  ([Neue Elemente und Werte](../../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)).
+  `unknown_members: check` sperrt nichts, da jeder fragen oder ablehnen kann. Mit zentralen Freigaben entscheidet das
+  Sicherheitsteam über das, was wartet, für alle ([Neu in Anfragen](../approvals/#neu-in-anfragen)).
 
 `latet policy check policy.yaml` liest eine Datei, bevor sie in Kraft gesetzt wird: was sie sperrt, was sie jeder
 Person überlässt, wessen Ausnahmen zählen und was darin nicht gelesen werden konnte. Eine Einstellung mit einem Fehler
@@ -127,6 +129,11 @@ entscheidet), und gewährt nichts. Damit Personen unter `company` Anfrageausnahm
 API-Schlüssels über die Administration genehmigt die Ausnahmen, die es hinzufügt, weiterhin. Bei beiden Werten gewährt
 eine wartende Ausnahme nichts und wird nie abgelehnt, weil sie unter die Vorgaben ginge: Was die Vorgaben beurteilen,
 ist ihre Genehmigung, wenn sie kommt.
+
+Mit `company` und einer Lizenz, die `approvals` enthält, geht auch das, was Anfragen enthalten und Latet noch nicht
+kennt, an das Sicherheitsteam, wie unter `--changes security`, und eine einzige Freigabe des Sicherheitsteams lässt jede
+Person und jeden API-Schlüssel durch ([Neu in Anfragen](../approvals/#neu-in-anfragen)); Freigaben, die eine Person
+selbst für solches Neues erteilt hat, lassen dann nichts durch.
 
 ## Auf einem Latet-Server
 

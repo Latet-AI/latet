@@ -4,6 +4,7 @@
 local name model reads a request's new members at once, as masking reads a document, in the time it has: past it,
 nothing of the request is checked or recorded (``NewMembersUnread``)."""
 
+import gc
 import time
 
 import pytest
@@ -14,7 +15,7 @@ from latet.engine.detectors.ner import NerDetector, PastDeadline
 from latet.engine.masker import Masker
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Vault
-from latet.engine.verifier import NEW_MEMBERS_READ_SECONDS, NewMembersUnread, Verifier
+from latet.engine.verifier import NEW_MEMBERS_READ_SECONDS, NewMembersUnread, Verifier, VerifyResult
 from latet.gateway import mediate, new_members
 from latet.storage.exchanges import safe_leaks
 
@@ -160,18 +161,41 @@ class _Counted:
         return [self.spans.predict(text, max_tokens) for text in texts]
 
 
+def _timed_reads(texts: list[str]) -> list[tuple[float, _Counted, Verifier, VerifyResult]]:
+    """Three reads of ``texts``, each by a verifier and a name model of its own, timed with the collector off: how
+    long each took, its model, its verifier and what it found. On CI's Linux runner one such read once took 1.07 s,
+    where it takes about 0.1 s on this computer: a pass of the collector over a whole test session's objects, or a
+    runner's pause, landed in it (as in ``tests/ee/test_policy.py``'s raises). A read slow every time is slow in all
+    three."""
+    tries = []
+    collecting = gc.isenabled()
+    gc.collect()
+    gc.disable()
+    try:
+        for _ in range(3):
+            model = _Counted(("Mario Rossi", PERSON))
+            verifier = Verifier(Masker(Vault(ROOT_KEY), [NerDetector(model)]))
+            started = time.perf_counter()
+            result = verifier.verify([], "s", new_members=texts, deadline=time.monotonic() + 5)
+            tries.append((time.perf_counter() - started, model, verifier, result))
+    finally:
+        if collecting:
+            gc.enable()
+    return tries
+
+
 @pytest.mark.timing
 def test_many_new_member_texts_are_read_by_the_name_model_at_once():
     """As many distinct texts as the new rule reads of one request: one run of the model, none read alone, well under
-    a second; found clean, they are not read again."""
-    model = _Counted(("Mario Rossi", PERSON))
-    verifier = Verifier(Masker(Vault(ROOT_KEY), [NerDetector(model)]))
+    a second (the best of three reads); found clean, they are not read again."""
     texts = [f"mode number {index}" for index in range(new_members.TEXTS - 1)] + ["call Mario Rossi"]
-    started = time.monotonic()
-    result = verifier.verify([], "s", new_members=texts, deadline=time.monotonic() + 5)
-    assert time.monotonic() - started < 1
-    assert (model.runs, model.alone) == (1, 0)
-    assert [leak.etype for leak in result.blocking] == ["PERSON"]
+    tries = _timed_reads(texts)
+    took = [round(seconds, 3) for seconds, *_ in tries]
+    assert min(took) < 1, took
+    for _, model, _, result in tries:
+        assert (model.runs, model.alone) == (1, 0)
+        assert [leak.etype for leak in result.blocking] == ["PERSON"]
+    _, model, verifier, _ = tries[-1]
     assert verifier.verify([], "s", new_members=texts[:-1]).blocking == []
     assert (model.runs, model.alone) == (1, 0)  # found clean before: not read again
 

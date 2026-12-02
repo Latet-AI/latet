@@ -105,7 +105,12 @@ def test_two_workers_answer_on_one_port(running):
         assert row["worker"] in (0, 1) and row["memory"] > 0 and row["ready"] is True
         assert set(row) == {"instance", "worker", "version", "edition", "ready", "memory", "spaces", "index"}
         assert row["edition"] in ("community", "enterprise")  # the edition each worker runs
-    assert {supervisor.said(0)["instance"], supervisor.said(1)["instance"]} == answered
+    # The beat reaches Valkey and the supervisor's pipe each in its own time (the worker's link hands it to the pipe at
+    # its next look, 0.25 s later at most): a worker read ready above may not be heard by the supervisor yet.
+    deadline = time.monotonic() + STARTED
+    while {(supervisor.said(worker) or {}).get("instance") for worker in (0, 1)} != answered:
+        assert time.monotonic() < deadline, (supervisor.said(0), supervisor.said(1))
+        time.sleep(0.1)
 
 
 def _listening_here(port: int) -> int:

@@ -25,7 +25,8 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from starlette.responses import Response
@@ -36,15 +37,22 @@ from websockets.frames import CloseCode
 
 from latet.engine.pipeline import RequestScope, request_scope
 from latet.gateway import request_policy, request_profiles, request_transport
+from latet.gateway.approved_parts import NO_PARTS, Destination, destination_origin
 from latet.gateway.capture import Capture
 from latet.gateway.coverage import EnvelopeProof, EnvelopeRefused, envelope_of, frame_envelope, inventory
 from latet.gateway.forward import (
     REDIRECTED,
+    RequestParts,
+    approvals_ended,
+    carded,
     decision_passes,
     error_shape,
     history_coverage,
+    kept_visible,
     marked,
     redirected,
+    refusal_words,
+    settled,
     stopped,
     upstream_error,
 )
@@ -52,9 +60,11 @@ from latet.gateway.headers import WS_HANDSHAKE_DROP, unread_redacted
 from latet.gateway.launch_authority import ABSENT, REQUEST_LAUNCH, RequestLaunch
 from latet.gateway.lease import ExchangeLease
 from latet.gateway.mediate import STOPPED_ANSWER, VERIFY, Mediator, Prepared, WSResponseRewriter
-from latet.gateway.outcome import Block, decide, finalize, policy_for, refuse, response_plan
+from latet.gateway.new_parts import waiting
+from latet.gateway.outcome import PARTS_WAITING, Block, Pass, decide, finalize, policy_for, refuse, response_plan
+from latet.gateway.profile_ids import WS_SUFFIX
 from latet.gateway.recorder import Outcome, Recorder, ResponseCapture, agent_of
-from latet.gateway.request_audit import RequestAudit, emit_decision, reason_code, route_code
+from latet.gateway.request_audit import RequestAudit, SafeDecisionRecord, emit_decision, reason_code, route_code
 from latet.gateway.request_policy import LocalAuthority
 from latet.gateway.request_transport import SendRefusal
 from latet.gateway.response_finalizer import ResponseFinalizer, drain_task
@@ -63,6 +73,9 @@ from latet.protocols import sse
 from latet.protocols.sse import MAX_DECODED, ResponseTooLarge, TooManyEvents, too_large, too_many
 from latet.server import egress
 from latet.server.egress import EgressRefused
+
+if TYPE_CHECKING:
+    from latet.gateway.parts_service import NewParts
 
 # Handshake response headers that belong to each leg's own negotiation.
 _ACCEPT_DROP = WS_HANDSHAKE_DROP | {"date", "server", "content-length", "content-type"}
@@ -78,6 +91,19 @@ _LIVE_UNREAD = "latet: Latet does not read Google's Live API yet, so it does not
 _CANNOT_GO_ON = "latet: this connection could not go on: nothing more of it was sent"
 # A handshake the guarded transport would not open as it was decided (never in Phase 1).
 _NOT_CONNECTED = "latet: Latet could not open this connection as it was decided: nothing was sent"
+# Why a WebSocket is closed (1008) at a frame of its client's: an approval a frame it sent before used was revoked,
+# refused for oneself, suspended or ended since (notes/unknown-values-design.md §5). Neither that frame nor any after
+# it was sent; a connection whose frames never used it goes on.
+_APPROVAL_ENDED = "latet: an approval this connection used is no longer in force: nothing more was sent"
+# A frame whose approvals could not be judged (their clock or the approvals kept could not be read), as over HTTP: not
+# sent on their word.
+_PARTS_UNREAD = "request exception state unavailable"
+# M1, as over HTTP: an approval's use that could not be kept visible is not used.
+_UNSEEN = "request exception status could not be kept visible"
+# What a frame sent under approvals is counted as (M1): a frame's (3), sent once, its answer not correlated.
+_FRAME_SENT = SafeDecisionRecord(source=3, outcome=2, coverage=1, attempts=1)
+# What the log says of a WebSocket that an approval no longer in force ended: Latet's words alone.
+_ENDED_LOG = "an approval its turns used is not in force"
 # A gateway with no mediator (no request protection): what the same request over HTTP is told, in a close's reason.
 _UNPROTECTED = "latet: request protection is unavailable: nothing was sent"
 # D5, in a close's reason (at most 123 bytes): Latet is off in the socket's project, so it opens nothing there.
@@ -93,6 +119,22 @@ _CONNECTIONS = itertools.count(1)
 
 
 log = logging.getLogger(__name__)
+
+
+def frame_destination(upstream: Upstream, wire: str) -> Destination | None:
+    """The destination the approvals of a connection's frames are looked up by (design §4): its route's name and the
+    origin of the URL a request over HTTP on its path goes to (``Upstream.target``, never the connection's ``wss``
+    form, which ``destination_origin`` keeps apart), so that what was approved over HTTP admits the same place in a
+    frame, and two destinations at one address stay two. None where that URL names no origin: nothing of its frames is
+    looked up then, and what waits waits with no card, as over HTTP."""
+    try:
+        return Destination(upstream.name, destination_origin(upstream.target(wire, "")))
+    except ValueError:
+        return None
+
+
+async def _local_fresh() -> tuple[datetime, bool]:
+    return datetime.now(UTC), False
 
 
 def _ends_turn(data: str, ends: frozenset[str] = _TURN_ENDS) -> bool:
@@ -229,9 +271,21 @@ async def relay(
     pin: Callable[[str], Awaitable[tuple[str, str, dict[str, Any]]]] | None = None,
     personal: Callable[[], set[str]] | None = None,
     request_audit: RequestAudit | None = None,
+    new_parts: NewParts | None = None,
+    parts_fresh: Callable[[], Awaitable[tuple[datetime, bool]]] | None = None,
+    requester: str = "",
 ) -> None:
     """``pin`` and ``personal``: on a Latet server, how a destination of the identity's own is reached (the address
-    checked when the server connects) and the names of those destinations, as the forwarder's."""
+    checked when the server connects) and the names of those destinations, as the forwarder's.
+
+    ``new_parts``: the approved new parts and their cards (``parts_service.NewParts``), which a ``response.create``
+    frame takes (notes/unknown-values-design.md §5, F-2 re-ruled for them alone: still no request exception), looked
+    up by the destination the connection was opened to (``frame_destination``) and its handshake's HTTP profile, for
+    ``requester`` (the identity on a server, ``""`` on a computer), by the time ``parts_fresh`` reads (the forwarder's
+    ``exception_fresh``: a server's database clock); judged before any reviewer is asked, again after the reviews and
+    right before the frame is sent. A frame whose parts wait opens or joins a card and is answered an error frame;
+    a connection keeps the approvals its frames used, and one of them no longer in force closes it (1008) at its next
+    frame, nothing more of it sent. None: none kept, and a frame whose parts wait waits with no card."""
     shook = None
     handshake_route = 0
     handshake_attempts = handshake_answers = handshake_status = None
@@ -273,7 +327,7 @@ async def relay(
         # The handshake as it came, before any change: each frame's envelope is the socket's route with the frame.
         handshake = envelope_of(websocket.scope, "ws-handshake", upstream.name, connection=next(_CONNECTIONS))
         try:
-            admission = request_profiles.admit(inventory(handshake), upstream)
+            admission = request_profiles.admit(inventory(handshake), upstream, unknown_members=mediator.unknown_members)
         except EnvelopeRefused as error:
             # Its decision from its category alone: nothing else of the error reaches what is made of ``shook``.
             shook = _envelope_refusal(upstream, error.code)
@@ -292,6 +346,13 @@ async def relay(
             opened = admission.open[0][1]
             shook = _envelope_refusal(upstream, opened.code)
             await _envelope_closed(websocket, recorder, upstream, wire, opened, shook)
+            return
+        if admission.new_parts:
+            # A handshake's profiles (OpenAI's and ChatGPT's Responses) name no model in their path: one that carried a
+            # new model would wait for no card here, and is refused as a new model (fail closed, never loosened).
+            new = EnvelopeRefused("envelope-new-model")
+            shook = _envelope_refusal(upstream, new.code)
+            await _envelope_closed(websocket, recorder, upstream, wire, new, shook)
             return
         warning_path = admission.profile.template
         profile_id = admission.profile.id  # what each turn's history names its profile by, as a request over HTTP
@@ -552,6 +613,83 @@ async def relay(
             counted.clear()
             turns.end()
 
+    # What the approvals of its frames' new parts are looked up by (design §4): the destination it was opened to, in its
+    # HTTP form, and its handshake's HTTP profile (a body's part on a WebSocket's own profile carries nothing), a
+    # destination of the identity's own apart (no company approval applies there). Never merged into its route.
+    destination = frame_destination(upstream, wire) if new_parts is not None else None
+    http_profile = profile_id.removesuffix(WS_SUFFIX) if profile_id.endswith(WS_SUFFIX) else None
+    own = upstream.own or upstream.name in (personal() if personal is not None else ())
+    fresh = parts_fresh or _local_fresh
+    # The approvals its frames were sent under, each once (design §5): one no longer in force ends it at its next frame.
+    used: dict[str, None] = {}
+    ended: list[bool] = []  # it was ended so (1008, ``_APPROVAL_ENDED``)
+
+    def judged_parts() -> RequestParts | None:
+        """What a frame's new parts are judged with, or None where none are looked up (no approvals kept, no origin)."""
+        if new_parts is None or destination is None or http_profile is None:
+            return None
+        return RequestParts(new_parts, requester, destination, http_profile, own)
+
+    async def parts_now() -> datetime | None:
+        """The time a frame's approvals are judged by (``parts_fresh``), the approvals kept read first where they were
+        not yet; None, said in the log by its type alone, where either cannot be read."""
+        assert new_parts is not None
+        try:
+            now, _ = await fresh()
+            await new_parts.ready()
+        except Exception as exc:
+            log.warning("not sent a WebSocket turn: its approvals unread (%s)", type(exc).__name__)
+            return None
+        return now
+
+    def still_in_force(now: datetime) -> bool:
+        """Whether every approval a frame it sent used still counts at ``now``."""
+        if not used:
+            return True
+        assert new_parts is not None
+        return new_parts.vetted(tuple(used), requester=requester, now=now, own=own)
+
+    async def error_frame(kind: str, message: str) -> None:
+        await websocket.send_text(json.dumps({"type": "error", "error": {"type": kind, "message": message}}))
+
+    async def unread_parts() -> Block:
+        """A turn whose approvals could not be judged (``parts_now``): refused, nothing of it sent, as a request over
+        HTTP is (503), its agent told so."""
+        turn_over()  # nothing will answer it
+        let_go(pending)  # nor restore anything for it
+        await error_frame("latet_error", stopped(_PARTS_UNREAD, tutorial))
+        return refuse("ws-frame", upstream.name, "envelope-state-unavailable", _PARTS_UNREAD, 503)
+
+    async def refused_turn(
+        block: Block, said: str, prepared: Prepared | None, data: str | bytes, started: float
+    ) -> None:
+        """A turn its decision refused (``block``), or that waits again right before it was sent: logged by its words,
+        on the dashboard as a request stopped over HTTP is, its agent told ``said``, nothing of it sent."""
+        log.warning("blocked a WebSocket turn: %s", block.reason)
+        if recording and recorder is not None:  # on the dashboard as a request stopped over HTTP is
+            # Over at once, never in `turn`: the turn answering goes on, this frame never left.
+            recorder.finish(
+                Outcome(
+                    lowered,
+                    upstream.name,
+                    warning_path,  # its route template, as a request over HTTP is recorded
+                    "ws",
+                    started,
+                    prepared,
+                    400,
+                    request_headers=kept,
+                    body_bytes=len(data),
+                    payload=data,
+                    block_code=block.code,
+                    history_code=history_coverage(block),
+                    profile=profile_id,
+                    removed_headers=admission.removed,  # what its profile removed at the handshake (D4)
+                )
+            )
+        turn_over()  # nothing will answer it
+        let_go(pending)  # nor restore anything for it
+        await error_frame("latet_blocked", said)
+
     async def client_to_upstream() -> None:
         nonlocal sent_generation, revoked, active
         prepared: Prepared | None = None
@@ -568,11 +706,26 @@ async def relay(
                 frame_attempts = frame_answers = None
                 frame_reason = None
                 carried = False  # whether this turn's frame was handed to its provider (or may have been, raising)
+                judged: RequestParts | None = None  # what its new parts are judged with, while approvals admit them
+                held: list[Any] = []  # the reservations of the approvals it is sent under (M1)
                 selection_token = request_scope.set(RequestScope())
                 try:
                     if not authority.valid():
                         revoked = True
                         return
+                    if used:  # the approvals its frames used, judged at its client's next frame (design §5)
+                        now = await parts_now()
+                        if now is None:  # not sent on their word, its turn not counted
+                            decision = refuse(
+                                "ws-frame", upstream.name, "envelope-state-unavailable", _PARTS_UNREAD, 503
+                            )
+                            frame_attempts = frame_answers = 0
+                            await error_frame("latet_error", stopped(_PARTS_UNREAD, tutorial))
+                            continue
+                        if not still_in_force(now):  # one revoked or ended: it ends here, this frame not sent
+                            ended.append(True)
+                            log.warning("ended a WebSocket %s: %s", warning_path, _ENDED_LOG)
+                            return
                     if turns is not None and not counted:  # a turn asked: counted, or refused with nothing of it sent
                         if (refused := turns.begin()) is not None:  # its decision, a ``Block``, before it is read
                             busy = refuse("ws-frame", upstream.name, "busy", refused, 429)
@@ -596,6 +749,36 @@ async def relay(
                         )
                         if prepared is not None and prepared.lease is not None:
                             pending.append(prepared.lease)
+                        # What a turn carries that Latet does not know yet, looked up in the approvals before any
+                        # reviewer is asked (design §5): one every part of which is approved is reviewed as any other,
+                        # one any part of which waits is shown to none. Judged again after the reviews, at its
+                        # decision, and right before it is sent.
+                        if (
+                            prepared is not None
+                            and not prepared.block_reason
+                            and prepared.protocol == "responses"
+                            and waiting(prepared.unknown_members, prepared.new_parts)
+                        ):
+                            judged = judged_parts()
+                        if judged is not None:
+                            assert prepared is not None
+                            epoch = prepared.body_epoch
+                            before = epoch.token if epoch is not None else None
+                            now = await parts_now()
+                            if now is None:
+                                decision = await unread_parts()
+                                frame_attempts = frame_answers = 0
+                                continue
+                            # Whether reading them moved the content epoch (approvals another instance narrowed, read
+                            # now): its turn, masked before, proves it no more (``RequestParts.narrowed``).
+                            judged.narrowed = epoch is not None and epoch.token is not before
+                            first = judged.admit(prepared, now)
+                            missing = {part.key() for part in first.missing}
+                            waits = waiting(prepared.unknown_members, prepared.new_parts)
+                            admitted = frozenset(part.key() for part in waits if part.key() not in missing)
+                            judged.reviewed = prepared.parts_admitted = admitted
+                            if not prepared.waiting():  # each approved: what its local reviewer reads, as over HTTP
+                                await mediator.run(mediator.approved_reviews, prepared)
                         if prepared is not None and not prepared.block_reason:
                             masked = prepared.masked_count
                             if prepared.reviews:  # the local reviewer reads it first
@@ -607,6 +790,16 @@ async def relay(
                             if not prepared.block_reason and (prepared.amended or prepared.masked_count != masked):
                                 assert prepared.frame_payload is not None
                                 data = prepared.frame_payload
+                        if judged is not None and prepared is not None:
+                            if prepared.block_reason:
+                                judged = None
+                            else:  # judged again after the reviews (the Live Reviewer waits until you answer)
+                                now = await parts_now()
+                                if now is None:
+                                    decision = await unread_parts()
+                                    frame_attempts = frame_answers = 0
+                                    continue
+                                judged.admission = judged.admit(prepared, now)
                     # Its decision, once, as it will leave (written anew): a frame read or not, refused or a ``Pass``.
                     if not authority.valid():
                         revoked = True
@@ -614,11 +807,13 @@ async def relay(
                     envelope = frame_envelope(handshake, came)
                     if prepared is not None:
                         prepared.route_authority = authority
+                        prepared.profile = profile_id  # its handshake's, which its words are told by
                         if prepared.control_target is not None and rewriter is not None:
                             prepared.control_current = rewriter.target_check(prepared.control_target)
                             if not prepared.control_current():
                                 prepared.block_reason = "cancel target is not the current response of this connection"
-                    decision = decide(prepared, envelope, payload=data)
+                    parts = judged.admission if judged is not None else NO_PARTS
+                    decision = decide(prepared, envelope, payload=data, parts=parts)
                     if prepared is not None and not prepared.opaque_current():
                         decision = refuse(
                             envelope.transport,
@@ -627,34 +822,38 @@ async def relay(
                             "opaque evidence expired; send the request again",
                             400,
                         )
+                    if isinstance(decision, Block) and decision.code == PARTS_WAITING and judged is not None:
+                        # Its card opened or joined, said as the card is: waiting, one of its parts refused by a record
+                        # that lasts, or none opened (design §3).
+                        assert prepared is not None
+                        waits = judged.admission.missing or waiting(prepared.unknown_members, prepared.new_parts)
+                        decision = await carded("ws-frame", upstream.name, prepared, judged, waits)
+                    elif (
+                        isinstance(decision, Block)
+                        and decision.code == "proof-incomplete"
+                        and judged is not None
+                        and judged.narrowed
+                        and judged.admission.missing
+                    ):
+                        # Masked before approvals another instance narrowed were read here (their reading moved the
+                        # content epoch), and its parts wait as they are judged now: refused as waiting, its card
+                        # opened or joined, as a turn masked after that reading would be; nothing of it sent either way.
+                        assert prepared is not None
+                        decision = await carded("ws-frame", upstream.name, prepared, judged, judged.admission.missing)
+                    if prepared is not None:
+                        prepared.part_examples = {}  # what a card's example is cut from goes with its decision
+                    if (
+                        judged is not None
+                        and prepared is not None
+                        and isinstance(decision, Pass)
+                        and (decision.evidence.approvals or decision.evidence.company_approvals)
+                    ):
+                        prepared.parts_current = judged.current  # vetted again as it leaves (``outcome.sendable``)
+                    else:
+                        judged = None  # it rests on none of them: nothing to vet
                     if isinstance(decision, Block):
                         frame_attempts = frame_answers = 0
-                        log.warning("blocked a WebSocket turn: %s", decision.reason)
-                        if recording and recorder is not None:  # on the dashboard as a request stopped over HTTP is
-                            # Over at once, never in `turn`: the turn answering goes on, this frame never left.
-                            recorder.finish(
-                                Outcome(
-                                    lowered,
-                                    upstream.name,
-                                    warning_path,  # its route template, as a request over HTTP is recorded
-                                    "ws",
-                                    started,
-                                    prepared,
-                                    400,
-                                    request_headers=kept,
-                                    body_bytes=len(data),
-                                    payload=data,
-                                    block_code=decision.code,
-                                    history_code=history_coverage(decision),
-                                    profile=profile_id,
-                                    removed_headers=admission.removed,  # what its profile removed at the handshake (D4)
-                                )
-                            )
-                        told = stopped(decision.reason, tutorial)  # as a request over HTTP is told
-                        error = {"type": "error", "error": {"type": "latet_blocked", "message": told}}
-                        turn_over()  # nothing will answer it
-                        let_go(pending)  # nor restore anything for it
-                        await websocket.send_text(json.dumps(error))
+                        await refused_turn(decision, refusal_words(decision, tutorial), prepared, data, started)
                         continue
                     # End the exact old owner before final authority/transport validation.
                     creates = prepared is None or prepared.protocol != "ws-cancel"
@@ -663,6 +862,37 @@ async def relay(
                     await barrier()
                     if stopping:
                         return
+                    if used or judged is not None:
+                        # Right before it is sent, by the time read now (design §5): an approval a frame of its
+                        # connection used before that no longer counts ends the connection, this frame unsent; one its
+                        # own decision used makes what it admitted wait again.
+                        now = await parts_now()
+                        if now is None:
+                            decision = await unread_parts()
+                            frame_attempts = frame_answers = 0
+                            continue
+                        if not still_in_force(now):
+                            ended.append(True)
+                            log.warning("ended a WebSocket %s: %s", warning_path, _ENDED_LOG)
+                            return
+                        if judged is not None:
+                            assert prepared is not None
+                            if not judged.vetted(now):
+                                decision, said = await approvals_ended("ws-frame", upstream.name, prepared, judged, now)
+                                frame_attempts = frame_answers = 0
+                                await refused_turn(decision, said, prepared, data, started)
+                                continue
+                            # Its send guard vets them by this reading's time from now on (Ruling R29).
+                            judged.now = now
+                            if not kept_visible(request_audit, held, (), judged.ids):
+                                # M1: an approval in use is visible while it is used; unseen, it is not used.
+                                log.warning("not sent a WebSocket turn: %s", _UNSEEN)
+                                decision = refuse("ws-frame", upstream.name, "envelope-state-unavailable", _UNSEEN, 503)
+                                frame_attempts = frame_answers = 0
+                                turn_over()
+                                let_go(pending)
+                                await error_frame("latet_error", stopped(_UNSEEN, tutorial))
+                                continue
                     if not authority.valid():
                         revoked = True
                         return
@@ -719,7 +949,7 @@ async def relay(
                                 body_bytes=len(data),
                                 payload=data,
                                 # Its coverage and what it was let through by, from its own decision, as over HTTP: a
-                                # WebSocket takes no request exception in 0.11.0 (F-2), so none is used.
+                                # WebSocket takes no request exception (F-2), but approved new parts (design §5).
                                 history_code=history_coverage(decision),
                                 passes=decision_passes(decision),
                                 profile=profile_id,
@@ -740,6 +970,8 @@ async def relay(
                         sent_generation += 1  # reserve before awaiting: the provider may complete during send
                     if rewriter is not None and prepared is not None and prepared.protocol != "ws-cancel":
                         rewriter.observe(prepared)
+                    if judged is not None:  # what it may carry to its provider from here: judged at each next frame
+                        used.update(dict.fromkeys(judged.ids))
                     carried = True
                     try:
                         unsent = await request_transport.send_frame(up, frame)
@@ -787,6 +1019,9 @@ async def relay(
                         mediator.left(prepared)
                         await mediator.approval_given(prepared)  # a decider's approval of it, taken now it has left
                 finally:
+                    # The approvals it was sent under counted as used (M1), or let go where it never left.
+                    sent_under = frame_attempts == 1 and type(decision) is Pass
+                    settled(request_audit, held, _FRAME_SENT if sent_under else None)
                     if not carried and mediator is not None and prepared is not None:
                         # Refused or failed before it left (its authority gone, its decision a refusal, an error): a
                         # decider's approval of its texts (Latet Enterprise), never taken, is recorded as withheld.
@@ -911,7 +1146,7 @@ async def relay(
             CloseCode.MESSAGE_TOO_BIG
             if too_big
             else CloseCode.POLICY_VIOLATION
-            if flooded or revoked
+            if flooded or revoked or ended
             else CloseCode.INTERNAL_ERROR
             if failed
             else (up.close_code or 1000)
@@ -944,6 +1179,8 @@ async def relay(
             with contextlib.suppress(Exception):
                 if failed:
                     await websocket.close(code=code, reason=_CANNOT_GO_ON)
+                elif ended and code == CloseCode.POLICY_VIOLATION:  # an approval it used is no longer in force
+                    await websocket.close(code=code, reason=_APPROVAL_ENDED)
                 else:
                     await websocket.close(code=code if 1000 <= code < 5000 else 1000)
             if not alone:

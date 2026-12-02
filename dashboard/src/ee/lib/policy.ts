@@ -33,9 +33,10 @@ export interface PolicyRules {
   dump_guard?: number
   images?: PolicyImages
   ocr?: 'auto' | 'off'
-  /** How a request member no request profile names yet is read: `refuse` locks it refused for everyone (as Latet did
-   * before, a member of text alone still passing on a request Latet only checks); `check` locks nothing. */
-  unknown_members?: 'check' | 'refuse'
+  /** How a request member no request profile names yet, or a new value, is read: `ask` locks it at least held for
+   * approval for everyone; `refuse` locks it refused (as Latet did before, a member of text alone on a request Latet
+   * only checks included); `check` locks nothing. */
+  unknown_members?: 'check' | 'ask' | 'refuse'
   /** How many values and patterns it never masks. */
   allow_values?: number
   allow_patterns?: number
@@ -74,6 +75,7 @@ export interface PolicyView {
 const PROFILE_RANK: Record<Profile, number> = { secrets: 0, balanced: 1, max: 2 }
 const IMAGES_RANK: Record<PolicyImages, number> = { allow: 0, mask: 1, block: 2 }
 const POLICY_RANK: Record<PolicyValue, number> = { allow: 0, mask: 1, redact: 2 }
+const MEMBERS_RANK: Record<'check' | 'ask' | 'refuse', number> = { check: 0, ask: 1, refuse: 2 }
 
 /** What the company's policy locks (one floor at most is in force; the strictest of each, should there be more). */
 export interface Locks {
@@ -94,8 +96,9 @@ export interface Locks {
   strictData: boolean
   dumpGuard: number | null
   images: PolicyImages | null
-  /** New request members refused for everyone (`unknown_members: refuse`): `check` is not offered. */
-  unknownMembers: boolean
+  /** New request members held for approval at least (`unknown_members: ask`: `check` is not offered) or refused
+   * (`refuse`: only `refuse` is offered) for everyone; null when the policy locks neither. */
+  unknownMembers: 'ask' | 'refuse' | null
   guidance: boolean
   companyExceptions: boolean
   /** How many values and patterns the company never masks. */
@@ -125,7 +128,7 @@ export function locksOf(view: PolicyView | null | undefined): Locks | null {
   if (!view || view.floors.length === 0) return null
   const locks: Locks = {
     profile: null, pii: [], regions: [], phones: [], privateIps: false, ner: false, ocr: false, terms: 0, recognizers: [],
-    fields: [], fieldsClear: 0, policies: {}, strictData: false, dumpGuard: null, images: null, unknownMembers: false, guidance: false,
+    fields: [], fieldsClear: 0, policies: {}, strictData: false, dumpGuard: null, images: null, unknownMembers: null, guidance: false,
     companyExceptions: false, exceptions: 0, dataFiles: 0, dataHosts: 0,
   }
   for (const floor of view.floors) {
@@ -150,7 +153,10 @@ export function locksOf(view: PolicyView | null | undefined): Locks | null {
     if (r.dump_guard) locks.dumpGuard = locks.dumpGuard === null ? r.dump_guard : Math.min(locks.dumpGuard, r.dump_guard)
     const images = imagesOf(r)
     if (images && (locks.images === null || IMAGES_RANK[images] > IMAGES_RANK[locks.images])) locks.images = images
-    locks.unknownMembers ||= r.unknown_members === 'refuse' // `check` locks nothing: a person may always refuse
+    const members = r.unknown_members // `check` locks nothing: a person may always ask or refuse
+    if ((members === 'ask' || members === 'refuse') && (locks.unknownMembers === null || MEMBERS_RANK[members] > MEMBERS_RANK[locks.unknownMembers])) {
+      locks.unknownMembers = members
+    }
     locks.guidance ||= Boolean(r.guidance)
     locks.companyExceptions ||= floor.exceptions === 'company'
     locks.exceptions += (r.allow_values ?? 0) + (r.allow_patterns ?? 0)
@@ -205,7 +211,8 @@ export function lockLines(locks: Locks): Partial<Record<LockedSection, LockLine[
   if (locks.dumpGuard !== null) add('data', { key: tk('ee.policy.lock.dumpGuard'), vars: { limit: locks.dumpGuard } })
   if (locks.images) add('data', { key: tk('ee.policy.lock.images'), vars: { images: locks.images } })
   if (locks.ocr) add('data', { key: tk('ee.policy.lock.ocr') })
-  if (locks.unknownMembers) add('data', { key: tk('ee.policy.lock.unknownMembers') })
+  if (locks.unknownMembers === 'refuse') add('data', { key: tk('ee.policy.lock.unknownMembers') })
+  if (locks.unknownMembers === 'ask') add('data', { key: tk('ee.policy.lock.unknownMembersAsk') })
   return out
 }
 

@@ -1,10 +1,12 @@
-// How the Approvals page shows what waits for you: the texts and the change to your settings in two tabs, which tab
-// it opens on, in a narrow window which text of the queue shows, and when a text just shown can be decided.
+// How the Approvals page shows what waits for you: the texts, what requests carried that Latet does not know yet, and
+// the change to your settings in three tabs, which tab it opens on, in a narrow window which text of the queue shows,
+// and when a text just shown can be decided.
 
-/** The tabs of Approvals: the texts waiting, and the change to your settings waiting. */
-export type ApprovalsTab = 'texts' | 'settings'
+/** The tabs of Approvals: the texts waiting, the cards of what requests carried that Latet does not know yet (New in
+ * requests), and the change to your settings waiting. */
+export type ApprovalsTab = 'texts' | 'new' | 'settings'
 
-export const APPROVALS_TABS: readonly ApprovalsTab[] = ['texts', 'settings']
+export const APPROVALS_TABS: readonly ApprovalsTab[] = ['texts', 'new', 'settings']
 
 /** The tab a link names (`/approvals#settings`), or null for none. */
 export function approvalsTabNamed(hash: string): ApprovalsTab | null {
@@ -13,11 +15,14 @@ export function approvalsTabNamed(hash: string): ApprovalsTab | null {
 }
 
 /**
- * The tab Approvals opens on, chosen once as it loads: Texts, unless no text waits and a change to your settings
- * does. What arrives later only changes the counts: the tab under you never moves.
+ * The tab Approvals opens on, chosen once as it loads: Texts, unless no text waits; then New in requests when a card
+ * waits (its agent's request waits on it), else Settings when a change to your settings does. What arrives later only
+ * changes the counts: the tab under you never moves.
  */
-export function initialApprovalsTab(batches: readonly unknown[], changes: readonly unknown[]): ApprovalsTab {
-  return batches.length === 0 && changes.length > 0 ? 'settings' : 'texts'
+export function initialApprovalsTab(batches: readonly unknown[], changes: readonly unknown[], cards: readonly unknown[] = []): ApprovalsTab {
+  if (batches.length > 0) return 'texts'
+  if (cards.length > 0) return 'new'
+  return changes.length > 0 ? 'settings' : 'texts'
 }
 
 /** In a narrow window, one text at a time: which it is of how many wait, and the texts before and after it. */

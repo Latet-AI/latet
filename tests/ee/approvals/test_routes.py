@@ -66,9 +66,13 @@ def _lowering(client, path=f"{API}/config"):
 
 def test_every_route_of_e5_is_under_its_rule_and_mapped_in_the_log():
     for path in ("/approvals", "/approvals/count", "/approvals/history", "/approvals/changes/x",
-                 "/approvals/batches/x/images/0"):  # fmt: skip
+                 "/approvals/batches/x/images/0", "/approvals/new-parts", "/approvals/new-parts/c0123456789",
+                 "/approvals/new-parts/approved/a0123456789"):  # fmt: skip
         rule = rule_for(f"{EE}{path}")
         assert rule is not None and rule.path == "/ee/approvals" and rule.feature == "approvals"
+    # The security team's approvals and revokes of new parts for everyone (Task 14 of the unknown values' plan).
+    for action in ("approval.new_part", "approval.new_part.revoked"):
+        assert PERMISSIONS[action] == "approvals.decide" and action in ADMINISTERING
     assert PERMISSIONS["approval.decided"] == "approvals.decide" and "approval.decided" in ADMINISTERING
     # A decider's opening of another person's text (N2): the security role's act, named as its decisions are.
     assert PERMISSIONS["approval.opened"] == "approvals.decide" and "approval.opened" in ADMINISTERING

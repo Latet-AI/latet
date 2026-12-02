@@ -76,6 +76,22 @@ manifests; the release guide and other public documentation remain in all five l
 entry or checkbox alone proves nothing. A report is evidence only for its stated source and scope;
 list incomplete campaigns and pending publication steps explicitly.
 
+## What a version declares
+
+A version may teach Latet something it used to ask people to approve: a new value, an ID or cache key form, a model,
+or a field and its value. For each such part, the version's commit adds:
+
+- an entry to `DECLARED` in `src/latet/gateway/declared_parts.py`: the request profile, the destination's name, the
+  kind, the place, and the value or form exactly as the approvals of it name them, with the version that declares it;
+- its witness to `WITNESSES` in `tests/unit/test_declared_parts.py`: a request body that carries the part at its place.
+  The tests check that every entry has a witness, and that the version reads each witness with nothing left to approve,
+  even under `refuse`.
+
+At the version's first start, every approval of exactly that part, made by its value, is listed as **Now known to
+Latet**: it lets nothing through any more, since Latet knows the part itself, and it leaves the list 30 days later. On
+a server, the administration log records each one as `approval.new_part.declared`, by kind and place, never the value.
+An approval made by kind alone, or of another place, destination, request profile or value, is left as it is.
+
 ## Separate client releases
 
 The Python client's `sdk-python-v*` tags use `.github/workflows/sdk-python-release.yml` and independent

@@ -135,16 +135,34 @@ requête ([Chaque partie d'une requête](../concepts/protection-scope/#chaque-pa
   élément du fournisseur, la source d'une image ou un tour WebSocket)*. Un membre refusé sous
   `unknown_members: refuse` dit que ce réglage, dans vos réglages, dans ceux du projet ou dans les
   directives de votre entreprise, refuse de tels membres, et ce qu'en ferait `unknown_members:
-  check`, avec un lien vers [Nouveaux membres des
-  requêtes](../getting-started/upgrading-to-0-11/#nouveaux-membres-des-requêtes) ; là où une
+  check`, et pour une nouvelle valeur, une nouvelle forme d'identifiant ou de clé de cache ou un
+  nouveau modèle refusé ainsi, que `unknown_members: ask` le ferait plutôt attendre votre
+  approbation, avec un lien vers [Nouveaux membres et nouvelles
+  valeurs](../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs) ; là où une
   exception peut atteindre le membre, l'échange dit toujours comment en approuver une. Aucune n'est
   proposée pour un identifiant, une destination, une partie que Latet n'a pas pu lire ou une limite
   de travail, ni sur un WebSocket : *Dans cette version de Latet, un WebSocket ne prend aucune
   exception de requête.*
+- **En attente d'approbation,** pour une requête qui portait quelque chose que Latet ne connaît pas
+  encore (sous `unknown_members: ask`, ou un nouveau modèle sous `check`) : rien n'a été envoyé, et
+  une fois ce qui est nouveau approuvé, le prochain essai de l'agent n'est plus arrêté pour cela.
+  *Le voir dans Approbations* ouvre sa carte ([Nouveau dans les
+  requêtes](#nouveau-dans-les-requêtes)), en HTTP comme sur un WebSocket. Sur un serveur, l'échange
+  dit plutôt qui il attend : *En attente de l'équipe de sécurité de votre entreprise*, *En attente
+  de l'administration* ou *En attente des personnes qui contrôlent cette clé d'API*. Une requête qui
+  portait quelque chose de refusé dit *Vous avez refusé ceci.* (ou qui l'a refusé), et une requête
+  pour laquelle aucune carte n'a pu être ouverte dit pourquoi, avec ce qui aide : *Trop de
+  nouveautés ont été mises en attente au cours de la dernière heure.* (réessayer dans une heure),
+  *Trop de nouveautés attendent. Décidez d'abord de certaines.* (ou qui elles attendent) ou *Cette
+  requête contenait trop de nouveautés.* (la répartir en requêtes plus petites) ; là où l'historique
+  n'a pas gardé les mots donnés à l'agent, *Aucune carte n'a pu être ouverte pour cette requête.*,
+  avec chaque cause et ce qui aide.
 - **Chaque partie lue,** ou **lue, et laissée passer par** ce qui est nommé : *seulement vérifiée*
   (des valeurs que la vérification finale a lues sans devoir les masquer), *un champ qu'aucun profil
   de requête ne prévoit encore, lu et vérifié* (par sa seule catégorie, jamais par son nom),
-  *autorisée par une règle* (le reste d'une image dont le texte a été lu, ou un champ chiffré d'un
+  *une nouvelle valeur que vous avez approuvée* ou *une nouvelle valeur que l'équipe de sécurité de
+  votre entreprise a approuvée* (quelque chose que Latet ne connaît pas encore, approuvé sur sa
+  carte), *autorisée par une règle* (le reste d'une image dont le texte a été lu, ou un champ chiffré d'un
   fournisseur), un élément opaque que le fournisseur a envoyé plus tôt dans cette conversation, du
   texte déjà envoyé dans cette conversation, du texte écrit par le modèle, ou une exception de
   requête que vous avez approuvée. Ce qui est parti sans être lu n'est jamais affiché comme vérifié.
@@ -165,6 +183,8 @@ vérifiée : elle n'a rien envoyé elle-même, et la requête qu'elle a lue est 
 
 <Screenshot name="coverage" alt="La couverture d'un échange : ce qui en a laissé passer des parties sans les lire, comment sa session a été liée, son projet de confiance, l'en-tête que Latet a retiré et son profil de requête" caption="Couverture : comment Latet a rendu compte de chaque partie d'une requête." />
 
+<Screenshot name="exchange-waiting" alt="Un échange dont la requête attend une approbation : un bandeau qui dit qu'elle portait quelque chose que Latet ne connaît pas encore et que rien n'a été envoyé, avec Le voir dans Approbations, et sa couverture qui dit qu'elle a été arrêtée avant l'envoi, avec le même lien" caption="En attente d'approbation : rien n'a été envoyé, et sa carte attend sur Approbations." />
+
 ### Exceptions de requête
 
 **Agents protégés** liste vos
@@ -184,24 +204,87 @@ votre identité.
 
 <Screenshot name="exceptions" alt="Les exceptions de requête dans Agents protégés : ce que chacune laisse passer, sa destination et son profil de requête, qui elle couvre et son état, avec Révoquer" caption="Exceptions de requête : ce que chacune laisse passer, où, pour qui, et son état." />
 
+### Nouvelles valeurs approuvées
+
+**Agents protégés** liste, sous *Nouvelles valeurs approuvées*, ce que vous avez approuvé sur une
+carte de [Nouveau dans les requêtes](#nouveau-dans-les-requêtes) : ce que chacune laisse passer
+(*une nouvelle valeur* `ultra` à `/reasoning/effort`, *une nouvelle forme d'identifiant* par sa
+forme, *un nouveau champ* par son emplacement), où (sa destination et son profil de requête), pour
+qui (*Vos requêtes*, ou *Toute votre entreprise* pour les approbations de l'équipe de sécurité sur
+un serveur), qui l'a approuvée, et son état : *En vigueur jusqu'au* jour où elle prend fin, *À
+approuver de nouveau (profil révisé)*, *Désormais connue de Latet* (une version de Latet l'a
+apprise, donc l'approbation ne laisse plus rien passer), *Révoquée*, *Expirée le* jour dit, ou
+*Refusée pour vous*. *Révoquer* en retire une aussitôt : une requête qui la porte attend de nouveau
+une approbation. *Renouveler* fait durer une approbation de vous 90 jours à partir de ce moment. Une
+approbation de l'entreprise propose plutôt *Refuser pour moi* : vos requêtes qui la portent
+attendent de nouveau une approbation, et seule l'équipe de sécurité la révoque pour tout le monde.
+Une valeur ne s'affiche que là où vos propres requêtes l'ont portée, parmi les 64 premières
+personnes dont les requêtes l'ont portée, et seulement tant que votre historique n'est pas sur `off`
+; de même pour l'emplacement d'un nouveau champ que votre équipe de sécurité a approuvé pour tout le
+monde. Une approbation donnée avec *Approuver tout texte ici* indique *Tout texte* sous son champ,
+et ne montre aucune valeur. Une approbation n'est jamais écrite dans vos réglages ([Approuver ce qui
+est nouveau](../getting-started/upgrading-to-0-11/#approuver-ce-qui-est-nouveau)).
+
+<Screenshot name="approved-parts" alt="Les nouvelles valeurs approuvées dans Agents protégés : un nouveau modèle, une nouvelle valeur, un nouveau champ approuvé pour tout texte, un nouveau champ, une nouvelle forme de clé de cache, une nouvelle forme d'identifiant et une autre nouvelle valeur, chacune avec son emplacement, sa destination et son profil de requête, pour vos requêtes, approuvée par vous, et son état, avec Révoquer et Renouveler" caption="Nouvelles valeurs approuvées : ce que chacune laisse passer, où, pour qui, et son état." />
+
 ### Approbations
 
-Deux onglets, chacun avec le nombre d'éléments en attente. Dans *Textes*, quand le
+Trois onglets, chacun avec le nombre d'éléments en attente. Dans *Textes*, quand le
 [Relecteur en direct](../concepts/live-review/) est activé, chaque nouveau texte attend avant son
 départ : l'original à côté de ce qui sera envoyé, à approuver, à masquer davantage ou à arrêter ;
 une image avec les cadres où ses valeurs sont recouvertes, pour en recouvrir davantage à la main
 ou ne pas l'envoyer. Dans *Réglages*, une modification de vos réglages qui réduit la protection
 attend, quel qu'en soit l'auteur (la commande d'un agent, `config.yaml` modifié à la main), avec
 ce qu'elle réduit, et les consignes du relecteur local qu'elle écrit, avant et après
-([Les agents et vos réglages](../concepts/agents-and-settings/)). La page s'ouvre sur *Textes*, ou
-sur *Réglages* quand seule une modification attend ; une modification qui arrive pendant que vous
-relisez des textes augmente le nombre de *Réglages* et vous laisse où vous êtes. Dans une fenêtre
+([Les agents et vos réglages](../concepts/agents-and-settings/)). Dans *Nouveau dans les requêtes*, les cartes de ce que
+les requêtes de vos agents portaient et que Latet ne connaît pas encore
+([plus bas](#nouveau-dans-les-requêtes)). La page s'ouvre sur *Textes* quand un texte attend, sinon
+sur *Nouveau dans les requêtes* quand une carte attend, sinon sur *Réglages* quand une modification
+attend ; une modification, un texte ou une carte qui arrive pendant que vous y êtes augmente le
+nombre de son onglet et vous laisse où vous êtes. Dans une fenêtre
 de moins de 1 100 px de large (une moitié d'écran, un téléphone), *Textes* montre un texte à la
 fois : sa place parmi les textes en attente, l'original au-dessus de ce qui sera envoyé, et en
 bas une barre avec *Approuver*, *Ne pas envoyer*, et le texte précédent et le suivant. Une
 décision n'est possible qu'après 0,4 seconde d'affichage du texte, pour qu'un double clic sur
 *Approuver* n'approuve pas le suivant sans que vous l'ayez vu ; après une décision, le focus du
 clavier passe au texte qui s'affiche ensuite.
+
+### Nouveau dans les requêtes
+
+Quand une requête porte quelque chose que Latet ne connaît pas encore (une nouvelle valeur, une
+nouvelle forme d'identifiant ou de clé de cache, un nouveau modèle ou un nouveau champ), elle vous y
+attend sous forme de carte, sous `unknown_members: ask`, la valeur par défaut
+([Nouveaux membres et nouvelles valeurs](../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)).
+Une carte nomme l'agent (*Votre agent* quand Latet ne peut pas dire lequel), la destination et le
+profil de requête en mots (*ChatGPT Codex Responses API*), et quand elle est arrivée ; puis chaque
+partie : son type, son emplacement dans la requête, ce qui a été envoyé (une valeur de mots en
+minuscules telle quelle, la forme d'un identifiant en mots avec un exemple tronqué, *un texte de 41
+caractères, vérifié, rien trouvé* pour le reste) et combien de personnes et de requêtes l'ont envoyée
+(*envoyé par 1 personne dans 3 requêtes*). Chaque valeur est vérifiée à nouveau avec vos règles et
+votre coffre-fort quand la carte s'affiche : une valeur qu'un détecteur arrête désormais n'est pas
+montrée, et reste refusée.
+
+*Approuver* laisse passer une partie, et *Tout approuver* la carte entière ; ce que vous n'avez pas
+approuvé attend de nouveau la prochaine fois qu'une requête le porte. *Refuser* refuse les parties de
+la carte pendant 30 jours : une requête qui en porte une est refusée, et rien ne vous attend. Elles
+sont listées sous *Refusés*, avec le jour où chacune prend fin et *Redemander*, une seule fois, après
+quoi la prochaine requête qui la porte attend de nouveau ici. Ce que vous approuvez est listé dans
+**Agents protégés** ([Nouvelles valeurs approuvées](#nouvelles-valeurs-approuvées)).
+
+À côté d'un nouveau champ dont la valeur est un texte, *Approuver tout texte ici* approuve tout
+texte à cet emplacement, pour cette destination et ce profil de requête, si bien qu'un champ dont la
+valeur courte change à chaque requête (`turn-12`) n'attend plus : chaque détecteur lit toujours
+chaque valeur, et ce qu'il trouve arrête toujours la requête. Ce n'est jamais proposé pour une
+nouvelle valeur d'un champ que Latet connaît, un identifiant, une clé de cache ou un modèle, qui
+s'approuvent par leur valeur.
+
+Sur un serveur, une carte que vous ne décidez pas dit qui elle attend : *En attente de l'équipe de
+sécurité de votre entreprise* ([Approbations centralisées](../enterprise/approvals/#nouveau-dans-les-requêtes)),
+*En attente de l'administration* ou *En attente des personnes qui contrôlent cette clé d'API*. Elle
+ne montre que ce que vos propres requêtes portaient, et combien d'autres nouveautés seules les
+requêtes d'autres personnes portaient, que vous ne voyez pas.
+
+<Screenshot name="new-parts" alt="Approbations, Nouveau dans les requêtes : une carte de trois nouveautés que votre agent a envoyées à la ChatGPT Codex Responses API de chatgpt, une nouvelle valeur ultra à /reasoning/effort, une nouvelle forme d'identifiant trc_ suivi de 24 lettres et chiffres et un nouveau champ contenant un texte de 41 caractères, chacune avec Approuver, le champ aussi avec Approuver tout texte ici, et en bas Refuser et Tout approuver ; une deuxième carte avec un nouveau modèle et un nouveau champ contenant un nombre ; et en dessous la liste des Refusés" caption="Nouveau dans les requêtes : ce que vos agents ont envoyé et que Latet ne connaît pas encore, partie par partie." />
 
 ### Sessions
 
@@ -270,7 +353,7 @@ les pays dont les numéros d'identité sont à reconnaître, vos termes personna
 d'autorisation et les politiques, les [données de production](../concepts/production-data/) (mode
 données strict, règles de champ, garde-fou anti-extraction, [images](../concepts/images/) et
 reconnaissance de texte, et la façon dont les
-[nouveaux membres des requêtes](../getting-started/upgrading-to-0-11/#nouveaux-membres-des-requêtes)
+[nouveaux membres des requêtes](../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)
 sont lus), le [relecteur local](../concepts/llm-review/) (avec vos consignes, ses
 propres instructions affichées en lecture seule telles qu'elles sont envoyées, *Essayer* sur un
 échantillon ou sur un texte à vous, et *Brouillon à partir d'une description* pour les

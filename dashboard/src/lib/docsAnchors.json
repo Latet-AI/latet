@@ -65,7 +65,9 @@
     },
     "dashboard/": {
       "approvals": "approvazioni",
+      "approved-new-values": "nuovi-valori-approvati",
       "live": "live",
+      "new-in-requests": "novità-nelle-richieste",
       "on-a-latet-server": "su-un-server-di-latet",
       "opening-it": "aprirla",
       "playground": "laboratorio",
@@ -83,7 +85,8 @@
     },
     "getting-started/upgrading-to-0-11/": {
       "approving-an-exact-exception": "approvare-uneccezione-esatta",
-      "new-request-members": "nuovi-membri-delle-richieste"
+      "approving-what-is-new": "approvare-ciò-che-è-nuovo",
+      "new-members-and-values": "nuovi-membri-e-nuovi-valori"
     },
     "troubleshooting/": {
       "a-request-was-blocked": "una-richiesta-è-stata-bloccata",
@@ -163,7 +166,9 @@
     },
     "dashboard/": {
       "approvals": "freigaben",
+      "approved-new-values": "freigegebene-neue-werte",
       "live": "live",
+      "new-in-requests": "neu-in-anfragen",
       "on-a-latet-server": "auf-einem-latet-server",
       "opening-it": "das-dashboard-öffnen",
       "playground": "testbereich",
@@ -181,7 +186,8 @@
     },
     "getting-started/upgrading-to-0-11/": {
       "approving-an-exact-exception": "eine-genaue-ausnahme-genehmigen",
-      "new-request-members": "neue-elemente-in-anfragen"
+      "approving-what-is-new": "freigeben-was-neu-ist",
+      "new-members-and-values": "neue-elemente-und-werte"
     },
     "troubleshooting/": {
       "a-request-was-blocked": "eine-anfrage-wurde-blockiert",
@@ -261,7 +267,9 @@
     },
     "dashboard/": {
       "approvals": "approbations",
+      "approved-new-values": "nouvelles-valeurs-approuvées",
       "live": "en-direct",
+      "new-in-requests": "nouveau-dans-les-requêtes",
       "on-a-latet-server": "sur-un-serveur-latet",
       "opening-it": "louvrir",
       "playground": "banc-dessai",
@@ -279,7 +287,8 @@
     },
     "getting-started/upgrading-to-0-11/": {
       "approving-an-exact-exception": "approuver-une-exception-exacte",
-      "new-request-members": "nouveaux-membres-des-requêtes"
+      "approving-what-is-new": "approuver-ce-qui-est-nouveau",
+      "new-members-and-values": "nouveaux-membres-et-nouvelles-valeurs"
     },
     "troubleshooting/": {
       "a-request-was-blocked": "une-requête-a-été-bloquée",
@@ -359,7 +368,9 @@
     },
     "dashboard/": {
       "approvals": "aprobaciones",
+      "approved-new-values": "valores-nuevos-aprobados",
       "live": "en-directo",
+      "new-in-requests": "nuevo-en-las-peticiones",
       "on-a-latet-server": "en-un-servidor-de-latet",
       "opening-it": "abrirlo",
       "playground": "banco-de-pruebas",
@@ -377,7 +388,8 @@
     },
     "getting-started/upgrading-to-0-11/": {
       "approving-an-exact-exception": "aprobar-una-excepción-exacta",
-      "new-request-members": "nuevos-miembros-de-las-peticiones"
+      "approving-what-is-new": "aprobar-lo-nuevo",
+      "new-members-and-values": "nuevos-miembros-y-valores"
     },
     "troubleshooting/": {
       "a-request-was-blocked": "se-ha-bloqueado-una-petición",

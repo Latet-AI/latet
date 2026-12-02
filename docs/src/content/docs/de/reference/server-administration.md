@@ -18,12 +18,16 @@ latet server --server https://latet.acme.lan status
 `status` listet jede laufende Instanz des Servers auf, jeden Worker jeder Maschine in einer eigenen
 Zeile: ihre ID, die Nummer des Workers, ob sie bereit ist, ihren Speicher und die Indizes ihrer Tresore
 in MiB, ihre Bereiche und ihre Version; was eine Instanz nicht gesagt hat, erscheint als unbekannt oder
-fehlt. Eine eigene Zeile, `new request members:`, sagt, wie ein Element einer Anfrage, das noch kein
-Anfrageprofil nennt, für jede Identität gelesen wird: `read and checked` (`unknown_members: check`,
-wobei die eigenen Einstellungen einer Identität `refuse` setzen können), `refused for every identity`,
-wo die Vorgaben des Unternehmens `refuse` sperren, oder `cannot be said now`, wenn der Server seine
-gemeinsamen Einstellungen oder die Vorgaben in dem Moment nicht lesen kann ([Neue Elemente in
-Anfragen](../../getting-started/upgrading-to-0-11/#neue-elemente-in-anfragen)). Eine Instanz von Latet
+fehlt, und eine Instanz einer Version vor 0.16.0, die `unknown_members: ask` nicht lesen kann, bekommt
+`stop it and start it with 0.16.0` gesagt. Eine eigene Zeile, `new request members:`, sagt, wie ein Element einer
+Anfrage, das noch kein Anfrageprofil nennt, oder ein neuer
+Wert für jede Identität gelesen wird: `ask` (`unknown_members: ask`, wobei die eigenen Einstellungen einer Identität
+`refuse` setzen können), `read and checked` (`unknown_members: check`, wobei die eigenen Einstellungen einer Identität
+`ask` oder `refuse` setzen können), `refused for every identity`, wo die Vorgaben des Unternehmens `refuse` sperren,
+oder `cannot be said now`, wenn der Server seine gemeinsamen Einstellungen oder die Vorgaben in dem Moment nicht lesen
+kann ([Neue Elemente und Werte](../../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)). Eine weitere,
+`new parts:`, sagt, wie viele Karten warten, und wie viele davon auf die Administration (die eines API-Schlüssels, die
+`latet server new-parts list` zeigt) und auf die Personen, die einen API-Schlüssel steuern. Eine Instanz von Latet
 0.10 oder älter sagt nichts über sich: Wenn eine Instanz von 0.11 antwortet, listet es eine noch
 laufende von 0.10 mit ihrer ID auf, als Latet 0.10 oder älter; ein Server, der noch 0.10 ausführt,
 antwortet nur mit der antwortenden Instanz. Vor einer Aktualisierung ist `latet server migrate` die
@@ -151,6 +155,33 @@ Eine Anwendung tut dasselbe mit einem Token, dem Sie `--forget` gegeben haben (`
 erasure --forget`) und das keine andere Berechtigung einschließt: siehe
 [Werte vergessen](../../applications/forget/).
 
+## Neues in den Anfragen eines API-Schlüssels
+
+Ein Programm mit einem API-Schlüssel kann nicht freigeben, was seine Anfragen enthalten und Latet noch nicht kennt
+([Neue Elemente und Werte](../../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)). Ohne eine Lizenz, die
+`approvals` enthält (Latet Enterprise), und bei einem Schlüssel, den niemand steuert, warten seine Karten auf die
+Administration, die von jedem Rechner aus über sie entscheidet:
+
+```sh
+latet server --server https://latet.acme.lan new-parts list --key "Shop"
+latet server --server https://latet.acme.lan new-parts approve c3f1a9e2b70 --part 0
+latet server --server https://latet.acme.lan new-parts approve c08d4b6a1e2 --any-text 1
+latet server --server https://latet.acme.lan new-parts approved --key "Shop"
+latet server --server https://latet.acme.lan new-parts revoke a7c2e91f0b3
+```
+
+`list` zeigt jede Karte nach Art, Stelle und Zahlen, nie einen Wert und nie den Namen eines neuen Felds: Die
+Administration entscheidet allein danach. `approve` und `refuse` entscheiden über eine Karte ganz oder über einen Teil
+pro `--part`; eine Freigabe lässt nur diesen Schlüssel durch, höchstens 90 Tage lang, und eine Ablehnung lehnt die
+Anfragen des Schlüssels, die es enthalten, 30 Tage lang ab. `--any-text` gibt ein neues Feld mit einem Text (die Liste
+sagt *a new field, a text*) für jeden Text dort frei: Von da an geht jeder Text durch, den der Schlüssel an dieser
+Stelle sendet, jeder Wert weiterhin von jedem Detektor gelesen; die Freigabe bewahrt keinen Wert auf, und sie wird als
+*any text* aufgeführt. `approved` listet die Freigaben der Schlüssel auf, die neueste zuerst, mit ihrem Zustand (`in
+use`, oder `now known to Latet`, sobald eine Version von Latet den Teil kennt), und `revoke` hebt eine sofort auf, auf
+jeder Instanz. Entscheiden und Widerrufen lehnen einen Agenten ab, und beides steht im Administrationsprotokoll
+(`approval.new_part`, `approval.new_part.revoked`). Mit einer Lizenz, die `approvals` enthält, schickt ein Schlüssel,
+den Personen steuern, seine Karten an diese, und unter zentralen Freigaben an das Sicherheitsteam.
+
 ## Das Administrationsprotokoll lesen
 
 `latet server log --limit 100000 --json` liest aufeinanderfolgende Seiten, zuerst die neuesten
@@ -166,15 +197,28 @@ oder ein Administrationstoken; `--action` wählt eine Aktion oder ein wörtliche
 `admin-token.revoked`), und Lesezugriffe werden unter dem Namen des Aufrufs erfasst (`status.read`,
 `log.read`): `--action 'admin-token.*'` wählt jede Änderung der Administrationstokens.
 
-Zwei Aktionen zeichnen auf, wie ein Element einer Anfrage, das noch kein Anfrageprofil nennt, gelesen
-wird (`unknown_members`), nie einen Ordner oder den Namen eines Elements. `setting.defaulted` wird für
-den Server einmal geschrieben, von `server`, beim ersten Start von 0.15.0: sein Ziel `unknown_members`,
-der Wert `check`, auf den jede Identität umgestellt wurde, und die Version. `setting.loosened` ist eine
-Freigabe, die die Einstellungen einer Person oder eines API-Schlüssels von `refuse` auf `check` stellt:
-die Einstellung, der Wert, die Art ihres Bereichs (`identity`, wenn sich die Einstellungen selbst
-ändern, `project`, wenn ein Projekt aufhört, sie abzulehnen) und wie viele Projekte; ihr Urheber ist
-die Identität, deren Änderung es ist, oder die Person, die für sie entschieden hat. Das Speichern der
-Einstellungen eines API-Schlüssels durch die Administration bleibt `settings.changed`, wie bisher.
+Zwei Aktionen zeichnen auf, wie ein Element einer Anfrage, das noch kein Anfrageprofil nennt, oder ein neuer Wert
+gelesen wird (`unknown_members`), nie einen Ordner oder den Namen eines Elements. `setting.defaulted` wird für den
+Server einmal geschrieben, von `server`, beim ersten Start einer Version, die die Voreinstellung geändert hat: sein Ziel
+`unknown_members`, der Wert, auf den jede Identität umgestellt wurde, und die Version (`check` bei 0.15.0,
+`{"value": "ask", "version": "0.16.0"}` bei 0.16.0). `setting.loosened` ist eine Freigabe, die die Einstellungen einer
+Person oder eines API-Schlüssels nach unten stellt, von `refuse` auf `ask` oder auf `check`: die Einstellung, der Wert,
+die Art ihres Bereichs (`identity`, wenn sich die Einstellungen selbst ändern, `project`, wenn ein Projekt aufhört
+abzulehnen oder zu fragen) und wie viele Projekte; ihr Urheber ist die Identität, deren Änderung es ist, oder die
+Person, die für sie entschieden hat. Das Speichern der Einstellungen eines API-Schlüssels durch die Administration
+bleibt `settings.changed`, wie bisher.
+
+Vier Aktionen zeichnen auf, was Anfragen enthielten und Latet noch nicht kannte, nur nach Arten und Stellen, nie einen
+Wert und nie den Namen oder die Stelle eines neuen Felds. `approval.new_part` ist die Freigabe eines Teils einer Karte
+oder ihre Verlängerung: die ID der Freigabe, ihre Art, ihre Stelle, der Name ihres Ziels, ihr Anfrageprofil, ihr
+Geltungsbereich, wer sie erteilt hat, die Entscheidung (`approve`, `renew`) und `any_text` bei einer Freigabe für jeden
+Text an der Stelle eines neuen Felds; ihr Urheber ist, wer entschieden hat (eine Person, oder das Token der
+Administration bei der Karte eines API-Schlüssels). `approval.new_part.revoked` ist ein Widerruf, durch die Person oder
+das Token, die ihn ausgesprochen haben. `approval.new_part.declared` ist eine Freigabe, die eine Version von Latet
+überflüssig gemacht hat, bei ihrem ersten Start von `server` geschrieben, mit der Version, die es deklariert hat
+(`since`). `approval.opened`, mit der Art `new-parts`, ist eine Person des Sicherheitsteams, die die Werte einer Karte
+des Unternehmens öffnet (Latet Enterprise): die Karte (`item`) und der Weg, höchstens einmal pro Stunde für jede
+entscheidende Person und jede Karte.
 
 Die Tokens eines API-Schlüssels werden mit ihrer ID genannt, nie mit ihrem Geheimnis oder ihrem Namen:
 `token.added` nennt das neue Token und seine Berechtigungen, `key.rotated` das Token, das bleibt
