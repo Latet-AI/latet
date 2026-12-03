@@ -16,6 +16,20 @@ Cosa arriva dopo è nella [roadmap](../roadmap/): un rifiuto esplicito dalla mod
 strumenti MCP mascherati prima che Claude Code li legga, un installer firmato per Windows, i tuoi
 modelli dei nomi, altri agenti, e la documentazione in altre lingue.
 
+## 0.16.1 (2026-12-03)
+
+- **Claude Code e Codex dietro un gateway che offre il modello di un altro provider.** Un gateway come
+  free-claude-code, che offre a un agente il modello di un provider compatibile con OpenAI (NVIDIA
+  NIM, Mistral, un server con vLLM o llama.cpp), passa così com'è l'ID che quel provider ha dato a
+  ogni chiamata a uno strumento. Latet conosceva questi ID (`chatcmpl-tool-…`, `functions.Bash:0`, le
+  nove lettere e cifre di Mistral, i 32 caratteri di llama.cpp) solo su Chat Completions: dopo che il
+  modello aveva chiamato uno strumento, ogni richiesta successiva della sessione veniva rifiutata
+  (`request body refused (correlation identifier)`), e nessuna eccezione di richiesta poteva farla
+  passare. Ora passano anche sui protocolli di Claude Code e di Codex, e quello di Kimi K2 anche sul
+  protocollo di Gemini CLI, letti e controllati come prima. Passa anche l'ID che il gateway dà a una
+  chiamata quando il provider non ne dà uno, o ne dà uno già usato (`tool_` e un UUID): prima
+  attendeva un'approvazione con `ask` e veniva rifiutato con `refuse`.
+
 ## 0.16.0 (2026-12-02)
 
 Latet 0.16.0 tiene ferma una richiesta che porta qualcosa che Latet non conosce ancora finché non la approvi nella

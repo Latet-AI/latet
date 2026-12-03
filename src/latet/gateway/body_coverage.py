@@ -837,7 +837,12 @@ _GEMINI_CLI_SYNTH = re.compile(
 # The model's own id (FunctionCall.id, the provider's): a bounded token, bare as a GenAI client sends it back, or after
 # the tool's name as Gemini CLI keeps it (turn.ts:480-482).
 _GEMINI_MODEL_ID = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_.:-]{0,63}__)?[A-Za-z0-9_-]{1,128}\Z")
-# Chat Completions tool call ids OpenAI-compatible providers issue, each its own form:
+# Chat Completions tool call ids OpenAI-compatible providers issue, each its own form. A gateway that serves an agent
+# such a provider's model hands the id on as the tool call's id of the protocol the agent speaks (issue #27), so these
+# forms pass on Messages, Responses and Gemini too. free-claude-code 88a00ba038, src/free_claude_code/: Messages,
+# providers/openai_chat/stream_output.py:369-374 (the tool_use id); Responses, :576-584 (the call_id); Gemini,
+# providers/openai_chat/gemini_output.py:112-113 (functionCall.id). Where the provider gives no id, or one the request's
+# history already holds, it makes its own, f"tool_{uuid.uuid4()}" (core/chat_completions/tool_calls.py:636-638):
 _CHAT_PROVIDER_IDS = (
     re.compile(r"[a-zA-Z0-9]{9}\Z"),  # Mistral: mistral-common 5bd2a815 protocol/instruct/validator.py:50
     re.compile(r"[0-9A-Za-z]{32}\Z"),  # llama.cpp's server: gen_tool_call_id, 7071ba37 server-common.cpp:168-188
@@ -845,17 +850,20 @@ _CHAT_PROVIDER_IDS = (
     # 11-12), uuid4().hex in earlier releases; and Kimi K2's f"functions.{name}:{index}", as Moonshot's API names them.
     re.compile(r"chatcmpl-tool-(?:[0-9a-f]{16}|[0-9a-f]{32})\Z"),
     re.compile(r"functions\.[A-Za-z_][A-Za-z0-9_.-]{0,63}:[0-9]{1,6}\Z"),
+    re.compile(rf"tool_{_UUID}\Z"),  # free-claude-code's own, above
 )
+_TOOL_CALL_PROTOCOLS = frozenset({"chat", "anthropic", "responses", "gemini"})
 
 
 def _provider_id(protocol: str, value: str) -> bool:
-    """A correlation id in the form its provider or agent makes, on that protocol alone."""
+    """A correlation id in the form its provider or agent makes, on that protocol alone; a Chat Completions provider's,
+    or a gateway's own, on every protocol with tool calls, where a gateway hands it on."""
     if _ID.fullmatch(value):
+        return True
+    if protocol in _TOOL_CALL_PROTOCOLS and any(grammar.fullmatch(value) for grammar in _CHAT_PROVIDER_IDS):
         return True
     if protocol == "gemini":
         return any(grammar.fullmatch(value) for grammar in (_GEMINI_CLI_ID, _GEMINI_CLI_SYNTH, _GEMINI_MODEL_ID))
-    if protocol == "chat":
-        return any(grammar.fullmatch(value) for grammar in _CHAT_PROVIDER_IDS)
     if protocol == "responses":
         return _CODEX_ITEM_ID.fullmatch(value) is not None
     return False

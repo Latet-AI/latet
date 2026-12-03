@@ -16,6 +16,20 @@ Lo que viene después está en la [hoja de ruta](../roadmap/): un rechazo claro 
 las herramientas MCP enmascaradas antes de que Claude Code las lea, un instalador firmado para
 Windows, tus propios modelos de nombres, más agentes, y la documentación en más idiomas.
 
+## 0.16.1 (2026-12-03)
+
+- **Claude Code y Codex detrás de una pasarela que ofrece el modelo de otro proveedor.** Una pasarela
+  como free-claude-code, que ofrece a un agente el modelo de un proveedor compatible con OpenAI
+  (NVIDIA NIM, Mistral, un servidor con vLLM o llama.cpp), pasa tal cual el ID que ese proveedor dio a
+  cada llamada a una herramienta. Latet conocía estos ID (`chatcmpl-tool-…`, `functions.Bash:0`, las
+  nueve letras y cifras de Mistral, los 32 caracteres de llama.cpp) solo en Chat Completions: una vez
+  que el modelo había llamado a una herramienta, se rechazaba cada petición posterior de la sesión
+  (`request body refused (correlation identifier)`), y ninguna excepción de petición podía dejarla
+  pasar. Ahora pasan también en los protocolos de Claude Code y de Codex, y el de Kimi K2 también en
+  el protocolo de Gemini CLI, leídos y comprobados como antes. También pasa el ID propio de la
+  pasarela (`tool_` y un UUID), que da a una llamada cuando el proveedor no da ninguno, o da uno ya
+  usado: esperaba una aprobación con `ask` y se rechazaba con `refuse`.
+
 ## 0.16.0 (2026-12-02)
 
 Latet 0.16.0 retiene una petición que lleva algo que Latet aún no conoce hasta que la apruebes en el panel, y la
