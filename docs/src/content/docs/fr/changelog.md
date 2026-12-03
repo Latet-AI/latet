@@ -18,6 +18,21 @@ auto, les outils MCP masqués avant que Claude Code ne les lise, un programme d'
 pour Windows, vos propres modèles de noms, d'autres agents, et la documentation dans d'autres
 langues.
 
+## 0.16.1 (2026-12-03)
+
+- **Claude Code et Codex derrière une passerelle qui propose le modèle d'un autre fournisseur.** Une
+  passerelle comme free-claude-code, qui propose à un agent le modèle d'un fournisseur compatible
+  OpenAI (NVIDIA NIM, Mistral, un serveur qui fait tourner vLLM ou llama.cpp), transmet tel quel
+  l'identifiant que ce fournisseur a donné à chaque appel d'outil. Latet ne connaissait ces
+  identifiants (`chatcmpl-tool-…`, `functions.Bash:0`, les neuf lettres et chiffres de Mistral, les 32
+  de llama.cpp) que sur Chat Completions : dès que le modèle avait appelé un outil, chaque requête
+  suivante de la session était refusée (`request body refused (correlation identifier)`), et aucune
+  exception de requête ne pouvait la laisser passer. Ils passent désormais aussi sur les protocoles de
+  Claude Code et de Codex, et celui de Kimi K2 aussi sur le protocole de Gemini CLI, lus et vérifiés
+  comme avant. L'identifiant propre de la passerelle (`tool_` et un UUID), qu'elle donne à un appel
+  quand le fournisseur n'en donne pas, ou en donne un déjà utilisé, passe aussi : il attendait une
+  approbation avec `ask` et était refusé avec `refuse`.
+
 ## 0.16.0 (2026-12-02)
 
 Latet 0.16.0 retient une requête qui porte quelque chose que Latet ne connaît pas encore jusqu'à ce que vous

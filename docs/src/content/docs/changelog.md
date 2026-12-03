@@ -12,6 +12,19 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.16.1 (2026-12-03)
+
+- **Claude Code and Codex behind a gateway that serves another provider's model.** A gateway such as
+  free-claude-code, which serves an agent the model of an OpenAI-compatible provider (NVIDIA NIM,
+  Mistral, a server running vLLM or llama.cpp), hands on the ID that provider gave each tool call.
+  Latet knew these IDs (`chatcmpl-tool-…`, `functions.Bash:0`, Mistral's nine letters and digits,
+  llama.cpp's 32) on Chat Completions alone: once the model had called a tool, every later request of
+  the session was refused (`request body refused (correlation identifier)`), and no request exception
+  could let it through. They now pass on the protocols Claude Code and Codex speak too, and Kimi K2's
+  on Gemini CLI's protocol too, read and checked as before. So does the gateway's own ID (`tool_` and
+  a UUID), which it gives a call when the provider gives none, or one already used: it waited for an
+  approval under `ask` and was refused under `refuse`.
+
 ## 0.16.0 (2026-12-02)
 
 Latet 0.16.0 holds a request that carries something Latet does not know yet until you approve it in

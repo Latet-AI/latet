@@ -17,6 +17,21 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.16.1 (2026-12-03)
+
+- **Claude Code und Codex hinter einem Gateway, das das Modell eines anderen Anbieters bereitstellt.**
+  Ein Gateway wie free-claude-code, das einem Agenten das Modell eines OpenAI-kompatiblen Anbieters
+  bereitstellt (NVIDIA NIM, Mistral, ein Server mit vLLM oder llama.cpp), reicht die ID, die dieser
+  Anbieter jedem Werkzeugaufruf gegeben hat, unverändert weiter. Latet kannte diese IDs
+  (`chatcmpl-tool-…`, `functions.Bash:0`, die neun Buchstaben und Ziffern von Mistral, die 32 von
+  llama.cpp) nur bei Chat Completions: Sobald das Modell ein Werkzeug aufgerufen hatte, wurde jede
+  weitere Anfrage der Sitzung abgelehnt (`request body refused (correlation identifier)`), und keine
+  Anfrageausnahme konnte sie durchlassen. Jetzt gehen sie auch bei den Protokollen von Claude Code und
+  Codex durch, die von Kimi K2 auch beim Protokoll von Gemini CLI, und werden wie bisher gelesen und
+  geprüft. Ebenso geht die eigene ID des Gateways durch (`tool_` und eine UUID), die es einem Aufruf
+  gibt, wenn der Anbieter keine oder eine schon benutzte gibt: Sie wartete unter `ask` auf eine
+  Freigabe und wurde unter `refuse` abgelehnt.
+
 ## 0.16.0 (2026-12-02)
 
 Latet 0.16.0 hält eine Anfrage, die etwas enthält, das Latet noch nicht kennt, an, bis Sie sie im Dashboard freigeben,
