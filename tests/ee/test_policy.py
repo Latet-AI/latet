@@ -935,13 +935,13 @@ def test_settings_at_their_caps_are_raised_in_under_a_second():
     """M7: 5,000 company terms over 5,000 of yours and 500 patterns of yours: no pattern is weighed against a term (the
     build finds the company's as locked)."""
     terms = [{"value": f"Project {n:05d} Falcon", "type": "PROJECT"} for n in range(5000)]
-    floor = parse_policy(yaml.safe_dump({"terms": terms}))
+    text = yaml.safe_dump({"terms": terms})
     patterns = [f"build-{n}-[0-9]+" for n in range(499)] + ["Project 0421\\d Falcon"]
     mine = Config(allow_patterns=patterns, terms=[{"value": f"Mine {n}"} for n in range(5000)])
-    started = time.perf_counter()
-    raised = raise_to_floor(floor, mine)
-    took = time.perf_counter() - started
-    assert raised.allow_patterns == patterns and len(raised.locked_terms) == 5000 and took < 1.0, took
+    raised = raise_to_floor(parse_policy(text), mine)
+    assert raised.allow_patterns == patterns and len(raised.locked_terms) == 5000
+    took = _timed_raises(text, mine)
+    assert max(took) < 1.0, took
 
 
 def _timed_raises(text, mine):
