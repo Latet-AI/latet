@@ -261,6 +261,7 @@ class BindingCodec:
             + getsizeof(self._verifier)
             + getsizeof(sealer)
             + getsizeof(vars(sealer))
+            + getsizeof(sealer._keyeds)  # one version: its one key is ``_keyed``, counted below
             + getsizeof(sealer._keyed)
             + getsizeof(sealer._paired)
             + getsizeof(sealer._aeads)

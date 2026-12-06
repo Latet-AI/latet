@@ -114,12 +114,22 @@ Voir [Projets](../concepts/projects/#de-confiance-et-déclarés).
   approbations centralisées, l'équipe de sécurité décide, pour tout le monde, et personne n'approuve
   ce qu'il aurait pu produire lui-même, sauf si deux autres personnes l'ont aussi envoyé, comme les
   comptent les cartes en attente (pour tout texte, aussi les enregistrements des parties refusées et
-  les approbations à ce champ). C'est une limite de la règle : pour une seule valeur, une personne
-  dont la carte de cette valeur n'attend plus n'est pas comptée ; pour tout texte, l'enregistrement
-  d'une partie refusée ne compte que tant que la portée le garde (ses 256 plus récents, pendant
-  leurs 30 jours), si bien qu'une personne dont la carte a été écartée comme sa plus ancienne, ou
-  dont l'enregistrement a été poussé dehors par des refus plus récents, n'est pas comptée ([Nouveaux
-  membres et nouvelles
+  les approbations à ce champ). Ceux qui ont envoyé une partie sont aussi comptés à partir d'un
+  registre que Latet Enterprise garde jusqu'à 30 jours après la dernière de leurs requêtes que Latet
+  a retenue pour elle ou laissée passer par une approbation valable pour eux seuls, quel que soit le
+  sort de leur carte, et, pour tout texte, à partir de chaque valeur de ce champ (une partie qu'une
+  telle approbation laisse passer pour tout texte est enregistrée par son champ, ce qui sert
+  seulement à trouver la personne qui décide). Le registre ne garde aucune valeur ni aucun nom de
+  champ, seulement leurs hachages à clé, et personne ne le voit. Quelqu'un dont les requêtes portent
+  plus de 1 024 nouveautés différentes en 30 jours compte, pour chacune au-delà, comme ayant envoyé
+  toutes les valeurs de son champ, et au-delà de 1 024 champs aussi comme ayant envoyé toutes les
+  nouveautés, mais seulement pour trouver la personne qui décide parmi les demandeurs d'une partie,
+  jamais comme l'une des deux autres personnes pour une partie qu'il n'a pas envoyée.
+  L'administration peut rouvrir un registre qui s'est fermé (`latet server approvals reopen`,
+  inscrit au journal d'administration) : les nouveaux champs envoyés pendant qu'il était fermé n'ont
+  jamais été écrits et ne comptent plus une fois que le registre fermé a pris fin ; et la règle ne
+  lie jamais un jeton d'administration, alors gardez ces jetons hors de portée de l'équipe de
+  sécurité ([Nouveaux membres et nouvelles
   valeurs](../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)).
 
 ## Hors du périmètre

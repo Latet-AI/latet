@@ -539,7 +539,12 @@ def test_pool_wait_and_commit_share_the_absolute_page_deadline(server, monkeypat
 
 
 def test_expired_page_never_starts_a_pool_wait(server, monkeypatch):
+    original = server.db.pool.getconn
+    own = threading.get_ident()  # this test's asks alone: the edition's threads may use the pool meanwhile
+
     def forbidden(*args, **kwargs):
+        if threading.get_ident() != own:
+            return original(*args, **kwargs)
         pytest.fail("an expired page asked the pool for a connection")
 
     monkeypatch.setattr(server.db.pool, "getconn", forbidden)

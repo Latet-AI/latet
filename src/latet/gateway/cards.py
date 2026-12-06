@@ -486,9 +486,10 @@ def field_tally(
     met any of them: those of the cards that wait (each value's tally among ``tallies``, and the one of a text no card
     shows), of the refused parts' records there (``refused``: a card refused is no longer counted by a tally) and of the
     approvals kept there, in any state (``approvals``: a card approved is not either). A card dropped as its requester's
-    oldest leaves no record, and its requester is not counted. Built on the part's own tally where one is kept, its
-    requesters first and the first ``REQUESTERS_KEPT`` kept, its requests summed; never written. None where no tally is
-    kept of the field."""
+    oldest leaves nothing here: Latet Enterprise's rule adds whom its record of who met each company field holds, every
+    value of the field met in the last 30 days, whatever became of the cards. Built on the part's own tally where one is
+    kept, its requesters first and the first ``REQUESTERS_KEPT`` kept, its requests summed; never written. None where no
+    tally is kept of the field."""
     where, field = (card.scope, card.destination, card.profile), part.key()[:4]
 
     def there(row: Tally | RefusedPart | ApprovedPart) -> bool:
@@ -1238,13 +1239,14 @@ class CardBook:
         the same scope, destination and profile whose every part is now approved or refused ends with it (Ruling R26):
         its next request can only pass or be refused. Who may decide is read again once the re-check is done, right
         before anything is written, so that a card routed elsewhere meanwhile (central approvals turned on) is not
-        decided. ``allowed``: whether the decider may approve each part chosen, by its tally (Latet Enterprise's
-        requesters' rule), read before the re-check and again right before anything is written. ``any_text``: of the
-        parts approved, those approved as any text there (design §4a: indices of new members' leaves whose value is a
-        string), each approval keeping no value; who may decide is the same for them, and the requesters' rule weighs
-        every requester of their field (``field_tally``: the approval reaches every value there; the cards that wait,
-        the refused parts' records and the approvals kept there, Rulings R50 and R51), whom the approval keeps as its
-        requesters; the refused parts' records at that field go with it.
+        decided. ``allowed``: whether the decider may approve each part chosen, given its tally (Latet Enterprise's
+        requesters' rule, which weighs beside the tally whom its record of who met each company field holds, whatever
+        became of their cards, a dropped card's requester included), read before the re-check and again right before
+        anything is written. ``any_text``: of the parts approved, those approved as any text there (design §4a: indices
+        of new members' leaves whose value is a string), each approval keeping no value; who may decide is the same for
+        them, and the requesters' rule weighs every requester of their field (``field_tally``: the approval reaches
+        every value there; the cards that wait, the refused parts' records and the approvals kept there, Rulings R50
+        and R51), whom the approval keeps as its requesters; the refused parts' records at that field go with it.
 
         Raises ``CardStale`` when the card no longer waits (decided, dropped, unknown, or written meanwhile),
         ``CardNotYours`` when ``decider`` and ``issuer`` are not whom it waits for (``NotWithoutOthers`` for an approval

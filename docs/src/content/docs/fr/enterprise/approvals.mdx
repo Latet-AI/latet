@@ -217,19 +217,63 @@ monde :
 Une carte va aux personnes du rôle Sécurité, et personne n'approuve ce qu'il aurait pu produire lui-même. Les demandeurs
 d'une partie sont toutes les personnes dont les requêtes l'ont portée, et toutes celles qui contrôlent une clé d'API
 dont les requêtes l'ont portée. Une personne de l'équipe de sécurité qui figure parmi les demandeurs d'une partie ne
-l'approuve que si au moins deux autres personnes l'ont aussi envoyée, aucune par une clé que contrôle la personne qui
-décide : une nouvelle version d'un agent atteint beaucoup de personnes à la fois, alors que ce qu'une personne a inventé
-n'atteint qu'elle. La carte dit alors *Vous l'avez envoyé vous-même : une autre personne de votre équipe de sécurité en
-décide, ou deux autres personnes l'envoient d'abord.* Les demandeurs d'une partie sont comptés à partir de ce que Latet
-en garde, et c'est une limite de la règle. Pour une seule valeur, seules les cartes en attente comptent : quelqu'un dont
-la carte de cette valeur n'attend plus (décidée, refusée, ou écartée comme sa plus ancienne, au-delà de ses 16 ou tant
-que les 512 de l'entreprise sont pleines) n'est pas compté. Pour tout texte, les enregistrements des parties refusées et
-les approbations encore listées à ce champ comptent aussi, l'enregistrement d'une partie refusée seulement tant que la
-portée le garde (ses 256 enregistrements les plus récents, pendant leurs 30 jours) : quelqu'un dont la carte a été
-écartée, ou dont l'enregistrement a été poussé dehors par des refus plus récents, n'est pas compté. Là où personne de
-l'équipe de sécurité ne peut approuver une partie, puisque chacun l'a envoyée, la carte le dit, et un administrateur
-peut ajouter quelqu'un au rôle. Donnez le rôle à deux personnes au moins, comme pour le reste des approbations
-centralisées.
+l'approuve que si au moins deux autres personnes l'ont aussi envoyée, aucune par une clé que la personne qui décide
+contrôle maintenant ou contrôlait quand les requêtes de la clé ont porté la partie : une nouvelle version d'un agent
+atteint beaucoup de personnes à la fois, alors que ce qu'une personne a inventé n'atteint qu'elle. La carte dit alors
+*Vous l'avez envoyé vous-même : une autre personne de votre équipe de sécurité en décide, ou deux autres personnes
+l'envoient d'abord.* Les demandeurs d'une partie sont comptés à partir d'un registre où Latet Enterprise note qui a
+envoyé chaque nouveauté : pendant 30 jours après la dernière de leurs requêtes que Latet a retenue pour elle ou laissée
+passer par une approbation qui leur est propre, quel que soit le sort de leur carte (en attente, décidée, refusée,
+écartée), et même quand aucune carte ne s'est ouverte (une requête refusée par l'enregistrement d'une partie refusée, ou
+au-delà d'une borne). Une telle approbation ne vaut que pour la personne ou la clé à qui elle est propre, quel qu'en
+soit l'auteur : la personne elle-même, l'équipe de sécurité pour elle seule ou, pour une clé d'API, les personnes qui la
+contrôlent ou l'administration. Une partie qu'une telle approbation laisse passer pour tout texte est enregistrée par
+son champ, de la même façon que le registre garde les nouveautés au-delà de son premier plafond (plus bas) : ainsi,
+quand la personne qui l'a envoyée décide, elle figure parmi les demandeurs de chaque valeur de ce champ et de tout texte
+à cet emplacement, mais ne compte jamais comme l'une des deux autres personnes. Une partie qu'une approbation de
+l'entreprise laisse passer n'est pas enregistrée, puisque tout le monde peut l'envoyer. Pour une clé d'API, le registre
+garde aussi qui la contrôlait quand ses requêtes ont porté la partie. Pour une personne qui la contrôlait alors, la clé
+reste la sienne quand elle décide, même après qu'elle a cessé de la contrôler ou si la clé est supprimée : elle a envoyé
+la partie par cette clé, et personne ne compte à travers celle-ci comme l'une des deux autres personnes qu'il lui faut.
+Pour toute autre personne qui décide, la clé compte parmi les autres comme les personnes qui la contrôlent maintenant
+ou, si plus personne ne la contrôle, comme celles qui la contrôlaient alors, et comme elle-même si personne ne la
+contrôlait alors non plus ; là où personne ne la contrôle maintenant et où la carte compte cet envoi, que le registre ne
+garde que par le champ de la partie ou par un registre fermé (plus bas), elle compte une fois comme elle-même, sauf si
+quelqu'un qui la contrôlait alors est déjà compté, en personne ou par une autre clé. Pour tout texte, compte quiconque
+figure au registre par une valeur de ce champ. Le registre ne garde aucune valeur ni aucun nom de champ, seulement leurs
+hachages à clé, et personne ne le voit : seule la règle le lit.
+
+Quelqu'un dont les requêtes portent plus de 1 024 nouveautés différentes en 30 jours compte, pour chacune qu'il envoie
+au-delà, comme ayant envoyé toutes les valeurs de son champ : le registre en garde le champ au lieu de la valeur.
+Au-delà de 1 024 champs aussi, il compte, jusqu'à 30 jours après la dernière de ces requêtes, comme ayant envoyé toutes
+les nouveautés, et le journal d'administration l'indique (`approval.new_part.met_full`). Les parties enregistrées par
+leur seul champ ferment le registre au-delà de 1 024 champs, même s'il garde peu de valeurs. Dans les deux cas, cela
+sert seulement à trouver la personne qui décide parmi les demandeurs d'une partie : un champ ou un registre fermé ne
+fait jamais de quiconque l'une des deux autres personnes pour une partie qu'il n'a pas envoyée.
+
+Tant que le registre d'une personne ou d'une clé est fermé, cette personne, ou quiconque contrôle la clé ou la
+contrôlait alors, a besoin de deux autres personnes pour chaque partie dont elle décide ; un job mal configuré peut le
+fermer autant qu'un afflux de requêtes. L'administration le rouvre avec `latet server approvals reopen PERSON_OR_KEY` et
+un jeton d'administration, en nommant une personne par son identifiant, son e-mail ou son nom d'utilisateur, ou une clé
+d'API par son identifiant ou son nom (une personne ou une clé supprimée depuis, par son identifiant). La commande rouvre
+un registre qui s'est fermé ou qui a atteint l'un des deux plafonds. Un registre fermé prend fin dans les 25 heures, pas
+tout de suite : un jour, car chaque instance du serveur ne réécrit qu'une fois par jour ce qu'elle a déjà enregistré, et
+une heure pour l'écart entre les horloges ; les deux plafonds comptent de nouveau, mais seulement les nouveautés et les
+champs envoyés depuis la réouverture, y compris les anciens envoyés de nouveau, et la commande dit combien de nouveautés
+(*values*, selon les termes de la commande) et de champs la personne ou la clé peut encore envoyer avant que son
+registre se ferme de nouveau : au plus 1 024 de chaque sorte, moins si le registre garde déjà plus de 1 024 de ses
+nouveautés ou de ses champs, puisqu'il en garde au plus 2 048 de chaque sorte en 30 jours, quelles que soient les
+réouvertures. Ce qui a été envoyé avant compte encore jusqu'à son expiration. Chaque réouverture figure dans le journal
+d'administration (`approval.new_part.met_reopened`), et un registre qui se ferme de nouveau, même dans ces 25 heures,
+écrit de nouveau `approval.new_part.met_full`. S'il n'y a rien à rouvrir, la commande le dit et ne change rien. Ce que
+coûte une réouverture : les nouveaux champs envoyés pendant que le registre était fermé n'ont jamais été écrits, donc,
+une fois que le registre fermé a pris fin, la règle ne les compte plus. Et un jeton d'administration n'est pas une
+personne : la règle n'a jamais lié l'administration, qui peut de toute façon ajouter des personnes et des clés. Gardez
+les jetons d'administration hors de portée de l'équipe de sécurité.
+
+Là où personne de l'équipe de sécurité ne peut approuver une partie, puisque chacun l'a envoyée, la carte le dit, et un
+administrateur peut ajouter quelqu'un au rôle. Donnez le rôle à deux personnes au moins, comme pour le reste des
+approbations centralisées.
 
 ### Les valeurs, et leurs garanties
 
@@ -275,13 +319,14 @@ approbations au plus, et 512 cartes attendent à la fois.
 À côté d'un nouveau champ dont la valeur est un texte, *Approuver tout texte ici* approuve tout texte à cet emplacement,
 pour tout le monde (sur une destination propre à une personne, pour cette personne ; sur la carte d'une clé d'API, pour
 cette seule clé), si bien qu'un champ dont la valeur courte change à chaque requête n'attend plus. Cette approbation
-suit chaque règle que suit toute autre : la règle des demandeurs (qui compte quiconque a envoyé ce champ avec n'importe
-quelle valeur sur une carte en attente, dans l'enregistrement d'une partie refusée ou dans une approbation encore
-listée, puisque l'approbation les atteint tous), les 90 jours, la révocation pour tous et les états de la licence plus
-bas. Ce n'est jamais proposé pour une nouvelle valeur d'un champ que Latet connaît, un identifiant, une clé de cache ou
-un modèle ; l'approbation ne garde aucune valeur, et *Approuvé par l'équipe de sécurité* la liste comme *Tout texte*.
-Chaque détecteur lit toujours chaque valeur sur chaque requête, et ce qu'il trouve arrête toujours la requête ; un mot
-qu'aucun détecteur ne reconnaît sort de ce champ sans que personne l'ait vu ([Sécurité](../../security/)).
+suit chaque règle que suit toute autre : la règle des demandeurs (qui compte quiconque a envoyé une valeur de ce champ,
+et ceux que le registre garde par le seul champ uniquement pour trouver la personne qui décide, comme le dit [Qui peut
+décider](#qui-peut-décider), puisque l'approbation les atteint tous), les 90 jours, la révocation pour tous et les états
+de la licence plus bas. Ce n'est jamais proposé pour une nouvelle valeur d'un champ que Latet connaît, un identifiant,
+une clé de cache ou un modèle ; l'approbation ne garde aucune valeur, et *Approuvé par l'équipe de sécurité* la liste
+comme *Tout texte*. Chaque détecteur lit toujours chaque valeur sur chaque requête, et ce qu'il trouve arrête toujours
+la requête ; un mot qu'aucun détecteur ne reconnaît sort de ce champ sans que personne l'ait vu
+([Sécurité](../../security/)).
 
 ## Quand la licence change
 
@@ -362,8 +407,13 @@ client), le nom de sa destination, son profil de requête, sa portée, qui l'a d
 `renew`), jamais une valeur ; son auteur est la personne qui a décidé, la personne sur sa propre carte ou le jeton de
 l'administration. Une révocation est `approval.new_part.revoked`. Quand une version de Latet apprend ce qu'une
 approbation laissait passer, son premier démarrage écrit `approval.new_part.declared`, par `server`, avec la version qui
-l'a déclaré (`since`) : l'approbation ne laisse plus rien passer. L'ouverture des valeurs d'une carte est
-`approval.opened`, de type `new-parts`, comme ci-dessus.
+l'a déclaré (`since`) : l'approbation ne laisse plus rien passer. Une personne ou une clé d'API dont le registre de qui
+a envoyé chaque nouveauté s'est fermé au-delà de ses plafonds y figure sous `approval.new_part.met_full`, par `server`,
+avec pour cible cette personne ou cette clé, sans nommer aucune nouveauté ([Qui peut décider](#qui-peut-décider)). La
+réouverture de ce registre est `approval.new_part.met_reopened`, par le jeton d'administration qui l'a rouvert, avec la
+même cible, la date à laquelle le registre fermé devait prendre fin (`until`, `null` s'il n'était pas fermé) et le
+nombre de lignes que le registre garde pour elle (`rows`), sans nommer aucune nouveauté. L'ouverture des valeurs d'une
+carte est `approval.opened`, de type `new-parts`, comme ci-dessus.
 
 L'ouverture du texte d'une autre personne figure aussi dans le journal d'administration, écrite avant que rien n'en
 soit affiché : `approval.opened`, une fois pour chaque personne qui décide et chaque texte, qu'elle ouvre le texte
@@ -394,12 +444,13 @@ savoir qui pouvait décider.
 | --- | --- |
 | `latet server approvals show` | Qui décide des modifications et des textes |
 | `latet server approvals set --changes … --live-review …` | Change qui décide (`self` ou `security` pour chacun) ; conservé dans le journal d'administration |
+| `latet server approvals reopen PERSON_OR_KEY` | Rouvre le registre de qui a envoyé chaque nouveauté pour une personne ou une clé d'API dont le registre s'est fermé ou a atteint un plafond : un registre fermé prend fin dans les 25 heures, et les plafonds comptent de nouveau ; conservé dans le journal d'administration |
 | `latet server log --action approvals.changed` | Qui a changé qui décide, et quand |
 | `latet server log --action approval.opened` | Qui a ouvert les textes de quelle personne, et quand |
 | `latet server log --action approval.decided` | Les décisions de l'équipe de sécurité, par qui et quand |
 | `latet server log --action key.approval.decided` | Les décisions des personnes qui contrôlent des clés d'API |
 | `latet server log --action key.approval.admin-decided` | Les décisions des administrateurs sur les clés que personne d'autre ne contrôle |
-| `latet server log --action 'approval.new_part*'` | Les approbations de nouveautés, leurs révocations et celles qu'une version a déclarées |
+| `latet server log --action 'approval.new_part*'` | Les approbations de nouveautés, leurs révocations, celles qu'une version a déclarées, et les registres de qui les a envoyées qui se sont fermés ou ont été rouverts |
 | `latet server new-parts list` | Les cartes qui attendent l'administration (d'une clé d'API), par types, emplacements et nombres |
 | `latet server new-parts approve CARD`, `refuse CARD` | En décider une, entière ou par parties (`--part`), un nouveau champ contenant un texte pour tout texte (`--any-text`), pour cette seule clé |
 | `latet server new-parts approved`, `revoke ID` | Les nouveautés approuvées des clés, et la révocation immédiate de l'une d'elles |

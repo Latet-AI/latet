@@ -201,16 +201,24 @@ del suo ambito (`identity` quando cambiano le impostazioni stesse, `project` qua
 di chiedere) e quanti progetti; il suo autore è l'identità di cui è la modifica, o la persona che l'ha decisa per lei.
 Il salvataggio delle impostazioni di una chiave API da parte dell'amministrazione resta `settings.changed`, come prima.
 
-Quattro azioni registrano ciò che le richieste portavano e che Latet non conosceva ancora, solo per tipi e posizioni,
-mai un valore né il nome o la posizione di un campo nuovo. `approval.new_part` è l'approvazione di una parte di una
-scheda, o il suo rinnovo: l'id dell'approvazione, il suo tipo, la sua posizione, il nome della sua destinazione, il suo
-profilo di richiesta, il suo ambito, chi l'ha data, la decisione (`approve`, `renew`) e `any_text` per un'approvazione
-di qualsiasi testo nella posizione di un campo nuovo; il suo autore è chi ha deciso (una persona, o il token
-dell'amministrazione per la scheda di una chiave API). `approval.new_part.revoked` è una revoca, da parte di chi l'ha
-revocata. `approval.new_part.declared` è un'approvazione che una versione di Latet ha reso superflua, scritta al suo
-primo avvio da `server`, con la versione che l'ha dichiarata (`since`). `approval.opened`, di tipo `new-parts`, è una
-persona del team di sicurezza che apre i valori di una scheda aziendale (Latet Enterprise): la scheda (`item`) e il
-percorso, al massimo una volta all'ora per ogni persona che decide e per ogni scheda.
+Sei azioni riguardano ciò che le richieste portavano e che Latet non conosceva ancora, solo per tipi e posizioni, mai un
+valore né il nome o la posizione di un campo nuovo. `approval.new_part` è l'approvazione di una parte di una scheda, o
+il suo rinnovo: l'id dell'approvazione, il suo tipo, la sua posizione, il nome della sua destinazione, il suo profilo di
+richiesta, il suo ambito, chi l'ha data, la decisione (`approve`, `renew`) e `any_text` per un'approvazione di qualsiasi
+testo nella posizione di un campo nuovo; il suo autore è chi ha deciso (una persona, o il token dell'amministrazione per
+la scheda di una chiave API). `approval.new_part.revoked` è una revoca, da parte di chi l'ha revocata.
+`approval.new_part.declared` è un'approvazione che una versione di Latet ha reso superflua, scritta al suo primo avvio
+da `server`, con la versione che l'ha dichiarata (`since`). `approval.new_part.met_full` ha come bersaglio una persona o
+una chiave API il cui registro di chi ha inviato ogni novità si è chiuso oltre i suoi limiti (Latet Enterprise), ed è
+scritta da `server` senza nient'altro: fino a 30 giorni dopo l'ultima richiesta oltre quei limiti, la [regola di chi
+l'ha chiesto](../../enterprise/approvals/#chi-può-decidere) conta quella persona o chiave come se avesse inviato ogni
+novità, ma solo per trovare chi decide tra chi ha chiesto una parte: per una parte che non ha inviato, non è mai una
+delle altre due persone di cui ha bisogno chi decide, se l'ha inviata anche lui. `approval.new_part.met_reopened` è quel
+registro riaperto con `latet server approvals reopen`: il suo autore è il token amministrativo, il suo bersaglio la
+persona o la chiave; riporta quando doveva finire il suo registro chiuso (`until`, `null` se non era chiuso) e quante
+righe il registro tiene per lei (`rows`), mai una novità. `approval.opened`, di tipo `new-parts`, è una persona del team
+di sicurezza che apre i valori di una scheda aziendale (Latet Enterprise): la scheda (`item`) e il percorso, al massimo
+una volta all'ora per ogni persona che decide e per ogni scheda.
 
 I token di una chiave API sono indicati dal loro id, mai dal segreto o dal nome: `token.added` riporta
 il nuovo token e i suoi permessi, `key.rotated` il token che resta (`token`) e quello che ha

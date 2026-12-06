@@ -64,8 +64,9 @@ def _bound(version: int, aad: str) -> bytes:
 
 
 class Sealer:
-    """Seals with the last of ``keys`` (version ``len(keys)``) and opens with the version a blob names; ``purpose``
-    keeps the keys of one use apart from another's (storage, settings, valkey, sign-ins)."""
+    """Seals with the last of ``keys`` (version ``len(keys)``), unless asked for another version it holds, and opens
+    with the version a blob names; ``purpose`` keeps the keys of one use apart from another's (storage, settings,
+    valkey, sign-ins)."""
 
     def __init__(self, keys: bytes | Sequence[bytes], purpose: bytes) -> None:
         versions = [keys] if isinstance(keys, bytes) else list(keys)
@@ -77,13 +78,23 @@ class Sealer:
             raise ValueError("a sealer's key is given twice: each version is a key of its own")
         self._aeads = {n: AESGCM(derived(key, SEAL, purpose)) for n, key in enumerate(versions, 1)}
         self.version = len(versions)
-        self._keyed = derived(versions[-1], KEYED, purpose)
+        self._keyeds = tuple(derived(key, KEYED, purpose) for key in versions)  # ``keyed_at``'s, version 1 first
+        self._keyed = self._keyeds[-1]
         self._paired = derived(self._keyed, DERIVE, b"keyed-pair")  # ``keyed_pair``'s
 
-    def seal(self, data: bytes, aad: str) -> bytes:
+    def seal(self, data: bytes, aad: str, *, version: int | None = None) -> bytes:
+        """``data`` sealed for its place ``aad`` with the key's last version, or with ``version`` (1 to
+        ``self.version``): a value that every instance must open while the instances take a new version one after the
+        other is sealed with the first, which every one holds (``ee.new_part_met``'s reopens). Raises ValueError for a
+        version not held."""
+        used = self.version if version is None else version
+        if used not in self._aeads:
+            raise ValueError("a seal with a key version that is not held")
         nonce = os.urandom(_NONCE)
-        sealed = self._aeads[self.version].encrypt(nonce, data, _bound(self.version, aad))
-        return frame(self.version, nonce, sealed)
+        # The AEAD is reached through the sealer, never kept in a local: the seal's frame then holds no key of its own
+        # beyond the sealer, which the launch path's graph counts as shared (tests/server/test_launch_short_graph.py).
+        sealed = self._aeads[used].encrypt(nonce, data, _bound(used, aad))
+        return frame(used, nonce, sealed)
 
     def open(self, blob: bytes, aad: str) -> bytes:
         version, nonce, ciphertext = unframe(blob)
@@ -92,8 +103,8 @@ class Sealer:
             raise ValueError(f"sealed with key version {version}, which is not held")
         return aead.decrypt(nonce, ciphertext, _bound(version, aad))
 
-    def seal_json(self, value: Any, aad: str) -> bytes:
-        return self.seal(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode(), aad)
+    def seal_json(self, value: Any, aad: str, *, version: int | None = None) -> bytes:
+        return self.seal(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode(), aad, version=version)
 
     def open_json(self, blob: bytes, aad: str) -> Any:
         return json.loads(self.open(blob, aad))
@@ -102,6 +113,14 @@ class Sealer:
         """A keyed hash of ``text``: the same text gives the same bytes, which give nothing of it away. Made in one call
         (``hmac.digest``): the words of a long text are hashed by the hundred thousand."""
         return hmac.digest(self._keyed, text.encode(), "sha256")
+
+    def keyed_at(self, text: str, version: int) -> bytes:
+        """The keyed hash ``keyed`` gave of ``text`` while ``version`` (1 to ``self.version``) was the key's last: a
+        record keyed by hashes whose rows each name their version finds them again with it once a version is added
+        (``keyed`` is ``keyed_at(text, self.version)``). Raises ValueError for a version not held."""
+        if not 1 <= version <= self.version:
+            raise ValueError("a keyed hash with a key version that is not held")
+        return hmac.digest(self._keyeds[version - 1], text.encode(), "sha256")
 
     def keyed_pair(self, text: str) -> tuple[bytes, bytes]:
         """Two keyed hashes of ``text`` from one call, the halves of an HMAC-SHA512 under a key of their own (derived

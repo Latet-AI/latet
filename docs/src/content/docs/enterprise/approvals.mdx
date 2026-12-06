@@ -192,16 +192,51 @@ and one approval applies to everyone:
 A card goes to the people of the security role, and nobody approves something they could have made themselves. A part's
 requesters are everyone whose requests carried it, and everyone who controls an API key whose requests carried it.
 Someone of the security team who is among a part's requesters approves it only when at least two other people, none of
-them through a key the decider controls, met it too: a new version of an agent meets many people at once, while
-something one person made up meets only them. The card then says *You met this yourself: another person of your security
-team decides it, or two other people meet it first.* A part's requesters are counted from what Latet keeps of it, which
-is a limit of the rule. For one value, only the cards that wait count: someone whose card of that value has ended
-(decided, refused, or dropped as their oldest, past 16 of theirs or while the company's 512 are full) is not counted.
-For any text, the refused parts' records and the approvals still listed at that field count too, a refused part's record
-only while the scope keeps it (its 256 most recent records, for their 30 days): someone whose card was dropped, or whose
-record newer refusals pushed out, is not counted. Where nobody of the security team may approve a part, since each met
-it, the card says so, and an administrator can add someone to the role. Give the role to two people at least, as for the
-rest of central approvals.
+them through a key the decider controls now or controlled when it met the part, met it too: a new version of an agent
+meets many people at once, while something one person made up meets only them. The card then says *You met this
+yourself: another person of your security team decides it, or two other people meet it first.* A part's requesters are
+counted from a record Latet Enterprise keeps of who met each new part: for 30 days after the last of their requests that
+Latet held back for it or let through by an approval of their own, whatever became of their card (waiting, decided,
+refused, dropped) and even when no card was opened (a request refused by a refused part's record, or past a limit). An
+approval of their own lets them alone through, whoever made it: they themselves, the security team for them alone, or,
+for an API key, its controllers or the administration. A part such an approval lets through for any text is recorded by
+its field, the way the record keeps parts past its first bound (below): that finds them as a decider for every value of
+that field and for any text there, but never makes them one of the two others. A part a company approval lets through is
+not recorded, since everyone may send it. For an API key, the record also keeps who controlled it when its requests met
+the part. Someone who did still finds the key theirs when they decide, after they stop controlling it or the key is
+deleted: they met the part through it, and nobody counts as one of their two others through it. For anyone else
+deciding, the key counts among the others as the people who control it now or, where nobody controls it any more, as
+those who controlled it then, and as itself where nobody did; where nobody controls it now and the card counts that
+meeting, which the record keeps only by the part's field or by a closed record (below), it counts once as itself, unless
+someone who controlled it then is counted already, in person or through another key. For any text, everyone the record
+keeps by a value of that field counts. The record keeps no value and no field's name, only keyed hashes of them, and
+nobody sees it: the rule alone reads it.
+
+Someone whose requests meet more than 1,024 different new parts in 30 days counts, for each one they meet past that, as
+having met every value of its field: the record keeps its field instead of its value. Past 1,024 fields too, they count,
+until 30 days after the last of those requests, as having met every part, and the administration log says so
+(`approval.new_part.met_full`). Parts recorded by their field alone close the record past 1,024 fields, however few
+values it holds. Either way, this only finds the decider among a part's requesters: a field or a closed record never
+makes anyone one of the two others for a part they did not meet.
+
+While a record is closed, its person, or whoever controls its key or controlled it then, needs two others for every part
+they decide, which a misconfigured job can bring about as well as a flood. The administration reopens it with
+`latet server approvals reopen PERSON_OR_KEY` and an administration token, naming a person by their id, e-mail or user
+name, or an API key by its id or name (a person or a key since deleted, by their id). It reopens a record that closed or
+reached either bound. A closed record ends within 25 hours, not at once: a day, since each instance of the server writes
+again only once a day what it has already recorded, and an hour between the clocks; both bounds count anew, only the
+parts and fields met since the reopen, old ones met again included, and the command says how many parts (*values*, in
+the command's words) and fields the person or key may still meet before their record closes again: 1,024 of each at
+most, fewer where the record already holds more than 1,024 parts or fields of theirs, since it holds 2,048 of each in 30
+days at most, whatever the reopens. What they met before still counts until it lapses. Each reopen is in the
+administration log (`approval.new_part.met_reopened`), and a record that closes again, even within those 25 hours,
+writes `approval.new_part.met_full` again. With nothing to reopen, the command says so and changes nothing. What a
+reopen costs: the new fields met while the record was closed were never written, so once the closed record ends the rule
+no longer counts them. And an administration token is not a person: the rule never bound the administration, which can
+add people and keys anyway. Keep administration tokens away from the security team.
+
+Where nobody of the security team may approve a part, since each met it, the card says so, and an administrator can add
+someone to the role. Give the role to two people at least, as for the rest of central approvals.
 
 ### The values, and their safeguards
 
@@ -241,12 +276,12 @@ approvals turned off too. The company holds 512 approvals at most, and 512 cards
 Beside a new field whose value is a text, *Approve any text here* approves any text at that place, for everyone (on a
 person's own destination, for that person; on an API key's card, for that key alone), so that a field whose short value
 changes with each request waits no more. Such an approval follows every rule another follows: the requesters' rule
-(which counts everyone who met that field with any value on a card that waits, in a refused part's record or in an
-approval still listed, since the approval reaches them all), 90 days, a revoke for everyone, and the license's states
-below. It is never offered for a new value of a field Latet knows, an ID, a cache key or a model. The approval keeps no
-value, and *Approved by your security team* lists it as *Any text*. Every detector still reads each value on every
-request, and what it finds still stops the request; a word no detector recognizes leaves from that field without anyone
-having seen it ([Security](../../security/)).
+(which counts everyone who met a value of that field, and those the record keeps by the field alone only to find the
+decider, as [Who may decide](#who-may-decide) says, since the approval reaches them all), 90 days, a revoke for
+everyone, and the license's states below. It is never offered for a new value of a field Latet knows, an ID, a cache key
+or a model. The approval keeps no value, and *Approved by your security team* lists it as *Any text*. Every detector
+still reads each value on every request, and what it finds still stops the request; a word no detector recognizes leaves
+from that field without anyone having seen it ([Security](../../security/)).
 
 ## When the license changes
 
@@ -316,8 +351,12 @@ approval's id, its kind, its place (not a new field's, which is the client's nam
 request profile, its scope, who issued it and the decision (`approve`, or `renew`), never a value; its actor is whoever
 decided, the person on their own card, or the administration's token. A revoke is `approval.new_part.revoked`. When a
 release of Latet learns what an approval let through, its first start writes `approval.new_part.declared`, by `server`,
-with the release that declared it (`since`): the approval lets nothing through any more. Opening a card's values is
-`approval.opened`, of kind `new-parts`, as above.
+with the release that declared it (`since`): the approval lets nothing through any more. A person or an API key whose
+record of who met each new part closed past its bounds is `approval.new_part.met_full`, by `server`, with that person or
+key as its target and never a part ([Who may decide](#who-may-decide)). A reopen of that record is
+`approval.new_part.met_reopened`, by the administration token that reopened it, with the same target, when the closed
+record was to end (`until`, `null` where it was not closed) and how many rows the record holds for them (`rows`), never
+a part. Opening a card's values is `approval.opened`, of kind `new-parts`, as above.
 
 Opening another person's text is in the administration log too, written before anything of it is shown:
 `approval.opened`, once for each decider and each text, whether they open the text itself or one of its images, and
@@ -344,12 +383,13 @@ license. Each of these acts is in the administration log, which is where to look
 | --- | --- |
 | `latet server approvals show` | Who decides on changes and on texts |
 | `latet server approvals set --changes … --live-review …` | Change who decides (`self` or `security` for each); kept in the administration log |
+| `latet server approvals reopen PERSON_OR_KEY` | Reopen the record of who met each new part for a person or an API key whose record closed or reached a bound: a closed record ends within 25 hours, and the bounds count anew; kept in the administration log |
 | `latet server log --action approvals.changed` | Who changed who decides, and when |
 | `latet server log --action approval.opened` | Who opened whose texts, and when |
 | `latet server log --action approval.decided` | The security team's decisions, by whom and when |
 | `latet server log --action key.approval.decided` | The decisions of API keys' controllers |
 | `latet server log --action key.approval.admin-decided` | The admins' decisions on keys nobody else controls |
-| `latet server log --action 'approval.new_part*'` | The approvals of new parts, their revokes, and those a release declared |
+| `latet server log --action 'approval.new_part*'` | The approvals of new parts, their revokes, those a release declared, and the records of who met them that closed or were reopened |
 | `latet server new-parts list` | The cards that wait for the administration (an API key's), by kinds, places and counts |
 | `latet server new-parts approve CARD`, `refuse CARD` | Decide one, whole or by its parts (`--part`), a new field holding a text for any text there (`--any-text`), for that key alone |
 | `latet server new-parts approved`, `revoke ID` | The keys' approved new parts, and revoking one at once |

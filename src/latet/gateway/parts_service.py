@@ -27,7 +27,11 @@ With Latet Enterprise each space's ``NewParts`` is given the company's (``compan
 instance, over ``ee.new_parts.CompanyParts``): a request whose cards go to the security team opens or joins the
 company's card (a destination of the requester's own: a card of theirs the security team decides for them alone), its
 parts are looked up among the company's approvals after the requester's own, and the requester's list and revokes
-reach the company's approvals that are theirs to see."""
+reach the company's approvals that are theirs to see. Every request a space blocks there is first written in the
+company's record of who met each company field (its ``met``, a ``state.protocols.MetRecord``:
+``notes/company-met-record-design.md`` §5.2), whatever follows and whoever decides its cards, before it is answered; and
+so is every request an approval of the requester's own lets through, before it is sent (``passed``, the addendum's
+A.3)."""
 
 from __future__ import annotations
 
@@ -69,7 +73,7 @@ from latet.gateway.new_parts import NewPart
 
 if TYPE_CHECKING:
     from latet.gateway.mediate import Mediator
-    from latet.state.protocols import PartsBackend
+    from latet.state.protocols import MetRecord, PartsBackend
 
 log = logging.getLogger(__name__)
 
@@ -102,7 +106,10 @@ class NewParts:
     approvals are of (a person's ``identity``, or an API key's ``key``). ``company``: the company's approvals and cards
     (Latet Enterprise's, on a server; None everywhere else). ``reached``: told in place of ``changed`` whom a narrowing
     reaches (the identities whose requests it can stop; None: everyone), for approvals many identities share (the
-    company's): an approval of a person's own reaches them alone, a refusal for oneself whoever refused."""
+    company's): an approval of a person's own reaches them alone, a refusal for oneself whoever refused. ``met``: the
+    record of who met each company field (``state.protocols.MetRecord``), the company's alone (Latet Enterprise's;
+    None everywhere else), which each space's blocked requests write (``blocked``), and those an approval of the
+    requester's own lets through (``passed``)."""
 
     def __init__(
         self,
@@ -117,9 +124,11 @@ class NewParts:
         kind: Literal["identity", "key"] = "identity",
         company: NewParts | None = None,
         reached: Callable[[frozenset[str] | None], None] | None = None,
+        met: MetRecord | None = None,
     ) -> None:
         self._backend = backend
         self.company = company
+        self.met = met
         self._reached = reached
         self._clock = clock
         self._changed = changed
@@ -202,14 +211,20 @@ class NewParts:
         admits. ``own``: a destination of the requester's own, where no company approval applies. The requester's own
         approvals first, then those the company keeps (Latet Enterprise: the company's, and those its security team
         made for this requester alone), each of which the decision names as the company's, the security team's
-        (``approved-company``)."""
+        (``approved-company``). Each part admitted is given with the approval that admitted it, the requester's own
+        list's first (``PartsAdmission.admitted``)."""
         own_counts, company_counts = self._counts(requester)
         where = {"requester": requester, "destination": destination, "profile": profile, "now": now, "own": own}
         found = self.approved.admits(parts, own_counts=own_counts, company_counts=company_counts, **where)
         if self.company is None or not found.missing:
             return found
         more = self.company.approved.admits(found.missing, own_counts=False, company_counts=company_counts, **where)
-        return PartsAdmission(found.approvals, (*found.company, *more.approvals, *more.company), more.missing)
+        return PartsAdmission(
+            found.approvals,
+            (*found.company, *more.approvals, *more.company),
+            more.missing,
+            (*found.admitted, *more.admitted),
+        )
 
     def grants(self, row: ApprovedPart, requester: str) -> bool:
         """Whether ``row`` counts for ``requester`` by whose it is and who issued it, its state and time apart
@@ -299,7 +314,28 @@ class NewParts:
         which a card keeps the cut alone (``cards.cut_example``). Where the requester's cards go to the security team
         (Latet Enterprise), the company's card: of the company's own scope for a built-in or shared destination, whose
         approval covers every person and key; of the requester's own scope for a destination of theirs (``own``),
-        decided for them alone."""
+        decided for them alone.
+
+        First, before anything else is decided about it, where the company keeps a record of who met each company field
+        (its ``met``, Latet Enterprise's): that the requester met each of its parts, all of them (the request too large
+        included), under the scope the company's card of it would have, whoever decides the requester's cards now (the
+        security team, the person, a key's controllers, the administration), so that every outcome leaves the same trace
+        and central approvals turned on later find the meetings of the last 30 days. Awaited before the request is
+        answered. A record that fails all the same, against its word (``MetRecord.meet`` never raises), is logged by its
+        exception's type alone, and the request is answered as it would be: that meeting is lost, never the answer."""
+        company = self.company
+        if company is not None and company.met is not None:
+            try:
+                await company.met.meet(
+                    parts,
+                    requester=requester,
+                    kind=self.kind,
+                    scope=self.scope_of(requester) if own else PartsScope("company", ""),
+                    destination=destination,
+                    profile=profile,
+                )
+            except Exception as exc:  # its words are the record's, which may name the database: its type alone
+                log.warning("the record of who met a new part could not be written (%s)", type(exc).__name__)
         if len({part.key() for part in parts}) > PARTS_MOST:
             return "limit", "request"
         if self.company is not None and self._shares(requester):
@@ -321,6 +357,61 @@ class NewParts:
             label=label,
             examples=examples,
         )
+
+    # --- a request that passes ----------------------------------------------------------------------------------------
+
+    async def passed(
+        self,
+        admission: PartsAdmission,
+        *,
+        requester: str,
+        destination: Destination,
+        profile: str,
+        own: bool = False,
+    ) -> None:
+        """A request of ``requester`` to ``destination`` under ``profile`` that approvals let through (``admission``,
+        what its decision was made with), given to the company's record of who met each company field before it is sent,
+        where the company keeps one (its ``met``, Latet Enterprise's: the addendum's A.3 of
+        ``notes/company-met-record-design.md``): each part an approval of the requester's own scope admitted, whoever
+        issued it (the requester, the security team for them alone, a key's controllers, the administration). Which
+        approval that is comes from the approval's own scope, looked up among the requester's approvals, else the
+        company's, never from the list that keeps it (the company's also keeps the security team's approvals for one
+        person alone). A part goes by its value, or by its field where its approval is of any text, whose values vary; a
+        part a company approval admitted goes nowhere, since everyone may send it, and a request with no part left asks
+        nothing. Under the scope the company's card of it would have, as ``blocked`` gives it: the company's, or the
+        requester's own for a destination of theirs (``own``).
+
+        Awaited before the request is sent, with no bound on the wait, which would let a decider who stalls the record
+        pass unrecorded; the approvals are vetted again after it (``vetted``, at every send), so that a revoke meanwhile
+        still stops the request. A record that fails all the same, against its word (``MetRecord.passed`` never raises),
+        is logged by its exception's type alone, and the request is sent as it would be: that meeting is lost, never the
+        request."""
+        company = self.company
+        if company is None or company.met is None:
+            return
+        values: list[NewPart] = []
+        fields: list[NewPart] = []
+        for part, approval in admission.admitted:
+            row = self.approved.get(approval)
+            if row is None:
+                row = company.approved.get(approval)
+            if row is None or row.scope.kind == "company":
+                continue
+            (fields if row.any_text else values).append(part)
+        if not values and not fields:
+            return
+        try:
+            await company.met.passed(
+                values,
+                fields,
+                requester=requester,
+                kind=self.kind,
+                scope=self.scope_of(requester) if own else PartsScope("company", ""),
+                destination=destination,
+                profile=profile,
+            )
+        except Exception as exc:  # its words are the record's, which may name the database: its type alone
+            log.warning("the record of who met a new part could not be written (%s)", type(exc).__name__)
 
     # --- what the dashboard shows ------------------------------------------------------------------------------------
 

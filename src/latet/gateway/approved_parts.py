@@ -218,12 +218,15 @@ class ApprovedPart:
 @dataclass(frozen=True, slots=True)
 class PartsAdmission:
     """What the approvals made of a request's new parts: the approvals of the requester's own scope it used, the
-    company's it used, and the parts none admits, which keep the request waiting. Its parts' repr is safe
-    (``NewPart``)."""
+    company's it used, and the parts none admits, which keep the request waiting; and each part an approval admitted,
+    with that approval's id (``admitted``, in the order the parts were looked up), from which the record of who met each
+    company field learns which of them an approval of the requester's own let through (Latet Enterprise: the addendum's
+    A.3 of ``notes/company-met-record-design.md``). Its parts' repr is safe (``NewPart``)."""
 
     approvals: tuple[str, ...]
     company: tuple[str, ...]
     missing: tuple[NewPart, ...]
+    admitted: tuple[tuple[NewPart, str], ...] = ()
 
 
 NO_PARTS = PartsAdmission((), (), ())
@@ -471,12 +474,13 @@ class ApprovedParts:
         controllers issued only with ``company_counts`` (the company's approvals in force), the administration's
         always. A company's counts only with ``company_counts``, never at a destination of the requester's own
         (``own``), and never for a requester who refused it for themselves. The requester's own is named before the
-        company's."""
+        company's. Each part admitted is given with the approval that admitted it (``PartsAdmission.admitted``)."""
         if not _aware(now):
             raise ValueError("a request's time, with its zone")
         mine: list[str] = []
         company: list[str] = []
         missing: list[NewPart] = []
+        admitted: list[tuple[NewPart, str]] = []
         for part in parts:
             used = next(
                 (
@@ -490,7 +494,10 @@ class ApprovedParts:
                 missing.append(part)
             else:
                 (company if used.scope.kind == "company" else mine).append(used.id)
-        return PartsAdmission(tuple(dict.fromkeys(mine)), tuple(dict.fromkeys(company)), tuple(missing))
+                admitted.append((part, used.id))
+        return PartsAdmission(
+            tuple(dict.fromkeys(mine)), tuple(dict.fromkeys(company)), tuple(missing), tuple(admitted)
+        )
 
     def vetted(
         self,

@@ -100,10 +100,18 @@ See [Projects](../concepts/projects/#trusted-and-claimed).
   key. On a server with Latet Enterprise and central approvals, the security team decides, for
   everyone, and nobody approves what they could have made themselves, unless two other people met it
   too, as the cards that wait count them (for any text, the refused parts' records and the approvals
-  at that field too). That is a limit of the rule: for one value, a person whose card of it has
-  ended is not counted; for any text, a refused part's record counts only while the scope keeps it
-  (its 256 most recent, for their 30 days), so a person whose card was dropped as their oldest, or
-  whose record newer refusals pushed out, is not counted ([New members and
+  at that field too). Who met a part is also counted from a record Latet Enterprise keeps for 30
+  days after the last of their requests that Latet held back for it or let through by an approval
+  for them alone, whatever became of their card, and for any text from every value of that field (a
+  part such an approval lets through for any text is recorded by its field, which only finds the
+  decider). The record keeps no value and no field's name, only keyed hashes of them, and nobody
+  sees it. Someone whose requests meet more than 1,024 different new parts in 30 days counts, for
+  each one past that, as having met every value of its field, and past 1,024 fields too as having
+  met every part, but only to find the decider among a part's requesters, never as one of the two
+  others for a part they did not meet. The administration can reopen a record that closed
+  (`latet server approvals reopen`, in the administration log): the new fields met while it was
+  closed were never written, and no longer count once the closed record ends; and the rule never
+  binds an administration token, so keep those tokens away from the security team ([New members and
   values](../getting-started/upgrading-to-0-11/#new-members-and-values)).
 
 ## Out of scope

@@ -221,16 +221,61 @@ Eine Karte geht an die Personen der Rolle Sicherheit, und niemand gibt etwas fre
 Die Anfragenden eines Teils sind alle, deren Anfragen ihn enthielten, und alle, die einen API-Schlüssel steuern, dessen
 Anfragen ihn enthielten. Eine Person des Sicherheitsteams, die zu den Anfragenden eines Teils gehört, gibt ihn nur frei,
 wenn mindestens zwei andere Personen ihn ebenfalls gesendet haben, keine davon über einen Schlüssel, den die
-entscheidende Person steuert: Eine neue Version eines Agenten erreicht viele Personen zugleich, während etwas, das sich
-eine Person ausgedacht hat, nur sie erreicht. Die Karte sagt dann *Sie haben dies selbst gesendet: Darüber entscheidet
-eine andere Person Ihres Sicherheitsteams, oder zuerst senden es zwei weitere Personen.* Die Anfragenden eines Teils
-werden aus dem gezählt, was Latet davon aufbewahrt, und das ist eine Grenze der Regel. Für einen einzelnen Wert zählen
-nur die wartenden Karten: Wer eine Karte dieses Werts hatte, die nicht mehr wartet (entschieden, abgelehnt, oder als
-älteste verworfen, über die eigenen 16 hinaus oder solange die 512 des Unternehmens voll sind), wird nicht gezählt. Für
-jeden Text zählen auch die Einträge abgelehnter Teile und die noch aufgeführten Freigaben in diesem Feld, der Eintrag
-eines abgelehnten Teils nur, solange sein Geltungsbereich ihn aufbewahrt (seine 256 jüngsten Einträge, für ihre 30
-Tage): Wer eine verworfene Karte hatte, oder wessen Eintrag neuere Ablehnungen verdrängt haben, wird nicht gezählt. Wo
-niemand aus dem Sicherheitsteam einen Teil freigeben darf, weil jede Person ihn gesendet hat, sagt die Karte das, und
+entscheidende Person jetzt steuert oder steuerte, als seine Anfragen den Teil enthielten: Eine neue Version eines
+Agenten erreicht viele Personen zugleich, während etwas, das sich eine Person ausgedacht hat, nur sie erreicht. Die
+Karte sagt dann *Sie haben dies selbst gesendet: Darüber entscheidet eine andere Person Ihres Sicherheitsteams, oder
+zuerst senden es zwei weitere Personen.* Die Anfragenden eines Teils werden anhand einer Aufzeichnung gezählt, die Latet
+Enterprise darüber führt, wer welchen neuen Teil gesendet hat: bis 30 Tage nach der letzten ihrer Anfragen, die Latet
+wegen dieses Teils zurückgehalten oder mit einer eigenen Freigabe durchgelassen hat, was auch immer aus ihrer Karte
+wurde (wartend, entschieden, abgelehnt, verworfen), und auch dann, wenn keine Karte geöffnet wurde (eine Anfrage,
+abgelehnt durch den Eintrag eines abgelehnten Teils oder jenseits einer Grenze). Eine eigene Freigabe lässt nur diese
+Person oder diesen Schlüssel durch, wer auch immer sie erteilt hat: die Person selbst, das Sicherheitsteam nur für sie
+oder, bei einem API-Schlüssel, die Personen, die ihn steuern, oder die Administration. Ein Teil, den eine solche
+Freigabe für jeden Text durchlässt, wird nach seinem Feld aufgezeichnet, wie die Aufzeichnung Teile jenseits ihrer
+ersten Grenze festhält (siehe unten): So zählt die Person, die ihn gesendet hat, wenn sie entscheidet, zu den
+Anfragenden jedes Werts dieses Felds und jedes Texts dort, aber nie als eine der zwei anderen Personen. Ein Teil, den
+eine Freigabe des Unternehmens durchlässt, wird nicht aufgezeichnet, da alle ihn senden dürfen. Für einen API-Schlüssel
+hält die Aufzeichnung auch fest, wer ihn steuerte, als seine Anfragen den Teil enthielten. Für eine Person, die ihn
+damals steuerte, bleibt der Schlüssel ihr eigener, wenn sie entscheidet, auch wenn sie ihn nicht mehr steuert oder er
+gelöscht wird: Sie hat den Teil über ihn gesendet, und niemand zählt über diesen Schlüssel als eine der zwei anderen
+Personen, die sie braucht. Für alle anderen, die entscheiden, zählt der Schlüssel unter den anderen Personen als die,
+die ihn jetzt steuern, oder, wenn ihn niemand mehr steuert, als die, die ihn damals steuerten, und als er selbst, wenn
+ihn auch damals niemand steuerte; wo ihn jetzt niemand steuert und die Karte dieses Senden zählt, das die Aufzeichnung
+nur nach dem Feld des Teils oder durch eine geschlossene Aufzeichnung festhält (siehe unten), zählt er einmal als er
+selbst, es sei denn, jemand, der ihn damals steuerte, wird schon gezählt, persönlich oder über einen anderen Schlüssel.
+Für jeden Text zählen alle, die die Aufzeichnung mit einem Wert dieses Felds festhält. Die Aufzeichnung enthält keinen
+Wert und keinen Feldnamen, nur schlüsselabhängige Hashes davon, und niemand sieht sie: Nur die Regel liest sie.
+
+Wer mit seinen Anfragen in 30 Tagen mehr als 1.024 verschiedene neue Teile sendet, zählt für jeden weiteren so, als
+hätte er jeden Wert seines Felds gesendet: Die Aufzeichnung hält dann das Feld statt des Werts fest. Sind es auch mehr
+als 1.024 Felder, zählt er bis 30 Tage nach der letzten dieser Anfragen so, als hätte er jeden Teil gesendet, und das
+Administrationsprotokoll hält das fest (`approval.new_part.met_full`). Teile, die nur nach ihrem Feld aufgezeichnet
+werden, schließen die Aufzeichnung jenseits von 1.024 Feldern, gleich wie viele Werte sie hält. In beiden Fällen dient
+das nur dazu, die entscheidende Person unter den Anfragenden eines Teils zu finden: Ein Feld oder eine geschlossene
+Aufzeichnung macht niemanden zu einer der zwei anderen Personen für einen Teil, den er nicht gesendet hat.
+
+Solange die Aufzeichnung einer Person oder eines Schlüssels geschlossen ist, braucht diese Person, oder wer den
+Schlüssel steuert oder damals steuerte, für jeden Teil, über den sie entscheidet, zwei andere Personen; dahin führt ein
+falsch eingerichteter Job ebenso wie eine Flut von Anfragen. Die Administration öffnet sie mit
+`latet server approvals reopen PERSON_OR_KEY` und einem Administrationstoken wieder und nennt dabei eine Person mit
+ihrer ID, ihrer E-Mail oder ihrem Benutzernamen oder einen API-Schlüssel mit seiner ID oder seinem Namen (eine Person
+oder einen Schlüssel, die inzwischen gelöscht wurden, mit ihrer ID). Wieder geöffnet wird eine Aufzeichnung, die
+geschlossen ist oder eine der beiden Grenzen erreicht hat. Eine geschlossene Aufzeichnung endet innerhalb von 25
+Stunden, nicht sofort: ein Tag, da jede Instanz des Servers nur einmal am Tag wieder schreibt, was sie schon
+aufgezeichnet hat, und eine Stunde für die Abweichung der Uhren; beide Grenzen zählen neu, und zwar nur die Teile und
+Felder, die seit dem Wiederöffnen gesendet werden, auch alte, die erneut gesendet werden, und der Befehl sagt, wie viele
+Teile (*values* in den Worten des Befehls) und Felder die Person oder der Schlüssel noch senden kann, bevor sich die
+Aufzeichnung wieder schließt: jeweils höchstens 1.024, weniger, wenn die Aufzeichnung schon mehr als 1.024 ihrer Teile
+oder Felder hält, da sie in 30 Tagen jeweils höchstens 2.048 hält, wie oft auch wieder geöffnet wird. Was vorher
+gesendet wurde, zählt weiter, bis es verfällt. Jedes Wiederöffnen steht im Administrationsprotokoll
+(`approval.new_part.met_reopened`), und eine Aufzeichnung, die sich wieder schließt, auch innerhalb dieser 25 Stunden,
+schreibt erneut `approval.new_part.met_full`. Gibt es nichts wieder zu öffnen, sagt der Befehl das und ändert nichts.
+Was ein Wiederöffnen kostet: Die neuen Felder, die gesendet wurden, während die Aufzeichnung geschlossen war, wurden nie
+geschrieben; sobald die geschlossene Aufzeichnung endet, zählt die Regel sie nicht mehr. Und ein Administrationstoken
+ist keine Person: Die Regel hat die Administration nie gebunden, die ohnehin Personen und Schlüssel hinzufügen kann.
+Halten Sie Administrationstokens vom Sicherheitsteam fern.
+
+Wo niemand aus dem Sicherheitsteam einen Teil freigeben darf, weil jede Person ihn gesendet hat, sagt die Karte das, und
 ein Administrator kann jemanden zur Rolle hinzufügen. Geben Sie die Rolle mindestens zwei Personen, wie für den Rest der
 zentralen Freigaben.
 
@@ -277,13 +322,14 @@ ausgeschalteten zentralen Freigaben. Das Unternehmen hat höchstens 512 Freigabe
 Neben einem neuen Feld, dessen Wert ein Text ist, gibt *Jeden Text hier freigeben* jeden Text an dieser Stelle frei, für
 alle (auf einem eigenen Ziel einer Person für diese Person, auf der Karte eines API-Schlüssels nur für diesen
 Schlüssel), sodass ein Feld, dessen kurzer Wert sich mit jeder Anfrage ändert, nicht mehr wartet. Diese Freigabe folgt
-jeder Regel, der jede andere folgt: der Regel für Anfragende (die jeden zählt, der dieses Feld mit irgendeinem Wert auf
-einer wartenden Karte, im Eintrag eines abgelehnten Teils oder in einer noch aufgeführten Freigabe gesendet hat, da die
-Freigabe sie alle erreicht), den 90 Tagen, dem Widerruf für alle und den Zuständen der Lizenz weiter unten. Für einen
-neuen Wert eines Felds, das Latet kennt, eine ID, einen Cache-Schlüssel oder ein Modell wird es nie angeboten; die
-Freigabe bewahrt keinen Wert auf, und *Vom Sicherheitsteam freigegeben* führt es als *Jeder Text*. Jeder Detektor liest
-trotzdem jeden Wert bei jeder Anfrage, und was er findet, hält die Anfrage weiterhin an; ein Wort, das kein Detektor
-erkennt, verlässt dieses Feld, ohne dass jemand es gesehen hat ([Sicherheit](../../security/)).
+jeder Regel, der jede andere folgt: der Regel für Anfragende (die jeden zählt, der einen Wert dieses Felds gesendet hat,
+und wen die Aufzeichnung nur nach dem Feld festhält, jedoch nur, um die entscheidende Person zu finden, wie [Wer
+entscheiden darf](#wer-entscheiden-darf) beschreibt, da die Freigabe sie alle erreicht), den 90 Tagen, dem Widerruf für
+alle und den Zuständen der Lizenz weiter unten. Für einen neuen Wert eines Felds, das Latet kennt, eine ID, einen
+Cache-Schlüssel oder ein Modell wird es nie angeboten; die Freigabe bewahrt keinen Wert auf, und *Vom Sicherheitsteam
+freigegeben* führt es als *Jeder Text*. Jeder Detektor liest trotzdem jeden Wert bei jeder Anfrage, und was er findet,
+hält die Anfrage weiterhin an; ein Wort, das kein Detektor erkennt, verlässt dieses Feld, ohne dass jemand es gesehen
+hat ([Sicherheit](../../security/)).
 
 ## Wenn sich die Lizenz ändert
 
@@ -362,8 +408,14 @@ ID der Freigabe, ihre Art, ihre Stelle (nicht die eines neuen Felds, die aus den
 ihres Ziels, ihr Anfrageprofil, ihr Geltungsbereich, wer sie erteilt hat, und die Entscheidung (`approve` oder `renew`),
 nie ein Wert; ihr Akteur ist, wer entschieden hat, die Person auf ihrer eigenen Karte oder das Token der Administration.
 Ein Widerruf ist `approval.new_part.revoked`. Wenn eine Version von Latet lernt, was eine Freigabe durchließ, schreibt ihr
-erster Start `approval.new_part.declared`, durch `server`, mit der Version, die es deklariert hat (`since`): Die Freigabe
-lässt nichts mehr durch. Das Öffnen der Werte einer Karte ist `approval.opened`, mit der Art `new-parts`, wie oben.
+erster Start `approval.new_part.declared`, durch `server`, mit der Version, die es deklariert hat (`since`): Die
+Freigabe lässt nichts mehr durch. Ein API-Schlüssel oder eine Person, deren Aufzeichnung sich jenseits ihrer Grenzen
+geschlossen hat, steht im Protokoll als `approval.new_part.met_full`, durch `server`, mit diesem Schlüssel oder dieser
+Person als Ziel und ohne einen Teil zu nennen ([Wer entscheiden darf](#wer-entscheiden-darf)). Das Wiederöffnen dieser
+Aufzeichnung ist `approval.new_part.met_reopened`, durch das Administrationstoken, das sie wieder geöffnet hat, mit
+demselben Ziel, dem Zeitpunkt, zu dem die geschlossene Aufzeichnung enden sollte (`until`, `null`, wenn sie nicht
+geschlossen war), und der Zahl der Zeilen, die die Aufzeichnung für das Ziel hält (`rows`), ohne einen Teil zu nennen.
+Das Öffnen der Werte einer Karte ist `approval.opened`, mit der Art `new-parts`, wie oben.
 
 Auch das Öffnen des Textes einer anderen Person steht im Administrationsprotokoll, erfasst, bevor etwas davon angezeigt
 wird: `approval.opened`, einmal für jede entscheidende Person und jeden Text, gleich ob sie den Text selbst oder eines
@@ -394,12 +446,13 @@ nach, wer entscheiden konnte.
 | --- | --- |
 | `latet server approvals show` | Wer über Änderungen und über Texte entscheidet |
 | `latet server approvals set --changes … --live-review …` | Ändert, wer entscheidet (jeweils `self` oder `security`); im Administrationsprotokoll festgehalten |
+| `latet server approvals reopen PERSON_OR_KEY` | Öffnet die Aufzeichnung, wer welchen neuen Teil gesendet hat, für eine Person oder einen API-Schlüssel wieder, deren Aufzeichnung geschlossen ist oder eine Grenze erreicht hat: Eine geschlossene Aufzeichnung endet innerhalb von 25 Stunden, und die Grenzen zählen neu; im Administrationsprotokoll festgehalten |
 | `latet server log --action approvals.changed` | Wer geändert hat, wer entscheidet, und wann |
 | `latet server log --action approval.opened` | Wer die Texte welcher Person geöffnet hat, und wann |
 | `latet server log --action approval.decided` | Die Entscheidungen des Sicherheitsteams, von wem und wann |
 | `latet server log --action key.approval.decided` | Die Entscheidungen der Personen, die API-Schlüssel steuern |
 | `latet server log --action key.approval.admin-decided` | Die Entscheidungen der Administratoren über Schlüssel, die sonst niemand steuert |
-| `latet server log --action 'approval.new_part*'` | Die Freigaben von Neuem, ihre Widerrufe und die, die eine Version deklariert hat |
+| `latet server log --action 'approval.new_part*'` | Die Freigaben von Neuem, ihre Widerrufe, die, die eine Version deklariert hat, und die Aufzeichnungen, wer sie gesendet hat, die sich geschlossen haben oder wieder geöffnet wurden |
 | `latet server new-parts list` | Die Karten, die auf die Administration warten (eines API-Schlüssels), nach Arten, Stellen und Zahlen |
 | `latet server new-parts approve CARD`, `refuse CARD` | Über eine entscheiden, ganz oder nach Teilen (`--part`), ein neues Feld mit einem Text für jeden Text dort (`--any-text`), nur für diesen Schlüssel |
 | `latet server new-parts approved`, `revoke ID` | Die freigegebenen neuen Teile der Schlüssel, und der sofortige Widerruf eines davon |

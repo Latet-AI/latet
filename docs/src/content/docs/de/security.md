@@ -115,12 +115,23 @@ Siehe [Projekte](../concepts/projects/#vertrauenswürdig-und-behauptet).
   Startschlüssel eines Agenten. Auf einem Server mit Latet Enterprise und zentralen Freigaben
   entscheidet das Sicherheitsteam, für alle, und niemand gibt frei, was er selbst hätte erzeugen
   können, außer zwei andere Personen haben es ebenfalls gesendet, wie die wartenden Karten sie
-  zählen (für jeden Text auch die Einträge abgelehnter Teile und die Freigaben in diesem Feld). Das
-  ist eine Grenze der Regel: Für einen einzelnen Wert wird nicht gezählt, wer eine Karte dieses
-  Werts hatte, die nicht mehr wartet; für jeden Text zählt der Eintrag eines abgelehnten Teils nur,
-  solange sein Geltungsbereich ihn aufbewahrt (seine 256 jüngsten, für ihre 30 Tage), also wird
-  nicht gezählt, wessen Karte als älteste verworfen wurde oder wessen Eintrag neuere Ablehnungen
-  verdrängt haben ([Neue Elemente und
+  zählen (für jeden Text auch die Einträge abgelehnter Teile und die Freigaben in diesem Feld). Wer
+  einen Teil gesendet hat, wird auch anhand einer Aufzeichnung gezählt, die Latet Enterprise führt:
+  bis 30 Tage nach der letzten seiner Anfragen, die Latet wegen dieses Teils zurückgehalten oder mit
+  einer Freigabe nur für diese Person oder diesen Schlüssel durchgelassen hat, was auch immer aus
+  seiner Karte wurde, und für jeden Text anhand jedes Werts dieses Felds (ein Teil, den eine solche
+  Freigabe für jeden Text durchlässt, wird nach seinem Feld aufgezeichnet, was nur dazu dient, die
+  entscheidende Person zu finden). Die Aufzeichnung enthält keinen Wert und keinen Feldnamen, nur
+  schlüsselabhängige Hashes davon, und niemand sieht sie. Wer mit seinen Anfragen in 30 Tagen mehr
+  als 1.024 verschiedene neue Teile sendet, zählt für jeden weiteren so, als hätte er jeden Wert
+  seines Felds gesendet, und jenseits von 1.024 Feldern so, als hätte er jeden Teil gesendet, aber
+  nur, um die entscheidende Person unter den Anfragenden eines Teils zu finden, nie als eine der
+  zwei anderen Personen für einen Teil, den er nicht gesendet hat. Die Administration kann eine
+  geschlossene Aufzeichnung wieder öffnen (`latet server approvals reopen`, im
+  Administrationsprotokoll festgehalten): Die neuen Felder, die gesendet wurden, während sie
+  geschlossen war, wurden nie geschrieben und zählen nicht mehr, sobald die geschlossene
+  Aufzeichnung endet; und die Regel bindet nie ein Administrationstoken, halten Sie diese Tokens
+  also vom Sicherheitsteam fern ([Neue Elemente und
   Werte](../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)).
 
 ## Außerhalb des Geltungsbereichs

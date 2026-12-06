@@ -208,17 +208,26 @@ abzulehnen oder zu fragen) und wie viele Projekte; ihr Urheber ist die Identitä
 Person, die für sie entschieden hat. Das Speichern der Einstellungen eines API-Schlüssels durch die Administration
 bleibt `settings.changed`, wie bisher.
 
-Vier Aktionen zeichnen auf, was Anfragen enthielten und Latet noch nicht kannte, nur nach Arten und Stellen, nie einen
-Wert und nie den Namen oder die Stelle eines neuen Felds. `approval.new_part` ist die Freigabe eines Teils einer Karte
-oder ihre Verlängerung: die ID der Freigabe, ihre Art, ihre Stelle, der Name ihres Ziels, ihr Anfrageprofil, ihr
-Geltungsbereich, wer sie erteilt hat, die Entscheidung (`approve`, `renew`) und `any_text` bei einer Freigabe für jeden
-Text an der Stelle eines neuen Felds; ihr Urheber ist, wer entschieden hat (eine Person, oder das Token der
+Sechs Aktionen betreffen, was Anfragen enthielten und Latet noch nicht kannte, und nennen es nur nach Arten und Stellen,
+nie einen Wert und nie den Namen oder die Stelle eines neuen Felds. `approval.new_part` ist die Freigabe eines Teils
+einer Karte oder ihre Verlängerung: die ID der Freigabe, ihre Art, ihre Stelle, der Name ihres Ziels, ihr Anfrageprofil,
+ihr Geltungsbereich, wer sie erteilt hat, die Entscheidung (`approve`, `renew`) und `any_text` bei einer Freigabe für
+jeden Text an der Stelle eines neuen Felds; ihr Urheber ist, wer entschieden hat (eine Person, oder das Token der
 Administration bei der Karte eines API-Schlüssels). `approval.new_part.revoked` ist ein Widerruf, durch die Person oder
 das Token, die ihn ausgesprochen haben. `approval.new_part.declared` ist eine Freigabe, die eine Version von Latet
 überflüssig gemacht hat, bei ihrem ersten Start von `server` geschrieben, mit der Version, die es deklariert hat
-(`since`). `approval.opened`, mit der Art `new-parts`, ist eine Person des Sicherheitsteams, die die Werte einer Karte
-des Unternehmens öffnet (Latet Enterprise): die Karte (`item`) und der Weg, höchstens einmal pro Stunde für jede
-entscheidende Person und jede Karte.
+(`since`). `approval.new_part.met_full` hat als Ziel einen API-Schlüssel oder eine Person, deren Aufzeichnung, wer
+welchen neuen Teil gesendet hat, sich jenseits ihrer Grenzen geschlossen hat (Latet Enterprise), und wird von `server`
+ohne weitere Angaben geschrieben: Bis 30 Tage nach der letzten Anfrage jenseits dieser Grenzen zählt die [Regel für
+Anfragende](../../enterprise/approvals/#wer-entscheiden-darf) das Ziel so, als hätte es jeden neuen Teil gesendet, aber
+nur, um die entscheidende Person unter den Anfragenden eines Teils zu finden: Für einen Teil, den es nicht gesendet hat,
+ist es nie eine der zwei anderen Personen, die eine entscheidende Person braucht, wenn sie den Teil selbst gesendet hat.
+`approval.new_part.met_reopened` ist diese Aufzeichnung, mit `latet server approvals reopen` wieder geöffnet: ihr
+Urheber das Administrationstoken, ihr Ziel die Person oder der Schlüssel, mit dem Zeitpunkt, zu dem die geschlossene
+Aufzeichnung enden sollte (`until`, `null`, wenn sie nicht geschlossen war), und der Zahl der Zeilen, die die
+Aufzeichnung für das Ziel hält (`rows`), nie ein Teil. `approval.opened`, mit der Art `new-parts`, ist eine Person des
+Sicherheitsteams, die die Werte einer Karte des Unternehmens öffnet (Latet Enterprise): die Karte (`item`) und der Weg,
+höchstens einmal pro Stunde für jede entscheidende Person und jede Karte.
 
 Die Tokens eines API-Schlüssels werden mit ihrer ID genannt, nie mit ihrem Geheimnis oder ihrem Namen:
 `token.added` nennt das neue Token und seine Berechtigungen, `key.rotated` das Token, das bleibt

@@ -1106,12 +1106,17 @@ class People:
 
     def controlling(self, key_id: str, *, conn: psycopg.Connection[Any] | None = None) -> set[str]:
         """The enabled people who control the key, themselves or through one of their groups, in one read with no row
-        held (E5: who decides on a key's change); given ``conn``, as its transaction finds them."""
+        held (E5: who decides on a key's change; the record of who met each company field, at every blocked request
+        of a key and at every write of one an approval of the key's own lets through, which it reads at most every few
+        seconds besides; the deciders' list, for each key); given ``conn``, as its transaction finds them. It starts
+        from the key's controllers and their groups' members, each found by its index, and reads those identities
+        alone, never every one."""
         query: Final = (
-            "SELECT i.id FROM identities i WHERE i.kind = 'person' AND NOT i.disabled AND ("
-            " EXISTS (SELECT 1 FROM key_controllers c WHERE c.key_id = %s AND c.subject = i.id)"
-            " OR EXISTS (SELECT 1 FROM members m JOIN key_controllers c ON c.subject = m.group_id"
-            " WHERE c.key_id = %s AND m.identity_id = i.id))"
+            "SELECT i.id FROM identities i WHERE i.id = ANY(ARRAY("
+            "SELECT c.subject FROM key_controllers c WHERE c.key_id = %s"
+            " UNION ALL SELECT m.identity_id FROM members m"
+            " WHERE m.group_id = ANY(ARRAY(SELECT c.subject FROM key_controllers c WHERE c.key_id = %s))"
+            ")) AND i.kind = 'person' AND NOT i.disabled"
         )
         if conn is not None:
             return {identity_id for (identity_id,) in conn.execute(query, (key_id, key_id)).fetchall()}

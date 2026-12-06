@@ -16,6 +16,38 @@ Lo que viene después está en la [hoja de ruta](../roadmap/): un rechazo claro 
 las herramientas MCP enmascaradas antes de que Claude Code las lea, un instalador firmado para
 Windows, tus propios modelos de nombres, más agentes, y la documentación en más idiomas.
 
+## 0.17.0 (2026-12-06)
+
+- **Quién envió cada cosa nueva se recuerda durante 30 días, con Latet Enterprise.** Con las
+  aprobaciones centrales, una persona del equipo de seguridad que envió algo nuevo solo lo aprueba
+  para todos cuando lo han enviado también otras dos personas. Latet contaba a quienes pidieron una
+  parte a partir de lo que guardaba de ella: una persona cuya tarjeta se rechazó o se descartó por
+  ser su más antigua, o cuya petición se rechazó antes de que se abriera una tarjeta, no se contaba,
+  así que una persona del equipo de seguridad podía aprobar sola lo que había enviado. Ahora Latet
+  Enterprise lleva un registro de quién envió cada cosa nueva, que la regla lee, durante 30 días
+  después de la última de sus peticiones que Latet retuvo por ella o dejó pasar con una aprobación
+  válida solo para esa persona o clave, pasara lo que pasara con su tarjeta. El registro no guarda
+  ningún valor ni ningún nombre de campo, solo hashes con clave de ellos, y nadie lo ve. Para una
+  clave de API guarda también quién la controlaba entonces: para esas personas la clave sigue siendo
+  suya cuando deciden, aunque hayan dejado de controlarla o la clave se haya borrado, y una clave
+  que ya nadie controla cuenta entre las otras como quienes la controlaban entonces. Quien, con sus
+  peticiones, envía más de 1024 cosas nuevas distintas en 30 días cuenta, por cada una más, como si
+  hubiera enviado todos los valores de su campo, y más allá de 1024 campos también como si hubiera
+  enviado todas las cosas nuevas, hasta 30 días después de la última de esas peticiones: su registro
+  se cierra, y el registro de administración lo indica (`approval.new_part.met_full`). Un campo o un
+  registro cerrado solo sirve para encontrar a quien decide entre quienes pidieron una parte: nunca
+  convierte a nadie en una de las otras dos personas para una parte que no envió. La administración
+  reabre un registro que se cerró o que llegó a un límite con
+  `latet server approvals reopen PERSON_OR_KEY`, y cada reapertura queda en el registro de
+  administración (`approval.new_part.met_reopened`): un registro cerrado termina en 25 horas como
+  mucho, y los dos límites vuelven a contar las cosas nuevas y los campos enviados desde la
+  reapertura, incluidos los antiguos enviados de nuevo, mientras que lo que se envió antes sigue
+  contando hasta que caduca. Las tablas de un servidor cambian, con o sin licencia: haz una copia de
+  la base de datos con `pg_dump`, detén cada instancia, ejecuta una vez `latet server migrate` con
+  la 0.17.0 y arráncalas todas con ella
+  ([Operación del servidor](../concepts/server-operations/#actualizar-y-añadir-instancias)).
+  Consulta [Aprobaciones centrales](../enterprise/approvals/#quién-puede-decidir).
+
 ## 0.16.1 (2026-12-03)
 
 - **Claude Code y Codex detrás de una pasarela que ofrece el modelo de otro proveedor.** Una pasarela

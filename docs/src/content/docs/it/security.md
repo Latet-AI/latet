@@ -113,12 +113,23 @@ Vedi [Progetti](../concepts/projects/#attendibili-e-dichiarati).
   Su un server con Latet Enterprise e le approvazioni centrali decide il team di sicurezza, per
   tutti, e nessuno approva ciò che avrebbe potuto creare da sé, a meno che altre due persone non
   l'abbiano inviato anche loro, come le contano le schede in attesa (per qualsiasi testo, anche i
-  registri delle parti rifiutate e le approvazioni in quel campo). È un limite della regola: per un
-  solo valore, chi ha avuto una scheda di quel valore che non c'è più non viene contato; per
-  qualsiasi testo, il registro di una parte rifiutata conta solo finché l'ambito lo conserva (i suoi
-  256 più recenti, per i loro 30 giorni), quindi chi ha avuto la scheda scartata perché la sua più
-  vecchia, o il registro spinto fuori da rifiuti più recenti, non viene contato ([Nuovi membri e
-  nuovi valori](../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)).
+  registri delle parti rifiutate e le approvazioni in quel campo). Chi ha inviato una parte viene
+  contato anche in base a un registro che Latet Enterprise conserva per 30 giorni dopo l'ultima
+  delle sue richieste che Latet ha trattenuto per quella parte o lasciato passare con
+  un'approvazione valida solo per quella persona o chiave, qualunque cosa sia poi successa alla sua
+  scheda, e per qualsiasi testo in base a ogni valore di quel campo (una parte che un'approvazione
+  del genere lascia passare per qualsiasi testo viene registrata per il suo campo, e questo serve
+  solo a trovare chi decide). Il registro non contiene valori né nomi di campi, solo i loro hash con
+  chiave, e nessuno lo vede. Chi, con le sue richieste, invia più di 1.024 novità diverse in 30
+  giorni viene contato, per ognuna oltre quelle, come se avesse inviato ogni valore del suo campo,
+  e, oltre i 1.024 campi, anche come se avesse inviato ogni novità, ma solo per trovare chi decide
+  tra chi ha chiesto una parte, mai come una delle altre due persone per una parte che non ha
+  inviato. L'amministrazione può riaprire un registro che si è chiuso
+  (`latet server approvals reopen`, nel registro amministrativo): i campi nuovi inviati mentre era
+  chiuso non sono mai stati scritti, e non contano più quando il registro chiuso finisce; e la
+  regola non vincola mai un token amministrativo, quindi tieni quei token lontani dal team di
+  sicurezza ([Nuovi membri e nuovi
+  valori](../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)).
 
 ## Fuori dal perimetro
 

@@ -8,9 +8,12 @@ request to a built-in or shared destination opens or joins the company's card, w
 (``Role.SECURITY``'s ``approvals.decide``, ``ee.new_parts_api``); its approval applies to every person and API key of
 the server for that destination (its name and its origin together) and request profile, never to a destination of a
 person's own, whose card the security team decides for that person alone (a row of their own scope, kept here too). A
-decider among a part's requesters (they met it, or a key they control did) approves it only when two others, none of
-their keys, met it too (``may_approve``). A person refuses a company approval for themselves; the security team alone
-revokes it for everyone.
+decider among a part's requesters (they met it, or a key they control now or stood behind when it met the part did)
+approves it only when two other people, none of their keys, met it too (``may_approve``): the requesters are those of
+its tallies and of the record of who met each company field in the last 30 days, whatever became of their cards
+(``ee.new_part_met``); a requester the record keeps by a part's field alone (past its bound of values) counts as having
+met every value of that field, and one whose record is closed as having met every part, both only to find the decider.
+A person refuses a company approval for themselves; the security team alone revokes it for everyone.
 
 Each row is sealed whole with the master key (``server.master.sealer(b"new-parts")``: it holds the client's text),
 bound to its id and the counter it was written at, its highest counter kept sealed in ``ee_new_part_counters`` (a row
@@ -34,6 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
+from latet.ee.new_part_met import Met, NewPartMet
 from latet.gateway.approved_parts import PartsScope
 from latet.gateway.cards import Card, RefusedPart, Tally
 from latet.gateway.new_parts import NewPart
@@ -113,29 +117,68 @@ def may_approve(
     tally: Tally | None,
     controlled: Collection[str],
     people: Mapping[str, frozenset[str]] | None = None,
+    met: Met | None = None,
 ) -> bool:
-    """The requesters' rule (design §4, review I-2): whether ``decider`` may approve a part whose ``tally`` says who
-    met it, ``controlled`` the API keys the decider controls. It counts independent people: ``people`` says who each
-    requester stands for (a person themselves; an API key the people who control it, itself where nobody does; a
-    requester it does not name, itself), so that a key and its own controller, or two keys of one person, are one
-    requester. A decider who is not among its requesters may (neither they nor a key of theirs met it); one who is,
-    only when at least two other people, none standing for a key the decider controls, met it too: a new agent version
-    meets many people at once, a part made up by one person meets only them. A part no tally is kept of says nobody met
-    it: nobody may."""
+    """The requesters' rule (design §4, review I-2; ``notes/company-met-record-design.md`` §5.4): whether ``decider``
+    may approve a part whose ``tally`` says who met it, ``controlled`` the API keys the decider controls now. ``met``
+    is what the record of who met each company field says of the part (``ee.new_part_met.Met``): it adds everyone who
+    met it in the last 30 days, whatever became of their card, each with the people who stood behind it then (for an
+    API key, who controlled it at its meetings), every closed record that lasts, and everyone it keeps by the part's
+    field alone (``fields``: past their bound of values, they met some value of that field). The requesters are the
+    tally's and the record's together, weighed uncut, never only the first the tally keeps.
+
+    It counts independent people: ``people`` says who each requester stands for now (a person themselves; an API key
+    the enabled people who control it; nobody, an empty set, for a key no enabled person controls or an identity that
+    is gone, as for a requester it does not name), so that a key and its own controller, or two keys of one person,
+    are one requester. A requester is the decider's when it is the decider, a key the decider controls now, one that
+    stands for them now, or one they stood behind when it met the part, when it met a value of its field or when its
+    record closed. The decider is among the part's requesters when one of them is theirs, or when a closed record or a
+    field row is: a closed record counts as having met every part, a field row every value of its field, only to find
+    the decider (addendum A.2). A decider who is not among them may (neither they nor a key of theirs met it); one who
+    is, only when at least two other people met it too. Each requester that is not theirs counts as the people it
+    stands for now; a key that stands for nobody now, as the people who stood behind it when it met the part, so that a
+    person's key, deleted, never makes them two; and itself where both are empty. A key that stands for nobody now and
+    whose meeting of the part the record keeps by its field alone or not at all (past its bound of values), or by a
+    value row with nobody behind it, so that only a field row or a closed record names who stood behind it, folds into
+    those people where one of them is counted already, or stood behind another such key counted, and counts as itself
+    otherwise: once, never as them. The decider's own requesters are never others, and neither a closed record nor a
+    field row makes anyone an other for a part they did not meet: they count only where the record's value rows or the
+    tally hold them. A new agent version meets many people at once, a part made up by one person meets only them. A
+    part no tally is kept of says nobody met it: nobody may."""
+    named, met = people or {}, met or Met.EMPTY
     if tally is None:
         return False
-    named = people or {}
+    requesters = tuple(dict.fromkeys((*tally.requesters, *met.requesters)))
 
-    def theirs(requester: str) -> bool:
-        return requester == decider or requester in controlled or decider in named.get(requester, frozenset())
+    def behind(one: str) -> frozenset[str]:
+        return (
+            met.requesters.get(one, frozenset()) | met.closed.get(one, frozenset()) | met.fields.get(one, frozenset())
+        )
 
-    requesters = tally.requesters
-    if not any(theirs(one) for one in requesters):
+    def theirs(one: str) -> bool:
+        return one == decider or one in controlled or decider in named.get(one, frozenset()) or decider in behind(one)
+
+    if not any(theirs(one) for one in (*requesters, *met.closed, *met.fields)):
         return True
     others: set[str] = set()
+    loose: list[tuple[str, frozenset[str]]] = []  # standing for nobody, behind only a field row or a closed record
     for one in requesters:
-        if not theirs(one):
-            others |= named.get(one, frozenset({one}))
+        if theirs(one):
+            continue
+        if kept := named.get(one) or met.requesters.get(one):
+            others |= kept
+        elif hinted := met.fields.get(one, frozenset()) | met.closed.get(one, frozenset()):
+            loose.append((one, hinted))
+        else:
+            others.add(one)
+    # Once every other is counted: a key known behind only by its field row or closed record folds into the people
+    # those name where one of them is counted already, or stood behind a key counted as itself; it counts as itself
+    # otherwise. Those people are never added: a field row and a closed record make nobody an other.
+    behind_counted: set[str] = set()
+    for one, hinted in loose:
+        if not hinted & (others | behind_counted):
+            others.add(one)
+            behind_counted |= hinted
     others.discard(decider)
     return len(others) >= 2
 
@@ -247,14 +290,17 @@ def _logged(server: Server, conn: Any, actor: str, action: str, details: Mapping
     server.audit.record(actor, action, target, dict(details), conn=conn)
 
 
-def make_company_parts(edition: EnterpriseEdition, server: Server) -> NewParts:
+def make_company_parts(edition: EnterpriseEdition, server: Server, *, met: NewPartMet | None = None) -> NewParts:
     """The company's cards and approvals of new parts on this instance, one for every space: over ``CompanyParts``, on
     the database's clock (as last read: the first read sets it, before anything is judged by it), every card waiting
     for the security team, each part re-checked by its opener's rules (``company_recheck``), a narrowing moving the
     content epoch of the spaces built here that it reaches (``Spaces.parts_narrowed``: every space for a company's, the
     owner's for one of theirs, whoever refused one for themselves). Whether its approvals apply is each space's to
     weigh (its ``Routed``, read in its worker thread): the requests are judged by the space's ``NewParts``, which looks
-    them up here, so none of its own reads say they do. Nothing here reads a store."""
+    them up here, so none of its own reads say they do. ``met``: the record of who met each company field
+    (``ee.new_part_met.make_new_part_met``, the edition's), its ``NewParts.met``, which every space's blocked request
+    writes, and every one an approval of the requester's own lets through; None: nothing is recorded. Nothing here
+    reads a store."""
     from latet.gateway.parts_service import NewParts
 
     clock = DatabaseClock(datetime.now(UTC))
@@ -269,4 +315,5 @@ def make_company_parts(edition: EnterpriseEdition, server: Server) -> NewParts:
         routing=lambda _requester: "security",
         company_counts=lambda: False,
         recheck=company_recheck(server),
+        met=met,
     )

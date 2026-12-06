@@ -99,6 +99,9 @@ PERMISSIONS: Final[Mapping[str, str]] = MappingProxyType(
         # their own (``_own``: the person their own target, or an issuer that is not the security team).
         "approval.new_part": "approvals.decide",
         "approval.new_part.revoked": "approvals.decide",
+        # 0.17.0's reopen of a requester's record of who met each company field (/ee/approvals/met/reopen, `latet
+        # server approvals reopen`'s alone): the security role's matter, done by the administration, as who decides.
+        "approval.new_part.met_reopened": "approvals.decide",
         # E6's synced terms (/ee/term-sync, `latet server terms`): the security role's matter, named (Decision 1 (d)).
         "terms.source.changed": "terms.manage",
         "terms.secret.changed": "terms.manage",

@@ -16,10 +16,16 @@ own pages, the opening written first in the administration log (``approval.opene
 hour at most for each decider and card), and nothing shown where it cannot be written (503 ``opening-unrecorded``).
 Administrators and a key's controllers open no values: an API key's card shows its kinds, places and counts alone. A
 decider among a part's requesters approves it only when two others, none of their keys, met it too
-(``ee.new_parts.may_approve``); a card where nobody of the security team may says so. A decision and a revoke are
-written in their store's own transaction, which first weighs, as it finds them, the license (``serve``), who decides
-(the security role's ``approvals.decide``, or the key's control) and the session (the company's sign-in where its
-settings ask for it), and writes its entry in the administration log (``approval.new_part``,
+(``ee.new_parts.may_approve``); a card where nobody of the security team may says so. A company card's requesters are
+those of its tallies and those of the record of who met each company field in the last 30 days (``ee.new_part_met``,
+``notes/company-met-record-design.md`` §5.4), whatever became of their cards: the security team's list reads it once
+for all the cards it shows, and an approval reads it before it weighs the rule and again in its own transaction, where
+the rule is weighed again on what it holds then, for the parts the approval writes (403 ``requesters`` where it says
+no). A record that cannot be read refuses the list and an approval (503 ``unread``), never weighed without it; a
+refusal weighs no rule, and reads no record. A key's controllers decide under no requesters' rule, and read no record.
+A decision and a revoke are written in their store's own transaction, which first weighs, as it finds them, the license
+(``serve``), who decides (the security role's ``approvals.decide``, or the key's control) and the session (the
+company's sign-in where its settings ask for it), and writes its entry in the administration log (``approval.new_part``,
 ``approval.new_part.revoked``) by kinds and places alone."""
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ from starlette.responses import JSONResponse, Response
 
 from latet.ee.approvals import SECURITY
 from latet.ee.approvals_api import from_our_pages, opened_by_company_sign_in, opened_since, write_opening
+from latet.ee.new_part_met import MetFound, MetPlace, NewPartMet
 from latet.ee.new_parts import NOBODY_MAY, may_approve
 from latet.ee.roles import can
 from latet.ee.routes import VIA, EeRoute, Refused, company_sign_in, held, json_body
@@ -43,6 +50,7 @@ from latet.ee.server import settings_in
 from latet.gateway.approved_parts import ApprovalsFull, ApprovedPart
 from latet.gateway.cards import (
     ANY_TEXT_WORDS,
+    Allowed,
     AnyTextChosen,
     Card,
     CardNotYours,
@@ -83,7 +91,11 @@ NOT_ROUTED: Final = "the security team does not decide these now: each person de
 # How long a decider's opening of a card's values counts as written (seconds): opened again within it, through any
 # instance, no new entry; past it, a new one (the instances' own clocks, as the administration log's times are).
 OPENED_FOR: Final = 3600.0
-People = dict[str, frozenset[str]]  # whom each requester stands for (``may_approve``'s ``people``)
+# Whom each requester stands for now (``may_approve``'s ``people``): nobody, an empty set, for a key no enabled person
+# controls or an identity that is gone.
+People = dict[str, frozenset[str]]
+# The decision's own transaction, as its check tells it from any later one of the same request (``_met_held``).
+_TRANSACTION: Final = "SELECT txid_current()"
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +111,14 @@ class Decider:
 def offers_any_text(part: Any) -> bool:
     """Whether a part may be approved as any text at all (design §4a): a new member's leaf whose value is a string."""
     return part.kind == "member" and part.leaf == "string"
+
+
+def met_places(card: Card, wide: Collection[int]) -> list[MetPlace]:
+    """What the record of who met each company field is asked of ``card``: each of its parts by its value, and those of
+    ``wide`` (indices of its parts) by their field too, at the card's scope, destination and profile."""
+    where = (card.scope, card.destination, card.profile)
+    places = [MetPlace(*where, part) for part in card.parts]
+    return places + [MetPlace(*where, card.parts[index], wide=True) for index in wide]
 
 
 def _part(
@@ -199,15 +219,23 @@ def approved_view(row: ApprovedPart, now: datetime, *, applies: bool, owner_name
 
 class NewPartsApi:
     """The deciders' routes of new parts (the module's words), over the company's ``NewParts`` (``company``) and, for a
-    key's controllers, the key's space on this instance."""
+    key's controllers, the key's space on this instance. ``met``: the record of who met each company field, the
+    edition's (``EnterpriseEdition.new_part_met``), which the security team's list and decisions read; required, and
+    where it cannot be read (none given included) they answer 503 ``unread``."""
 
     def __init__(
-        self, edition: EnterpriseEdition, server: Server, central: CentralApprovals, company: NewParts
+        self,
+        edition: EnterpriseEdition,
+        server: Server,
+        central: CentralApprovals,
+        company: NewParts,
+        met: NewPartMet,
     ) -> None:
         self.edition = edition
         self.server = server
         self.central = central
         self.company = company
+        self.met = met
 
     def routes(self) -> list[EeRoute]:
         manage: dict[str, Any] = {"kind": "manage", "feature": FEATURE, "admin": False}
@@ -248,18 +276,70 @@ class NewPartsApi:
         return [(person.id, frozenset(key.id for key in directory.controlled(person.id))) for person in team]
 
     def _people(self, requesters: Collection[str]) -> People:
-        """In the request's threads: whom each of ``requesters`` stands for in the requesters' rule (R39): a person
-        themselves, an API key the enabled people who control it (itself where nobody does), as People has them now."""
+        """In the request's threads: whom each of ``requesters`` stands for now in the requesters' rule (R39): a person
+        themselves; an API key the enabled people who control it, as People has them now, nobody (an empty set) where
+        none does; an identity that is gone, nobody. The rule counts one that stands for nobody as the people who stood
+        behind it when it met the part, as the record keeps them, and as itself where it keeps none."""
         people = self.edition.people
         assert people is not None
         named: People = {}
         for requester in requesters:
             found = self.server.identities.get(requester)
-            if found is not None and found.kind == "key":
-                named[requester] = frozenset(people.controlling(requester)) or frozenset({requester})
+            if found is None:
+                named[requester] = frozenset()
+            elif found.kind == "key":
+                named[requester] = frozenset(people.controlling(requester))
             else:
                 named[requester] = frozenset({requester})
         return named
+
+    async def _met(self, places: Collection[MetPlace]) -> MetFound:
+        """What the record of who met each company field holds of ``places``, in one read of its own (``found``: three
+        statements, whatever their number); 503 ``unread`` where it cannot be read, a record missing included: the
+        rule is never weighed without it."""
+        try:
+            return await self.met.found(places)
+        except Exception as exc:  # its words can name the database
+            raise Refused(503, UNREAD, code="unread") from exc
+
+    def _met_held(
+        self, me: Decider, named: People, weighed: Callable[[], Collection[tuple[MetPlace, Tally | None]]]
+    ) -> Callable[[Any], None]:
+        """The approval's second weighing of the requesters' rule, for the writes it makes (``guarded``): at its first
+        call it keeps the transaction it is given, the decision's own write. In that transaction, every time it is
+        called (first, and again before the entries of the administration log), it reads what the record holds there
+        (``found_in``), any meeting committed before it counted, of the parts ``weighed`` gives (those the rule weighed
+        last before the write, the ones the approval writes, each at its place, by value or by field for any text, with
+        the tally the write uses), and weighs the rule again on that read for each of them (``may_approve``, for
+        ``me``): whom each requester stands for is ``named``, as the decision read it, and one it does not name (met
+        since) the rule counts as it counts a requester who stands for nobody, as the people behind it or as itself
+        (one of a field row or a closed record only finds the decider). Where it says no for a part, the approval is
+        refused (``NotWithoutOthers``, 403 ``requesters``), nothing written; 503 ``unread`` where it cannot be read. In
+        any later transaction (a write after the decision committed, the approvals' prune) it reads nothing and passes,
+        so that no meeting since turns a decision written into a refusal."""
+        met = self.met
+        kept: list[Any] = []  # the decision's transaction, once its first call has read it
+
+        def held(conn: Any) -> None:
+            try:
+                row = conn.execute(_TRANSACTION).fetchone()
+                if row is None:
+                    raise OSError("the database answered no row")
+                if not kept:
+                    kept.append(row[0])
+                elif row[0] != kept[0]:  # a later transaction: the decision committed already
+                    return
+                parts = [(place, tally) for place, tally in weighed() if tally is not None]
+                if not parts:
+                    return
+                now = met.found_in(conn, [place for place, _tally in parts])
+            except Exception as exc:  # its words can name the database
+                raise Refused(503, UNREAD, code="unread") from exc
+            for place, tally in parts:
+                if not may_approve(me.id, tally, me.keys, named, now.met(place)):
+                    raise NotWithoutOthers()
+
+        return held
 
     async def _fresh(self, who: Who, *, settle: bool = False) -> None:
         """The company's approvals and cards read again where any instance wrote them since; 503 when they cannot be.
@@ -333,22 +413,37 @@ class NewPartsApi:
         """Whether ``me`` may approve a part by its tally (the requesters' rule), whether nobody of the security team
         may, and whether ``me`` may approve a card's part as any text (a new field's string, weighed by every requester
         of its field: ``_fields``, Rulings R50 and R51), for the company's cards that wait (``waiting``, with their
-        parts' tallies), the people each requester stands for read once, in the request's threads."""
+        parts' tallies), each weighing what the record of who met each company field holds of the part too (``_met``:
+        one read for every part of every card by its value, and every new field's string by its field; 503 ``unread``
+        where it cannot be read), the people each requester stands for, the record's included, read once, in the
+        request's threads."""
         team = await who.run(self._members)
         fields = await self._fields(waiting, lambda card: range(len(card.parts)))
+        places = [
+            place
+            for card, _tallies in waiting
+            for place in met_places(card, [index for index, part in enumerate(card.parts) if offers_any_text(part)])
+        ]
+        found = await self._met(places)
         every = {one for _card, tallies in waiting for tally in tallies if tally for one in tally.requesters}
         every |= {one for tally in fields.values() if tally is not None for one in tally.requesters}
+        every |= found.requesters()
         named = await who.run(self._people, every)
 
+        def may(tally: Tally | None) -> bool:
+            return may_approve(me.id, tally, me.keys, named, found.of_tally(tally) if tally is not None else None)
+
         def nobody(tally: Tally | None) -> bool:
-            return not any(may_approve(person, tally, keys, named) for person, keys in team)
+            met = found.of_tally(tally) if tally is not None else None
+            return not any(may_approve(person, tally, keys, named, met) for person, keys in team)
 
         def wide(card: Card, index: int) -> bool:
             if (card.id, index) not in fields:
                 return False
-            return may_approve(me.id, fields[card.id, index], me.keys, named)
+            field = found.met(MetPlace(card.scope, card.destination, card.profile, card.parts[index], wide=True))
+            return may_approve(me.id, fields[card.id, index], me.keys, named, field)
 
-        return functools.partial(may_approve, me.id, controlled=me.keys, people=named), nobody, wide
+        return may, nobody, wide
 
     def _names(self, owners: Collection[str]) -> dict[str, str]:
         """In the request's threads: the name of each of ``owners`` (whose own a card or an approval is: a person's or
@@ -364,7 +459,8 @@ class NewPartsApi:
         person's of a destination of their own, with whose it is) for the security team, each part re-checked with
         every detector by its opener's rules (one a detector now stops is not shown, nor approved); their keys' for a
         key's controllers. By kinds, places and counts alone (``card_view``), in every session: the security team opens
-        a card's values one at a time (``values``)."""
+        a card's values one at a time (``values``). Who may approve each company card's part weighs the record of who
+        met each company field too, read once for the whole list (``_weighers``): 503 ``unread`` where it cannot be."""
         me = await self._decider(who)
         await self._fresh(who, settle=True)
         shown: list[dict[str, Any]] = []
@@ -401,7 +497,9 @@ class NewPartsApi:
         shows no values), while the company's cards go to the security team (403 ``not-routed``); each part re-checked
         with every detector by its opener's rules, as the list shows it; and the opening written in the administration
         log before anything of it is answered (``_opened``: 503 ``opening-unrecorded`` when it cannot be, nothing of the
-        card in the answer). 404 for no company card that waits with that id."""
+        card in the answer). Who may approve it weighs the record of who met each company field, as the list does (503
+        ``unread`` where it cannot be read, before the opening is written). 404 for no company card that waits with that
+        id."""
         from_our_pages(request)  # before anything is read
         opened_by_company_sign_in(request)  # [D6], before anything is read
         card_id = request.path_params["card"]
@@ -494,11 +592,15 @@ class NewPartsApi:
         """``{action: "approve" | "refuse", parts?: [int], any_text?: [int]}``: a card decided, whole or by its parts'
         indices, ``any_text`` naming those of them approved as any text there (design §4a: a new field whose value is a
         text, under the same rules). The company's by the security team (issuer ``security``), under the requesters'
-        rule (403 ``requesters``), while its cards go to the security team (403 ``not-routed`` once central approvals
-        are off); approved with its parts left out, the parts its list shows now (``NewParts.listed``) and no other
-        (R39). A key's by one of its controllers (issuer ``controllers``), for that key alone. ``{ok, state,
-        approvals}``; 400 ``any-text``, 403 ``not-yours``, 404 for no card that waits for this person with that id, 409
-        ``stale`` or ``full``."""
+        rule (403 ``requesters``), its requesters those of the tallies and of the record of who met each company field
+        (read for an approval alone, first by each part's value and by the field of each part approved as any text, then
+        again in the decision's own transaction, where the rule is weighed again on it for the parts the approval
+        writes: ``_weighed``, ``_met_held``; 503 ``unread`` where it cannot be read, nothing written; a refusal weighs
+        no rule and reads no record), while its
+        cards go to the security team (403 ``not-routed`` once central approvals are off); approved with its parts left
+        out, the parts its list shows now (``NewParts.listed``) and no other (R39). A key's by one of its controllers
+        (issuer ``controllers``), for that key alone, reading no record. ``{ok, state, approvals}``; 400 ``any-text``,
+        403 ``not-yours``, 404 for no card that waits for this person with that id, 409 ``stale`` or ``full``."""
         from latet.api.rest import _chosen_parts
 
         card_id = request.path_params["card"]
@@ -525,23 +627,18 @@ class NewPartsApi:
                 if not listed:
                     raise Refused(409, STALE, code="stale")
                 indices = list(listed)
-            held = await self.company.cards.deciding()
-            kept = [tallies for card, tallies in held if card.id == card_id]
-            met = {one for tallies in kept for tally in tallies if tally is not None for one in tally.requesters}
-            # A part approved as any text is weighed by every requester of its field (Rulings R50, R51): named too.
-            fields = await self._fields(held, lambda card: (wide or ()) if card.id == card_id else ())
-            met |= {one for field in fields.values() if field is not None for one in field.requesters}
-            named = await who.run(self._people, met)
+            # A refusal weighs no rule: it reads no record, and goes through where none can be read.
+            allowed, met_held = await self._weighed(who, me, waiting, wide) if approve else (None, None)
+            in_force = functools.partial(self._in_force, me.id, via, None)
 
-            def allowed(card: Card, part: Any, tally: Tally | None) -> bool:
-                # Someone who met it since these were read stands for no one known yet: decided again, never guessed.
-                if tally is None or any(one not in named for one in tally.requesters):
-                    return False
-                return may_approve(me.id, tally, me.keys, named)
+            def check(conn: Any) -> None:
+                in_force(conn)
+                if met_held is not None:
+                    met_held(conn)
 
             company = self.company
             decided: Decided = await self._guarded(
-                functools.partial(self._in_force, me.id, via, None),
+                check,
                 lambda: company.decide_card(
                     card_id,
                     approve=approve,
@@ -555,6 +652,58 @@ class NewPartsApi:
         else:
             decided = await self._decide_a_keys(who, me, via, card_id, approve, indices, wide)
         return JSONResponse({"ok": True, "state": decided.state, "approvals": list(decided.approvals)})
+
+    async def _weighed(
+        self, who: Who, me: Decider, waiting: Card, wide: list[int] | None
+    ) -> tuple[Allowed, Callable[[Any], None]]:
+        """For ``me``'s approval of the company's card ``waiting`` (``wide``: the indices of its parts approved as any
+        text), the requesters' rule: whether ``me`` may approve each part, given its tally (``CardBook.decide``'s
+        ``allowed``), weighing who met it in the last 30 days, by its value and by its field where it is approved as
+        any text (``_met``, read here: 503 ``unread`` where it cannot be), and the rule's second weighing, on the
+        record as the decision's own transaction reads it (``_met_held``, one check, its transaction kept), of the
+        parts ``allowed`` weighed last: ``CardBook.decide`` weighs the parts chosen before the re-check, and those the
+        re-check left again right before the write, in the same order, so that a part weighed again starts that last
+        pass. The people each requester stands for are read once, in the request's threads; a requester the first read
+        did not name refuses the part, never guessed."""
+        held = await self.company.cards.deciding()
+        kept = [tallies for card, tallies in held if card.id == waiting.id]
+        met = {one for tallies in kept for tally in tallies if tally is not None for one in tally.requesters}
+        # A part approved as any text is weighed by every requester of its field (Rulings R50, R51): named too.
+        fields = await self._fields(held, lambda card: (wide or ()) if card.id == waiting.id else ())
+        met |= {one for field in fields.values() if field is not None for one in field.requesters}
+        # Who met each part in the last 30 days, by its value, and by its field where it is approved as any text:
+        # read before the rule is weighed, and again in the decision's own transaction (``_met_held``).
+        parts = waiting.parts
+        fielded = [
+            index
+            for index in dict.fromkeys(wide or ())
+            if type(index) is int and 0 <= index < len(parts) and offers_any_text(parts[index])
+        ]
+        places = met_places(waiting, fielded)
+        asked = {place.key() for place in places}
+        by_field = {parts[index].key() for index in fielded}
+        found = await self._met(places)
+        met |= found.requesters()
+        named = await who.run(self._people, met)
+        # Each pass of ``allowed`` over the parts, by part, at its place with its tally; the last one last.
+        passes: list[dict[Any, tuple[MetPlace, Tally | None]]] = [{}]
+
+        def allowed(card: Card, part: Any, tally: Tally | None) -> bool:
+            place = MetPlace(card.scope, card.destination, card.profile, part, wide=part.key() in by_field)
+            if part.key() in passes[-1]:  # weighed again: the pass right before the write
+                passes.append({})
+            passes[-1][part.key()] = (place, tally)
+            # Someone who met it since these were read stands for no one known yet: decided again, never guessed.
+            if tally is None or place.key() not in asked:  # a part the record was not read for: never weighed
+                return False
+            of_part = found.met(place)
+            if any(
+                one not in named for one in (*tally.requesters, *of_part.requesters, *of_part.closed, *of_part.fields)
+            ):
+                return False
+            return may_approve(me.id, tally, me.keys, named, of_part)
+
+        return allowed, self._met_held(me, named, lambda: list(passes[-1].values()))
 
     async def _decide_a_keys(
         self,

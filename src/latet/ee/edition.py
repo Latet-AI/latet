@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from latet.ee.events.service import EventService
     from latet.ee.keys import KeysApi, KeySpace
     from latet.ee.listener import Listener
+    from latet.ee.new_part_met import NewPartMet
     from latet.ee.new_parts_api import NewPartsApi
     from latet.ee.oidc import Oidc
     from latet.ee.people import People
@@ -143,6 +144,10 @@ class EnterpriseEdition:
         # this instance, and the deciders' routes of them. None in the tests' in-memory edition.
         self.new_parts: NewParts | None = None
         self.new_parts_api: NewPartsApi | None = None
+        # 0.17.0's, a server's, made with the company's new parts: the record of who met each company field, which
+        # every space's blocked requests write, and those an approval of the requester's own lets through (the
+        # company's ``NewParts.met``), and the deciders read. None in the tests' in-memory edition.
+        self.new_part_met: NewPartMet | None = None
         # E6's, a server's: made by _e6_on_server, which _on_server calls after E5's, nothing running; started last.
         # None in the tests' in-memory edition.
         self.terms: TermSync | None = None
@@ -307,7 +312,9 @@ class EnterpriseEdition:
     def _e5_on_server(self, server: Server) -> None:
         """E5, a server's: central approvals (who decides, the company's record, the deciders' routes, which
         ``_e3_routes`` serves with E3's and E4's), the record's prune among E4's jobs (once an hour, on one instance at
-        a time: R73), and its metrics bound to this edition's record. Nothing here reads a store."""
+        a time: R73), and its metrics bound to this edition's record. With them, the company's new parts and the record
+        of who met each company field (``new_part_met``), which every space's blocked requests write through them,
+        and those an approval of the requester's own lets through. Nothing here reads a store."""
         from latet.ee.approvals import ApprovalMetrics, make_approvals
         from latet.ee.approvals_api import ApprovalsApi
 
@@ -315,12 +322,16 @@ class EnterpriseEdition:
             return
         central = self.approvals = make_approvals(self, server, self.people)
         self.approvals_api = ApprovalsApi(self, server, central)
-        # 0.16.0: one approval for every person (the company's new parts), decided by the same security team.
+        # 0.16.0: one approval for every person (the company's new parts), decided by the same security team; 0.17.0:
+        # the record of who met each company field, which every space's blocked requests write through it, and those
+        # an approval of the requester's own lets through (the addendum's A.3).
+        from latet.ee.new_part_met import make_new_part_met
         from latet.ee.new_parts import make_company_parts
         from latet.ee.new_parts_api import NewPartsApi
 
-        company = self.new_parts = make_company_parts(self, server)
-        self.new_parts_api = NewPartsApi(self, server, central, company)
+        met = self.new_part_met = make_new_part_met(self, server)
+        company = self.new_parts = make_company_parts(self, server, met=met)
+        self.new_parts_api = NewPartsApi(self, server, central, company, met)  # its deciders read the record
         lock = server.bus.lock
 
         def prune() -> bool:
