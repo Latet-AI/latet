@@ -17,6 +17,40 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.17.0 (2026-12-06)
+
+- **Wer einen neuen Teil gesendet hat, wird 30 Tage lang festgehalten, mit Latet Enterprise.** Mit
+  zentralen Freigaben gibt eine Person des Sicherheitsteams, die einen neuen Teil gesendet hat, ihn
+  erst für alle frei, wenn zwei weitere Personen ihn ebenfalls gesendet haben. Latet zählte die
+  Anfragenden eines Teils anhand dessen, was es von dem Teil aufbewahrte: Wer eine Karte hatte, die
+  abgelehnt oder als älteste verworfen wurde, oder eine Anfrage, die abgelehnt wurde, bevor sich
+  eine Karte öffnete, wurde nicht gezählt, und so konnte eine Person des Sicherheitsteams allein
+  freigeben, was sie gesendet hatte. Jetzt führt Latet Enterprise eine Aufzeichnung darüber, wer
+  welchen neuen Teil gesendet hat, bis 30 Tage nach der letzten seiner Anfragen, die Latet wegen
+  dieses Teils zurückgehalten oder mit einer Freigabe nur für diese Person oder diesen Schlüssel
+  durchgelassen hat, was auch immer aus seiner Karte wurde, und die Regel liest sie. Die
+  Aufzeichnung enthält keinen Wert und keinen Feldnamen, nur schlüsselabhängige Hashes davon, und
+  niemand sieht sie. Für einen API-Schlüssel hält sie auch fest, wer ihn damals steuerte: Für diese
+  Personen bleibt der Schlüssel ihr eigener, wenn sie entscheiden, auch wenn sie ihn nicht mehr
+  steuern oder er gelöscht wird, und ein Schlüssel, den niemand mehr steuert, zählt unter den
+  anderen Personen als die, die ihn damals steuerten. Wer mit seinen Anfragen in 30 Tagen mehr als
+  1.024 verschiedene neue Teile sendet, zählt für jeden weiteren so, als hätte er jeden Wert seines
+  Felds gesendet, und jenseits von 1.024 Feldern auch so, als hätte er jeden Teil gesendet, bis 30
+  Tage nach der letzten dieser Anfragen: Seine Aufzeichnung schließt sich, und das
+  Administrationsprotokoll hält das fest (`approval.new_part.met_full`). Ein Feld oder eine
+  geschlossene Aufzeichnung dient nur dazu, die entscheidende Person unter den Anfragenden eines
+  Teils zu finden, und macht niemanden zu einer der zwei anderen Personen für einen Teil, den er
+  nicht gesendet hat. Die Administration öffnet eine Aufzeichnung, die geschlossen ist oder eine
+  Grenze erreicht hat, mit `latet server approvals reopen PERSON_OR_KEY` wieder, und jedes
+  Wiederöffnen steht im Administrationsprotokoll (`approval.new_part.met_reopened`): Eine
+  geschlossene Aufzeichnung endet innerhalb von 25 Stunden, und beide Grenzen zählen neu die Teile
+  und Felder, die seit dem Wiederöffnen gesendet werden, auch alte, die erneut gesendet werden,
+  während das vorher Gesendete weiter zählt, bis es verfällt. Die Tabellen eines Servers ändern
+  sich, mit oder ohne Lizenz: Erstellen Sie mit `pg_dump` eine Kopie der Datenbank, halten Sie jede
+  Instanz an, führen Sie `latet server migrate` einmal mit 0.17.0 aus und starten Sie alle damit
+  ([Serverbetrieb](../concepts/server-operations/#aktualisieren-und-instanzen-hinzufügen)). Siehe
+  [Zentrale Freigaben](../enterprise/approvals/#wer-entscheiden-darf).
+
 ## 0.16.1 (2026-12-03)
 
 - **Claude Code und Codex hinter einem Gateway, das das Modell eines anderen Anbieters bereitstellt.**

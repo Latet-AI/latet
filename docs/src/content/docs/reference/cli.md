@@ -144,6 +144,7 @@ description: Reference for the latet command line.
 | `latet server sign-in scim-token` | Make a token for your identity provider's SCIM provisioning, or remove one (`--remove` ID). |
 | `latet server approvals show` | Who decides now, on a change that lowers protection and on the Live Reviewer's texts. |
 | `latet server approvals set` | Change who decides. Each change is kept in the server's administration log; what waits keeps its route. |
+| `latet server approvals reopen` | Reopen the record of who met each company field for a person or an API key whose record closed or reached a bound: a closed record ends within 25 hours, and the bounds count anew from now. Each reopen is kept in the server's administration log. |
 | `latet server reports export` | Export a report of the server's event log: requests, stopped ones and values masked, a row a day for each group, kind, name, project and agent. Counts only; people as `reports.people` says, API keys by name. Recorded in the administration log. |
 | `latet server reports settings` | Show, or change, how people appear in reports and in the events sent to the SIEM, and how long the event log keeps its counts. In several countries a tool that can follow each employee's work needs an agreement first: see Reports and SIEM in the documentation. |
 | `latet server siem show` | The SIEM outputs, and how each is doing. |
@@ -1619,6 +1620,16 @@ Change who decides. Each change is kept in the server's administration log; what
 | --- | --- | --- |
 | `--changes` `CHOICE` |  | Who decides on a change that lowers protection: self (whoever's settings they are) or security (the security team). |
 | `--live-review` `CHOICE` |  | Who decides on the Live Reviewer's texts: self (whoever sends them) or security (the security team, who then see each text). |
+
+## `latet server approvals reopen`
+
+Reopen the record of who met each company field for a person or an API key whose record closed or reached a
+bound: a closed record ends within 25 hours, and the bounds count anew from now. Each reopen is kept in the
+server's administration log.
+
+| Argument | | Description |
+| --- | --- | --- |
+| `PERSON_OR_KEY` | required | The person (their id u_…, e-mail or user name at the provider) or the API key (its id or its name, as `latet server keys list` shows); a key since deleted by its id. |
 
 ## `latet server reports export`
 

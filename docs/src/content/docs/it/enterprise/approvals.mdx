@@ -207,16 +207,58 @@ sotto *Novità nelle richieste*, e una sola approvazione vale per tutti:
 Una scheda va alle persone del ruolo Sicurezza, e nessuno approva qualcosa che avrebbe potuto creare da sé. Chi ha
 chiesto una parte sono tutte le persone le cui richieste l'hanno portata, e tutte quelle che controllano una chiave API
 le cui richieste l'hanno portata. Una persona del team di sicurezza che è tra chi ha chiesto una parte la approva solo
-quando almeno altre due persone l'hanno inviata, nessuna tramite una chiave che controlla chi decide: una nuova versione
-di un agente arriva a molte persone insieme, mentre qualcosa che una persona si è inventata arriva solo a lei. La scheda
-dice allora *L'hai inviato anche tu: lo decide un'altra persona del team di sicurezza, oppure prima devono inviarlo
-altre due persone.* Chi ha chiesto una parte viene contato da ciò che Latet ne conserva, ed è un limite della regola.
-Per un solo valore contano solo le schede in attesa: chi ha avuto una scheda di quel valore che non c'è più (decisa,
-rifiutata, o scartata perché la sua più vecchia, oltre le sue 16 o mentre le 512 dell'azienda sono piene) non viene
-contato. Per qualsiasi testo contano anche i registri delle parti rifiutate e le approvazioni ancora elencate in quel
-campo, il registro di una parte rifiutata solo finché l'ambito lo conserva (i suoi 256 registri più recenti, per i loro
-30 giorni): chi ha avuto la scheda scartata, o il registro spinto fuori da rifiuti più recenti, non viene contato. Dove
-nessuno del team di sicurezza può approvare una parte, perché ciascuno l'ha inviata, la scheda lo dice, e un
+quando almeno altre due persone l'hanno inviata, nessuna tramite una chiave che chi decide controlla ora o controllava
+quando le richieste della chiave hanno portato la parte: una nuova versione di un agente arriva a molte persone insieme,
+mentre qualcosa che una persona si è inventata arriva solo a lei. La scheda dice allora *L'hai inviato anche tu: lo
+decide un'altra persona del team di sicurezza, oppure prima devono inviarlo altre due persone.* Chi ha chiesto una parte
+viene contato in base a un registro che Latet Enterprise tiene di chi ha inviato ogni novità: per 30 giorni dopo
+l'ultima delle sue richieste che Latet ha trattenuto per quella parte o lasciato passare con un'approvazione propria,
+qualunque cosa sia poi successa alla sua scheda (in attesa, decisa, rifiutata, scartata), e anche quando non si è aperta
+nessuna scheda (una richiesta rifiutata dal registro di una parte rifiutata, o oltre un limite). Un'approvazione propria
+fa passare solo quella persona o quella chiave, chiunque l'abbia data: la persona stessa, il team di sicurezza solo per
+lei o, per una chiave API, chi la controlla o l'amministrazione. Una parte che un'approvazione del genere fa passare per
+qualsiasi testo viene registrata per il suo campo, come il registro fa con le novità oltre il suo primo limite (più
+sotto): così, se decide, chi l'ha inviata viene trovato tra chi ha chiesto ogni valore di quel campo e qualsiasi testo
+lì, ma non conta mai come una delle altre due persone. Una parte che un'approvazione aziendale fa passare non viene
+registrata, perché tutti possono inviarla. Per una chiave API, il registro conserva anche chi la controllava quando le
+sue richieste hanno portato la parte. Per chi la controllava allora, la chiave resta sua quando decide, anche dopo che
+ha smesso di controllarla o se la chiave viene eliminata: ha inviato la parte tramite quella chiave, e tramite essa
+nessuno conta come una delle altre due persone che gli servono. Per chiunque altro decida, la chiave conta tra le altre
+persone come chi la controlla ora o, se nessuno la controlla più, come chi la controllava allora, e come sé stessa se
+allora non la controllava nessuno; se nessuno la controlla ora e la scheda conta quell'invio, di cui il registro tiene
+solo il campo della parte, o solo un registro chiuso (più sotto), conta una volta come sé stessa, a meno che qualcuno
+che la controllava allora non sia già contato, di persona o tramite un'altra chiave. Per qualsiasi testo conta chiunque
+il registro tenga per un valore di quel campo. Il registro non contiene valori né nomi di campi, solo i loro hash con
+chiave, e nessuno lo vede: lo legge solo la regola.
+
+Chi, con le sue richieste, invia più di 1.024 novità diverse in 30 giorni viene contato, per ognuna che invia oltre
+quelle, come se avesse inviato ogni valore del suo campo: il registro ne tiene il campo invece del valore. Se supera
+anche i 1.024 campi, viene contato, fino a 30 giorni dopo l'ultima di quelle richieste, come se avesse inviato ogni
+novità, e il registro amministrativo lo riporta (`approval.new_part.met_full`). Le parti registrate solo per il loro
+campo chiudono il registro oltre 1.024 campi, per quanto pochi siano i valori che tiene. In ogni caso questo serve solo
+a trovare chi decide tra chi ha chiesto una parte: un campo o un registro chiuso non fa mai di nessuno una delle altre
+due persone per una parte che non ha inviato.
+
+Finché il registro di una persona o di una chiave è chiuso, quella persona, o chi controlla la chiave o la controllava
+allora, ha bisogno di altre due persone per ogni parte che decide, e a chiuderlo può essere tanto un job configurato
+male quanto un'ondata di richieste. L'amministrazione lo riapre con `latet server approvals reopen PERSON_OR_KEY` e un
+token amministrativo, indicando una persona con il suo id, la sua e-mail o il suo nome utente, o una chiave API con il
+suo id o il suo nome (una persona o una chiave eliminata nel frattempo, con il suo id). Riapre un registro che si è
+chiuso o che ha raggiunto uno dei due limiti. Un registro chiuso finisce entro 25 ore, non subito: un giorno, perché
+ogni istanza del server riscrive solo una volta al giorno ciò che ha già registrato, e un'ora per lo scarto tra gli
+orologi; i due limiti contano da capo, solo le novità e i campi inviati dopo la riapertura, compresi quelli vecchi
+inviati di nuovo, e il comando dice quante novità (*values*, nelle parole del comando) e quanti campi la persona o la
+chiave può ancora inviare prima che il suo registro si chiuda di nuovo: al massimo 1.024 per tipo, meno se il registro
+tiene già più di 1.024 delle sue novità o dei suoi campi, perché ne tiene al massimo 2.048 per tipo in 30 giorni, quali
+che siano le riaperture. Ciò che ha inviato prima conta ancora finché non scade. Ogni riapertura è nel registro
+amministrativo (`approval.new_part.met_reopened`), e un registro che si chiude di nuovo, anche entro quelle 25 ore,
+scrive di nuovo `approval.new_part.met_full`. Se non c'è niente da riaprire, il comando lo dice e non cambia nulla. Cosa
+costa una riapertura: i campi nuovi inviati mentre il registro era chiuso non sono mai stati scritti, quindi, quando il
+registro chiuso finisce, la regola non li conta più. E un token amministrativo non è una persona: la regola non ha mai
+vincolato l'amministrazione, che può comunque aggiungere persone e chiavi. Tieni i token amministrativi lontani dal team
+di sicurezza.
+
+Dove nessuno del team di sicurezza può approvare una parte, perché ciascuno l'ha inviata, la scheda lo dice, e un
 amministratore può aggiungere qualcuno al ruolo. Dai il ruolo ad almeno due persone, come per il resto delle
 approvazioni centrali.
 
@@ -263,13 +305,14 @@ centrali disattivate. L'azienda ha al massimo 512 approvazioni, e 512 schede att
 Accanto a un campo nuovo il cui valore è un testo, *Approva qualsiasi testo qui* approva qualsiasi testo in quella
 posizione, per tutti (sulla destinazione propria di una persona, per quella persona; sulla scheda di una chiave API,
 solo per quella chiave), così un campo il cui valore breve cambia a ogni richiesta non resta più in attesa. Questa
-approvazione segue ogni regola che segue ogni altra: la regola di chi l'ha chiesto (che conta chiunque abbia inviato
-quel campo con qualsiasi valore su una scheda in attesa, nel registro di una parte rifiutata o in un'approvazione ancora
-elencata, perché l'approvazione li raggiunge tutti), i 90 giorni, la revoca per tutti e gli stati della licenza
-descritti più sotto. Non viene mai offerto per un valore nuovo di un campo che Latet conosce, un ID, una chiave di cache
-o un modello; non conserva alcun valore, e *Approvati dal team di sicurezza* lo elenca come *Qualsiasi testo*. Ogni
-rilevatore legge comunque ogni valore in ogni richiesta, e ciò che trova ferma ancora la richiesta; una parola che
-nessun rilevatore riconosce esce da quel campo senza che nessuno l'abbia vista ([Sicurezza](../../security/)).
+approvazione segue ogni regola che segue ogni altra: la regola di chi l'ha chiesto (che conta chiunque abbia inviato un
+valore di quel campo, ma chi il registro tiene per il solo campo unicamente per trovare chi decide, come dice [Chi può
+decidere](#chi-può-decidere), perché l'approvazione li raggiunge tutti), i 90 giorni, la revoca per tutti e gli stati
+della licenza descritti più sotto. Non viene mai offerto per un valore nuovo di un campo che Latet conosce, un ID, una
+chiave di cache o un modello; non conserva alcun valore, e *Approvati dal team di sicurezza* lo elenca come *Qualsiasi
+testo*. Ogni rilevatore legge comunque ogni valore in ogni richiesta, e ciò che trova ferma ancora la richiesta; una
+parola che nessun rilevatore riconosce esce da quel campo senza che nessuno l'abbia vista
+([Sicurezza](../../security/)).
 
 ## Quando la licenza cambia
 
@@ -348,8 +391,13 @@ della sua destinazione, il suo profilo di richiesta, il suo ambito, chi l'ha dat
 mai un valore; il suo autore è chi ha deciso, la persona sulla propria scheda o il token dell'amministrazione. Una
 revoca è `approval.new_part.revoked`. Quando una versione di Latet impara ciò che un'approvazione faceva passare, il suo
 primo avvio scrive `approval.new_part.declared`, da parte di `server`, con la versione che l'ha dichiarato (`since`):
-l'approvazione non fa più passare nulla. L'apertura dei valori di una scheda è `approval.opened`, di tipo `new-parts`,
-come sopra.
+l'approvazione non fa più passare nulla. Una persona o una chiave API il cui registro di chi ha inviato ogni novità si è
+chiuso oltre i suoi limiti è `approval.new_part.met_full`, da parte di `server`: la voce nomina quella persona o chiave
+e nessuna novità ([Chi può decidere](#chi-può-decidere)). Una riapertura di quel registro è
+`approval.new_part.met_reopened`, da parte del token amministrativo che l'ha riaperto: nomina la stessa persona o chiave
+e riporta quando il registro chiuso doveva finire (`until`, `null` se non era chiuso) e quante righe il registro tiene
+per lei (`rows`), mai una novità. L'apertura dei valori di una scheda è `approval.opened`, di tipo `new-parts`, come
+sopra.
 
 Anche l'apertura del testo di un'altra persona è nel registro amministrativo, scritta prima che se ne mostri qualcosa:
 `approval.opened`, una volta per ogni persona che decide e per ogni testo, che apra il testo stesso o una delle sue
@@ -378,12 +426,13 @@ decidere.
 | --- | --- |
 | `latet server approvals show` | Chi decide sulle modifiche e sui testi |
 | `latet server approvals set --changes … --live-review …` | Cambia chi decide (`self` o `security` per ciascuno); conservato nel registro amministrativo |
+| `latet server approvals reopen PERSON_OR_KEY` | Riapre il registro di chi ha inviato ogni novità per una persona o una chiave API il cui registro si è chiuso o ha raggiunto un limite: un registro chiuso finisce entro 25 ore, e i limiti contano da capo; conservato nel registro amministrativo |
 | `latet server log --action approvals.changed` | Chi ha cambiato chi decide, e quando |
 | `latet server log --action approval.opened` | Chi ha aperto i testi di quale persona, e quando |
 | `latet server log --action approval.decided` | Le decisioni del team di sicurezza, da chi e quando |
 | `latet server log --action key.approval.decided` | Le decisioni di chi controlla le chiavi API |
 | `latet server log --action key.approval.admin-decided` | Le decisioni degli amministratori sulle chiavi che nessun altro controlla |
-| `latet server log --action 'approval.new_part*'` | Le approvazioni delle novità, le loro revoche e quelle dichiarate da una versione |
+| `latet server log --action 'approval.new_part*'` | Le approvazioni delle novità, le loro revoche, quelle dichiarate da una versione, e i registri di chi le ha inviate che si sono chiusi o sono stati riaperti |
 | `latet server new-parts list` | Le schede che attendono l'amministrazione (di una chiave API), per tipi, posizioni e conteggi |
 | `latet server new-parts approve CARD`, `refuse CARD` | Ne decide una, intera o per parti (`--part`), un campo nuovo che contiene un testo per qualsiasi testo (`--any-text`), solo per quella chiave |
 | `latet server new-parts approved`, `revoke ID` | Le novità approvate delle chiavi, e la revoca immediata di una |

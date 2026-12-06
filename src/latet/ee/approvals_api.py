@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 from starlette.requests import Request
@@ -18,6 +20,7 @@ from starlette.responses import JSONResponse, Response
 
 from latet.api.rest import image_response
 from latet.ee.approvals import APPROVED_UNAPPLIED, own
+from latet.ee.people_api import person_of
 from latet.ee.routes import VIA, EeRoute, Refused, json_body
 from latet.ee.server import DatabaseSettings, settings_in
 from latet.ee.settings import EnterpriseSettingsError
@@ -25,6 +28,7 @@ from latet.events import code_of
 from latet.floor import AccountUnavailable, BelowFloor, FloorUnavailable, unavailable
 from latet.gateway.approvals import Changed, MaskError, batch_version
 from latet.logline import Paced
+from latet.server.identities import IDENTITY_ID
 from latet.server.spaces import SpaceUnavailable
 
 if TYPE_CHECKING:
@@ -32,10 +36,12 @@ if TYPE_CHECKING:
 
     from latet.ee.approvals import CentralApprovals, Row
     from latet.ee.edition import EnterpriseEdition
-    from latet.ee.people import Changing
+    from latet.ee.new_part_met import Reopened
+    from latet.ee.people import Changing, People
     from latet.ee.routes import Who
     from latet.ee.settings import EnterpriseSettings
     from latet.server.app import Server
+    from latet.server.identities import Identity
     from latet.state import IdentityRef
 
 T = TypeVar("T")
@@ -66,6 +72,12 @@ UNOPENED: Final = (
     "company changes asked from it (latet server sign-in set --company-changes sso)"
 )
 WHO_DECIDES: Final = ("changes", "live_review")  # what `latet server approvals set` changes: the section's two keys
+# Whose record of who met each company field `latet server approvals reopen` names: fixed words, which quote nothing of
+# what was given (people_api's way).
+A_REQUESTER: Final = "requester is a person's id, e-mail or user name, or an API key's id or name"
+NO_REQUESTER: Final = "there is no such person or API key on this server"
+TWO_REQUESTERS: Final = "this names more than one API key, or a person and an API key: name it by its id"
+UNRECORDING: Final = "the record of who met each company field is a server's, with its people"
 # Each refusal and each decision not taken carries a code beside its English words (the review of Task 7, m5): the
 # dashboard says it by its code, in each of its languages.
 _REFUSALS: Final = {
@@ -207,6 +219,55 @@ def opened_by_company_sign_in(request: Request) -> None:
         raise Refused(403, TEXT_SIGN_IN, code="company-sign-in")  # E3's code: the page offers the company's sign-in
 
 
+def _iso(moment: datetime | None) -> str | None:
+    """A moment as the administration log and an answer say it: ISO 8601, in UTC."""
+    return None if moment is None else moment.astimezone(UTC).isoformat()
+
+
+@dataclass(frozen=True)
+class Requester:
+    """Whose record a reopen names: an identity's id, with its kind and name where the id names one now (a person or
+    an API key since deleted names nobody: None)."""
+
+    id: str
+    kind: str | None
+    name: str | None
+
+    @classmethod
+    def of(cls, identity_id: str, found: Identity | None) -> Requester:
+        return cls(identity_id, None, None) if found is None else cls(identity_id, found.kind, found.name)
+
+    def view(self) -> dict[str, str | None]:
+        return {"id": self.id, "kind": self.kind, "name": self.name}
+
+
+def requester_of(server: Server, people: People, key: Any) -> Requester:
+    """Whose record `latet server approvals reopen` names (its body's ``requester``), as `latet server` names a person
+    and an API key: an id as it is, whoever it names now (a key or a person since deleted names nobody, and their closed
+    record still binds the people behind them: the addendum's A.4); a person's e-mail or user name at the provider as
+    ``person_of`` takes them (409 for one that may not name them alone, or names a person SCIM manages: by their id);
+    an API key's name with case aside, as `latet server keys list` shows it. 409 for a name of two keys, or of a person
+    and a key; 404 for a name of nobody; 400 for anything but text. No refusal quotes what was given."""
+    if not isinstance(key, str) or not key:
+        raise Refused(400, A_REQUESTER)
+    if IDENTITY_ID.fullmatch(key):
+        return Requester.of(key, server.identities.current(key))
+    try:
+        person: Identity | None = person_of(server, people, key)
+    except Refused as exc:
+        if exc.status != 404:  # a name that may not name a person alone is no key's either
+            raise
+        person = None
+    wanted = key.casefold()
+    keys = [found for found in server.identities.all(kind="key") if found.name.casefold() == wanted]
+    if len(keys) > 1 or (keys and person is not None):
+        raise Refused(409, TWO_REQUESTERS)
+    found = person if person is not None else keys[0] if keys else None
+    if found is None:
+        raise Refused(404, NO_REQUESTER)
+    return Requester.of(found.id, found)
+
+
 class ApprovalsApi:
     """The deciders' routes (``/_latet/api/v1/ee/approvals…``), for the people who decide something: the security team,
     a key's controllers, the admins; 403 to anyone else."""
@@ -232,6 +293,9 @@ class ApprovalsApi:
             # and reports have theirs (the generic settings route refuses the section: BY_APPROVALS).
             EeRoute("GET", "/approvals/settings", self.show_settings, kind="manage", feature=FEATURE, dashboard=False),
             EeRoute("PUT", "/approvals/settings", self.set_settings, kind="manage", feature=FEATURE, dashboard=False),
+            # A requester's record of who met each company field reopened (`latet server approvals reopen`, the
+            # addendum's A.4): the administration's alone, as who decides is.
+            EeRoute("POST", "/approvals/met/reopen", self.reopen, kind="manage", feature=FEATURE, dashboard=False),
         ]
 
     async def show_settings(self, request: Request, who: Who) -> Response:
@@ -283,6 +347,38 @@ class ApprovalsApi:
         except EnterpriseSettingsError as exc:  # by field and kind of error, never what was given
             raise Refused(400, f"not changed: {exc}") from None
         return JSONResponse({"approvals": approvals, "problems": await who.run(not_routing, self.server)})
+
+    async def reopen(self, request: Request, who: Who) -> Response:
+        """`latet server approvals reopen PERSON_OR_KEY` (``notes/company-met-record-design.md``, the addendum's A.4):
+        the record of who met each company field reopened for the requester the body names (``requester_of``, read
+        before the change), in one transaction with its entry, under the requester's lock (``NewPartMet.reopen_in``),
+        which the change takes after the call's token's row and the license's and before its entry, the order a meeting
+        takes them in too (the requester's lock, then the log's): neither waits for the other in turn. The entry
+        (``approval.new_part.met_reopened``, its actor the administration token, its target the requester's id, with
+        when their closed record was to end and their live rows, nothing of a part) is written only where something was
+        reopened. The answer says whom it took, whether it reopened, and, where it did, those two and how many new
+        values and new fields the requester may meet before their record closes again (each null where nothing was
+        reopened)."""
+        given = (await json_body(request, who)).get("requester")
+        record, people = self.edition.new_part_met, self.edition.people
+        if record is None or people is None:
+            raise Refused(503, UNRECORDING)
+        whose = await who.run(requester_of, self.server, people, given)
+
+        def reopened(within: Changing) -> Reopened | None:
+            within.people = False  # it names a person or a key and changes nothing of them (R38)
+            done = record.reopen_in(within.conn, whose.id)
+            if done is not None:
+                within.note("approval.new_part.met_reopened", whose.id, {"until": _iso(done.until), "rows": done.rows})
+            return done
+
+        done: Reopened | None = await who.change(reopened)
+        if done is None:  # nothing reopened: no count is said
+            answer: dict[str, Any] = dict.fromkeys(("until", "rows", "new_values", "new_fields"))
+        else:
+            answer = {"until": _iso(done.until), "rows": done.rows}
+            answer |= {"new_values": done.new_values, "new_fields": done.new_fields}
+        return JSONResponse({"reopened": done is not None, **answer, "requester": whose.view()})
 
     def _drop_cards(self, conn: Any) -> None:
         """Central approvals turned off, in the change's transaction (0.16.0, design §4): the company's cards of new

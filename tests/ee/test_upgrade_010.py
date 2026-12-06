@@ -41,9 +41,20 @@ ADDED = (
     "019_new_parts",
 )
 # The Enterprise migrations a server from before 0.10.0 had none of: 0.15.0's renamed accounts (302, in E3's hundred),
-# and the later parts' (E4's from 400, E5's from 500, E6's from 600, 0.16.0's new parts 700). It takes them after the
-# Community's (in the order of the packages, as a new server does).
-LATER = ("302_account_renamed", "400_events", "401_siem", "500_approvals", "600_terms", "700_new_parts")
+# and the later parts' (E4's from 400, E5's from 500, E6's from 600, 0.16.0's new parts 700, 0.17.0's record of who
+# met them 701, its field rows 702 and its reopens 703). It takes them after the Community's (in the order of the
+# packages, as a new server does).
+LATER = (
+    "302_account_renamed",
+    "400_events",
+    "401_siem",
+    "500_approvals",
+    "600_terms",
+    "700_new_parts",
+    "701_new_part_met",
+    "702_new_part_met_field",
+    "703_new_part_met_reopened",
+)
 EMILY, KEY, PLATFORM = "u_emilycarte", "u_billingci2", "g_platform23"
 
 

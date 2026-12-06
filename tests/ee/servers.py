@@ -66,8 +66,16 @@ class Instances:
         import psycopg
         from psycopg import sql
 
+        from latet.ee import new_part_met
+
         failed: BaseException | None = None
         try:
+            # The record's sweeps, which run in a thread of their own that no meeting waits for, end on the test's pool
+            # and schema, never on the next test's: one at a time, so a step behind the last asked is behind them all.
+            try:
+                new_part_met._SWEEPS.submit(lambda: None).result(timeout=30)
+            except BaseException as exc:
+                failed = exc
             for server in reversed(self.opened):  # each closed whatever another did
                 try:
                     asyncio.run(server.spaces.close())

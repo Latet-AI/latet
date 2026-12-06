@@ -129,10 +129,12 @@ def test_terms_from_a_file_entra_and_ldap_are_masked_in_every_space_of_every_ins
     person, _code = cluster.server.identities.add_person("Emily Carter", "emily.carter@acme.com")
     key, _secret = cluster.server.identities.add_key("Billing CI")
     text = "Kestrel Analytics wrote to Noah Brennan and Daniel Okafor."
+    # Each original whole: a person's fake may take a first name of the text's ("Noah Clark" for Daniel Okafor).
+    originals = ("Kestrel Analytics", "Noah Brennan", "Daniel Okafor")
     for index in (0, 1):
         for identity in (person, key):
             masked = functools.partial(sent, cluster, index, identity, text)
-            settle(lambda masked=masked: not any(n in masked() for n in ("Kestrel", "Noah", "Okafor")))
+            settle(lambda masked=masked: not any(n in masked() for n in originals))
     exports.write_text("company\nHalden Insurance\n")  # Kestrel Analytics leaves its source
     run_all(cluster, "customers")
     assert "Kestrel analytics" not in sent(cluster, 1, key, "Kestrel analytics called.")  # gone: still masked

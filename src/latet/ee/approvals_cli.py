@@ -1,16 +1,18 @@
-"""`latet server approvals show|set` (Latet Enterprise, E5): who decides on what lowers protection on this server,
-through its administration API with an administration token (E0c's `admin_call`, which refuses an agent's change).
-What the server said is printed escaped (E3's ``_said``); a refusal of the server, and a server that cannot be reached
-or named, exit 2."""
+"""`latet server approvals show|set|reopen` (Latet Enterprise, E5; reopen from 0.17.0): who decides on what lowers
+protection on this server, and the record of who met each company field reopened for a person or an API key whose
+record closed or reached a bound, through its administration API with an administration token (E0c's `admin_call`,
+which refuses an agent's change). What the server said is printed escaped (E3's ``_said``); a refusal of the server,
+and a server that cannot be reached or named, exit 2."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Any
 
 import typer
 
-from latet.cli.server import admin_call, server_app
+from latet.cli.server import _not_secret, admin_call, server_app
 from latet.ee.server_cli import _said
 from latet.server.client import ServerError
 from latet.server.connection import NotConnected
@@ -20,6 +22,8 @@ server_approvals_app = typer.Typer(
 )
 server_app.add_typer(server_approvals_app, name="approvals")
 PATH = "ee/approvals/settings"
+REOPEN = "ee/approvals/met/reopen"
+_KINDS = {"person": "person", "key": "API key"}
 
 
 class Decider(StrEnum):
@@ -29,9 +33,9 @@ class Decider(StrEnum):
     SECURITY = "security"
 
 
-def _answer(method: str, body: dict[str, Any] | None, refused: str) -> dict[str, Any]:
+def _answer(method: str, body: dict[str, Any] | None, refused: str, path: str = PATH) -> dict[str, Any]:
     try:
-        answer = admin_call(method, PATH, body)
+        answer = admin_call(method, path, body)
     except (ServerError, NotConnected) as exc:
         typer.secho(f"{refused}: {_said(str(exc.message))}.", fg="red", err=True)
         raise typer.Exit(2) from None
@@ -103,3 +107,67 @@ def server_approvals_set(
             "their Live Reviewer off: pair this with --changes security, so that turning it off waits for the "
             "security team too and nobody decides alone."
         )
+
+
+def _whom(requester: Any, given: str) -> str:
+    """Whom the server took ``given`` for: "Emily Carter (person, u_…)"; an id that names nobody now, as it is."""
+    if not isinstance(requester, dict) or not isinstance(requester.get("id"), str):
+        return given
+    kind, name = _KINDS.get(str(requester.get("kind"))), requester.get("name")
+    if kind is None or not isinstance(name, str):
+        return f"{requester['id']} (no person or API key now)"
+    return f"{name} ({kind}, {requester['id']})"
+
+
+def _count(said: Any) -> str:
+    """A count the server said, with its thousands marked; "?" for anything else."""
+    return f"{said:,}" if isinstance(said, int) and not isinstance(said, bool) else "?"
+
+
+def _moment(said: Any) -> str:
+    """A moment the server said in ISO 8601, in UTC to the minute; "?" for anything else."""
+    try:
+        moment = datetime.fromisoformat(said) if isinstance(said, str) else None
+    except ValueError:
+        moment = None
+    if moment is None or moment.tzinfo is None:
+        return "?"
+    return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+@server_approvals_app.command("reopen")
+def server_approvals_reopen(
+    person_or_key: Annotated[
+        str,
+        typer.Argument(
+            metavar="PERSON_OR_KEY",
+            help="The person (their id u_…, e-mail or user name at the provider) or the API key (its id or its name, "
+            "as `latet server keys list` shows); a key since deleted by its id.",
+        ),
+    ],
+) -> None:
+    """Reopen the record of who met each company field for a person or an API key whose record closed or reached a
+    bound: a closed record ends within 25 hours, and the bounds count anew from now. Each reopen is kept in the
+    server's administration log."""
+    _not_secret(person_or_key)
+    answer = _answer("POST", {"requester": person_or_key}, "Not reopened", REOPEN)
+    whom = _whom(answer.get("requester"), person_or_key)
+    if answer.get("reopened") is not True:
+        typer.echo(_said(f"Nothing to reopen for {whom}: its record is not closed, and neither bound is reached."))
+        return
+    if answer.get("until") is None:
+        typer.echo(_said(f"Reopened the record of {whom}. It was not closed."))
+    else:
+        typer.echo(
+            _said(
+                f"Reopened the record of {whom}. Its closed record, which was to end on {_moment(answer['until'])}, "
+                "now ends within 25 hours: until then it still counts as having met every part."
+            )
+        )
+    again = "" if answer.get("until") is None else " again"
+    values, fields, rows = (_count(answer.get(key)) for key in ("new_values", "new_fields", "rows"))
+    typer.echo(
+        "Its bounds now count only the values and fields met since this reopen, old ones met again included: "
+        f"{values} more values and {fields} more fields before it closes{again}. The {rows} rows it holds stay, and "
+        "count until they lapse."
+    )

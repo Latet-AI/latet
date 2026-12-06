@@ -114,11 +114,21 @@ Consulta [Proyectos](../concepts/projects/#de-confianza-y-declarados).
   con Latet Enterprise y aprobaciones centrales decide el equipo de seguridad, para todos, y nadie
   aprueba lo que podría haber creado por su cuenta, salvo que otras dos personas lo hayan enviado
   también, según las cuentan las tarjetas pendientes (para cualquier texto, también los registros de
-  las partes rechazadas y las aprobaciones en ese campo). Es un límite de la regla: para un solo
-  valor, una persona cuya tarjeta de ese valor ya no está pendiente no se cuenta; para cualquier
-  texto, el registro de una parte rechazada solo cuenta mientras su alcance lo guarda (sus 256 más
-  recientes, durante sus 30 días), así que una persona cuya tarjeta se descartó por ser su más
-  antigua, o cuyo registro desplazaron rechazos más recientes, no se cuenta ([Nuevos miembros y
+  las partes rechazadas y las aprobaciones en ese campo). Quienes enviaron una parte se cuentan
+  también a partir de un registro que Latet Enterprise guarda hasta 30 días después de la última de
+  sus peticiones que Latet retuvo por ella o dejó pasar con una aprobación válida solo para esa
+  persona o clave, pasara lo que pasara con su tarjeta, y para cualquier texto a partir de cada
+  valor de ese campo (una parte que una aprobación así deja pasar para cualquier texto se registra
+  por su campo, lo que solo sirve para encontrar a quien decide). El registro no guarda ningún valor
+  ni ningún nombre de campo, solo hashes con clave de ellos, y nadie lo ve. Quien, con sus
+  peticiones, envía más de 1024 cosas nuevas distintas en 30 días cuenta, por cada una más, como si
+  hubiera enviado todos los valores de su campo, y más allá de 1024 campos como si hubiera enviado
+  todas las cosas nuevas, pero solo para encontrar a quien decide entre quienes pidieron una parte,
+  nunca como una de las otras dos personas para una parte que no envió. La administración puede
+  reabrir un registro que se cerró (`latet server approvals reopen`, que queda en el registro de
+  administración): los campos nuevos enviados mientras estaba cerrado nunca se escribieron, y dejan
+  de contar cuando el registro cerrado termina; y la regla nunca ata a un token de administración,
+  así que mantén esos tokens lejos del equipo de seguridad ([Nuevos miembros y
   valores](../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores)).
 
 ## Fuera del alcance

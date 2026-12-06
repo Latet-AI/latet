@@ -18,6 +18,39 @@ auto, les outils MCP masqués avant que Claude Code ne les lise, un programme d'
 pour Windows, vos propres modèles de noms, d'autres agents, et la documentation dans d'autres
 langues.
 
+## 0.17.0 (2026-12-06)
+
+- **Qui a envoyé une nouveauté est noté pendant 30 jours, avec Latet Enterprise.** Avec les
+  approbations centralisées, une personne de l'équipe de sécurité qui a envoyé une nouveauté ne
+  l'approuve pour tout le monde que si deux autres personnes l'ont aussi envoyée. Latet comptait les
+  demandeurs d'une partie à partir de ce qu'il gardait de la partie : une personne dont la carte
+  avait été refusée ou écartée comme sa plus ancienne, ou dont la requête avait été refusée avant
+  qu'une carte ne s'ouvre, n'était pas comptée, si bien qu'une personne de l'équipe de sécurité
+  pouvait approuver seule ce qu'elle avait envoyé. Latet Enterprise tient désormais un registre de
+  qui a envoyé chaque nouveauté, que la règle lit, pendant 30 jours après la dernière de leurs
+  requêtes que Latet a retenue pour elle ou laissée passer par une approbation valable pour eux
+  seuls, quel que soit le sort de leur carte. Le registre ne garde aucune valeur ni aucun nom de
+  champ, seulement leurs hachages à clé, et personne ne le voit. Pour une clé d'API, il garde aussi
+  qui la contrôlait alors : pour ces personnes, la clé reste la leur quand elles décident, même
+  après qu'elles ont cessé de la contrôler ou si la clé est supprimée, et une clé que plus personne
+  ne contrôle compte parmi les autres comme celles qui la contrôlaient alors. Quelqu'un dont les
+  requêtes portent plus de 1 024 nouveautés différentes en 30 jours compte, pour chacune au-delà,
+  comme ayant envoyé toutes les valeurs de son champ, et au-delà de 1 024 champs aussi comme ayant
+  envoyé toutes les nouveautés, jusqu'à 30 jours après la dernière de ces requêtes : son registre se
+  ferme, et le journal d'administration l'indique (`approval.new_part.met_full`). Un champ ou un
+  registre fermé sert seulement à trouver la personne qui décide parmi les demandeurs d'une partie :
+  il ne fait jamais de quiconque l'une des deux autres personnes pour une partie qu'il n'a pas
+  envoyée. L'administration rouvre un registre qui s'est fermé ou qui a atteint un plafond avec
+  `latet server approvals reopen PERSON_OR_KEY`, et chaque réouverture figure dans le journal
+  d'administration (`approval.new_part.met_reopened`) : un registre fermé prend fin dans les 25
+  heures, et les deux plafonds comptent de nouveau les nouveautés et les champs envoyés depuis la
+  réouverture, y compris les anciens envoyés de nouveau, tandis que ce qui a été envoyé avant compte
+  encore jusqu'à son expiration. Les tables d'un serveur changent, avec ou sans licence : faites une
+  copie de la base de données avec `pg_dump`, arrêtez chaque instance, lancez une fois
+  `latet server migrate` avec la 0.17.0 et démarrez-les toutes avec elle
+  ([Exploitation du serveur](../concepts/server-operations/#mettre-à-jour-et-ajouter-des-instances)).
+  Voir [Approbations centralisées](../enterprise/approvals/#qui-peut-décider).
+
 ## 0.16.1 (2026-12-03)
 
 - **Claude Code et Codex derrière une passerelle qui propose le modèle d'un autre fournisseur.** Une

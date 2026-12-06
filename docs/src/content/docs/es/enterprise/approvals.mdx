@@ -206,18 +206,60 @@ en *Nuevo en las peticiones*, y una sola aprobación vale para todos:
 Una tarjeta va a las personas con el rol Seguridad, y nadie aprueba algo que podría haber creado por su cuenta. Quienes
 pidieron una parte son todas las personas cuyas peticiones la llevaron, y todas las que controlan una clave de API cuyas
 peticiones la llevaron. Una persona del equipo de seguridad que está entre quienes pidieron una parte solo la aprueba
-cuando al menos otras dos personas la enviaron también, ninguna a través de una clave que controle quien decide: una
-nueva versión de un agente llega a muchas personas a la vez, mientras que algo que una persona se inventó solo le llega
-a ella. La tarjeta dice entonces *Lo enviaste tú también: lo decide otra persona de tu equipo de seguridad, o antes lo
-envían otras dos personas.* Quienes pidieron una parte se cuentan a partir de lo que Latet guarda de ella, y eso es un
-límite de la regla. Para un solo valor solo cuentan las tarjetas pendientes: alguien cuya tarjeta de ese valor ya no
-está pendiente (decidida, rechazada, o descartada por ser su más antigua, más allá de sus 16 o mientras las 512 de la
-empresa están llenas) no se cuenta. Para cualquier texto cuentan también los registros de las partes rechazadas y las
-aprobaciones aún listadas en ese campo, el registro de una parte rechazada solo mientras su alcance lo guarda (sus 256
-registros más recientes, durante sus 30 días): alguien cuya tarjeta se descartó, o cuyo registro desplazaron rechazos
-más recientes, no se cuenta. Donde nadie del equipo de seguridad puede aprobar una parte, porque cada uno la envió, la
-tarjeta lo dice, y un administrador puede añadir a alguien al rol. Da el rol al menos a dos personas, como para el resto
-de las aprobaciones centrales.
+cuando al menos otras dos personas la enviaron también, ninguna a través de una clave que quien decide controle ahora o
+controlara cuando las peticiones de la clave llevaron la parte: una nueva versión de un agente llega a muchas personas a
+la vez, mientras que algo que una persona se inventó solo le llega a ella. La tarjeta dice entonces *Lo enviaste tú
+también: lo decide otra persona de tu equipo de seguridad, o antes lo envían otras dos personas.* Quienes pidieron una
+parte se cuentan a partir de un registro que Latet Enterprise lleva de quién envió cada cosa nueva: durante 30 días
+después de la última de sus peticiones que Latet retuvo por ella o dejó pasar con una aprobación propia, pasara lo que
+pasara con su tarjeta (pendiente, decidida, rechazada, descartada), e incluso cuando no se abrió ninguna tarjeta (una
+petición rechazada por el registro de una parte rechazada, o más allá de un límite). Una aprobación propia deja pasar
+solo a esa persona o esa clave, la haya emitido quien la haya emitido: la propia persona, el equipo de seguridad solo
+para ella o, para una clave de API, quienes la controlan o la administración. Una parte que una aprobación así deja
+pasar para cualquier texto se registra por su campo, del mismo modo que el registro guarda las cosas nuevas más allá de
+su primer límite (más abajo): así, cuando quien la envió decide, figura entre quienes pidieron cada valor de ese campo y
+cualquier texto allí, pero nunca cuenta como una de las otras dos personas. Una parte que una aprobación de la empresa
+deja pasar no se registra, ya que todos pueden enviarla. Para una clave de API, el registro guarda también quién la
+controlaba cuando sus peticiones llevaron la parte. Para quien la controlaba entonces, la clave sigue siendo suya cuando
+decide, aunque haya dejado de controlarla o la clave se haya borrado: envió la parte a través de ella, y nadie cuenta a
+través de esa clave como una de las otras dos personas que necesita. Para cualquier otra persona que decida, la clave
+cuenta entre las otras como quienes la controlan ahora o, si ya nadie la controla, como quienes la controlaban entonces,
+y como ella misma si entonces tampoco la controlaba nadie; donde nadie la controla ahora y la tarjeta cuenta ese envío,
+que el registro guarda solo por el campo de la parte o por un registro cerrado (más abajo), cuenta una vez como ella
+misma, salvo que alguien que la controlaba entonces ya se cuente, en persona o a través de otra clave. Para cualquier
+texto cuentan todos los que el registro guarda por un valor de ese campo. El registro no guarda ningún valor ni ningún
+nombre de campo, solo hashes con clave de ellos, y nadie lo ve: solo lo lee la regla.
+
+Quien, con sus peticiones, envía más de 1024 cosas nuevas distintas en 30 días cuenta, por cada una que envíe a partir
+de ahí, como si hubiera enviado todos los valores de su campo: el registro guarda su campo en lugar de su valor. Si pasa
+también de 1024 campos, cuenta, hasta 30 días después de la última de esas peticiones, como si hubiera enviado todas las
+cosas nuevas, y el registro de administración lo indica (`approval.new_part.met_full`). Las partes registradas solo por
+su campo cierran el registro más allá de 1024 campos, aunque guarde pocos valores. En ambos casos, esto solo sirve para
+encontrar a quien decide entre quienes pidieron una parte: un campo o un registro cerrado nunca convierte a nadie en una
+de las otras dos personas para una parte que no envió.
+
+Mientras el registro de una persona o de una clave está cerrado, esa persona, o quien controla la clave o la controlaba
+entonces, necesita a otras dos personas para cada parte que decida; puede cerrarlo un job mal configurado tanto como una
+avalancha de peticiones. La administración lo reabre con `latet server approvals reopen PERSON_OR_KEY` y un token de
+administración, nombrando a una persona por su ID, su correo electrónico o su nombre de usuario, o a una clave de API
+por su ID o su nombre (a una persona o una clave ya borrada, por su ID). El comando reabre un registro que se cerró o
+que llegó a uno de los dos límites. Un registro cerrado termina en 25 horas como mucho, no enseguida: un día, porque
+cada instancia del servidor solo vuelve a escribir una vez al día lo que ya registró, y una hora por la diferencia entre
+los relojes; los dos límites vuelven a contar, pero solo las cosas nuevas y los campos enviados desde la reapertura,
+incluidos los antiguos enviados de nuevo, y el comando dice cuántas cosas nuevas (*values*, en palabras del comando) y
+cuántos campos puede enviar todavía la persona o la clave antes de que su registro se cierre de nuevo: como mucho 1024
+de cada tipo, menos si el registro ya guarda más de 1024 de sus cosas nuevas o de sus campos, porque guarda como mucho
+2048 de cada tipo en 30 días, haya las reaperturas que haya. Lo que se envió antes sigue contando hasta que caduca. Cada
+reapertura queda en el registro de administración (`approval.new_part.met_reopened`), y un registro que se cierra de
+nuevo, incluso dentro de esas 25 horas, vuelve a escribir `approval.new_part.met_full`. Si no hay nada que reabrir, el
+comando lo dice y no cambia nada. Lo que cuesta una reapertura: los campos nuevos enviados mientras el registro estaba
+cerrado nunca se escribieron, así que, cuando el registro cerrado termina, la regla ya no los cuenta. Y un token de
+administración no es una persona: la regla nunca ha atado a la administración, que de todos modos puede añadir personas
+y claves. Mantén los tokens de administración lejos del equipo de seguridad.
+
+Donde nadie del equipo de seguridad puede aprobar una parte, porque cada uno la envió, la tarjeta lo dice, y un
+administrador puede añadir a alguien al rol. Da el rol al menos a dos personas, como para el resto de las aprobaciones
+centrales.
 
 ### Los valores, y sus garantías
 
@@ -262,13 +304,13 @@ aprobaciones centrales desactivadas. La empresa tiene como máximo 512 aprobacio
 Junto a un campo nuevo cuyo valor es un texto, *Aprobar cualquier texto aquí* aprueba cualquier texto en ese lugar, para
 todos (en un destino propio de una persona, para esa persona; en la tarjeta de una clave de API, solo para esa clave),
 de modo que un campo cuyo valor corto cambia en cada petición ya no espera. Esta aprobación sigue cada regla que sigue
-cualquier otra: la regla de quienes lo enviaron (que cuenta a cualquiera que haya enviado ese campo con cualquier valor
-en una tarjeta pendiente, en el registro de una parte rechazada o en una aprobación aún listada, ya que la aprobación
-los alcanza a todos), los 90 días, la revocación para todos y los estados de la licencia más abajo. Nunca se ofrece para
-un valor nuevo de un campo que Latet conoce, un ID, una clave de caché o un modelo; no guarda ningún valor, y *Aprobado
-por el equipo de seguridad* lo lista como *Cualquier texto*. Cada detector sigue leyendo cada valor en cada petición, y
-lo que encuentra sigue deteniendo la petición; una palabra que ningún detector reconoce sale de ese campo sin que nadie
-la haya visto ([Seguridad](../../security/)).
+cualquier otra: la regla de quienes lo enviaron (que cuenta a cualquiera que haya enviado algún valor de ese campo, y a
+quienes el registro guarda por el campo y no por un valor, aunque únicamente para encontrar a quien decide, como dice
+[Quién puede decidir](#quién-puede-decidir), ya que la aprobación los alcanza a todos), los 90 días, la revocación para
+todos y los estados de la licencia más abajo. Nunca se ofrece para un valor nuevo de un campo que Latet conoce, un ID,
+una clave de caché o un modelo; no guarda ningún valor, y *Aprobado por el equipo de seguridad* lo lista como *Cualquier
+texto*. Cada detector sigue leyendo cada valor en cada petición, y lo que encuentra sigue deteniendo la petición; una
+palabra que ningún detector reconoce sale de ese campo sin que nadie la haya visto ([Seguridad](../../security/)).
 
 ## Cuando cambia la licencia
 
@@ -347,7 +389,13 @@ destino, su perfil de petición, su alcance, quién la emitió y la decisión (`
 autor es quien decidió, la persona en su propia tarjeta o el token de la administración. Una revocación es
 `approval.new_part.revoked`. Cuando una versión de Latet aprende lo que una aprobación dejaba pasar, su primer arranque
 escribe `approval.new_part.declared`, por `server`, con la versión que lo declaró (`since`): la aprobación ya no deja
-pasar nada. Abrir los valores de una tarjeta es `approval.opened`, de tipo `new-parts`, como arriba.
+pasar nada. Una persona o una clave de API cuyo registro de quién envió cada cosa nueva se cerró más allá de sus límites
+queda en el registro de administración como `approval.new_part.met_full`, por `server`, con esa persona o clave como
+objetivo y sin nombrar ninguna cosa nueva ([Quién puede decidir](#quién-puede-decidir)). La reapertura de ese registro
+es `approval.new_part.met_reopened`, por el token de administración que lo reabrió, con el mismo objetivo, la fecha en
+que el registro cerrado iba a terminar (`until`, `null` si no estaba cerrado) y cuántas filas guarda el registro de esa
+persona o clave (`rows`), sin nombrar ninguna cosa nueva. Abrir los valores de una tarjeta es `approval.opened`, de tipo
+`new-parts`, como arriba.
 
 Abrir el texto de otra persona también queda en el registro de administración, escrito antes de que se muestre nada de
 él: `approval.opened`, una vez por cada persona que decide y cada texto, abra el texto en sí o una de sus imágenes, y
@@ -376,12 +424,13 @@ decidir.
 | --- | --- |
 | `latet server approvals show` | Quién decide sobre los cambios y sobre los textos |
 | `latet server approvals set --changes … --live-review …` | Cambia quién decide (`self` o `security` para cada uno); se guarda en el registro de administración |
+| `latet server approvals reopen PERSON_OR_KEY` | Reabre el registro de quién envió cada cosa nueva para una persona o una clave de API cuyo registro se cerró o llegó a un límite: un registro cerrado termina en 25 horas como mucho, y los límites vuelven a contar; se guarda en el registro de administración |
 | `latet server log --action approvals.changed` | Quién cambió quién decide, y cuándo |
 | `latet server log --action approval.opened` | Quién abrió los textos de qué persona, y cuándo |
 | `latet server log --action approval.decided` | Las decisiones del equipo de seguridad, quién las tomó y cuándo |
 | `latet server log --action key.approval.decided` | Las decisiones de quienes controlan claves de API |
 | `latet server log --action key.approval.admin-decided` | Las decisiones de los administradores sobre claves que nadie más controla |
-| `latet server log --action 'approval.new_part*'` | Las aprobaciones de cosas nuevas, sus revocaciones y las que declaró una versión |
+| `latet server log --action 'approval.new_part*'` | Las aprobaciones de cosas nuevas, sus revocaciones, las que declaró una versión, y los registros de quién las envió que se cerraron o se reabrieron |
 | `latet server new-parts list` | Las tarjetas que esperan a la administración (de una clave de API), por tipos, lugares y recuentos |
 | `latet server new-parts approve CARD`, `refuse CARD` | Decidir una, entera o por partes (`--part`), un campo nuevo con un texto para cualquier texto (`--any-text`), solo para esa clave |
 | `latet server new-parts approved`, `revoke ID` | Las partes nuevas aprobadas de las claves, y revocar una en el acto |

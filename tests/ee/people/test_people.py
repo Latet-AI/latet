@@ -557,6 +557,93 @@ def test_who_controls_a_key_is_read_through_groups_too(cluster):
     assert people.controlling(other.id) == set()
 
 
+# Whom People.controlling found before it started from the key's controllers: the same set, read by a scan of every
+# identity (each person weighed against the key's controllers and their groups' members).
+CONTROLLING_BEFORE = (
+    "SELECT i.id FROM identities i WHERE i.kind = 'person' AND NOT i.disabled AND ("
+    " EXISTS (SELECT 1 FROM key_controllers c WHERE c.key_id = %s AND c.subject = i.id)"
+    " OR EXISTS (SELECT 1 FROM members m JOIN key_controllers c ON c.subject = m.group_id"
+    " WHERE c.key_id = %s AND m.identity_id = i.id))"
+)
+
+
+class _Said:
+    """A connection, each statement it executes noted with its parameters in ``said``."""
+
+    def __init__(self, conn) -> None:
+        self.conn, self.said = conn, []
+
+    def execute(self, statement, params=()):
+        self.said.append((statement, params))
+        return self.conn.execute(statement, params)
+
+
+def _nodes(plan):
+    yield plan
+    for child in plan.get("Plans", ()):
+        yield from _nodes(child)
+
+
+def _reads_table(node, table: str) -> bool:
+    """Whether a node of a plan reads ``table``: its rows, or its primary key's index."""
+    return node.get("Relation Name") == table or node.get("Index Name") == f"{table}_pkey"
+
+
+def test_who_controls_a_key_is_read_from_its_controllers_and_finds_whom_it_found_before(cluster):
+    """E5's read of who controls an API key, on every blocked request of a key and for each key on a deciders' list,
+    starts from the key's controllers and their groups' members, by their indexes, never a scan of every identity or
+    every membership (the planner told to prefer indexes, as it would over a large directory), and finds exactly whom
+    the query it replaced found: over controllers of their own, through groups (one a member of a group twice, by two
+    sources), both, disabled ones (themselves or in a group), a group with nobody, and a key nobody controls."""
+    people, emily, daniel = cluster.people, _emily(cluster), _daniel(cluster)
+    paul = add_person(cluster, "Paul Ferris", "paul.ferris@acme.com")
+    laura = add_person(cluster, "Laura Bennett", "laura.bennett@acme.com")
+    mark = add_person(cluster, "Mark Ellis", "mark.ellis@acme.com")
+    nina = add_person(cluster, "Nina Park", "nina.park@acme.com")
+    platform = people.add_group("Platform", actor=BY_HAND)
+    ops = people.add_group("Ops", actor=BY_HAND)
+    nobody = people.add_group("Nobody", actor=BY_HAND)
+    for member in (daniel, nina, laura):
+        people.add_member(platform.id, member.id, actor=BY_HAND)
+    people.add_member(ops.id, emily.id, actor=BY_HAND)
+    people.add_member(ops.id, emily.id, source="scim", actor=BY_HAND)
+    keys = {name: cluster.server.identities.add_key(name)[0] for name in ("Billing", "Release", "Empty", "None", "Ops")}
+    controls = {
+        "Billing": (emily, paul, platform),
+        "Release": (laura, platform),
+        "Empty": (nobody,),
+        "None": (),
+        "Ops": (ops, mark, nina),
+    }
+    for name, subjects in controls.items():
+        for subject in subjects:
+            people.add_controller(keys[name].id, subject.id, actor=BY_HAND)
+    for disabled in (paul, nina):
+        cluster.server.identities.disable(disabled.id)
+    expected = {
+        "Billing": {emily.id, daniel.id, laura.id},
+        "Release": {laura.id, daniel.id},
+        "Empty": set(),
+        "None": set(),
+        "Ops": {emily.id, mark.id},
+    }
+    with cluster.server.db.transaction() as conn:
+        for name, key in keys.items():
+            before = {identity_id for (identity_id,) in conn.execute(CONTROLLING_BEFORE, (key.id, key.id)).fetchall()}
+            assert people.controlling(key.id) == before == expected[name], name
+            assert people.controlling(key.id, conn=conn) == before, name
+        said = _Said(conn)
+        people.controlling(keys["Billing"].id, conn=said)  # type: ignore[arg-type]
+        [(statement, params)] = said.said
+        conn.execute("SET LOCAL enable_seqscan = off")
+        [(plan,)] = conn.execute(f"EXPLAIN (FORMAT JSON) {statement}", params).fetchall()
+    found = list(_nodes(plan[0]["Plan"]))
+    for table in ("identities", "members"):
+        read = [node for node in found if _reads_table(node, table)]
+        assert read and all(node["Node Type"] != "Seq Scan" for node in read), (table, read)
+        assert any("Index Cond" in node for node in read), (table, read)  # by the ids found, never every row
+
+
 def test_a_change_through_one_instance_applies_at_the_next_read_on_the_other(cluster):
     a, b = cluster.people, _deaf(cluster.servers[1])
     emily = _emily(cluster)

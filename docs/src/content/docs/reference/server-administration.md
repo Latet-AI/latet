@@ -194,16 +194,25 @@ refusing or asking) and how many projects; its actor is the identity whose chang
 who decided it for them. The administration's own save of an API key's settings is
 `settings.changed`, as before.
 
-Four actions record what requests carried that Latet did not know yet, by kinds and places alone,
+Six actions concern what requests carried that Latet did not know yet, by kinds and places alone,
 never a value nor a new field's name or place. `approval.new_part` is an approval of a card's part,
 or its renewal: the approval's id, its kind, its place, its destination's name, its request profile,
 its scope, who issued it, the decision (`approve`, `renew`) and `any_text` for one approved for any
 text at a new field's place; its actor is whoever decided (a person, or the administration's token
 for an API key's card). `approval.new_part.revoked` is a revoke, by whoever revoked it.
 `approval.new_part.declared` is an approval a release of Latet made unneeded, written at its first
-start by `server`, with the release that declared it (`since`). `approval.opened`, of kind
-`new-parts`, is someone of the security team opening a company card's values (Latet Enterprise): the
-card (`item`) and the route, once an hour at most for each decider and card.
+start by `server`, with the release that declared it (`since`). `approval.new_part.met_full` has as
+its target a person or an API key whose record of who met each new part closed past its bounds
+(Latet Enterprise), and is written by `server` with nothing else: until 30 days after the last
+request past those bounds, the [requesters' rule](../../enterprise/approvals/#who-may-decide) counts
+that person or key as having met every new part, but only to find the decider among a part's
+requesters: for a part they did not meet, they are never one of the two other people a decider who
+met it needs. `approval.new_part.met_reopened` is that record reopened with
+`latet server approvals reopen`: its actor the administration token, its target the person or key,
+with when their closed record was to end (`until`, `null` where it was not closed) and how many rows
+the record holds for them (`rows`), never a part. `approval.opened`, of kind `new-parts`, is someone
+of the security team opening a company card's values (Latet Enterprise): the card (`item`) and the
+route, once an hour at most for each decider and card.
 
 An API key's tokens are named by their id, never by their secret or their name: `token.added` gives
 the new token and its permissions, `key.rotated` the token that stands (`token`) and the one it

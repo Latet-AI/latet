@@ -849,6 +849,10 @@ async def relay(
                         and (decision.evidence.approvals or decision.evidence.company_approvals)
                     ):
                         prepared.parts_current = judged.current  # vetted again as it leaves (``outcome.sendable``)
+                        # What an approval of the requester's own let through, in the company's record before it
+                        # leaves (Latet Enterprise, the addendum's A.3), with no bound on the wait: its approvals are
+                        # judged again right before it is sent, below, so that a revoke meanwhile still stops it.
+                        await judged.passed()
                     else:
                         judged = None  # it rests on none of them: nothing to vet
                     if isinstance(decision, Block):

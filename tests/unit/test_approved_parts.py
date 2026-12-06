@@ -94,7 +94,7 @@ def _value(shown: str, place: str = "/reasoning/effort") -> NewPart:
 def test_a_value_is_approved_by_its_value():
     [approval] = _approve([EFFORT])
     assert approval.by_value and approval.state == "active"
-    assert _admits([approval], [EFFORT]) == PartsAdmission((approval.id,), (), ())
+    assert _admits([approval], [EFFORT]) == PartsAdmission((approval.id,), (), (), ((EFFORT, approval.id),))
     assert _admits([approval], [_value("max2")]) == PartsAdmission((), (), (_value("max2"),))
     assert matches(approval, EFFORT) and not matches(approval, _value("max2"))
 
@@ -343,7 +343,7 @@ def test_who_issued_an_approval_decides_when_it_counts():
     assert _admits([by_security], [EFFORT], requester="u_bob", company_counts=True).missing == (EFFORT,)
     # Named as the person's own, never as the company's: it is no approval for anyone else.
     assert _admits([by_security], [EFFORT], requester="u_alice", own_counts=False, company_counts=True) == (
-        PartsAdmission((by_security.id,), (), ())
+        PartsAdmission((by_security.id,), (), (), ((EFFORT, by_security.id),))
     )
     # What the person issued counts with own_counts alone, whatever the company's approvals do.
     assert _admits([own], [EFFORT], requester="u_alice", own_counts=False, company_counts=True).missing == (EFFORT,)
@@ -389,7 +389,7 @@ def test_company_approvals_need_company_counts_and_skip_who_refused_them():
     [approval] = _approve([EFFORT], scope=COMPANY, issuer="security", requesters=("u_emily", "u_bob", "u_carol"))
     assert _admits([approval], [EFFORT], requester="u_emily").missing == (EFFORT,)
     admitted = _admits([approval], [EFFORT], requester="u_emily", company_counts=True)
-    assert admitted == PartsAdmission((), (approval.id,), ())
+    assert admitted == PartsAdmission((), (approval.id,), (), ((EFFORT, approval.id),))
     refused = dataclasses.replace(approval, refused_by=frozenset({"u_emily"}))
     assert _admits([refused], [EFFORT], requester="u_emily", company_counts=True).missing == (EFFORT,)
     assert _admits([refused], [EFFORT], requester="u_mark", company_counts=True).missing == ()
@@ -407,19 +407,20 @@ def test_a_person_s_own_approval_is_named_before_the_company_s():
     [own] = _approve([EFFORT], scope=PartsScope("identity", "u_emily"), issuer="person", requesters=("u_emily",))
     [company] = _approve([EFFORT], scope=COMPANY, issuer="security")
     both = _admits([own, company], [EFFORT], requester="u_emily", company_counts=True)
-    assert both == PartsAdmission((own.id,), (), ())
+    assert both == PartsAdmission((own.id,), (), (), ((EFFORT, own.id),))
     assert _admits([own, company], [EFFORT], requester="u_bob", company_counts=True) == PartsAdmission(
-        (), (company.id,), ()
+        (), (company.id,), (), ((EFFORT, company.id),)
     )
 
 
 def test_each_part_needs_its_own_approval():
     """Every part of a request is looked up, and the admission names each approval it used once, the parts with
-    none as missing (the same value at two places is two parts: Review Focus 2)."""
+    none as missing (the same value at two places is two parts: Review Focus 2), and each part admitted, as often as it
+    was looked up, with the approval that admitted it."""
     other_place = _value("ultra", "/messages/*/output_config/effort")
     [approval] = _approve([EFFORT])
     admission = _admits([approval], [EFFORT, other_place, EFFORT])
-    assert admission == PartsAdmission((approval.id,), (), (other_place,))
+    assert admission == PartsAdmission((approval.id,), (), (other_place,), ((EFFORT, approval.id),) * 2)
     assert _admits([approval], []) == NO_PARTS == PartsAdmission((), (), ())
 
 

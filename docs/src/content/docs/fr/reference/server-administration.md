@@ -206,17 +206,25 @@ portée (`identity` quand les réglages eux-mêmes changent, `project` quand un 
 le nombre de projets ; son auteur est l'identité dont c'est la modification, ou la personne qui en a décidé pour elle.
 L'enregistrement par l'administration des réglages d'une clé d'API reste `settings.changed`, comme avant.
 
-Quatre actions enregistrent ce que des requêtes portaient et que Latet ne connaissait pas encore, par types et
-emplacements seulement, jamais une valeur ni le nom ou l'emplacement d'un nouveau champ. `approval.new_part` est
-l'approbation d'une partie d'une carte, ou son renouvellement : l'identifiant de l'approbation, son type, son
-emplacement, le nom de sa destination, son profil de requête, sa portée, qui l'a délivrée, la décision (`approve`,
-`renew`) et `any_text` pour une approbation de tout texte à l'emplacement d'un nouveau champ ; son auteur est la
-personne qui a décidé (une personne, ou le jeton de l'administration pour la carte d'une clé d'API).
-`approval.new_part.revoked` est une révocation, par qui l'a révoquée. `approval.new_part.declared` est une approbation
-qu'une version de Latet a rendue inutile, écrite à son premier démarrage par `server`, avec la version qui l'a déclarée
-(`since`). `approval.opened`, de type `new-parts`, est une personne de l'équipe de sécurité qui ouvre les valeurs d'une
-carte de l'entreprise (Latet Enterprise) : la carte (`item`) et la route, une fois par heure au plus pour chaque
-personne qui décide et chaque carte.
+Six actions concernent ce que des requêtes portaient et que Latet ne connaissait pas encore, par types et emplacements
+seulement, jamais une valeur ni le nom ou l'emplacement d'un nouveau champ. `approval.new_part` est l'approbation d'une
+partie d'une carte, ou son renouvellement : l'identifiant de l'approbation, son type, son emplacement, le nom de sa
+destination, son profil de requête, sa portée, qui l'a délivrée, la décision (`approve`, `renew`) et `any_text` pour une
+approbation de tout texte à l'emplacement d'un nouveau champ ; son auteur est la personne qui a décidé (une personne, ou
+le jeton de l'administration pour la carte d'une clé d'API). `approval.new_part.revoked` est une révocation, par qui l'a
+révoquée. `approval.new_part.declared` est une approbation qu'une version de Latet a rendue inutile, écrite à son
+premier démarrage par `server`, avec la version qui l'a déclarée (`since`). `approval.new_part.met_full` a pour cible
+une personne ou une clé d'API dont le registre de qui a envoyé chaque nouveauté s'est fermé au-delà de ses plafonds
+(Latet Enterprise), et est écrite par `server` sans rien d'autre : jusqu'à 30 jours après la dernière requête au-delà de
+ces plafonds, la [règle des demandeurs](../../enterprise/approvals/#qui-peut-décider) compte cette personne ou cette clé
+comme ayant envoyé toutes les nouveautés, mais seulement pour trouver la personne qui décide parmi les demandeurs d'une
+partie : pour une partie qu'elle n'a pas envoyée, elle n'est jamais l'une des deux autres personnes qu'il faut à la
+personne qui décide quand celle-ci l'a aussi envoyée. `approval.new_part.met_reopened` est ce registre rouvert avec
+`latet server approvals reopen` : son auteur est le jeton d'administration, sa cible la personne ou la clé, avec la date
+à laquelle le registre fermé devait prendre fin (`until`, `null` s'il n'était pas fermé) et le nombre de lignes que le
+registre garde pour elle (`rows`), jamais une nouveauté. `approval.opened`, de type `new-parts`, est une personne de
+l'équipe de sécurité qui ouvre les valeurs d'une carte de l'entreprise (Latet Enterprise) : la carte (`item`) et la
+route, une fois par heure au plus pour chaque personne qui décide et chaque carte.
 
 Les jetons d'une clé d'API sont nommés par leur identifiant, jamais par leur secret ni par leur nom :
 `token.added` donne le nouveau jeton et ses permissions, `key.rotated` le jeton qui reste (`token`) et

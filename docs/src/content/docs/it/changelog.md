@@ -16,6 +16,37 @@ Cosa arriva dopo è nella [roadmap](../roadmap/): un rifiuto esplicito dalla mod
 strumenti MCP mascherati prima che Claude Code li legga, un installer firmato per Windows, i tuoi
 modelli dei nomi, altri agenti, e la documentazione in altre lingue.
 
+## 0.17.0 (2026-12-06)
+
+- **Chi ha inviato una novità viene ricordato per 30 giorni, con Latet Enterprise.** Con le
+  approvazioni centrali, una persona del team di sicurezza che ha inviato una novità la approva per
+  tutti solo quando l'hanno inviata anche altre due persone. Latet contava chi aveva chiesto una
+  parte in base a ciò che conservava della parte: chi aveva avuto la scheda rifiutata o scartata
+  perché la sua più vecchia, o una richiesta rifiutata prima che si aprisse una scheda, non veniva
+  contato, e così una persona del team di sicurezza poteva approvare da sola ciò che aveva inviato.
+  Ora Latet Enterprise tiene un registro di chi ha inviato ogni novità, che la regola legge, per 30
+  giorni dopo l'ultima delle sue richieste che Latet ha trattenuto per quella parte o lasciato
+  passare con un'approvazione valida solo per quella persona o chiave, qualunque cosa sia poi
+  successa alla sua scheda. Il registro non contiene valori né nomi di campi, solo i loro hash con
+  chiave, e nessuno lo vede. Per una chiave API conserva anche chi la controllava allora: per queste
+  persone la chiave resta loro quando decidono, anche dopo che hanno smesso di controllarla o se la
+  chiave viene eliminata, e una chiave che nessuno controlla più conta tra le altre persone come chi
+  la controllava allora. Chi, con le sue richieste, invia più di 1.024 novità diverse in 30 giorni
+  viene contato, per ognuna oltre quelle, come se avesse inviato ogni valore del suo campo, e, oltre
+  i 1.024 campi, anche come se avesse inviato ogni novità, fino a 30 giorni dopo l'ultima di quelle
+  richieste: il suo registro si chiude, e il registro amministrativo lo riporta
+  (`approval.new_part.met_full`). Un campo o un registro chiuso serve solo a trovare chi decide tra
+  chi ha chiesto una parte: non fa mai di nessuno una delle altre due persone per una parte che non
+  ha inviato. L'amministrazione riapre un registro che si è chiuso o che ha raggiunto un limite con
+  `latet server approvals reopen PERSON_OR_KEY`, e ogni riapertura è nel registro amministrativo
+  (`approval.new_part.met_reopened`): un registro chiuso finisce entro 25 ore, e i due limiti
+  contano da capo le novità e i campi inviati dopo la riapertura, compresi quelli vecchi inviati di
+  nuovo, mentre ciò che è stato inviato prima conta ancora finché non scade. Le tabelle di un server
+  cambiano, con o senza licenza: fai una copia del database con `pg_dump`, ferma ogni istanza,
+  esegui una volta `latet server migrate` con la 0.17.0 e avviale tutte con essa
+  ([Gestione del server](../concepts/server-operations/#aggiornare-e-aggiungere-istanze)). Vedi
+  [Approvazioni centrali](../enterprise/approvals/#chi-può-decidere).
+
 ## 0.16.1 (2026-12-03)
 
 - **Claude Code e Codex dietro un gateway che offre il modello di un altro provider.** Un gateway come

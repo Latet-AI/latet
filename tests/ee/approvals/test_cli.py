@@ -89,3 +89,67 @@ def test_who_decides_is_changed_by_you_never_by_an_agent(monkeypatch):
     monkeypatch.setenv("CLAUDECODE", "1")
     refused = _cli("server", "approvals", "set", "--changes", "security")
     assert refused.exit_code == 2 and "run it yourself" in refused.output
+
+
+REOPENED = [
+    {"reopened": True, "until": "2027-04-01T10:00:00+00:00", "rows": 2050, "new_values": 1024, "new_fields": 22,
+     "requester": {"id": "u_emilycarte", "kind": "person", "name": "Emily Carter"}},
+    {"reopened": True, "until": None, "rows": 1024, "new_values": 1024, "new_fields": 1024,
+     "requester": {"id": "u_billingci2", "kind": "key", "name": "Billing CI"}},
+    {"reopened": True, "until": "2027-04-01T12:00:00+02:00", "rows": 3, "new_values": 0, "requester": {"id": "u_oldkeyabcd"}},
+    {"reopened": False, "until": None, "rows": None, "new_values": None, "new_fields": None,
+     "requester": {"id": "u_alicewonga", "kind": "person", "name": "Alice Wong"}},
+]  # fmt: skip
+
+
+def test_a_record_is_reopened_through_the_server(monkeypatch):
+    """`latet server approvals reopen` (the addendum's A.4) names whom the server took, when their closed record was to
+    end, that it ends within 25 hours, and how many more values and fields it may meet before it closes again (each
+    kind's room, as the server counts it), those met since the reopen, old ones met again included; a key since
+    deleted by its id; nothing to reopen is said, and exits 0."""
+    from latet.ee import approvals_cli
+
+    answers, calls = list(REOPENED), []
+
+    def admin_call(method, path, body=None, **_options):
+        calls.append((method, path, body))
+        return answers.pop(0)
+
+    monkeypatch.setattr(approvals_cli, "admin_call", admin_call)
+    person = _cli("server", "approvals", "reopen", "emily.carter@acme.com")
+    assert person.exit_code == 0, person.output
+    assert calls == [("POST", "ee/approvals/met/reopen", {"requester": "emily.carter@acme.com"})]
+    said = " ".join(person.output.split())
+    assert "Emily Carter (person, u_emilycarte)" in said and "2027-04-01 10:00 UTC" in said and "25 hours" in said
+    assert "met since this reopen, old ones met again included" in said
+    assert "1,024 more values and 22 more fields before it closes again" in said and "2,050 rows" in said
+    key = _cli("server", "approvals", "reopen", "Billing CI")
+    said = " ".join(key.output.split())
+    assert key.exit_code == 0 and "Billing CI (API key, u_billingci2)" in said and "It was not closed" in said
+    assert "more fields before it closes." in said and "25 hours" not in said
+    gone = _cli("server", "approvals", "reopen", "u_oldkeyabcd")
+    said = " ".join(gone.output.split())
+    assert gone.exit_code == 0 and "u_oldkeyabcd (no person or API key now)" in said
+    assert "2027-04-01 10:00 UTC" in said  # said in UTC
+    assert "0 more values and ? more fields" in said  # a count the answer lacks is said as unknown
+    nothing = _cli("server", "approvals", "reopen", "alice.wong@acme.com")
+    assert nothing.exit_code == 0, nothing.output
+    assert "Nothing to reopen for Alice Wong (person, u_alicewonga)" in " ".join(nothing.output.split())
+
+
+def test_a_refused_reopen_exits_2_and_says_why(monkeypatch):
+    from latet.ee import approvals_cli
+
+    def refusing(method, path, body=None, **_options):
+        raise ServerError(404, "there is no such person or API key on this server")
+
+    monkeypatch.setattr(approvals_cli, "admin_call", refusing)
+    refused = _cli("server", "approvals", "reopen", "nobody@acme.com")
+    assert refused.exit_code == 2 and "Not reopened: there is no such person or API key" in refused.output
+
+
+def test_a_record_is_reopened_by_you_never_by_an_agent(monkeypatch):
+    """E0c's `admin_call` refuses an agent's change before it reads a token or reaches a server (`_mutation`)."""
+    monkeypatch.setenv("CLAUDECODE", "1")
+    refused = _cli("server", "approvals", "reopen", "emily.carter@acme.com")
+    assert refused.exit_code == 2 and "run it yourself" in refused.output

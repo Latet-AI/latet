@@ -211,7 +211,8 @@ class RequestParts:
 
     def admit(self, prepared: Prepared, now: datetime) -> PartsAdmission:
         """Its parts that wait under its way (``new_parts.waiting``) looked up at ``now``: where it was judged before
-        its reviewers were asked, a part not approved then still waits, approved since or not."""
+        its reviewers were asked, a part not approved then still waits, approved since or not, and only the parts it
+        lets through keep the approval that admitted them (``PartsAdmission.admitted``)."""
         waits = waiting(prepared.unknown_members, prepared.new_parts)
         found = self.service.admission(
             waits, requester=self.requester, destination=self.destination, profile=self.profile, now=now, own=self.own
@@ -219,9 +220,18 @@ class RequestParts:
         self.now = now
         if self.reviewed is None:
             return found
+        reviewed = self.reviewed
         missing = {part.key() for part in found.missing}
-        held = tuple(part for part in waits if part.key() in missing or part.key() not in self.reviewed)
-        return PartsAdmission(found.approvals, found.company, held)
+        held = tuple(part for part in waits if part.key() in missing or part.key() not in reviewed)
+        through = tuple((part, approval) for part, approval in found.admitted if part.key() in reviewed)
+        return PartsAdmission(found.approvals, found.company, held, through)
+
+    async def passed(self) -> None:
+        """Its parts an approval of the requester's own let through, given to the company's record of who met each
+        company field before it is sent (``NewParts.passed``, by what its decision was made with: ``admission``)."""
+        await self.service.passed(
+            self.admission, requester=self.requester, destination=self.destination, profile=self.profile, own=self.own
+        )
 
     @property
     def ids(self) -> tuple[str, ...]:
@@ -1639,6 +1649,10 @@ class Forwarder:
             if decision.evidence.approvals or decision.evidence.company_approvals:
                 # Vetted again as it leaves (``outcome.sendable``), by the approvals as they are held then.
                 prepared.parts_current = parts.current
+                # What an approval of the requester's own let through, in the company's record before it leaves (Latet
+                # Enterprise, the addendum's A.3), with no bound on the wait: its approvals are judged again after it
+                # (``_judged_again``, then its send guard), so that a revoke meanwhile still stops it.
+                await parts.passed()
             else:  # it rests on none of them: nothing to vet
                 parts = None
         elif not isinstance(decision, Block):

@@ -12,6 +12,34 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.17.0 (2026-12-06)
+
+- **Who met a new part is remembered for 30 days, with Latet Enterprise.** Under central approvals,
+  someone of the security team who met a new part approves it for everyone only when two other
+  people met it too. Latet counted a part's requesters from what it kept of the part: someone whose
+  card had been refused or dropped as their oldest, or whose request was refused before a card
+  opened, was not counted, so someone of the security team could approve alone what they had sent.
+  Latet Enterprise now keeps a record of who met each new part, which the rule reads, for 30 days
+  after the last of their requests that Latet held back for it or let through by an approval for
+  them alone, whatever became of their card. The record keeps no value and no field's name, only
+  keyed hashes of them, and nobody sees it. For an API key it also keeps who controlled the key
+  then: they still count as having met the part through it after they stop controlling it or the key
+  is deleted, and a key nobody controls any more counts among the others as them. Someone whose
+  requests meet more than 1,024 different new parts in 30 days counts, for each one past that, as
+  having met every value of its field, and past 1,024 fields too as having met every part, until 30
+  days after the last of those requests: their record closes, and the administration log says so
+  (`approval.new_part.met_full`). A field or a closed record only finds the decider among a part's
+  requesters: it never makes anyone one of the two others for a part they did not meet. The
+  administration reopens a record that closed or reached a bound with
+  `latet server approvals reopen PERSON_OR_KEY`, and each reopen is in the administration log
+  (`approval.new_part.met_reopened`): a closed record ends within 25 hours, and both bounds count
+  anew the parts and fields met since the reopen, old ones met again included, while what was met
+  before still counts until it lapses. A server's tables change, with or without a license: take a
+  copy of the database with `pg_dump`, stop every instance, run `latet server migrate` once with
+  0.17.0 and start them all with it
+  ([Server operations](../concepts/server-operations/#upgrading-and-adding-instances)). See
+  [Central approvals](../enterprise/approvals/#who-may-decide).
+
 ## 0.16.1 (2026-12-03)
 
 - **Claude Code and Codex behind a gateway that serves another provider's model.** A gateway such as

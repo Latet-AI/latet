@@ -5,10 +5,11 @@ a folder's name in the database unsealed."""
 import contextlib
 import threading
 import time
+from typing import Literal
 
 import pytest
 
-from latet.ee.approvals import MemoryRecords, PostgresRecords, Row, View
+from latet.ee.approvals import MemoryRecords, PostgresRecords, Route, Row, View
 from latet.ee.edition import APPROVALS_RETENTION_LOCK, APPROVALS_RETENTION_SECONDS
 from latet.server import db as db_module
 from latet.server.db import Database, SchemaMismatch, check_schema, migrate
@@ -19,15 +20,23 @@ from ..test_upgrade_010 import _catalog
 
 TABLE = "latet.ee.migrations:500_approvals"  # the record's table: E5's hundred, after E4's 401_siem
 ENTERPRISE = "latet.ee.migrations:"
-AFTER_E5 = (f"{ENTERPRISE}600_terms", f"{ENTERPRISE}700_new_parts")  # each later part's, in order (E6, 0.16.0)
+# each later part's, in order (E6, 0.16.0, 0.17.0)
+AFTER_E5 = (
+    f"{ENTERPRISE}600_terms",
+    f"{ENTERPRISE}700_new_parts",
+    f"{ENTERPRISE}701_new_part_met",
+    f"{ENTERPRISE}702_new_part_met_field",
+    f"{ENTERPRISE}703_new_part_met_reopened",
+)
 MARK = IdentityRef("u_markellisa", "Mark Ellis", "person")
-EMILY = ("u_emilycarte", "Emily Carter", "person")
-KEY = ("u_billingcia", "Billing CI", "key")
+Asker = tuple[str, str, Literal["person", "key"]]  # whose space a row waits in: its id, name and kind
+EMILY: Asker = ("u_emilycarte", "Emily Carter", "person")
+KEY: Asker = ("u_billingcia", "Billing CI", "key")
 SECURITY = View("u_markellisa", security=True, keys=frozenset(), admin=False)
 DAY = 86400.0
 
 
-def _change(item_id: str, created: float, route: str = "security", asker: tuple[str, str, str] = EMILY, **kw) -> Row:
+def _change(item_id: str, created: float, route: Route = "security", asker: Asker = EMILY, **kw) -> Row:
     reasons = {"source": "dashboard", "agent": None, "loosened": ["project Orion: values never to mask: 1 added"]}
     return Row(item_id, *asker, "change", route, reasons | {"keys": ["allow_values"]}, created, **kw)
 
@@ -201,7 +210,8 @@ def test_the_database_holds_no_reason_unsealed(server):
     with server.db.connection() as conn:
         [raw] = conn.execute("SELECT summary FROM ee_approvals WHERE id = 'c1'").fetchone()
     assert b"Orion" not in bytes(raw) and b"allow_values" not in bytes(raw)
-    assert records.get("c1").summary["loosened"] == ["project Orion: values never to mask: 1 added"]
+    row = records.get("c1")
+    assert row is not None and row.summary["loosened"] == ["project Orion: values never to mask: 1 added"]
 
 
 @pytest.mark.server

@@ -202,16 +202,25 @@ cuando cambian los propios ajustes, `project` cuando un proyecto deja de rechaza
 su autor es la identidad de la que es el cambio, o la persona que lo decidió por ella. El guardado de los ajustes de una
 clave de API por parte de la administración sigue siendo `settings.changed`, como antes.
 
-Cuatro acciones registran lo que llevaban las peticiones y Latet aún no conocía, solo por tipos y lugares, nunca un
+Seis acciones se refieren a lo que llevaban las peticiones y Latet aún no conocía, solo por tipos y lugares, nunca un
 valor ni el nombre o el lugar de un campo nuevo. `approval.new_part` es la aprobación de una parte de una tarjeta, o su
 renovación: el ID de la aprobación, su tipo, su lugar, el nombre de su destino, su perfil de petición, su alcance, quién
 la emitió, la decisión (`approve`, `renew`) y `any_text` para una aprobación de cualquier texto en el lugar de un campo
 nuevo; su autor es quien decidió (una persona, o el token de la administración para la tarjeta de una clave de API).
 `approval.new_part.revoked` es una revocación, por quien la revocó. `approval.new_part.declared` es una aprobación que
 una versión de Latet volvió innecesaria, escrita en su primer arranque por `server`, con la versión que la declaró
-(`since`). `approval.opened`, de tipo `new-parts`, es una persona del equipo de seguridad que abre los valores de una
-tarjeta de la empresa (Latet Enterprise): la tarjeta (`item`) y la ruta, como mucho una vez por hora para cada persona
-que decide y cada tarjeta.
+(`since`). `approval.new_part.met_full` tiene como objetivo una persona o una clave de API cuyo registro de quién envió
+cada cosa nueva se cerró más allá de sus límites (Latet Enterprise), y la escribe `server` sin nada más: hasta 30 días
+después de la última petición más allá de esos límites, la [regla de quienes lo
+enviaron](../../enterprise/approvals/#quién-puede-decidir) cuenta a esa persona o clave como si hubiera enviado todas
+las cosas nuevas, pero solo para encontrar a quien decide entre quienes pidieron una parte: para una parte que no envió,
+nunca es una de las otras dos personas que necesita quien decide cuando también la envió.
+`approval.new_part.met_reopened` es ese registro reabierto con `latet server approvals reopen`: su autor es el token de
+administración, su objetivo la persona o la clave, con la fecha en que el registro cerrado iba a terminar (`until`,
+`null` si no estaba cerrado) y cuántas filas guarda el registro de esa persona o clave (`rows`), nunca una cosa nueva.
+`approval.opened`, de tipo `new-parts`, es una persona del equipo de seguridad que abre los valores de una tarjeta de la
+empresa (Latet Enterprise): la tarjeta (`item`) y la ruta, como mucho una vez por hora para cada persona que decide y
+cada tarjeta.
 
 Los tokens de una clave de API se nombran por su ID, nunca por su secreto ni por su nombre:
 `token.added` da el nuevo token y sus permisos, `key.rotated` el token que queda (`token`) y el que

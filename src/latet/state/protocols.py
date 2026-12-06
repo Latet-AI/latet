@@ -1,6 +1,7 @@
 """What a Latet keeps, behind protocols: the vault and the history, the conversations and the blocks they recorded,
-their texts as they left, what waits for a person, the approved new parts, the live feeds, the dashboard's sign-ins, the
-settings, the AWS sessions and the locks of jobs.
+their texts as they left, what waits for a person, the approved new parts (and, with Latet Enterprise, the record of
+who met each company field), the live feeds, the dashboard's sign-ins, the settings, the AWS sessions and the locks of
+jobs.
 
 On a computer they are this process's memory, SQLite and files (``latet.state.local``); on a Latet server PostgreSQL
 and Valkey (``latet.server``), so that any instance serves any request. The engine, the gateway, the bridge and the
@@ -27,9 +28,10 @@ if TYPE_CHECKING:
     from latet.engine.types import Replacement
     from latet.engine.vault import Entity
     from latet.gateway.approvals import Batch, Change, Decision
-    from latet.gateway.approved_parts import ApprovedPart, PartState
+    from latet.gateway.approved_parts import ApprovedPart, Destination, PartsScope, PartState
     from latet.gateway.cards import CardsChange, CardsKept
     from latet.gateway.declared_parts import Declared
+    from latet.gateway.new_parts import NewPart
     from latet.gateway.sigv4 import AwsCredentials
     from latet.storage.exchanges import ExchangeRecord
 
@@ -869,6 +871,57 @@ class PartsBackend(Protocol):
         computer's clock (``LocalParts``), a server's database clock (its space's and the company's stores). An
         ``ends`` more than 90 days past that time raises ``ValueError``, nothing written. The counter after it; None
         where no approval of that id is kept. ``actor``: who renewed it, as ``set_state``'s."""
+        ...
+
+
+class MetRecord(Protocol):
+    """The record of who met each company field (Latet Enterprise's ``ee.new_part_met.NewPartMet``, the company's
+    ``NewParts.met``; none on a computer nor a Community server): for every request a company book judges and blocks,
+    that its requester met each of its new parts, kept 30 days after the last such meeting, whatever becomes of the
+    request (a card opened or joined, a refused part's record, a limit, a request too large); and for every request an
+    approval of the requester's own lets through, that its requester met each part such an approval admitted (the
+    addendum's A.3); so that the requesters' rule counts them (``notes/company-met-record-design.md`` §5). It keeps no
+    value, field, place, profile or requester in clear.
+
+    Who calls: the event loop, awaiting ``meet`` (``gateway.parts_service.NewParts.blocked``, before the request is
+    answered) and ``passed`` (``gateway.parts_service.NewParts.passed``, before the request is sent): what either writes
+    runs in a thread, and the loop serves the other requests meanwhile."""
+
+    async def meet(
+        self,
+        parts: Sequence[NewPart],
+        *,
+        requester: str,
+        kind: Literal["identity", "key"],
+        scope: PartsScope,
+        destination: Destination,
+        profile: str,
+    ) -> None:
+        """That ``requester`` (an identity's id, or an API key's: ``kind``) met each distinct part of ``parts`` in
+        ``scope`` (the company's, or the requester's own for a destination of theirs), for ``destination`` and the
+        request profile ``profile``. Never raises: a write that fails is lost, said in the log by its exception's type
+        alone, and the request is answered as it would be."""
+        ...
+
+    async def passed(
+        self,
+        values: Sequence[NewPart],
+        fields: Sequence[NewPart],
+        *,
+        requester: str,
+        kind: Literal["identity", "key"],
+        scope: PartsScope,
+        destination: Destination,
+        profile: str,
+    ) -> None:
+        """That ``requester`` (an identity's id, or an API key's: ``kind``), in a request an approval of their own lets
+        through, met each distinct part of ``values``, by its value, and some value of the field of each of ``fields``
+        (parts let through as any text, recorded by their field alone), in ``scope`` (the company's, or the requester's
+        own for a destination of theirs), for ``destination`` and the request profile ``profile``. Off the requests' hot
+        path: what this instance remembers writing is left on the event loop's side, and one requester's meetings wait
+        for each other, so that one requester's flood never delays another's. With no bound on the wait: the request is
+        sent once it returns. Never raises: a write that fails is lost, said in the log by its exception's type alone,
+        and the request is sent as it would be."""
         ...
 
 
