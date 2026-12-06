@@ -105,6 +105,7 @@ from latet.gateway.cards import Tally, scope_text
 from latet.gateway.new_parts import NewPart
 from latet.logline import Paced
 from latet.server.space_parts import _one
+from latet.waiting import shielded
 
 if TYPE_CHECKING:
     from latet.ee.edition import EnterpriseEdition
@@ -441,10 +442,11 @@ class _Turn:
 async def _threaded[T](pool: ThreadPoolExecutor, call: Callable[..., T], *args: Any) -> T:
     """``call(*args)`` in ``pool``, awaited until it ends. Should the request that awaits it go meanwhile (cancelled,
     once or more), the wait goes on until the thread is done, so that the requester's turn it holds passes only then,
-    and the first cancellation is raised; what the thread raised then is logged by its type alone."""
+    and the first cancellation is raised; what the thread raised then is logged by its type alone (``shielded``, not
+    ``asyncio.shield``, whose Python 3.14 logs it whole: its text and traceback)."""
     future = asyncio.get_running_loop().run_in_executor(pool, call, *args)
     try:
-        return await asyncio.shield(future)
+        return await shielded(future)
     except asyncio.CancelledError:
         while not future.done():
             with contextlib.suppress(asyncio.CancelledError):  # cancelled again: the turn still waits for the thread
