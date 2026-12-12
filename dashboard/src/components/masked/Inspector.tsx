@@ -17,6 +17,7 @@ import { Link } from 'react-router'
 import { api } from '../../api/client'
 import { strictField, technicalKind, unlocked, type TechnicalKind } from '../../lib/fields'
 import { CLASS_LABEL, MODULE_LABEL, VIA_LABEL } from '../../lib/labels'
+import { LEFTOVER_HELP, LEFTOVER_LABEL } from '../../lib/leftovers'
 import { useDeploymentKey, useMe } from '../../lib/me'
 import { savedChangePending } from '../../lib/refused'
 import { tk } from '../../i18n'
@@ -319,6 +320,51 @@ function SpanPopover({
   const canResolve = info.known && (info.original !== null || info.entity !== null)
   const realSide = info.side === 'original' || info.side === 'agent'
   const field = strictField(info.rule)
+
+  // A place of an answer where a fake may be left: what it may be and why, and nothing to do with it here.
+  if (info.leftover) {
+    return (
+      <div
+        ref={floatingRef}
+        role="dialog"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="floating fixed z-50 w-[340px] max-w-[calc(100vw-16px)] text-ui outline-none"
+        style={{ top: 0, left: 0, visibility: 'hidden' }}
+        onPointerEnter={() => onPointer(true)}
+        onPointerLeave={() => onPointer(false)}
+        data-leftover={info.leftover}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-line px-3 pt-2.5 pb-2">
+          <div className="min-w-0">
+            <p id={titleId} className="text-ui font-semibold text-ink">
+              {t('inspector.leftover.title', { reason: t(LEFTOVER_LABEL[info.leftover]) })}
+            </p>
+            {info.type && (
+              <p className="mt-0.5 flex items-center gap-1.5 text-meta text-ink-2">
+                <ClassSwatch cls={info.cls} />
+                <span className="mono">{info.type}</span>
+              </p>
+            )}
+          </div>
+          {pinned && (
+            <button type="button" className="btn btn-ghost btn-sm btn-icon -mt-0.5 -mr-1" onClick={() => onClose(true)} aria-label={t('common.close')}>
+              <Icon name="x" size={14} />
+            </button>
+          )}
+        </div>
+        <div className="space-y-1.5 px-3 py-2.5 text-meta">
+          <p className="text-ink">{t(LEFTOVER_HELP[info.leftover])}</p>
+          <p className="text-ink-2">{t('inspector.leftover.note')}</p>
+        </div>
+        <dl className="grid grid-cols-[84px_1fr] gap-x-3 gap-y-1.5 border-t border-line px-3 py-2.5 text-meta">
+          <dt className="text-ink-3">{t('inspector.leftover.written')}</dt>
+          <dd className="mono min-w-0 break-all text-ink">{info.sent}</dd>
+        </dl>
+        {!pinned && <p className="border-t border-line px-3 py-1.5 text-micro text-ink-3">{t('inspector.pinHint')}</p>}
+      </div>
+    )
+  }
 
   return (
     <div

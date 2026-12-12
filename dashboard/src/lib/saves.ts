@@ -47,6 +47,7 @@ export function editable(config: ConfigView): Editable {
     dump_guard: config.dump_guard ?? null,
     images: config.images ?? 'allow',
     unknown_members: config.unknown_members ?? 'ask', // the default since 0.16.0: never `check` unasked
+    leftovers: config.leftovers ?? 'report', // the default
     ocr: config.ocr ?? 'auto',
     llm_review: config.llm_review ?? DEFAULT_REVIEW,
     live_review: config.live_review ?? DEFAULT_LIVE,

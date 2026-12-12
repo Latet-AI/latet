@@ -154,6 +154,7 @@ export const FLAG_LABEL: Record<FlagKey, string> = {
   history: tk('flags.history.label'),
   outbound: tk('flags.outbound.label'),
   'route-bypass': tk('flags.route-bypass.label'),
+  leftover: tk('flags.leftover.label'),
   image: tk('flags.image.label'),
   other: tk('flags.other.label'),
 }
@@ -172,6 +173,7 @@ export const FLAG_HELP: Record<FlagKey, string> = {
   history: tk('flags.history.help'),
   outbound: tk('flags.outbound.help'),
   'route-bypass': tk('flags.route-bypass.help'),
+  leftover: tk('flags.leftover.help'),
   image: tk('flags.image.help'),
   other: tk('flags.other.help'),
 }
@@ -219,6 +221,7 @@ export const FILTER_FLAGS: readonly FlagKey[] = [
   'withheld',
   'history',
   'outbound',
+  'leftover',
   'image',
 ]
 

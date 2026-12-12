@@ -87,7 +87,7 @@ def test_the_denied_prefixes() -> None:
     assert set(design.split()) <= DENIED_PREFIXES
     # Every stored resource new_members refuses by a prefix of letters is denied here too, so that a prefix added
     # there is never left out here.
-    resources = set(re.findall(r"([a-z]+)[_-](?=[|)])", new_members._RESOURCE_ID.pattern))
+    resources = set(re.findall(r"([a-z]+)[_-](?=[|)])", new_members.RESOURCE_ID.pattern))
     assert resources
     assert resources <= DENIED_PREFIXES
     assert all(re.fullmatch(r"[a-z]{1,16}", prefix) for prefix in DENIED_PREFIXES)

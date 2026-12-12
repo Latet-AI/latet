@@ -56,6 +56,16 @@ describe("a card's decision", () => {
   })
 })
 
+describe("the security team's renewal of an approval", () => {
+  it('is a POST to its renew route, with no body, and answers when it ends now', async () => {
+    const path = '/ee/approvals/new-parts/approved/a0123456789/renew'
+    const { calls } = recording({ [`POST ${path}`]: { ok: true, ends: '2027-03-08T12:00:00+00:00' } })
+    expect(await approvalsApi.renewCompanyApproval('a0123456789')).toEqual({ ok: true, ends: '2027-03-08T12:00:00+00:00' })
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([`POST ${path}`])
+    expect(calls[0]?.body).toBeUndefined()
+  })
+})
+
 describe('a save of your settings', () => {
   it('sends the etag of the settings the page was made from', async () => {
     const { calls } = recording({})

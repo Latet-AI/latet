@@ -33,6 +33,7 @@ from latet.runtime import Runtime, make_runtime
 from latet.tutorial.agent import TutorialAgent
 from latet.tutorial.api import TutorialApi
 from latet.tutorial.chapters import Chapter, asset
+from latet.tutorial.fakes import chosen
 from latet.tutorial.model import PretendModel, PretendUpstream
 from latet.tutorial.progress import Progress
 from latet.tutorial.reviewer import SETTINGS as REVIEWER
@@ -182,6 +183,7 @@ class Sandbox:
             edition=Community(),
         )
         try:
+            runtime.built.vault.chosen = chosen  # the plain names its chapters show (``tutorial.fakes``)
             model = PretendModel()
             gateway = runtime.gateway
             gateway.client = model.client
@@ -253,8 +255,13 @@ class Sandbox:
         self.model.reset()
 
     def _forget(self) -> None:
-        for entity in self.runtime.built.vault.entities():
+        """Every value forgotten, and the vault as new (``Vault.start_afresh``): the fakes forgotten here are in no text
+        any more (the history is emptied and the conversation new as well), so a value met again gets the fake it got
+        first, and the chapter played again shows the fakes its texts and screenshots show."""
+        vault = self.runtime.built.vault
+        for entity in vault.entities():
             self.runtime.forget(entity.id)
+        vault.start_afresh()
 
     def _clear_history(self) -> None:
         rt = self.runtime

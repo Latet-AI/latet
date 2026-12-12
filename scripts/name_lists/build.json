@@ -1,0 +1,333 @@
+{
+ "built": "2026-12-10",
+ "sources": {
+  "wikidata_given": {
+   "file": "scripts/name_lists/wikidata_italian_given.csv",
+   "endpoint": "https://qlever.dev/api/wikidata"
+  },
+  "wikidata_family": {
+   "file": "scripts/name_lists/wikidata_italian_family.csv",
+   "endpoint": "https://qlever.dev/api/wikidata"
+  },
+  "ssa": {
+   "url": "https://www.ssa.gov/oact/babynames/names.zip",
+   "years": [
+    1950,
+    2005
+   ],
+   "one_sex": 0.9
+  },
+  "census": {
+   "url": "https://www2.census.gov/topics/genealogy/2010surnames/names.zip"
+  }
+ },
+ "sha256": {
+  "ssa": "cd78e975ed7bb358e018dd62fbe14ced89295e9581c49172ca4eedcb011b3724",
+  "census": "117c41cb4668727b7627b2845b6df3f83eb2a22a1813f42c0ff4bdcab86de135",
+  "wikidata_given": "955bdd1d5999664bb5d37ed3686a8264cb2059c61508a36f920439967bf2fc82",
+  "wikidata_family": "abcda5f2429e446dc1213180447fc1e5068817fe125a5a935d5bd56670c54376",
+  "wikidata_lexemes": "5334036a1a66387383f742a9e023bdff7a58aed6be3a4c2363c942814f4b775d"
+ },
+ "filter": {
+  "source": "wordfreq 3.1.1",
+  "wordlist": "best",
+  "languages": [
+   "en",
+   "it",
+   "de",
+   "fr",
+   "es"
+  ],
+  "top": 30000,
+  "forms": [
+   "casefolded",
+   "casefolded without accents"
+  ],
+  "also": [
+   "months",
+   "weekdays",
+   "technical words",
+   "ordinary words",
+   "Latet's other lists"
+  ]
+ },
+ "dictionary": {
+  "source": "Wikidata lexemes: nouns and adjectives of en, it, de, fr, es, every written form",
+  "query": "scripts/name_lists/wikidata_lexemes.rq",
+  "lists": [
+   "italian_last",
+   "english_last"
+  ],
+  "removed": {
+   "english_last": 7578,
+   "italian_last": 1099
+  },
+  "reviewed": [
+   "argentiere",
+   "argentieri",
+   "orefice",
+   "porcaro",
+   "saccone",
+   "salce",
+   "sassone",
+   "speziale"
+  ],
+  "file": "scripts/name_lists/dictionary_surnames.csv"
+ },
+ "filtered": {
+  "italian_first": 753,
+  "italian_last": 9234,
+  "english_first": 63367,
+  "english_last": 144277
+ },
+ "candidates": {
+  "italian_first": 753,
+  "italian_last": 8135,
+  "english_first": 63367,
+  "english_last": 136699
+ },
+ "ceiling": 0.05,
+ "people": 10000,
+ "curve": [
+  {
+   "size": 50,
+   "lists": {
+    "italian_first": 50,
+    "italian_last": 50,
+    "english_first": 50,
+    "english_last": 50
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 100,
+   "lists": {
+    "italian_first": 100,
+    "italian_last": 100,
+    "english_first": 100,
+    "english_last": 100
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 150,
+   "lists": {
+    "italian_first": 150,
+    "italian_last": 150,
+    "english_first": 150,
+    "english_last": 150
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 200,
+   "lists": {
+    "italian_first": 200,
+    "italian_last": 200,
+    "english_first": 200,
+    "english_last": 200
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 300,
+   "lists": {
+    "italian_first": 300,
+    "italian_last": 300,
+    "english_first": 300,
+    "english_last": 300
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 400,
+   "lists": {
+    "italian_first": 400,
+    "italian_last": 400,
+    "english_first": 400,
+    "english_last": 400
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 500,
+   "lists": {
+    "italian_first": 500,
+    "italian_last": 500,
+    "english_first": 500,
+    "english_last": 500
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 750,
+   "lists": {
+    "italian_first": 716,
+    "italian_last": 750,
+    "english_first": 750,
+    "english_last": 750
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 1000,
+   "lists": {
+    "italian_first": 753,
+    "italian_last": 1000,
+    "english_first": 1000,
+    "english_last": 1000
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 1500,
+   "lists": {
+    "italian_first": 753,
+    "italian_last": 1500,
+    "english_first": 1500,
+    "english_last": 1500
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 2000,
+   "lists": {
+    "italian_first": 753,
+    "italian_last": 2000,
+    "english_first": 2000,
+    "english_last": 2000
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 3000,
+   "lists": {
+    "italian_first": 753,
+    "italian_last": 3000,
+    "english_first": 3000,
+    "english_last": 3000
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 4000,
+   "lists": {
+    "italian_first": 753,
+    "italian_last": 4000,
+    "english_first": 4000,
+    "english_last": 4000
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 6000,
+   "lists": {
+    "italian_first": 753,
+    "italian_last": 6000,
+    "english_first": 6000,
+    "english_last": 6000
+   },
+   "share": 0.0367,
+   "flagged": {
+    "it": 11
+   }
+  },
+  {
+   "size": 8000,
+   "lists": {
+    "italian_first": 753,
+    "italian_last": 8000,
+    "english_first": 8000,
+    "english_last": 8000
+   },
+   "share": 0.0333,
+   "flagged": {
+    "it": 10
+   }
+  },
+  {
+   "size": 10000,
+   "lists": {
+    "italian_first": 753,
+    "italian_last": 8135,
+    "english_first": 10000,
+    "english_last": 10000
+   },
+   "share": 0.0333,
+   "flagged": {
+    "it": 10
+   }
+  }
+ ],
+ "size": 10000,
+ "met": true,
+ "lists": {
+  "italian_first": {
+   "count": 753,
+   "sha256": "b5578538b7c83fce5e07b51a0cdc1e3eec4f93a9ec6988d4239b37ec993ff098",
+   "frequent": 0,
+   "sex": {
+    "F": 341,
+    "M": 412
+   }
+  },
+  "italian_last": {
+   "count": 8135,
+   "sha256": "99c155b83e87a30f7baae8dfa15198d0b8a18be423c65f1f98b182c237186074",
+   "frequent": 0
+  },
+  "english_first": {
+   "count": 10000,
+   "sha256": "de28a90a3063cbe6e31701884900b72e2d2652821d7f6113b9569b876184d009",
+   "frequent": 0,
+   "sex": {
+    "F": 5000,
+    "M": 5000
+   }
+  },
+  "english_last": {
+   "count": 10000,
+   "sha256": "fc2bfdb6695e4e481139606c53cd1e22d43df1653f5867fcdb5e4eaeae877afc",
+   "frequent": 0
+  }
+ }
+}

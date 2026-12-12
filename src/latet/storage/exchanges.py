@@ -22,7 +22,7 @@ from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 
 import zstandard
 from cryptography.exceptions import InvalidTag
@@ -270,6 +270,7 @@ _HISTORY_FLAGS = frozenset(
         "withheld",
         "history",
         "route-bypass",
+        "leftover",  # a fake may be left in its answer, or a block of it could not be checked (plan 2's Task 10b)
         "error",
         "outbound:web-search",
         "outbound:web-fetch",
@@ -327,6 +328,7 @@ _HISTORY_ROUTES = frozenset(
         "/plugin/route-check",
         "/plugin/tool-call",
         "/plugin/final-check",
+        "/plugin/tool-input",
     }
 )
 # Where a request went (routes.Resolved.host: a configured destination's host, a cloud's by its enumerated region or
@@ -438,6 +440,14 @@ def _history_path(value: Any) -> str:
     if type(value) is str and (value in _HISTORY_ROUTES or value in _HISTORY_AREAS):
         return value
     return safe_request_path(value)
+
+
+@cache
+def _leftover_reasons() -> tuple[str, ...]:
+    """Why the guard says a fake may be left in an answer (``guard.Reason``): fixed codes, never a value."""
+    from latet.engine.guard import Reason
+
+    return get_args(Reason)
 
 
 @cache
@@ -615,6 +625,8 @@ def safe_summary(summary: dict[str, Any]) -> dict[str, Any]:
         ("by_module", _HISTORY_MODULES, "other"),
     ):
         out[key] = _history_counts(summary.get(key), choices, other)
+    # The places in its answer where a fake may be left, by the guard's reason codes (plan 2's Task 10b).
+    out["leftovers"] = _history_counts(summary.get("leftovers"), _leftover_reasons(), "other")
     tokens = summary.get("tokens")
     out["tokens"] = (
         {key: _history_count(tokens.get(key)) for key in ("input", "output", "cache_read", "cache_write")}

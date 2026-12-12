@@ -15,6 +15,13 @@ one line for each of the four: the calls, the texts a second, the megabytes of t
 half of them and 95 in 100 less, and the values each text had replaced (mask) or restored (unmask); then the calls
 the server refused, and the texts that did not come back as they were sent.
 
+``--check`` sends ``"check": true`` with every unmask: each text is checked, and answered with its places
+(``unrestored``). ``--replies N`` adds N ordinary replies of 115 words, as an n8n workflow's batch: N IBANs masked
+(new at every run, so that each call keeps that many new values), then a reply for each holding its fake (every tenth
+regrouped, as a model may write it), unmasked ``REPLY_BATCH`` in a call; ``--shown`` sends each reply's masked prompt
+(the same instructions for every item, then a customer's message of its own prose) as its entry of ``shown``. A server
+before 0.18.0 reads neither ``check`` nor ``shown``, and answers its plain unmask: the measure to compare with.
+
 The token is read from a file (``--token-file``): on the command line it would be in the shell's history and in the
 list of the computer's processes. Every value in the texts is made up. The key's vault keeps every value it masks:
 measure with a key made for it.
@@ -41,17 +48,39 @@ from typing import Any
 
 import httpx
 
-from latet.engine.surrogates.data.names import (
-    ENGLISH_FIRST_NAMES,
-    ENGLISH_LAST_NAMES,
-    ITALIAN_FIRST_NAMES,
-    ITALIAN_LAST_NAMES,
+# The common names the measured texts name: the fake-name lists of Latet 0.17, frozen here when the lists grew (0.18.0),
+# so that the texts, and the numbers measured on them, stay those of every earlier measure (and of
+# tests/data/spans-0.10.0.json.gz, whose corpora are these texts).
+ITALIAN_FIRST_NAMES = (
+    *("Luca", "Marco", "Giulia", "Francesca", "Alessandro", "Chiara", "Matteo", "Sara", "Andrea", "Elena", "Davide"),
+    *("Valentina", "Simone", "Martina", "Federico", "Laura", "Stefano", "Silvia", "Paolo", "Anna", "Giorgio", "Elisa"),
+    *("Roberto", "Marta", "Fabio", "Alessia", "Riccardo", "Ilaria", "Daniele", "Serena", "Lorenzo", "Beatrice"),
+    *("Tommaso", "Camilla", "Nicola", "Federica", "Emanuele", "Roberta", "Pietro", "Monica", "Mario", "Giuseppe"),
+    *("Antonio", "Maria", "Lucia"),
+)
+ENGLISH_FIRST_NAMES = (
+    *("James", "Olivia", "William", "Emma", "Oliver", "Sophia", "Henry", "Amelia", "Lucas", "Isabella", "Benjamin"),
+    *("Mia", "Samuel", "Charlotte", "Daniel", "Harper", "Jack", "Evelyn", "Thomas", "Abigail", "Michael", "Emily"),
+    *("David", "Grace", "Joseph", "Chloe", "Ethan", "Lily", "Noah", "Hannah", "Laura", "Sarah", "John", "Mary", "Paul"),
+)
+ITALIAN_LAST_NAMES = (
+    *("Bianchi", "Romano", "Colombo", "Ricci", "Marino", "Greco", "Bruno", "Gallo", "Conti", "DeLuca", "Mancini"),
+    *("Costa", "Giordano", "Rizzo", "Lombardi", "Moretti", "Barbieri", "Fontana", "Santoro", "Mariani", "Rinaldi"),
+    *("Caruso", "Ferrara", "Galli", "Martini", "Leone", "Longo", "Gentile", "Martinelli", "Vitale", "Serra", "Coppola"),
+    *("DeSantis", "Marchetti", "Parisi", "Villa", "Conte", "Ferri", "Fabbri", "Bianco", "Rossi", "Russo", "Esposito"),
+    "Ferrari",
+)
+ENGLISH_LAST_NAMES = (
+    *("Smith", "Johnson", "Williams", "Brown", "Jones", "Miller", "Davis", "Wilson", "Anderson", "Taylor", "Thomas"),
+    *("Moore", "Martin", "Jackson", "Thompson", "White", "Harris", "Clark", "Lewis", "Walker", "Hall", "Young"),
+    *("Allen", "King", "Wright", "Scott", "Green", "Baker", "Adams", "Nelson", "Bennett", "Carter", "Mitchell"),
+    "Turner",
 )
 
 APPS_API = "/_latet/apps/v1"  # latet.bridge.apps.APPS_API, written here so that the script imports no server code
 MOST_TEXTS = 1000  # texts one call takes at most (latet.bridge.apps.MOST_TEXTS)
 ADDRESSES = 400  # the public IPv4 addresses the lines and the documents name (the module's words)
-FIRST_NAMES = 2_000  # given names: the common ones Latet's fakes are drawn from, then made-up rarer ones
+FIRST_NAMES = 2_000  # given names: the common ones of the lists above, then made-up rarer ones
 LAST_NAMES = 20_000  # family names, the same way
 COMPANIES = 3_000  # the companies whose domains the addresses that are not a public mailbox's are at
 DOCUMENT_CHARS = 20_000
@@ -329,6 +358,10 @@ class Measured:
     degraded: int = 0
     requests: list[dict[str, Any]] = field(default_factory=list)
     answers: list[str | None] = field(default_factory=list)  # the text each text came back as; None: not answered
+    checked: int = 0  # unmask: the texts answered with their places (``unrestored``), checked
+    placed: int = 0  # unmask: the texts answered with a place, and of them those not checked
+    not_checked: int = 0
+    mismatched: int = 0  # unmask: the texts answered ``shown_mismatch``
 
     def line(self, operation: str, what: str) -> str:
         total = sum(self.seconds)
@@ -371,13 +404,19 @@ def run(
     kind: str | None,
     *,
     workload: str = "unspecified",
+    check: bool = False,
+    shown: Sequence[str] | None = None,
 ) -> Measured:
     """``operation`` on ``texts``, ``size`` in a call, one call after the other; a text that is None (not answered
-    before) is left out, and answers None."""
+    before) is left out, and answers None. An unmask sends ``"check": true`` (``check``), and each text's masked
+    prompt as its entry of ``shown`` (``shown``, as long as ``texts``); a server before 0.18.0 reads neither, and
+    answers its plain unmask."""
     from bench_engine import Load
 
+    if shown is not None and len(shown) != len(texts):
+        raise ValueError("shown is as long as texts")
     measured = Measured()
-    for batch in _batches(texts, size):
+    for at, batch in zip(itertools.count(0, size), _batches(texts, size), strict=False):
         sent = [text for text in batch if text is not None]
         if not sent:
             measured.answers += [None] * len(batch)
@@ -385,6 +424,12 @@ def run(
         body: dict[str, object] = {"texts": sent}
         if kind is not None:
             body["kind"] = kind
+        if operation == "unmask" and shown is not None:
+            body["shown"] = [
+                entry for entry, text in zip(shown[at : at + size], batch, strict=True) if text is not None
+            ]
+        if operation == "unmask" and check:
+            body["check"] = True
         load = Load()
         started = time.perf_counter()
         try:
@@ -444,7 +489,144 @@ def run(
             measured.degraded += int(bool(result.get("degraded")))
             measured.replaced += len(result.get("replacements", ())) + result.get("restored", 0)
             measured.answers.append(result.get("text"))
+            if "unrestored" in result:
+                measured.checked += 1
+                measured.placed += int(bool(result["unrestored"]))
+                measured.not_checked += int(any(p.get("reason") == "not-checked" for p in result["unrestored"]))
+            measured.mismatched += int(bool(result.get("shown_mismatch")))
     return measured
+
+
+# --- replies with their prompts (an n8n workflow's batch) ------------------------------------------------
+
+REPLY_BATCH = 100  # replies in an unmask: the n8n node's default for a version 2 Unmask (Batch Size not set)
+
+# An ordinary reply of 115 words, its masked prompt (the same instructions for every item, then the customer's message
+# of its own prose, as long as the reply, holding the fake as it was given): the design of
+# tests/server/test_apps_unmask_batch.py, written here so that the script imports no test code.
+REPLY = (
+    "Dear customer, thank you for your message about the invoice for October. We have checked your account and the "
+    "payment of 120 euros was received on 14 November. The remaining balance will be charged to the card you gave us, "
+    "and you will receive a confirmation by email within two working days. If you would like to change the payment "
+    "method, please reply to this message or call our office between nine and five. Your reference number is {ref} "
+    "and the transfer was sent to {iban}. Kind regards, the billing team of the company, who wish you a pleasant week "
+    "and remain available for any further question."
+)
+INSTRUCTIONS = (
+    "You are the billing assistant of the company. Answer the customer message below in English, politely, in at most "
+    "150 words. Quote reference numbers, amounts, dates and bank details exactly as the customer wrote them, and never "
+    "invent a payment that is not in the message. If the customer asks for a refund over 500 euros, say that the "
+    "billing team will call back within 2 working days. Sign as the billing team."
+)
+MESSAGE = (
+    "Hello, I am writing about the invoice for October that I received last week. I paid 120 euros on 14 November by "
+    "bank transfer from my account {iban} and the payment still appears as open in your portal. My reference number "
+    "is {ref}. Could you please check whether the transfer arrived and update the balance? I would also like to know "
+    "if the remaining amount will be charged to my card, or if I should send another transfer before the end of the "
+    "month. I am available by phone in the mornings, or you can answer by email. Thank you in advance for your help, "
+    "and kind regards from a long-time customer."
+)
+
+
+def _vocabulary(rng: random.Random) -> list[str]:
+    """600 words that the replies and the prompts share, made of letters drawn from ``rng``."""
+    return ["".join(rng.choice("abcdefghilmnoprstuv") for _ in range(rng.randrange(3, 10))) for _ in range(600)]
+
+
+def _differing(rng: random.Random, template: str, vocabulary: Sequence[str]) -> str:
+    """``template`` with half its words drawn from ``vocabulary``, but its numbers and its `{fields}`: prose of its
+    own."""
+    return " ".join(
+        word if "{" in word or any(c.isdigit() for c in word) or rng.random() < 0.5 else rng.choice(vocabulary)
+        for word in template.split(" ")
+    )
+
+
+def _group(rng: random.Random, fake: str) -> str:
+    """Four digits of a reference, never the last four of ``fake`` (with ``fake`` in scope, a number equal to them is a
+    place the guard answers, ``digits``), moved off them without drawing again."""
+    group = f"{rng.randrange(1000, 10000)}"
+    return group if group != fake[-4:] else f"{(int(group) + 1) % 10000:04d}"
+
+
+def _written(n: int, fake: str) -> str:
+    """The ``n``-th reply's fake as the model wrote it: every twentieth in groups of four, every twentieth from the
+    tenth in groups of three with dashes (every tenth regrouped), the others as it was given."""
+    if n % 20 == 0:
+        return " ".join(fake[at : at + 4] for at in range(0, len(fake), 4))
+    if n % 20 == 10:
+        return "-".join(fake[at : at + 3] for at in range(0, len(fake), 3))
+    return fake
+
+
+def _laid_out(value: str, like: str) -> str:
+    """``value`` (compact) in the layout of ``like`` (its fake as a model wrote it): its separators kept."""
+    out, at = [], 0
+    for c in like:
+        if c.isalnum():
+            out.append(value[at])
+            at += 1
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+@dataclass
+class Replies:
+    """The replies of a run: each text, its masked prompt (its entry of ``shown``), and what it comes back as from a
+    checked unmask (every fake restored, a regrouped one in the model's layout) and from a plain one (the fakes as
+    given restored, the regrouped ones left as written)."""
+
+    texts: list[str]
+    prompts: list[str]
+    checked: list[str]
+    plain: list[str]
+
+
+def replies(seed: int, fakes: Sequence[str], values: Sequence[str]) -> Replies:
+    """A reply for each fake (``fakes``, of the IBANs ``values``), its prose its own (drawn from ``seed``, the same
+    for the same seed whatever the fakes), with a reference of its own and the fake (every tenth regrouped), and its
+    masked prompt with the same reference and the fake as it was given."""
+    rng = random.Random(f"replies:{seed}")
+    vocabulary = _vocabulary(rng)
+    found = Replies([], [], [], [])
+    for n, (fake, value) in enumerate(zip(fakes, values, strict=True)):
+        written = _written(n, fake)
+        words = _differing(rng, REPLY, vocabulary)
+        reference = f"AB {_group(rng, fake)} {_group(rng, fake)}"
+        text = words.format(ref=reference, iban=written)
+        message = _differing(rng, MESSAGE, vocabulary).format(ref=reference, iban=fake)
+        found.texts.append(text)
+        found.prompts.append(f"{INSTRUCTIONS}\n\nCustomer message:\n{message}")
+        found.checked.append(text.replace(written, _laid_out(value, written)))
+        found.plain.append(text.replace(written, value) if written == fake else text)
+    return found
+
+
+def _fake_of(answer: str | None) -> str:
+    """The fake a masked ``IBAN <value>`` holds: the text after ``IBAN ``, one word of letters and digits."""
+    fake = (answer or "").removeprefix("IBAN ")
+    if answer is None or fake == answer or not fake.isalnum():
+        raise RuntimeError("a masked IBAN did not come back as one fake")
+    return fake
+
+
+def reply_workload(
+    client: httpx.Client, count: int, seed: int, *, shown: bool, check: bool
+) -> tuple[Measured, Measured, Replies]:
+    """``count`` IBANs masked (``IBAN <value>``, ``REPLY_BATCH`` in a call), new at every run (drawn by the system:
+    each call keeps that many new values, a fake drawn for each); then a reply for each (``replies``), unmasked
+    ``REPLY_BATCH`` in a call, each with its masked prompt as ``shown`` (``shown``) and ``check`` sent (``check``).
+    The masking, the unmask, and the replies."""
+    drawn = random.SystemRandom()
+    values = [_iban(drawn).replace(" ", "") for _ in range(count)]
+    masked = run(client, "mask", [f"IBAN {value}" for value in values], REPLY_BATCH, None, workload="replies")
+    made = replies(seed, [_fake_of(answer) for answer in masked.answers], values)
+    restored = run(
+        client, "unmask", made.texts, REPLY_BATCH, None, workload="replies", check=check,
+        shown=made.prompts if shown else None,
+    )  # fmt: skip
+    return masked, restored, made
 
 
 def _token(path: Path) -> str:
@@ -490,11 +672,26 @@ def parser() -> argparse.ArgumentParser:
     found.add_argument(
         "--unmask", action=argparse.BooleanOptionalAction, default=True, help="unmask what was masked, or not"
     )
+    found.add_argument(
+        "--check", action="store_true", help='every unmask sends "check": true (each text checked, its places answered)'
+    )
+    found.add_argument(
+        "--replies",
+        type=_at_least(0),
+        default=0,
+        help=f"ordinary replies of 115 words, each with an IBAN's fake, unmasked {REPLY_BATCH} in a call (n8n's)",
+    )
+    found.add_argument(
+        "--shown", action="store_true", help="each reply's unmask sends its masked prompt as shown (with --replies)"
+    )
     return found
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = parser().parse_args(argv)
+    found = parser()
+    args = found.parse_args(argv)
+    if args.shown and not args.replies:
+        found.error("--shown sends the replies' prompts: give --replies")
     headers = {"authorization": f"Bearer {_token(args.token_file)}"}
     with httpx.Client(base_url=args.url.rstrip("/"), headers=headers, timeout=600) as client:
         warm = client.post(f"{APPS_API}/mask", json={"texts": ["warm up"], "kind": "data"})  # the space built
@@ -513,9 +710,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(masked.line("mask", what), flush=True)
             measured.append(("mask", what, masked, texts))
             if args.unmask:
-                restored = run(client, "unmask", masked.answers, size, None, workload=what)
+                restored = run(client, "unmask", masked.answers, size, None, workload=what, check=args.check)
                 print(restored.line("unmask", what), flush=True)
                 measured.append(("unmask", what, restored, texts))
+        if args.replies:
+            masked, restored, made = reply_workload(client, args.replies, args.seed, shown=args.shown, check=args.check)
+            print(masked.line("mask", "replies"), flush=True)
+            print(restored.line("unmask", "replies"), flush=True)
+            # A checked unmask restores every fake, a regrouped one in the model's layout; a plain one (a server
+            # before 0.18.0, or an unmask with neither check nor shown) the fakes as given alone.
+            expected = made.checked if restored.checked else made.plain
+            measured.append(("unmask", "replies", restored, expected))
     qualified = True
     for operation, what, found, texts in measured:
         qualified &= not found.refused and not found.blocked and not found.degraded
@@ -527,8 +732,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{operation} {what}: {found.blocked} texts blocked")
         if operation == "unmask":
             back = sum(answer == text for answer, text in zip(found.answers, texts, strict=True))
-            print(f"{what}: {back} of {len(texts)} came back as they were sent")
+            said = "with their values" if what == "replies" else "as they were sent"
+            print(f"{what}: {back} of {len(texts)} came back {said}")
             qualified &= back == len(texts)
+            if found.checked:
+                print(
+                    f"{what}: {found.checked} checked, {found.placed} with a place ({found.not_checked} not checked), "
+                    f"{found.mismatched} shown_mismatch"
+                )
+                qualified &= found.checked == found.texts and not found.mismatched
     return 0 if qualified else 1
 
 

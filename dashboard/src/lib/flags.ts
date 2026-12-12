@@ -14,6 +14,7 @@ export type FlagKey =
   | 'history'
   | 'outbound'
   | 'route-bypass'
+  | 'leftover'
   | 'image'
   | 'other'
 export type Severity = 'critical' | 'warning' | 'neutral'
@@ -40,6 +41,8 @@ const SEVERITY: Record<FlagKey, Severity> = {
   history: 'warning',
   outbound: 'warning',
   'route-bypass': 'critical',
+  // A fake may be left in its answer (or a part of it could not be checked): worth a look, never proof of one.
+  leftover: 'warning',
   image: 'neutral',
   other: 'neutral',
 }
@@ -58,6 +61,7 @@ const KNOWN = new Set<FlagKey>([
   'history',
   'outbound',
   'route-bypass',
+  'leftover',
   'image',
 ])
 const ORDER: Severity[] = ['critical', 'warning', 'neutral']

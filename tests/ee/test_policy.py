@@ -857,6 +857,7 @@ ALONE = {
     "images": "block",
     "ocr": "auto",
     "unknown_members": "refuse",
+    "leftovers": "hold",
     "allow_values": ["acme.com"],
     "allow_patterns": ["ok-[0-9]+"],
     "disabled_secret_rules": ["generic-api-key"],

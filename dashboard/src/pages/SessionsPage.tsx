@@ -9,7 +9,7 @@ import { Icon } from '../components/Icon'
 import { blockMarks } from '../components/masked/marks'
 import { EmptyState, ErrorState, errorText, Loading, PageHeader, Segmented } from '../components/ui'
 import { LaunchBadge } from '../components/exchange/CoverageList'
-import { inWords } from '../lib/blocks'
+import { inWords, isHeld } from '../lib/blocks'
 import { launchOf, sessionLaunch, showsVerified } from '../lib/coverage'
 import { AGENTS, typeClassesFor } from '../lib/labels'
 import { useDeploymentKey, useTypeClass } from '../lib/me'
@@ -248,7 +248,7 @@ function TimelineItem({ exchange, payload }: { exchange: ExchangeSummary; payloa
           <TypeChips byType={exchange.new_by_type ?? exchange.by_type} classOf={typeClassesFor(exchange, classOf)} max={4} />
         )}
         {launchOf(exchange) !== null && <LaunchBadge launch={launchOf(exchange)!} />}
-        <FlagList flags={exchange.flags} verified={showsVerified(exchange)} reason={inWords(exchange.block_reason)} />
+        <FlagList flags={exchange.flags} verified={showsVerified(exchange)} reason={inWords(exchange.block_reason)} held={isHeld(exchange)} />
       </div>
       <div className="mt-2 space-y-2">
         {!visible || detail.loading ? (

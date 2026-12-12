@@ -287,24 +287,27 @@ cuántas tarjetas esperan. El panel registra estas peticiones como:
 
 - `body-new-parts-waiting`: espera en su tarjeta, con `ask`, o por un modelo nuevo también con
   `check`. En un servidor, las palabras dicen a quién espera: *Your security team reviews them; you
-  can retry once they approve*, la administración del servidor, o las personas que controlan la clave
-  de API. Pregúntales.
+  can retry once they approve* (Tu equipo de seguridad las revisa; puedes volver a intentarlo cuando
+  las apruebe), la administración del servidor, o las personas que controlan la clave de API.
+  Pregúntales.
 - `body-new-part-refused`: llevaba algo que se rechazó, y el rechazo dura 30 días, mientras su
   alcance guarda el registro (sus 256 rechazos más recientes). Al agente se le dice quién lo
   rechazó. Si lo rechazaste tú, **Volver a preguntar** en *Rechazados* hace que la siguiente
   petición que lo lleve vuelva a esperarte.
 - `body-new-parts-limit`: no se pudo abrir ninguna tarjeta para ella, y las palabras que recibe el
-  agente dicen por qué y qué ayuda. *En la última hora se retuvieron para revisar demasiadas cosas
-  nuevas*: quien la envió ya abrió 12 en la última hora; vuelve a intentarlo dentro de una hora,
-  porque decidir sobre las tarjetas pendientes no levanta este límite. Un campo nuevo cuyo valor
-  cambia en cada petición llega pronto a él: aprueba cualquier texto en ese campo desde su tarjeta
-  ([Aprobar lo nuevo](../getting-started/upgrading-to-0-11/#aprobar-lo-nuevo)). *Hay demasiadas
-  cosas nuevas pendientes*: las 512 tarjetas de la empresa esperaban todas y ninguna era de quien la
-  envió (Latet Enterprise); vuelve a intentarlo cuando se hayan decidido algunas. *Una petición
-  puede llevar como mucho 64 cosas nuevas*: llevaba más de 64 cosas nuevas a la vez; divide el
-  trabajo en peticiones más pequeñas. Dentro de estos límites se abre una tarjeta nueva: cuando
-  quien la envió ya tiene 16, sale la más antigua, y mientras las 512 de la empresa están llenas,
-  sale incluso antes de 16.
+  agente dicen por qué y qué ayuda. *Too many new things have been held for review in the last hour*
+  (En la última hora se retuvieron para revisar demasiadas cosas nuevas): quien la envió ya abrió 12
+  en la última hora; vuelve a intentarlo dentro de una hora, porque decidir sobre las tarjetas
+  pendientes no levanta este límite. Un campo nuevo cuyo valor cambia en cada petición llega pronto a
+  él: aprueba cualquier texto en ese campo desde su tarjeta ([Aprobar lo
+  nuevo](../getting-started/upgrading-to-0-11/#aprobar-lo-nuevo)). *Too many new things are waiting*
+  (Hay demasiadas cosas nuevas pendientes): las 512 tarjetas de la empresa esperaban todas y ninguna
+  era de quien la envió (Latet Enterprise); vuelve a intentarlo cuando se hayan decidido o hayan
+  terminado algunas, porque una tarjeta que nadie decide termina 30 días después de abrirse. *One
+  request can hold at most 64 new things for review* (Una petición puede llevar como mucho 64 cosas
+  nuevas): llevaba más de 64 cosas nuevas a la vez; divide el trabajo en peticiones más pequeñas.
+  Dentro de estos límites se abre una tarjeta nueva: cuando quien la envió ya tiene 16, sale la más
+  antigua, y mientras las 512 de la empresa están llenas, sale incluso antes de 16.
 
 Algo que un detector encuentra en lo nuevo rechaza la petición en cualquier modo, con las palabras de
 la comprobación final, y ninguna aprobación puede dejarlo pasar. Para que lo nuevo pase una vez

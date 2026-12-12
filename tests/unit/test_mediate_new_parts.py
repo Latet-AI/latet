@@ -277,6 +277,20 @@ def test_an_envelope_s_new_model_waits_on_a_path_that_never_carries_its_body_s_p
         mediator.close()
 
 
+def test_an_envelope_s_new_model_is_recorded_by_its_category_alone_from_its_preparation_on():
+    """Design §1, as ``carry`` does: a request whose envelope carries a new model holds no model name from its
+    preparation on, so that a path that never carries its body's parts (none does today) records the new model by its
+    category alone, never by the name the client chose. Envelope parts with no new model leave the name as it was."""
+    part = NewPart("model", "path", "", "string", NEW_GEMINI, 14, "path.google")
+    held = Prepared(mediate.VERIFY, None, b"", model=NEW_GEMINI, unknown_members="check", envelope_parts=(part,))
+    assert held.new_parts == (part,) and held.model is None
+    value = NewPart("value", "/reasoning/effort", "", "string", "ultra", 5, "responses.reasoning.effort")
+    kept = Prepared(mediate.VERIFY, None, b"", model="gpt-5.4", unknown_members="ask", envelope_parts=(value,))
+    assert kept.new_parts == (value,) and kept.model == "gpt-5.4"
+    kept.carry((part,))
+    assert kept.model is None  # carrying a new model after it: by its category alone, as before
+
+
 def test_a_bodyless_call_reads_its_project_s_way():
     """A call with no body is decided under its project's way too, once its launch names the project: a project's
     ``refuse`` refuses its envelope's new model as ``envelope-new-model``, never as waiting."""

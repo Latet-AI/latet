@@ -171,9 +171,10 @@ della chiave che la portano. `--any-text` approva un campo nuovo che contiene un
 text*) per qualsiasi testo: da quel momento passa qualunque testo la chiave invii in quella posizione, ogni valore
 sempre letto da ogni rilevatore; l'approvazione non conserva alcun valore, e viene elencata come *any text*. `approved`
 elenca le approvazioni delle chiavi, dalla più recente, con il loro stato (`in use`, o `now known to Latet` quando una
-versione di Latet conosce la parte), e `revoke` ne toglie una subito, su ogni istanza. Decidere e revocare rifiutano un
-agente, e ciascuna azione è nel registro amministrativo (`approval.new_part`, `approval.new_part.revoked`). Con una
-licenza che elenca `approvals`, una chiave che alcune persone controllano manda le sue schede a loro, e con le
+versione di Latet conosce la parte), e `revoke` ne toglie una subito, su ogni istanza. Disattivare una chiave lascia le
+sue approvazioni come sono, e `revoke` funziona anche su una chiave disattivata, senza riattivarla. Decidere e revocare
+rifiutano un agente, e ciascuna azione è nel registro amministrativo (`approval.new_part`, `approval.new_part.revoked`).
+Con una licenza che elenca `approvals`, una chiave che alcune persone controllano manda le sue schede a loro, e con le
 approvazioni centrali al team di sicurezza.
 
 ## Leggere il registro amministrativo
@@ -223,8 +224,13 @@ una volta all'ora per ogni persona che decide e per ogni scheda.
 I token di una chiave API sono indicati dal loro id, mai dal segreto o dal nome: `token.added` riporta
 il nuovo token e i suoi permessi, `key.rotated` il token che resta (`token`) e quello che ha
 sostituito (`replaced`), e `key.updated` una modifica come il limite della cassaforte della chiave
-(`vault_limit`). `apps.unmasked` è un ripristino attraverso l'[API per le applicazioni](../apps-api/):
-il token, quanti testi e quanti valori ha ripristinato, mai un testo o un valore.
+(`vault_limit`) o il fatto che controlli ogni ripristino (`check_every_unmask`, `true` o `false`), con
+i campi che ha cambiato (`fields`). `apps.unmasked` è un ripristino attraverso
+l'[API per le applicazioni](../apps-api/): il token, quanti testi e quanti valori ha ripristinato, e per
+un ripristino controllato anche quanti testi sono arrivati con `shown`, valori sono stati ripristinati da
+un altro formato (`loose`), parti di nomi sono tornate da sole (`restored_parts`), punti sono stati
+elencati in `unrestored`, testi erano `not-checked` e testi avevano `shown_mismatch`; mai un testo o un
+valore.
 `--action apps.unmasked` elenca chi ha ripristinato, e quando. `key.forgotten` e `apps.forgotten` sono
 valori tolti dalla cassaforte di una chiave API, con `keys forget` e attraverso l'API per le
 applicazioni: quanti valori sono stati chiesti, dimenticati e non trovati, e per l'API il token, mai un

@@ -16,6 +16,7 @@ from .server_support import (
     API,
     BY_HAND,
     SERVER_TESTS,
+    UI,
     URL,
     add_person,
     as_admin,
@@ -30,6 +31,7 @@ pytestmark = SERVER_TESTS
 
 SCIM = "/scim/v2"
 USER = "urn:ietf:params:scim:schemas:core:2.0:User"
+GROUP = "urn:ietf:params:scim:schemas:core:2.0:Group"
 PATCH = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 ENTERPRISE = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
 ESCAPE = chr(27)  # what starts a terminal's escape sequence
@@ -535,6 +537,52 @@ def test_an_e_mail_another_person_has_is_refused_in_neutral_words(cluster, scim)
     emily = _created(cluster, scim)
     moved = cluster.a.patch(f"{SCIM}/Users/{emily}", json=_replace("emails", "daniel.okafor@acme.com"), headers=scim)
     assert moved.status_code == 409 and "hands them to SCIM" not in moved.json()["detail"]
+
+
+def _work_email(value):
+    return [{"value": value, "type": "work", "primary": True}]
+
+
+def test_a_leaked_token_that_moves_an_e_mail_reaches_no_role(cluster, scim):
+    """The re-review's R2 and its residual N1, played with a leaked token through SCIM's own requests: it moves Alice's
+    e-mail away, names a group of its own after it with Mallory in it, then gives the e-mail to Mallory's account. A
+    role given by that e-mail reaches neither the group nor Mallory, and the administration log holds each move by the
+    token, by its field alone."""
+    alice, mallory = (
+        _created(cluster, scim, {"schemas": [USER], "userName": name, "emails": _work_email(f"{name}@acme.com")})
+        for name in ("alice.rossi", "mallory.evans")
+    )
+    dan = add_person(cluster, "Dan Novak", "dan.novak@acme.com", Role.ADMIN)
+    sign_in_as(cluster, dan)
+    grant = {"subject": "alice.rossi@acme.com", "role": "admin"}
+
+    def refused(words):
+        for answer in (
+            cluster.a.post(f"{API}/ee/roles", headers=UI, json=grant),
+            cluster.a.post(f"{ADMIN_EE}/roles", headers=as_admin(cluster), json=grant),
+        ):
+            assert answer.status_code == 409 and words in answer.json()["error"], answer.text
+            assert "SCIM" in answer.json()["error"] and "g_" not in answer.text and mallory not in answer.text
+
+    away = _replace("emails", _work_email("alice.rossi.old@acme.com"))
+    assert cluster.a.patch(f"{SCIM}/Users/{alice}", json=away, headers=scim).status_code == 200
+    group = {"schemas": [GROUP], "displayName": "alice.rossi@acme.com", "members": [{"value": mallory}]}
+    made = cluster.a.post(f"{SCIM}/Groups", json=group, headers=scim)
+    assert made.status_code == 201, made.text
+    refused("by its id")  # N1: no person has the e-mail now, a group of the token's has its name
+    taken = _replace("emails", _work_email("alice.rossi@acme.com"))
+    assert cluster.a.patch(f"{SCIM}/Users/{mallory}", json=taken, headers=scim).status_code == 200
+    assert cluster.server.identities.get(mallory).email == "alice.rossi@acme.com"
+    refused("by their id")  # R2: the e-mail names a person SCIM manages
+    assert cluster.people.given(made.json()["id"]) == frozenset()
+    assert cluster.people.roles_of(mallory) == {Role.USER} and cluster.people.roles_of(alice) == {Role.USER}
+    [token] = cluster.server.edition.scim_tokens.all()
+    changed = cluster.server.audit.query(actor=f"scim:{token.id}", action="person.changed")
+    assert len(changed) == 2  # the fields, never the values
+    assert {entry.target: entry.details for entry in changed} == {
+        alice: {"fields": ["email"]},
+        mallory: {"fields": ["email"]},
+    }
 
 
 def test_deleting_a_person_disables_them_and_a_new_provisioning_takes_back_only_an_account_never_used(cluster, scim):

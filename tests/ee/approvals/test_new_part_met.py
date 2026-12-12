@@ -42,6 +42,7 @@ from latet.gateway.approved_parts import Destination, PartsScope
 from latet.gateway.new_parts import NewPart
 from latet.server.sealing import Sealer
 
+from ...server.support import Forward, in_zone, zone_changed_lately
 from ..people.server_support import BY_HAND, SERVER_TESTS
 from .test_new_parts_company import CHATGPT, EFFORT, PROFILE
 
@@ -323,6 +324,55 @@ def test_a_row_counts_for_31_days_after_its_last_meeting(server):
     assert age_of(server) < timedelta(minutes=1)
     execute(server, "UPDATE ee_new_part_met SET last = last - interval '29 days'")
     assert whom(met, place(EFFORT)) == {"u_ann": frozenset()} == whom(met, place(EFFORT, wide=True))
+
+
+def aged(server, seconds: float, *, fresh: bool = False) -> None:
+    """Every value row and field row of the record last met ``seconds`` ago by the database's time (``fresh``: those met
+    within the last hour alone)."""
+    for table in ("ee_new_part_met", "ee_new_part_met_field"):
+        which = " WHERE last > clock_timestamp() - interval '1 hour'" if fresh else ""
+        execute(server, f"UPDATE {table} SET last = clock_timestamp() - make_interval(secs => %s){which}", (seconds,))
+
+
+def test_the_window_is_counted_in_seconds_whatever_the_session_s_zone(server):
+    """The 31 days a row counts are 31 times 86,400 seconds after its last meeting, whatever zone the database's
+    sessions read (the server pins none): in one whose clocks went forward an hour within them, Ann's rows 10 seconds
+    short of them count and Bob's 10 seconds past them do not, a value row by its value and by its field, and a field
+    row. Counted in the zone's days, Ann's did not."""
+    met = met_of(server)
+    meet(met, "u_ann", [EFFORT], fields=[SUMMARY])
+    aged(server, WINDOW.total_seconds() - 10)
+    meet(met, "u_bob", [EFFORT], fields=[SUMMARY])
+    aged(server, WINDOW.total_seconds() + 10, fresh=True)
+    places = [place(EFFORT), place(XHIGH, wide=True), place(SUMMARY)]
+    with server.db.transaction() as conn:
+        in_zone(conn, zone_changed_lately(conn))
+        found = met.found_in(conn, places)
+    assert found.met(places[0]).requesters == {"u_ann": frozenset()} == found.met(places[1]).requesters
+    assert found.met(places[2]).fields == {"u_ann": frozenset()}
+
+
+def test_the_sweep_counts_the_window_in_seconds_whatever_zone_the_time_comes_in(server, monkeypatch):
+    """The hourly sweep deletes a row 31 times 86,400 seconds after its last meeting, whatever zone the database's time
+    comes to it in (psycopg gives it in the session's): in one whose clocks went forward an hour within the window, Ann's
+    row 10 seconds short of it is kept and Bob's 10 seconds past it is deleted. With the window taken from the time as
+    given, in that zone's days, Ann's went too."""
+    met = met_of(server)
+    meet(met, "u_ann", [EFFORT])
+    aged(server, WINDOW.total_seconds() - 10)
+    meet(met, "u_bob", [EFFORT])
+    aged(server, WINDOW.total_seconds() + 10, fresh=True)
+    [(now,)] = execute(server, "SELECT clock_timestamp()")
+    zone, read = Forward(now - timedelta(days=15)), new_part_met.one_row
+
+    def in_the_zone(conn: Any, statement: str, params: Any) -> tuple[Any, ...]:
+        row = read(conn, statement, params)
+        return (row[0].astimezone(zone),) if statement == new_part_met._NOW else row
+
+    with monkeypatch.context() as patch:  # never ``undo``: it would take the fixtures' own patches away too
+        patch.setattr(new_part_met, "one_row", in_the_zone)
+        met._swept_now()
+    assert rows_of(server) == 1 and whom(met, place(EFFORT)) == {"u_ann": frozenset()}
 
 
 def test_a_key_s_row_keeps_who_controlled_it(server):

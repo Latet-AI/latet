@@ -58,7 +58,7 @@ def test_siem_yaml_rejects_unsafe_values_before_admin_call(monkeypatch, tmp_path
         calls.append(True)
         raise AssertionError("invalid input reached administration")
 
-    monkeypatch.setattr(cli, "admin_call", administration)
+    monkeypatch.setattr("latet.cli.server.admin_call", administration)
     path = tmp_path / "outputs.yaml"
     text = f"canary: {CANARY}\n" + payload
     assert len(text.encode("utf-8")) <= cli.MAX_FILE
@@ -74,8 +74,6 @@ def test_siem_yaml_rejects_unsafe_values_before_admin_call(monkeypatch, tmp_path
 @pytest.mark.parametrize("wrapper", [False, True])
 @pytest.mark.parametrize("format", ["yaml", "json"])
 def test_siem_yaml_preserves_normal_values_through_httpx_serialization(monkeypatch, tmp_path, wrapper, format):
-    from latet.ee.events import cli
-
     outputs = [
         {
             "name": "collector",
@@ -101,7 +99,7 @@ def test_siem_yaml_preserves_normal_values_through_httpx_serialization(monkeypat
         calls.append((method, path, json.loads(request.content), query))
         return {"outputs": outputs}
 
-    monkeypatch.setattr(cli, "admin_call", administration)
+    monkeypatch.setattr("latet.cli.server.admin_call", administration)
     path = tmp_path / "outputs.yaml"
     path.write_text(text, encoding="utf-8")
     done = _run("siem", "set", str(path))

@@ -504,9 +504,9 @@ class Approvals:
             decision = Decision(False, reason=reason, state="rejected", by=by, stopped_by=stopper)
             return self._settle(batch.id, decision, batch.decides, batch.agent)
         # A decider masks what the text holds, never a value of their own in another person's vault (R45).
-        masked = self._masks(batch, masks or [], in_text=by is not None)
+        masked = self.checked_masks(batch, masks or [], in_text=by is not None)
         # The version they approved goes with their decision: where the text is sent, it leaves only as they read it.
-        decision = Decision(True, masked, self._images(batch, images or []), by=by, version=version)
+        decision = Decision(True, masked, self.checked_images(batch, images or []), by=by, version=version)
         return self._settle(batch.id, decision, batch.decides, batch.agent)
 
     async def approve_all(self, project: str | None = None, *, every: bool = True) -> int:
@@ -602,7 +602,7 @@ class Approvals:
 
     # --- inside ----------------------------------------------------------------------------------
 
-    def _masks(self, batch: Batch, raw: list[dict[str, Any]], *, in_text: bool = False) -> list[HumanMask]:
+    def checked_masks(self, batch: Batch, raw: list[dict[str, Any]], *, in_text: bool = False) -> list[HumanMask]:
         """Your masks, checked: inside one text, over clear text only, whole words (a secret may be part
         of one), of a known category, one category for each value, never a fake already in use nor a
         value marked Not sensitive. A mask that would leave its value in clear is refused here. ``in_text``: a
@@ -657,7 +657,7 @@ class Approvals:
             out.setdefault((index, value), HumanMask(index, value, category))
         return list(out.values())
 
-    def _images(self, batch: Batch, raw: list[dict[str, Any]]) -> list[ImageDecision]:
+    def checked_images(self, batch: Batch, raw: list[dict[str, Any]]) -> list[ImageDecision]:
         """Your decisions on images, checked: an image of the batch, rectangles inside it and big enough."""
         out: dict[int, ImageDecision] = {}
         for entry in raw:

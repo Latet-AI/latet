@@ -15,9 +15,12 @@ kept, and never in what formats one (R-79)."""
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import re
 import secrets
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal, cast, get_args
@@ -59,7 +62,7 @@ _OWN_ISSUERS = frozenset({"person", "owner"})
 _ENTERPRISE_ISSUERS = frozenset({"security", "controllers"})
 _WHOSE = {"company": "the company", "key": "an API key", "identity": "a person"}
 _LASTS = timedelta(days=APPROVAL_DAYS)
-_ID = re.compile(r"a[0-9a-f]{10}")
+APPROVAL_ID = re.compile(r"a[0-9a-f]{10}")  # an approval's id, as ``approval_id`` makes them
 # The place of a model in a URL's path (``request_profiles._model``): no pointer, read by the request profiles'
 # revision rather than a body's.
 _PATH = "path"
@@ -72,6 +75,24 @@ def may_issue(scope: ScopeKind, issuer: str) -> bool:
     security team alone; a key's by the administration, its controllers or the security team; a person's by that
     person or the security team."""
     return issuer in _ISSUED_FOR.get(scope, frozenset())
+
+
+class NotRenewable(ValueError):
+    """An approval revoked or now known to Latet (declared), or, where only one in use is renewed (the security team's
+    renewal), one that ended or is suspended: never renewed, and nothing was written."""
+
+    def __init__(self) -> None:
+        super().__init__("an approval revoked, declared, ended or suspended is not renewed")
+
+
+class NotWeighed(NotRenewable):
+    """A company approval that keeps nothing of what its decision weighed (made by 0.17.0 or earlier, or rewritten by
+    such an instance; or past the bounds of what is kept, ``Weighed.overflowed``), or whose kept inputs cannot be read
+    whole as its record names them (``WeighedApart``): the security team renews it no more, nothing was written; it
+    ends, and a new card opens."""
+
+    def __init__(self) -> None:
+        ValueError.__init__(self, "an approval that keeps nothing of its decision is not renewed")
 
 
 class ApprovalsFull(Exception):
@@ -139,6 +160,159 @@ def _aware(value: object) -> bool:
     return isinstance(value, datetime) and value.utcoffset() is not None
 
 
+# The inputs a company approval keeps of the requesters' rule (``Weighed``): ``WEIGHED_MOST`` identities at most in
+# all its lists, and ``WEIGHED_PEOPLE_MOST`` people at most in all its sets. Past either, it keeps that it overflowed,
+# and nobody renews it (a renewal weighs it as the decision did, or not at all).
+WEIGHED_MOST = 2_048
+WEIGHED_PEOPLE_MOST = 8_192
+Weighs = tuple[tuple[str, frozenset[str]], ...]  # identities, each with a set of people's ids, in a kept order
+
+
+def _weighs(value: object) -> bool:
+    """Whether ``value`` is a tuple of pairs, each an identity's id (once) and a frozenset of people's ids."""
+    if type(value) is not tuple:
+        return False
+    seen: set[str] = set()
+    for pair in value:
+        if type(pair) is not tuple or len(pair) != 2:
+            return False
+        one, whom = pair
+        if not isinstance(one, str) or one in seen or type(whom) is not frozenset:
+            return False
+        if not all(isinstance(person, str) for person in whom):
+            return False
+        seen.add(one)
+    return True
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Weighed:
+    """What the requesters' rule weighed of a part when the security team approved it for the company
+    (``ApprovedPart.weighed``), so that a renewal weighs it again as it was then, besides as things stand now: whom
+    each requester stood for then (``people``: a person themselves, an API key its controllers then, an identity gone
+    nobody), and what the record of who met each company field said of the part (``met``: its requesters, each with the
+    people behind it; ``fields``: those it kept by the part's field alone; ``closed``: every closed record that
+    lasted), each with its people. The tally's requesters are the approval's own. ``overflowed``: the inputs passed
+    ``WEIGHED_MOST`` or ``WEIGHED_PEOPLE_MOST``, none is kept, and nobody renews the approval. Its repr counts them and
+    names none."""
+
+    people: Weighs = ()
+    met: Weighs = ()
+    fields: Weighs = ()
+    closed: Weighs = ()
+    overflowed: bool = False
+
+    def __post_init__(self) -> None:
+        lists = (self.people, self.met, self.fields, self.closed)
+        if type(self.overflowed) is not bool or not all(_weighs(one) for one in lists):
+            raise ValueError("an approval's weighed requesters")
+        if self.overflowed and any(lists):
+            raise ValueError("an approval's weighed requesters")
+        if sum(map(len, lists)) > WEIGHED_MOST or _people_in(lists) > WEIGHED_PEOPLE_MOST:
+            raise ValueError("an approval's weighed requesters")
+
+    def __repr__(self) -> str:
+        return (
+            f"Weighed(people={len(self.people)}, met={len(self.met)}, fields={len(self.fields)}, "
+            f"closed={len(self.closed)}, overflowed={self.overflowed})"
+        )
+
+
+def _people_in(lists: Iterable[Weighs]) -> int:
+    return sum(len(whom) for pairs in lists for _one, whom in pairs)
+
+
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class WeighedApart:
+    """What an approval's record says of the inputs its decision weighed (``Weighed``) where its store keeps them apart
+    from it (the company's, in a column of their own that no read of the approvals fetches, so that a refresh never
+    reads them): the SHA-256 of their text (``weighed_text``), and whether they overflowed. Never the inputs: only the
+    security team's renewal reads them, from the store (``PartsBackend.weighed``), which gives them only where they
+    open under the approval's id and their text has this digest (``weighed_opened``), and refuses the renewal
+    otherwise (``NotWeighed``). Its repr names no digest."""
+
+    digest: str
+    overflowed: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.digest, str) or not _DIGEST.fullmatch(self.digest) or type(self.overflowed) is not bool:
+            raise ValueError("an approval's weighed requesters")
+
+    def __repr__(self) -> str:
+        return f"WeighedApart(overflowed={self.overflowed})"
+
+
+def renewable(row: ApprovedPart) -> bool:
+    """Whether the security team can renew ``row`` at all: it keeps what its decision weighed, whole (``weighed``,
+    not overflowed, held or kept apart); otherwise nobody renews it (``NotWeighed``)."""
+    return row.weighed is not None and not row.weighed.overflowed
+
+
+def weighed_held(row: ApprovedPart) -> Weighed:
+    """The inputs ``row`` holds itself, whole (a store that keeps none apart: a computer's, a space's), for a renewal;
+    ``NotWeighed`` where it holds none, they overflowed, or its record names them kept apart."""
+    kept = row.weighed
+    if type(kept) is not Weighed or kept.overflowed:
+        raise NotWeighed()
+    return kept
+
+
+def weighed_text(kept: Weighed) -> str:
+    """The text of ``kept`` as a store keeps it apart from its approval's record (``weighed_opened`` reads it)."""
+    return json.dumps(_weighed_record(kept), ensure_ascii=False)
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def kept_apart(row: ApprovedPart) -> tuple[ApprovedPart, str | None]:
+    """``row`` as a store that keeps the inputs apart writes its record (``WeighedApart``: their digest alone), with
+    the text it keeps apart (``weighed_text``); ``row`` and None where it holds no inputs whole (none, or named kept
+    apart already: a later write leaves what is kept apart as it is)."""
+    kept = row.weighed
+    if type(kept) is not Weighed:
+        return row, None
+    text = weighed_text(kept)
+    return replace(row, weighed=WeighedApart(_digest(text), kept.overflowed)), text
+
+
+def weighed_opened(text: str, apart: WeighedApart) -> Weighed:
+    """The inputs kept apart, from their ``text`` as a store opened it: only where it has the digest ``apart`` names
+    (the approval's own record, sealed) and reads as inputs that overflowed as ``apart`` says. Raises ``ValueError``
+    otherwise; its words never quote the text."""
+    try:
+        if not hmac.compare_digest(_digest(text), apart.digest):
+            raise ValueError
+        kept = _weighed_from(json.loads(text))
+        if type(kept) is not Weighed or kept.overflowed != apart.overflowed:
+            raise ValueError
+        return kept
+    except (TypeError, ValueError, RecursionError):
+        raise ValueError("an approval's weighed requesters that cannot be read") from None
+
+
+def weighed_kept(
+    people: Mapping[str, Collection[str]],
+    met: Mapping[str, Collection[str]],
+    fields: Mapping[str, Collection[str]],
+    closed: Mapping[str, Collection[str]],
+) -> Weighed:
+    """What an approval keeps of the requesters' rule's inputs at its decision (``Weighed``), each list in its order:
+    whole, or, past its bounds, only that it overflowed (never a list cut short)."""
+
+    def pairs(given: Mapping[str, Collection[str]]) -> Weighs:
+        return tuple((one, frozenset(whom)) for one, whom in given.items())
+
+    lists = (pairs(people), pairs(met), pairs(fields), pairs(closed))
+    if sum(map(len, lists)) > WEIGHED_MOST or _people_in(lists) > WEIGHED_PEOPLE_MOST:
+        return Weighed(overflowed=True)
+    return Weighed(*lists)
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class ApprovedPart:
     """One approved new part: ``part`` as its card showed it, approved by its value (``by_value``) or, a member's leaf
@@ -148,7 +322,12 @@ class ApprovedPart:
     identity's or a token's id, ``""`` on a computer); ``granted`` and ending at ``ends``, 90 days later at most;
     stamped with the request profiles' ``revision`` and its body protocol's ``body_revision`` (None for a model in the
     path, or a profile with no body), which R-100 reads; the first ``REQUESTERS_KEPT`` identities whose requests met it;
-    for a company's, those who refused it for themselves (``refused_by``); and its ``state``.
+    for a company's, those who refused it for themselves (``refused_by``); and its ``state``. ``weighed``: what the
+    requesters' rule weighed of the part when the security team approved it (``Weighed``), which a renewal weighs again
+    as it was then, and which every write carries forward unchanged; or, read from a store that keeps them apart, only
+    their digest and whether they overflowed (``WeighedApart``), the inputs read for a renewal alone
+    (``PartsBackend.weighed``). None where no decision that weighs the rule made it (one made before approvals kept it,
+    or by no requesters' rule): the security team renews it no more (``NotWeighed``).
 
     Its part holds the client's text (a value, a member's name, its place and holder): its repr, and so its str, names
     only its id, kind, state, scope, issuer, end and whether it is any text, Latet's own words (R-79)."""
@@ -169,9 +348,10 @@ class ApprovedPart:
     refused_by: frozenset[str] = frozenset()
     state: PartState = "active"
     any_text: bool = False
+    weighed: Weighed | WeighedApart | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.id, str) or not _ID.fullmatch(self.id):
+        if not isinstance(self.id, str) or not APPROVAL_ID.fullmatch(self.id):
             raise ValueError("an approved part's id")
         if type(self.part) is not NewPart or type(self.by_value) is not bool:
             raise ValueError("an approved part's part")
@@ -207,6 +387,8 @@ class ApprovedPart:
             raise ValueError("an approved part's requesters")
         if type(self.refused_by) is not frozenset or not all(isinstance(one, str) for one in self.refused_by):
             raise ValueError("an approved part's refusals")
+        if self.weighed is not None and type(self.weighed) not in (Weighed, WeighedApart):
+            raise ValueError("an approved part's weighed requesters")
 
     def __repr__(self) -> str:
         return (
@@ -288,6 +470,34 @@ def carried(approved: ApprovedPart) -> bool:
         return False
 
 
+# What an approval issued by each says it was issued by (the dashboard's ``ApprovedView.issued_by``, and the
+# administration's and the security team's lists): you, Latet Enterprise's security team, a server's administration (for
+# an API key), or an API key's controllers.
+ISSUED_BY: dict[str, str] = {
+    "owner": "you",
+    "person": "you",
+    "security": "security",
+    "administration": "administration",
+    "controllers": "controllers",
+}
+
+
+def approval_state(row: ApprovedPart, viewer: str, now: datetime, grants: bool = True) -> str:
+    """An approval's state as it applies now: ``revoked`` and ``declared`` (now known to Latet) as kept; a company's
+    that ``viewer`` refused for themselves ``refused-for-you``; ``suspended`` as kept, where this version no longer
+    carries it (R-100: it needs approval again), or where it grants them nothing now (``grants`` False: one they issued
+    while their cards go to someone else, a company's once its approvals stop applying, ``NewParts.grants``); ``ended``
+    past its end;
+    ``active`` otherwise."""
+    if row.state in ("revoked", "declared"):
+        return row.state
+    if row.scope.kind == "company" and viewer in row.refused_by:
+        return "refused-for-you"
+    if row.state == "suspended" or not carried(row) or not grants:
+        return "suspended"
+    return "active" if now < row.ends else "ended"
+
+
 def end_at(row: ApprovedPart, now: datetime) -> datetime:
     """The end of ``row`` once it ends at ``now`` (a revoke, a release declaring it, at its store's own time): its end
     moved back to then, never before it was granted, so that it is listed 30 days more and then let go."""
@@ -325,14 +535,16 @@ def approve_parts(
     requesters: Iterable[str],
     now: datetime,
     existing: Iterable[ApprovedPart],
+    weighed: Weighed | None = None,
 ) -> list[ApprovedPart]:
     """The approvals a card's decision makes of ``parts`` (those one request carried, or the ones the decider chose),
     each for ``scope``, ``destination`` and ``profile``, granted ``now`` for ``APPROVAL_DAYS``, stamped with the request
     profiles' revision and its body protocol's (R-100), who issued and who approved it, and the first
-    ``REQUESTERS_KEPT`` of ``requesters``. A part its card showed is approved by its value; one it showed nothing of
-    only when it is a member's leaf, by its kind (Ruling R13): any other raises ``ValueError``. ``any_text``: each of
-    ``parts`` approved as any text there (§4a, ``any_text_part``: a new member's leaf whose value is a string alone,
-    any other raising ``ValueError``), its value not kept.
+    ``REQUESTERS_KEPT`` of ``requesters``, with what the requesters' rule weighed of them (``weighed``,
+    ``ApprovedPart.weighed``; None given, none kept). A part its card showed is approved by its value; one it
+    showed nothing of only when it is a member's leaf, by its kind (Ruling R13): any other raises ``ValueError``.
+    ``any_text``: each of ``parts`` approved as any text there (§4a, ``any_text_part``: a new member's leaf whose value
+    is a string alone, any other raising ``ValueError``), its value not kept.
 
     Raises ``ApprovalsFull`` when they would pass the scope's bound, counted among ``existing`` (the approvals kept) at
     ``now``: all of them, or none. The bound is checked here, when approvals are made, never when routes are built."""
@@ -373,6 +585,7 @@ def approve_parts(
                 None if _in_path(part) else body_revision,
                 kept,
                 any_text=any_text,
+                weighed=weighed,
             )
         )
     return made
@@ -538,8 +751,9 @@ def part_record(part: NewPart) -> dict[str, Any]:
 
 def to_record(row: ApprovedPart) -> dict[str, Any]:
     """An approval as the JSON a backend seals and keeps (``from_record`` reads it back): it holds the client's text,
-    and is never kept unsealed."""
-    return {
+    and is never kept unsealed. What the requesters' rule weighed (``weighed``) only where it keeps it: whole, or, kept
+    apart (``WeighedApart``), by its digest alone; a record without it is one that kept none."""
+    record: dict[str, Any] = {
         "v": RECORD,
         "id": row.id,
         "part": part_record(row.part),
@@ -558,6 +772,25 @@ def to_record(row: ApprovedPart) -> dict[str, Any]:
         "state": row.state,
         "any_text": row.any_text,
     }
+    if type(row.weighed) is WeighedApart:
+        record["weighed"] = {"sha256": row.weighed.digest, "overflowed": row.weighed.overflowed}
+    elif type(row.weighed) is Weighed:
+        record["weighed"] = _weighed_record(row.weighed)
+    return record
+
+
+def _weighed_record(kept: Weighed) -> dict[str, Any]:
+    return {
+        "people": _weighs_record(kept.people),
+        "met": _weighs_record(kept.met),
+        "fields": _weighs_record(kept.fields),
+        "closed": _weighs_record(kept.closed),
+        "overflowed": kept.overflowed,
+    }
+
+
+def _weighs_record(pairs: Weighs) -> list[list[Any]]:
+    return [[one, sorted(whom)] for one, whom in pairs]
 
 
 def _text(value: object) -> str:
@@ -601,11 +834,38 @@ def part_from_record(data: Any) -> NewPart:
         raise ValueError("not a new part's record") from None
 
 
+def _weighs_from(value: object) -> Weighs:
+    if not isinstance(value, list):
+        raise ValueError
+    pairs = []
+    for pair in value:
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError
+        pairs.append((_text(pair[0]), frozenset(_texts(pair[1]))))
+    return tuple(pairs)
+
+
+def _weighed_from(value: object) -> Weighed | WeighedApart | None:
+    if value is None:
+        return None
+    if isinstance(value, dict) and set(value) == {"sha256", "overflowed"}:  # kept apart: never read here
+        return WeighedApart(_text(value["sha256"]), value["overflowed"])
+    if not isinstance(value, dict) or set(value) != {"people", "met", "fields", "closed", "overflowed"}:
+        raise ValueError
+    overflowed = value["overflowed"]
+    if type(overflowed) is not bool:
+        raise ValueError
+    lists = (_weighs_from(value[name]) for name in ("people", "met", "fields", "closed"))
+    return Weighed(*lists, overflowed=overflowed)
+
+
 def from_record(data: Any) -> ApprovedPart:
     """An approval from its record (``to_record``). Raises ``ValueError`` for anything else: another version's record,
     a field missing or of another kind, or an approval that could never have been made (one lasting past its 90 days,
     a value approved by its kind, any text kept with a value). A record written before approvals of any text (§4a),
-    which does not say it, is read as one of what it holds alone; its words never quote the record."""
+    which does not say it, is read as one of what it holds alone; one written before approvals kept who stood behind
+    their requesters, as one that kept none (``weighed`` None); one whose store keeps them apart, as their digest
+    alone (``WeighedApart``), never reading them; its words never quote the record."""
     try:
         if not isinstance(data, dict) or type(data.get("v")) is not int or data["v"] != RECORD:
             raise ValueError
@@ -617,6 +877,7 @@ def from_record(data: Any) -> ApprovedPart:
         by_value, any_text = data["by_value"], data.get("any_text", False)
         if type(by_value) is not bool or type(any_text) is not bool:
             raise ValueError
+        weighed = _weighed_from(data.get("weighed"))
         return ApprovedPart(
             _text(data["id"]),
             new,
@@ -634,6 +895,7 @@ def from_record(data: Any) -> ApprovedPart:
             frozenset(_texts(data["refused_by"])),
             cast(PartState, data["state"]),
             any_text,
+            weighed,
         )
     except (KeyError, TypeError, ValueError):
         raise ValueError("not an approved part's record") from None

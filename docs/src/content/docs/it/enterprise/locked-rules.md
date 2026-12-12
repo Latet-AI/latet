@@ -58,6 +58,10 @@ un'impostazione al valore predefinito di Latet, scrivila nel file.
   Vertex) ([Nuovi membri e nuovi valori](../../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)).
   `unknown_members: check` non blocca nulla, perché chiunque può chiedere o rifiutare. Con le approvazioni centrali,
   ciò che attende lo decide il team di sicurezza, per tutti ([Novità nelle richieste](../approvals/#novità-nelle-richieste)).
+- **Chiamate a strumenti in cui potrebbe essere rimasto un valore fittizio:** `leftovers: hold` le ferma prima che
+  vengano eseguite, per ogni persona e chiave API e in ogni progetto, e le impostazioni proprie di nessuno le riportano
+  a `report` ([Bloccare una chiamata a uno strumento](../../concepts/restoring-answers/#bloccare-una-chiamata-a-uno-strumento)).
+  `leftovers: report` non blocca nulla.
 
 `latet policy check policy.yaml` legge un file prima che venga messo in vigore: cosa blocca, cosa lascia a ciascuna
 persona, di chi contano le eccezioni e cosa non si è potuto leggere. Un'impostazione con un errore, o scritta senza

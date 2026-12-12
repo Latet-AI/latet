@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ConfigView } from '../api/types'
-import { remadeFrom } from './saves'
+import { initialConfig } from '../mock/fixtures'
+import { editable, remadeFrom } from './saves'
 
 const fresh = { etag: 'after', allow_values: ['jobs@acme.com'] } as unknown as ConfigView
 
@@ -21,5 +22,12 @@ describe('the Rules page after its save was kept', () => {
   it('keeps what it was made from when the settings could not be read after the save', () => {
     const sent = { allow_values: [] }
     expect(remadeFrom(null, sent, sent)).toBeNull()
+  })
+})
+
+describe('the form of your global rules', () => {
+  it('saves back what a tool call where a fake may be left gets, report where an older daemon says nothing of it', () => {
+    expect(editable({ ...initialConfig, leftovers: 'hold' }).leftovers).toBe('hold')
+    expect(editable({ ...initialConfig, leftovers: undefined }).leftovers).toBe('report')
   })
 })

@@ -24,8 +24,8 @@ sprechen.
 3. **Suchen** Sie mit der maskierten Frage, und **fragen Sie das Modell** mit der maskierten Frage und
    den maskierten Dokumenten. Rufen Sie das Modell direkt auf, mit Ihrem eigenen Anbieterschlüssel:
    nicht über das Gateway von Latet, das die Ersatzwerte erneut maskieren würde.
-4. **Stellen Sie** die Antwort des Modells mit einem Token, das wiederherstellen darf, **wieder her**
-   und zeigen Sie sie der Person.
+4. **Stellen Sie** die Antwort des Modells mit einem Token, das wiederherstellen darf, **wieder her**,
+   mit dem Prompt, den das Modell bekommen hat, als `shown`, und zeigen Sie sie der Person.
 
 ```sh
 latet server --server https://latet.acme.lan keys add "Support assistant" --out assistant-admin.key
@@ -68,13 +68,15 @@ def joined(found: list[Document]) -> str:
     return "\n\n".join(document.page_content for document in found)
 
 
-# Mask the question, retrieve with it, ask the model directly, unmask its answer.
+# Mask the question, retrieve with it, ask the model directly, unmask its answer with the prompt it was given.
 chain = (
     mask_runnable(latet)
     | {"context": store.as_retriever() | joined, "question": RunnablePassthrough()}
     | prompt
-    | ChatOpenAI(model="gpt-4.1-mini")
-    | StrOutputParser()
+    | {
+        "text": ChatOpenAI(model="gpt-4.1-mini") | StrOutputParser(),
+        "shown": lambda given: given.to_string(),  # the prompt, as the model was given it
+    }
     | unmask_runnable(latet)
 )
 
@@ -87,8 +89,23 @@ Was jeder sieht, zum Beispiel:
 | --- | --- |
 | Der Speicher | `Ticket 4411: tommaso.gallo@margie-6e5a.example bittet um eine Erstattung auf IT17F3945471087320356678487.` |
 | Das Modell, gefragt | `Wohin geht die Erstattung für tommaso.gallo@margie-6e5a.example?` |
-| Das Modell, antwortend | `Die Erstattung geht auf IT17F3945471087320356678487.` |
-| Die Person | `Die Erstattung geht auf IT60X0542811101000000123456.` |
+| Das Modell, antwortend | `Die Erstattung geht auf IT17 F394 5471 0873 2035 6678 487.` |
+| Die Person | `Die Erstattung geht auf IT60 X054 2811 1010 0000 0123 456.` |
+
+`unmask_runnable` nimmt die Antwort des Modells allein oder eine Zuordnung
+`{"text": Antwort, "shown": Prompt}`, mit `shown` als dem Prompt, den das Modell bekommen hat, Frage
+und gefundene Dokumente so, wie sie formatiert wurden: eine Zeichenkette, der Wert einer Prompt-Vorlage
+oder eine Nachricht. Die Ersatzwerte darin gelten dann als die, die das Modell gesehen hat, sodass ein
+Ersatzwert, den das Modell umgeschrieben hat, zurückkommt, wo das sicher ist (die IBAN oben, in
+Vierergruppen gegliedert; der Vorname einer Person allein; eine Telefonnummer ohne Landesvorwahl), und
+die anderen geprüft werden ([die Antwort eines Modells](../#die-antwort-eines-modells)). Übergeben Sie
+den ganzen Prompt, nicht nur die Frage: Die Dokumente enthalten Ersatzwerte, die die maskierte Frage
+nicht hat. Das Runnable gibt nur den wiederhergestellten Text zurück;
+`unmask_runnable(latet, result=True)` gibt das ganze Ergebnis zurück, mit `unrestored`,
+`shown_mismatch` und `restored_parts`, für eine Kette, die nachsieht, wo noch ein Ersatzwert übrig sein
+kann, bevor die Antwort weitergeht. Jede Wiederherstellung von `latet-client` 0.2.0 verlangt vom Server
+die Prüfung, was länger dauert als eine einfache Wiederherstellung ([wie schnell es
+ist](../#wie-schnell-es-ist)).
 
 `LatetMasker` gibt Kopien der Dokumente zurück, mit dem maskierten Text und in ihren Metadaten
 `latet_counts`: wie viele Werte jedes Typs maskiert wurden. Nur der Text wird maskiert, nicht die
@@ -101,9 +118,9 @@ Mit einem `AsyncLatet`-Client tun `atransform_documents` und `ainvoke` dasselbe,
 ## Mit LangGraph
 
 `mask_runnable` nimmt eine Zeichenkette und gibt eine Zeichenkette zurück; `unmask_runnable` nimmt eine
-Zeichenkette oder die Nachricht eines Chat-Modells (`AIMessage`) und gibt eine Zeichenkette zurück. In
-einem Graphen, dessen Zustand mehr als eine Zeichenkette enthält, rufen Sie den Client in den Knoten
-auf:
+Zeichenkette, die Nachricht eines Chat-Modells (`AIMessage`) oder die Zuordnung oben und gibt eine
+Zeichenkette zurück. In einem Graphen, dessen Zustand mehr als eine Zeichenkette enthält, rufen Sie den
+Client in den Knoten auf und halten im Zustand den Prompt fest, den das Modell bekommen hat:
 
 ```python
 def take_question(state: State) -> dict:
@@ -111,11 +128,23 @@ def take_question(state: State) -> dict:
 
 
 def give_answer(state: State) -> dict:
-    return {"answer": latet.unmask(state["answer"]).text}
+    found = latet.unmask(state["answer"], shown=state["prompt"])
+    # unrestored is None from a server before Latet 0.18.0, which checks nothing
+    checked = found.unrestored is not None and not found.unrestored and not found.shown_mismatch
+    return {"answer": found.text, "checked": checked}
 ```
 
 Ein maskierter Text ist `None`, wenn der Server ihn gestoppt hat (`blocked` sagt, warum):
-Entscheiden Sie im Knoten, was die Person dann sieht.
+Entscheiden Sie im Knoten, was die Person dann sieht. Eine Antwort, die nicht `checked` ist (eine
+Stelle in `unrestored`, ein `shown_mismatch` oder ein Server, der nichts geprüft hat), kann noch einen
+Ersatzwert enthalten: Geben Sie sie zuerst einer Person zum Lesen, mit ihren Stellen, die sagen, wo man
+hinsehen muss. `shown` wird immer benannt (`shown=`), damit eine Antwort und ihr Prompt nie vertauscht
+werden. Für eine Liste von Antworten ist es ein einziger Prompt für alle, wenn alle ihn beantworten,
+oder eine Liste so lang wie ihre (`None`, wo es keinen gibt), jeder Eintrag der Prompt seiner eigenen
+Antwort: Der Prompt einer anderen Antwort wird nur dort als `shown_mismatch` markiert, wo die Antwort
+einen ganzen Ersatzwert enthält, und eine Antwort, die jemanden nur beim Vornamen nennt, könnte den
+Vornamen einer anderen Person zurückbekommen
+([ein Eintrag zum selben Text](../#die-antwort-eines-modells)).
 
 ## Gut zu wissen
 
@@ -128,10 +157,20 @@ Entscheiden Sie im Knoten, was die Person dann sieht.
   Prüfer des Servers, wenn die Regeln des Schlüssels einen festlegen, ohne Gewähr; die
   Begriffe des Schlüssels fangen die Namen ab, die Sie kennen.
 - **Was `unmask` wiederherstellt.** Die Ersatzwerte, die das Modell so schreibt, wie sie ihm gegeben
-  wurden, in Großbuchstaben oder in einem Link kodiert; nicht einen, den es in eine andere Form
-  umschreibt, etwa eine in Vierergruppen gegliederte IBAN. Der Name einer Person kommt nur als Ganzes
-  zurück: Ein Vorname allein bleibt so, wie ihn das Modell geschrieben hat. Bitten Sie das Modell im
-  Prompt, Namen, Adressen und Nummern genau so zu zitieren, wie die Dokumente sie schreiben.
+  wurden, in Großbuchstaben oder in einem Link kodiert; seit Latet 0.18.0 auch eine in Vierergruppen
+  gegliederte IBAN und, mit dem Prompt als `shown`, eine Telefonnummer ohne Landesvorwahl oder den
+  Vornamen einer Person allein. Was es nicht sicher wiederherstellen kann, listet es in `unrestored`
+  auf, so wie das Modell es geschrieben hat; was es gar nicht sehen kann (eine Umschreibung, einen
+  Spitznamen, eine Zahl in Worten), steht in der Tabelle von
+  [Antworten wiederherstellen](../../concepts/restoring-answers/#was-zurückkommt-was-gemeldet-wird-was-nicht-erkannt-wird).
+  Bitten Sie das Modell im Prompt, Namen, Adressen und
+  Nummern genau so zu zitieren, wie die Dokumente sie schreiben
+  ([eine Zeile dafür](../#die-antwort-eines-modells)).
+- **Ein langer Prompt.** Der als `shown` übergebene Prompt wird im selben Aufruf wie die Antwort
+  gelesen, und ein Aufruf schlägt im Tresor des Schlüssels nur bis zu einer Grenze nach: Eine Antwort,
+  deren Prompt viele lange Dokumente enthält, kann `not-checked` zurückkommen, ohne dass einer ihrer
+  Ersatzwerte aus einer anderen Schreibweise wiederhergestellt wird. Suchen Sie dann weniger oder
+  kürzere Stücke heraus.
 - **Aus den Originalen indizieren.** Um ein Dokument erneut zu indizieren, maskieren Sie sein Original:
   Dieselben Werte erhalten dieselben Ersatzwerte. Eine bereits maskierte Kopie zu maskieren ergibt
   Ersatzwerte von Ersatzwerten, die eine einzige Wiederherstellung nur um einen Schritt zurückführt.
@@ -140,7 +179,8 @@ Entscheiden Sie im Knoten, was die Person dann sieht.
   späterer Aufruf dem Tresor beibringt (etwa ein Name, den der Prüfer in einem Dokument findet), wird
   in den Dokumenten der früheren Aufrufe nicht maskiert: Halten Sie Dokumente, die gemeinsam maskiert
   werden müssen, in einem Aufruf zusammen. Ein Dokument von etwa 20 KB braucht auf einer Instanz etwa
-  80 bis 95 ms zum Maskieren und 30 ms zum Wiederherstellen ([die Messungen](../#wie-schnell-es-ist)).
+  120 ms zum Maskieren, wenn seine Werte neu sind, 32 ms zum Wiederherstellen und 47 ms für eine
+  geprüfte Wiederherstellung ([die Messungen](../#wie-schnell-es-ist)).
 - **Wer wiederherstellt.** Jede Wiederherstellung steht im Administrationsprotokoll des Servers. Ein
   Tool, das vielen Personen antwortet, schreibt einen Eintrag pro Aufruf; wer gefragt hat,
   protokolliert die Anwendung.

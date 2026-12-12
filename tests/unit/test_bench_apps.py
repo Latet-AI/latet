@@ -137,3 +137,104 @@ def test_a_measurement_says_how_many_values_each_text_had_replaced_or_restored()
     assert restored.line("unmask", "log lines").split()[-1] == "1.00"
     with _answering(lambda texts: [{"text": t, "replacements": [], "counts": {}} for t in texts]) as client:
         assert bench.run(client, "mask", ["a"], 1, "data").line("mask", "log lines").split()[-1] == "0.00"
+
+
+def _recording(results_of):
+    """A client whose server answers each call with ``results_of(body)``, and the bodies it was sent."""
+    bodies: list[dict] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        return httpx.Response(200, json={"results": results_of(body)})
+
+    return httpx.Client(base_url="http://127.0.0.1:5283", transport=httpx.MockTransport(handle)), bodies
+
+
+def test_check_and_shown_go_with_an_unmask_alone():
+    """``--check`` sends ``"check": true`` and ``--shown`` each text's own entry, in its call, with every unmask; a
+    mask sends neither. A text not answered before (None) is left out with its entry."""
+    client, bodies = _recording(lambda body: [{"text": t, "restored": 0} for t in body["texts"]])
+    with client:
+        bench.run(client, "unmask", ["a", None, "c", "d"], 2, None, check=True, shown=["A", "B", "C", "D"])
+        bench.run(client, "mask", ["a"], 1, "data", check=True)
+        bench.run(client, "unmask", ["a"], 1, None)
+        with pytest.raises(ValueError, match="as long as texts"):
+            bench.run(client, "unmask", ["a", "b"], 2, None, shown=["A"])
+    assert bodies == [
+        {"texts": ["a"], "shown": ["A"], "check": True},
+        {"texts": ["c", "d"], "shown": ["C", "D"], "check": True},
+        {"texts": ["a"], "kind": "data"},
+        {"texts": ["a"]},
+    ]
+
+
+def test_a_checked_answer_is_counted_with_its_places():
+    places = [{"type": "", "class": "", "start": 0, "end": 1, "reason": "not-checked"}]
+    answers = iter([[], places, []])
+    client, _ = _recording(
+        lambda body: [
+            {"text": t, "restored": 1, "unrestored": next(answers), **({"shown_mismatch": True} if t == "c" else {})}
+            for t in body["texts"]
+        ]
+    )
+    with client:
+        found = bench.run(client, "unmask", ["a", "b", "c"], 3, None, check=True)
+    assert (found.checked, found.placed, found.not_checked, found.mismatched) == (3, 1, 1, 1)
+
+
+def test_the_replies_are_those_of_the_batch_test_and_their_prose_is_the_seeds():
+    """The replies' workload (``--replies``), of the design of tests/server/test_apps_unmask_batch.py: each reply holds
+    its fake, every tenth regrouped (groups of four, or of three with dashes); its prompt the same instructions, then
+    the customer's message with the reference and the fake as given; the prose is the same for one seed whatever the
+    fakes are. A checked unmask restores every value, a regrouped one in the model's layout; a plain one the fakes as
+    given alone."""
+    values = [f"IT{n:02d}X{n:022d}" for n in range(30)]
+    fakes = [f"IT{n:02d}Y{n + 7:022d}" for n in range(30)]
+    made = bench.replies(1, fakes, values)
+    others = [f"IT{n:02d}Z{n + 9:022d}" for n in range(30)]
+
+    def prose(found, used):
+        return [
+            text.replace(bench._written(n, fake), "") for n, (text, fake) in enumerate(zip(found, used, strict=True))
+        ]
+
+    assert prose(made.texts, fakes) == prose(bench.replies(1, others, values).texts, others)
+    assert made.texts != bench.replies(2, fakes, values).texts
+    assert all(prompt.startswith(bench.INSTRUCTIONS + "\n\nCustomer message:\n") for prompt in made.prompts)
+    assert len(set(made.prompts)) == 30
+    for n, (text, prompt, fake, value) in enumerate(zip(made.texts, made.prompts, fakes, values, strict=True)):
+        written = bench._written(n, fake)
+        assert written in text and fake in prompt
+        reference = re.search(r"AB \d{4} \d{4}", text)
+        assert reference and reference.group() in prompt
+        assert fake[-4:] not in reference.group().split()
+        assert made.checked[n] == text.replace(written, bench._laid_out(value, written))
+        assert made.plain[n] == (text.replace(fake, value) if n % 10 else text)
+    assert [n for n, fake in enumerate(fakes) if bench._written(n, fake) != fake] == [0, 10, 20]
+    assert bench._written(0, fakes[0]).split(" ")[0] == fakes[0][:4]
+    assert bench._written(10, fakes[10]).split("-")[0] == fakes[10][:3]
+
+
+def test_the_replies_workload_masks_new_ibans_and_unmasks_a_hundred_a_call_with_their_prompts():
+    def answer(body):
+        if "check" not in body:  # the mask: each IBAN's fake, its characters reversed
+            return [
+                {"text": "IBAN " + t[5:][::-1], "replacements": [{"start": 5, "end": len(t)}]} for t in body["texts"]
+            ]
+        return [{"text": t, "restored": 1, "unrestored": []} for t in body["texts"]]
+
+    client, bodies = _recording(answer)
+    with client:
+        masked, restored, made = bench.reply_workload(client, 250, 1, shown=True, check=True)
+    masks, unmasks = bodies[:3], bodies[3:]
+    assert [len(b["texts"]) for b in masks] == [100, 100, 50] and all("shown" not in b for b in masks)
+    assert all(re.fullmatch(r"IBAN IT\d\d[A-Z]\d{22}", t) for b in masks for t in b["texts"])
+    assert [len(b["texts"]) for b in unmasks] == [100, 100, 50]
+    assert [t for b in unmasks for t in b["texts"]] == made.texts
+    assert [s for b in unmasks for s in b["shown"]] == made.prompts
+    assert (masked.texts, restored.texts, restored.checked) == (250, 250, 250)
+    client, bodies = _recording(answer)
+    with client:
+        bench.reply_workload(client, 100, 1, shown=True, check=True)
+    assert bodies[0]["texts"] != masks[0]["texts"]  # new IBANs at every run: each masking call keeps new values

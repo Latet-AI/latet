@@ -115,7 +115,7 @@ Les attestations conservées sont contrôlées avant tout critère d'âge. Seule
 | `v` | Version du schéma, 1 |
 | `id` | Identifiant de l'événement, 32 chiffres hexadécimaux ; clé de déduplication |
 | `ts` | Heure de l'événement en UTC |
-| `type` | Producteurs actuels : `exchange`, `stopped`, `apps`, `policy`, `approval`, `change`, `sign-in`, `sync`, `license`, `admin` ; `test` seulement lors des tests |
+| `type` | Producteurs actuels : `exchange`, `stopped`, `apps`, `policy`, `approval`, `change`, `sign-in`, `sync`, `license`, `admin`, `leftover` ; `test` seulement lors des tests |
 | `identity` | La personne telle que le réglage des personnes la conserve, ou l'ID de la clé d'API ; l'acteur admin suit les [règles des identités administratives](../reports/#identités-administratives-transmises-au-siem) |
 | `kind` | `person`, `key` ou null, y compris pour les événements système et les marqueurs |
 | `group` | Premier groupe de la personne à l'enregistrement, ou null |
@@ -128,6 +128,7 @@ Les attestations conservées sont contrôlées avant tout critère d'âge. Seule
 | `by` | Qui a décidé d'un `approval` ou d'un `change` quand ce n'était pas la personne ([approbations centralisées](../approvals/)), ou la personne qui a demandé un `sync` ou supprimé des termes synchronisés ([synchronisation des termes](../term-sync/)), conservé comme le réglage des personnes conserve une personne ; sinon null |
 | `rule` | ID de règle/réglage, ID du jeton `t_…` appelant pour `apps` (jamais sa valeur), la source d'un `sync` en `term-sync:<name>` (`term-sync` seul pour une suppression qui ne nomme aucune source), ou cible admin selon les règles de confidentialité ; sinon null |
 | `chain` | `prev`/`hash` admin, 64 chiffres hexadécimaux chacun (`prev` vide au début) ; extrémités du marqueur comme ci-dessus ; sinon null |
+| `leftovers` | Sur un événement `exchange`, et sur un événement `stopped` d'une réponse que la règle `leftovers: hold` a arrêtée, les endroits de sa réponse, sur un événement `leftover` ceux de l'entrée de l'outil, où une valeur factice a pu rester, comptés par motif (`ambiguous`, `name-part`, `digits`, `number`, `accents`, `translated`, ou `not-checked` pour une partie que Latet n'a pas pu vérifier) ; sinon `{}`. Envoyé au SIEM seulement : les comptages horaires des Rapports ne le conservent pas |
 
 ## Métriques et contrôles
 

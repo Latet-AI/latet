@@ -80,11 +80,11 @@ def test_real_websocket_releases_pending_json_or_finalizes_it_on_the_engine(monk
     original_init = WSResponseRewriter.__init__
     original_restored = WSResponseRewriter.restored
     original_frame = WSResponseRewriter.on_frame
-    original_json = RestoreContext.json_text
+    original_json = RestoreContext.json_checked
     original_context = mediator.restore_context
 
-    def context(session):
-        ctx = original_context(session)
+    def context(session, *rest):
+        ctx = original_context(session, *rest)
         remember = ctx.remember
 
         def completed(masked, restored):
@@ -122,7 +122,7 @@ def test_real_websocket_releases_pending_json_or_finalizes_it_on_the_engine(monk
     monkeypatch.setattr(WSResponseRewriter, "__init__", capture)
     monkeypatch.setattr(WSResponseRewriter, "restored", on_loop)
     monkeypatch.setattr(WSResponseRewriter, "on_frame", frame)
-    monkeypatch.setattr(RestoreContext, "json_text", json_text)
+    monkeypatch.setattr(RestoreContext, "json_checked", json_text)
     monkeypatch.setattr(mediator, "restore_context", context)
     app = create_app(
         GatewayConfig(mediator=mediator, upstreams=[Upstream("relay", "/relay", f"http://127.0.0.1:{provider.port}")])

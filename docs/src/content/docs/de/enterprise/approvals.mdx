@@ -124,10 +124,11 @@ auf das Sicherheitsteam.
   senden** für den Text; das Freigeben ist Sache des Sicherheitsteams.
 - **Eine Speicherung im Dashboard,** die den Schutz verringert, wird nicht angewendet: Sie wartet wie die anderen Änderungen, und
   die Seite sagt das, mit den Einstellungen, die gerade gelten, im Formular.
-- **In Claude Code** zeigt die Statuszeile *waiting for your company's security team to approve it*, und eine Meldung
-  nennt einmal pro Sitzung, wer die Texte prüft, oder dass bisher niemand entscheiden kann. Es muss kein Dashboard
-  geöffnet sein. Agenten, die über die Adressen des Servers gehen, warten auf dieselbe Weise, und Claude Code erfährt
-  dasselbe, wenn es mit dem Token eines API-Schlüssels arbeitet.
+- **In Claude Code** zeigt die Statuszeile *waiting for your company's security team to approve it* (wartet auf die
+  Freigabe durch das Sicherheitsteam Ihres Unternehmens), und eine Meldung nennt einmal pro Sitzung, wer die Texte
+  prüft, oder dass bisher niemand entscheiden kann. Es muss kein Dashboard geöffnet sein. Agenten, die über die Adressen
+  des Servers gehen, warten auf dieselbe Weise, und Claude Code erfährt dasselbe, wenn es mit dem Token eines
+  API-Schlüssels arbeitet.
 
 Wenn das Sicherheitsteam über eine Änderung entscheidet, zeigt das Dashboard der Person, wer sie freigegeben hat oder
 nicht. Eine Änderung, die freigegeben wird, nachdem sich die Einstellungen der Person geändert haben, wird verworfen
@@ -201,11 +202,11 @@ Anfragen durch. Mit zentralen Freigaben entscheidet das Sicherheitsteam über si
   Sicherheitsteam, und ihre Freigabe lässt nur diese Person durch; eine Freigabe des Unternehmens gilt nie für ein
   eigenes Ziel einer Person, auch nicht für eines mit demselben Namen.
 - **Was jede Person sieht.** Ihre Karte und ihr Austausch sagen *Wartet auf das Sicherheitsteam Ihres Unternehmens*, und
-  ihrem Agenten wird gesagt *Your security team reviews them; you can retry once they approve.* Unter **Geschützte
-  Agenten** steht eine Freigabe des Unternehmens mit Art, Stelle und Ziel, ihr Wert, wie die Stelle eines neuen Felds,
-  nur dort, wo die eigenen Anfragen der Person ihn enthielten. *Für mich ablehnen* lehnt sie nur für diese Person ab:
-  Ihre Anfragen, die sie enthalten, warten dann wieder auf das Sicherheitsteam. Nur das Sicherheitsteam widerruft sie
-  für alle.
+  ihrem Agenten wird gesagt *Your security team reviews them; you can retry once they approve.* (Ihr Sicherheitsteam
+  prüft sie; Sie können es erneut versuchen, sobald es sie freigegeben hat.) Unter **Geschützte Agenten** steht eine
+  Freigabe des Unternehmens mit Art, Stelle und Ziel, ihr Wert, wie die Stelle eines neuen Felds, nur dort, wo die
+  eigenen Anfragen der Person ihn enthielten. *Für mich ablehnen* lehnt sie nur für diese Person ab: Ihre Anfragen, die
+  sie enthalten, warten dann wieder auf das Sicherheitsteam. Nur das Sicherheitsteam widerruft sie für alle.
 - **API-Schlüssel.** Mit zentralen Freigaben kommen die Anfragen eines API-Schlüssels zu den Karten des Unternehmens
   hinzu. Ohne sie, mit einer Lizenz, die `approvals` enthält, gehen die Karten eines Schlüssels, den Personen steuern,
   an diese Personen, und die Karten eines Schlüssels, den sonst niemand steuert, an die Administration des Servers,
@@ -213,7 +214,7 @@ Anfragen durch. Mit zentralen Freigaben entscheidet das Sicherheitsteam über si
   die Administration. In jedem
   Fall lässt eine Freigabe nur diesen Schlüssel durch und wird nach Arten, Stellen und Zahlen entschieden.
 
-<Screenshot name="company-new-parts" alt="Unternehmensfreigaben, Neu in Anfragen: eine Karte für alle mit Anfragen an chatgpt und angezeigten Werten, ein neuer Wert xhigh an /reasoning/effort und ein neues Feld mit plain, jeweils von 14 Personen in 52 Anfragen gesendet, das Feld auch mit Jeden Text hier freigeben; eine Karte mit einem neuen Modell ohne angezeigte Werte, das die entscheidende Person selbst gesendet hat; und darunter die Freigaben des Sicherheitsteams, eine davon für jeden Text in einem neuen Feld, mit Widerrufen" caption="Neu in Anfragen unter Unternehmensfreigaben: eine einzige Freigabe für jede Person und jeden API-Schlüssel." />
+<Screenshot name="company-new-parts" alt="Unternehmensfreigaben, Neu in Anfragen: eine Karte für alle mit Anfragen an chatgpt und angezeigten Werten, ein neuer Wert xhigh an /reasoning/effort und ein neues Feld mit plain, jeweils von 14 Personen in 52 Anfragen gesendet, das Feld auch mit Jeden Text hier freigeben; eine Karte mit einem neuen Modell ohne angezeigte Werte, das die entscheidende Person selbst gesendet hat; und darunter die Freigaben des Sicherheitsteams, eine davon für jeden Text in einem neuen Feld, mit Widerrufen und Verlängern, und einem Hinweis, dass eine innerhalb von 7 Tagen endet" caption="Neu in Anfragen unter Unternehmensfreigaben: eine einzige Freigabe für jede Person und jeden API-Schlüssel." />
 
 ### Wer entscheiden darf
 
@@ -239,12 +240,17 @@ hält die Aufzeichnung auch fest, wer ihn steuerte, als seine Anfragen den Teil 
 damals steuerte, bleibt der Schlüssel ihr eigener, wenn sie entscheidet, auch wenn sie ihn nicht mehr steuert oder er
 gelöscht wird: Sie hat den Teil über ihn gesendet, und niemand zählt über diesen Schlüssel als eine der zwei anderen
 Personen, die sie braucht. Für alle anderen, die entscheiden, zählt der Schlüssel unter den anderen Personen als die,
-die ihn jetzt steuern, oder, wenn ihn niemand mehr steuert, als die, die ihn damals steuerten, und als er selbst, wenn
-ihn auch damals niemand steuerte; wo ihn jetzt niemand steuert und die Karte dieses Senden zählt, das die Aufzeichnung
-nur nach dem Feld des Teils oder durch eine geschlossene Aufzeichnung festhält (siehe unten), zählt er einmal als er
-selbst, es sei denn, jemand, der ihn damals steuerte, wird schon gezählt, persönlich oder über einen anderen Schlüssel.
-Für jeden Text zählen alle, die die Aufzeichnung mit einem Wert dieses Felds festhält. Die Aufzeichnung enthält keinen
-Wert und keinen Feldnamen, nur schlüsselabhängige Hashes davon, und niemand sieht sie: Nur die Regel liest sie.
+die ihn jetzt steuern, oder, wenn ihn niemand mehr steuert, als die, die ihn damals steuerten. Schlüssel, die jetzt
+niemand steuert und auch damals niemand steuerte, und inzwischen gelöschte Personen zählen alle zusammen als eine
+einzige weitere Person, wie viele es auch sind: So kann, wer die Tokens mehrerer Schlüssel hat, die niemand steuert, mit
+ihnen nicht selbst die zwei anderen Personen stellen. Eine inzwischen gelöschte Person gehört nicht zu dieser Gruppe,
+wenn ein Schlüssel, den sie steuerte, als seine Anfragen den Teil enthielten, sie schon zählt: Sie und der Schlüssel
+zählen als diese eine Person. Wo einen Schlüssel jetzt niemand steuert und die Karte sein Senden zählt, das die
+Aufzeichnung nur nach dem Feld des Teils oder durch eine geschlossene Aufzeichnung festhält (siehe unten), zählt er zu
+dieser Gruppe, es sei denn, jemand, der ihn damals steuerte, wird schon gezählt, persönlich oder über einen anderen
+Schlüssel. Für jeden Text zählen alle, die die Aufzeichnung mit einem Wert dieses Felds festhält. Die Aufzeichnung
+enthält keinen Wert und keinen Feldnamen, nur schlüsselabhängige Hashes davon, und niemand sieht sie: Nur die Regel
+liest sie.
 
 Wer mit seinen Anfragen in 30 Tagen mehr als 1.024 verschiedene neue Teile sendet, zählt für jeden weiteren so, als
 hätte er jeden Wert seines Felds gesendet: Die Aufzeichnung hält dann das Feld statt des Werts fest. Sind es auch mehr
@@ -314,10 +320,24 @@ Person, deren Anfragen einen abgelehnten Teil erst nach der Ablehnung enthalten 
 die eine Karte festhält, wird für den Rest dieser 30 Tage ebenfalls abgelehnt, ohne dass unter ihrem *Abgelehnt* etwas
 steht; die Worte an ihren Agenten sagen trotzdem, dass das Sicherheitsteam den Teil abgelehnt hat. Unter den Karten
 führt *Vom Sicherheitsteam freigegeben* die Freigaben des Unternehmens auf: was jede durchlässt, wo, für wen, wie viele
-Personen sie für sich abgelehnt haben, und ihren Zustand, jede höchstens 90 Tage lang: Aus dieser Liste wird keine
-verlängert, und wenn eine endet, öffnet die nächste Anfrage, die sie enthält, eine neue Karte. *Widerrufen* beendet eine
+Personen sie für sich abgelehnt haben, und ihren Zustand, jede höchstens 90 Tage lang. *Verlängern* erteilt eine
+geltende Freigabe ab diesem Zeitpunkt erneut für 90 Tage, so wie eine Freigabe erteilt wird: durch eine Person der Rolle
+Sicherheit, solange zentrale Freigaben eingeschaltet sind, und nach der Regel für Anfragende, die zählt, wen die
+Freigabe festgehalten hat und wen die Aufzeichnung, wer welchen neuen Teil gesendet hat, enthält ([Wer entscheiden
+darf](#wer-entscheiden-darf)); die Liste zeigt, welche innerhalb von 7 Tagen enden.
+Eine Verlängerung wird zweimal nach dieser Regel geprüft und muss beide Prüfungen bestehen: so, wie die Entscheidung sie
+geprüft hat, anhand dessen, was die Freigabe davon festhält (wer den Teil gesendet hatte und wer jeden API-Schlüssel
+darunter damals steuerte), und so, wie die Dinge jetzt stehen; eine Freigabe, deren Teil so viele gesendet haben, dass
+sie das nicht ganz festhalten konnte (etwa tausend Personen oder mehr), verlängert niemand. Eine Freigabe, die Latet
+0.17.0 oder früher erteilt hat, hält davon nichts fest und wird nicht verlängert: Sie endet, und die nächste Anfrage,
+die enthält, was sie durchließ, öffnet eine neue Karte. Eine beendete, widerrufene oder ausgesetzte Freigabe wird nicht
+verlängert: Die nächste Anfrage, die enthält, was sie durchließ, öffnet eine neue Karte. *Widerrufen* beendet eine
 sofort für alle, für die sie galt, auf jeder Instanz, ab der nächsten Anfrage und dem nächsten Frame, auch bei
 ausgeschalteten zentralen Freigaben. Das Unternehmen hat höchstens 512 Freigaben, und 512 Karten warten gleichzeitig.
+Eine Karte, über die niemand entscheidet, endet von selbst 30 Tage nach ihrer Öffnung und gibt nichts frei: Die nächste
+Anfrage, die dieselben neuen Teile enthält, öffnet eine neue Karte, und wer sie in den letzten 30 Tagen gesendet hat,
+zählt über die Aufzeichnung, wer welchen neuen Teil gesendet hat, weiter zu den Anfragenden dieser Karte ([Wer
+entscheiden darf](#wer-entscheiden-darf)).
 
 Neben einem neuen Feld, dessen Wert ein Text ist, gibt *Jeden Text hier freigeben* jeden Text an dieser Stelle frei, für
 alle (auf einem eigenen Ziel einer Person für diese Person, auf der Karte eines API-Schlüssels nur für diesen
@@ -355,15 +375,16 @@ Administrationsprotokoll hält fest, dass die zentralen Freigaben nicht mehr gel
 
 Die Karten mit Neuem folgen denselben Zuständen. Wenn die Lizenz abläuft oder pausiert wird, entscheidet das
 Sicherheitsteam weiter über sie, und die Freigaben des Unternehmens und die der Personen, die einen API-Schlüssel
-steuern, gelten weiter. Wenn eine Testphase endet, entscheidet niemand über sie: Sie warten, kein Wert öffnet sich, und
-die Freigaben des Unternehmens und der steuernden Personen gelten nicht mehr, angezeigt als ausgesetzt, und sie gelten
-auch nicht, solange die Lizenzdatei nicht verwendet werden kann (geändert oder unlesbar), bis sie in Ordnung gebracht
-ist. Wenn die Lizenz entfernt wird oder keine Freigaben mehr enthält, gehen die Karten an jede Person zurück, die eines
-API-Schlüssels an die Administration, und diese Freigaben gelten nicht mehr. Werden die zentralen Freigaben bei
-weiterhin gültiger Lizenz ausgeschaltet (`--changes self`), werden die wartenden Karten des Unternehmens verworfen, die
-nächste Anfrage jeder Person öffnet eine eigene Karte, und die Freigaben des Unternehmens gelten weiter, bis sie
-widerrufen werden, was das Sicherheitsteam weiterhin kann, oder enden. Solange die Karten einer Person an das
-Sicherheitsteam gehen, lässt eine Freigabe, die diese Person vorher für sich selbst erteilt hat, nichts durch.
+steuern, gelten weiter. Wenn eine Testphase endet, entscheidet niemand über sie: Sie warten, jede bis zum Ende ihrer 30
+Tage, kein Wert öffnet sich, und die Freigaben des Unternehmens und der steuernden Personen gelten nicht mehr,
+angezeigt als ausgesetzt, und sie gelten auch nicht, solange die Lizenzdatei nicht verwendet werden kann (geändert oder
+unlesbar), bis sie in Ordnung gebracht ist. Wenn die Lizenz entfernt wird oder keine Freigaben mehr enthält, gehen die
+Karten an jede Person zurück, die eines API-Schlüssels an die Administration, und diese Freigaben gelten nicht mehr.
+Werden die zentralen Freigaben bei weiterhin gültiger Lizenz ausgeschaltet (`--changes self`), werden die wartenden
+Karten des Unternehmens verworfen, die nächste Anfrage jeder Person öffnet eine eigene Karte, und die Freigaben des
+Unternehmens gelten weiter, bis sie widerrufen werden, was das Sicherheitsteam weiterhin kann, oder enden. Solange die
+Karten einer Person an das Sicherheitsteam gehen, lässt eine Freigabe, die diese Person vorher für sich selbst erteilt
+hat, nichts durch.
 
 Anders ist es bei einer Anfrageausnahme, solange die Lizenz noch gesperrte Regeln enthält und die Vorgaben
 `exceptions: company` sagen: Enthält die Lizenz keine Freigaben mehr, wartet eine erneut angeforderte auf eine

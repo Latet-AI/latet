@@ -154,6 +154,7 @@ policies: {EMAIL: redact}
 - `ner`: nur `auto`;
 - `data`: nur `strict`; `images`: nur weniger Bilder, `mask`, dann `block`; `ocr`: nur `auto`;
   `dump_guard`: nur niedriger (siehe [Produktionsdaten](../production-data/));
+- `leftovers`: nur `hold` (siehe [Einen Tool-Aufruf anhalten](../restoring-answers/#einen-tool-aufruf-anhalten));
 - `llm_review`: off, dann background, dann inline, wenn der Prüfer eingeschaltet ist (siehe
   [Lokaler Prüfer](../llm-review/#in-einem-projekt)).
 
@@ -218,7 +219,10 @@ deren Projekt Latet [vertraut](#vertrauenswürdig-und-behauptet):
 - ausgeschaltete Regeln für geheime Werte;
 - ein schwächeres Profil oder eine schwächere Richtlinie als die globale;
 - Felder, die im strikten Datenmodus im Klartext bleiben, ein ausgeschalteter strikter Datenmodus
-  (`data: normal`), gesendete Bilder, ein höherer oder ausgeschalteter Dump-Schutz.
+  (`data: normal`), gesendete Bilder, ein höherer oder ausgeschalteter Dump-Schutz;
+- Tool-Aufrufe, in denen ein Ersatzwert übrig sein kann, gemeldet, wo die globale Regel sie anhält
+  (`leftovers: report`, siehe
+  [Einen Tool-Aufruf anhalten](../restoring-answers/#einen-tool-aufruf-anhalten)).
 
 Wird der Text in Bildern dort nicht gelesen (`ocr: off`), wird jede Anfrage mit einem Bild im
 Projekt gestoppt.

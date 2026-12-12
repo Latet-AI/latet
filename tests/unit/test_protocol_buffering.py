@@ -496,14 +496,14 @@ def test_a_tiny_finish_finalizes_large_held_arguments_on_the_engine_thread(monke
     transform = SSETransform(protocol, ctx, None, lambda rid: None, mediator=mediator)
     on_loop = threading.get_ident()
     finalized = []
-    original = RestoreContext.json_text
+    original = RestoreContext.json_checked
 
     def where(self, value):
         if len(value) > 64 * 1024:
             finalized.append(threading.get_ident())
         return original(self, value)
 
-    monkeypatch.setattr(RestoreContext, "json_text", where)
+    monkeypatch.setattr(RestoreContext, "json_checked", where)
     raw = json.dumps({"pad": "a" * (70 * 1024), "owner": FAKE})
 
     async def relay():

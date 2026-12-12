@@ -42,7 +42,7 @@ clear.
 | --- | --- | --- | --- |
 | Scan | `POST /_latet/apps/v1/scan` | `scan` | `{"texts": [...], "kind": "prose"}` |
 | Mask | `POST /_latet/apps/v1/mask` | `mask` | `{"texts": [...], "kind": "prose"}` |
-| Unmask | `POST /_latet/apps/v1/unmask` | `unmask` | `{"texts": [...]}` |
+| Unmask | `POST /_latet/apps/v1/unmask` | `unmask` | `{"texts": [...], "shown": [...], "check": true}` |
 | Forget | `POST /_latet/apps/v1/forget` | `forget` | `{"values": [...]}` |
 
 - `texts` is a list of 1 to 1,000 strings, answered in the same order. An empty text comes back as it
@@ -52,8 +52,17 @@ clear.
 - `kind` is `prose` (text people wrote, the default) or `data` (logs, records, a program's output); see
   [prose and data](../../applications/#prose-and-data). `null` or another word is refused. Unmask
   takes no kind.
+- `shown`, which unmask alone takes and may leave out, is a list as long as `texts`: for each text,
+  the masked text the model was given (a string), or `null` where there is none. Leave the key out
+  when no text has one: `"shown": null` is refused. An empty string is an entry like any other. The
+  server reads an entry only for the fakes and the words in clear it holds, and never answers, keeps
+  or logs it
+  ([a model's answer](../../applications/#a-models-answer)).
+- `check`, which unmask alone takes and may leave out, is `true` or `false`: `true` checks each text
+  (below), as `shown` does. Left out or `false`, an unmask without `shown` is checked only when an
+  administrator had every unmask of the key checked (`latet server keys check-every-unmask`).
 - The body is a JSON object of at most the server's `apps_request_mb` (8 MiB unless its settings say
-  otherwise, never more than its `max_request_mb`).
+  otherwise, never more than its `max_request_mb`), `shown` included.
 
 Scan and unmask with curl, the token handed over on standard input as in
 [the first call](../../applications/#a-first-call), which masks; their answers are below:
@@ -98,12 +107,33 @@ sent, in order; a forget answers two counts.
   could not read a text (such as `ner`) or `llm-review`.
 
 **Unmask** gives each text with every fake of the key's vault replaced by its value, and how many
-different values it restored:
+different values it restored. An unmask that is not checked answers that alone, as Latet 0.17 did:
 
 ```json
 {"results": [{"text": "Refund the order of mario.rossi@acme.it to IT60X0542811101000000123456, please.",
               "restored": 2}]}
 ```
+
+A checked unmask (`"check": true`, `shown`, or a key that checks every unmask) also puts back the
+fakes the model wrote in another layout where that is safe, and says where a fake of the key may
+still be:
+
+```json
+{"results": [{"text": "Refund the order of mario.rossi@acme.it to IT60X0542811101000000123456, please.",
+              "restored": 2, "restored_parts": 0, "unrestored": []}]}
+```
+
+- `restored_parts` counts the places where a part of a person's fake came back alone (a first name,
+  a surname, an initial with its surname), each place counted; `restored` counts that person once.
+- `unrestored` lists the places of the text answered where a fake of the key may still be, sorted by
+  where they start, each `{"type", "class", "start", "end", "reason"}`: the type and class of the
+  value the fake may stand for, and one reason among `ambiguous`, `name-part`, `digits`, `number`,
+  `accents`, `translated` and `not-checked` ([what each means](../../applications/#a-models-answer)).
+  A `not-checked` place spans the whole text, its `type` and `class` empty. An empty list means that
+  the whole text was checked and nothing was found.
+- `shown_mismatch`, there only when it is `true`: the text holds a fake of the key that its entry of
+  `shown` does not, and was restored and checked as without `shown`.
+- A server before Latet 0.18.0 reads neither `check` nor `shown`, and answers none of these fields.
 
 **Forget** says how many of the values the key's vault held, now gone with their fakes, and how many
 it did not hold, each value counted once:
@@ -135,7 +165,7 @@ status.
 
 | Status | When | What to do |
 | --- | --- | --- |
-| 400 | The body is not a JSON object with `texts` a list of 1 to 1,000 strings and, for scan and mask, a `kind` that is `prose` or `data`; for forget, with `values` a list of 1 to 1,000 strings. | Fix the call. |
+| 400 | The body is not a JSON object with `texts` a list of 1 to 1,000 strings and, for scan and mask, a `kind` that is `prose` or `data`, and for unmask no `shown` or a list as long as `texts` of strings and nulls, and no `check` or `true` or `false`; for forget, with `values` a list of 1 to 1,000 strings. | Fix the call. |
 | 401 | No token, two `Authorization` headers, another scheme, or a token the server does not know. | Check the token; ask for a new one. |
 | 403 | The token lacks the permission (`this token lacks the mask permission`), it is a person's token, or a web page made the request. | Use a token with the permission. |
 | 404 | Another path under `/_latet/apps/v1/`. | |
@@ -174,8 +204,13 @@ counted as `unknown`. A failed mask call may have kept some of its new values
 
 - **The administration log** gets one `apps.unmasked` entry for each unmask that is answered, before
   its answer is sent: the token's id, how many texts and how many values were restored
-  (`{"token": "t_...", "texts": 3, "restored": 5}`), and the client's address. Never a text or a
-  value. Scan and mask are not in it. Read them with `latet server log --action apps.unmasked`. Each
+  (`{"token": "t_...", "texts": 3, "restored": 5}`), and the client's address. A checked unmask's
+  entry also says how many texts came with an entry of `shown`, how many values were restored from
+  another layout (`loose`), how many times a part of a name came back alone (`restored_parts`), how
+  many places `unrestored` listed, how many texts were `not-checked` and how many had `shown_mismatch`
+  (`{"token": "t_...", "texts": 3, "restored": 5, "shown": 3, "loose": 1, "restored_parts": 1,
+  "unrestored": 2, "not_checked": 0, "shown_mismatch": 0}`). Never a text or a value. Scan
+  and mask are not in it. Read them with `latet server log --action apps.unmasked`. Each
   forget call is an `apps.forgotten` entry, written in the same transaction as the forget: the
   token's id, how many values were asked, forgotten and not held
   (`{"token": "t_...", "values": 2, "forgotten": 1, "unknown": 1}`), and the client's address.

@@ -547,6 +547,23 @@
       "description": "`ask` or `refuse`, as in your settings: a request here with a field no request profile names yet, or a new value, waits for your approval in the dashboard (`ask`) or is refused (`refuse`, a field of text alone on Claude Code, Bedrock and Vertex included). The stricter of this and your settings' value applies: a project cannot loosen it, and never sets `check`.",
       "title": "Unknown Members"
     },
+    "leftovers": {
+      "anyOf": [
+        {
+          "enum": [
+            "report",
+            "hold"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "`report` or `hold`, as in your settings: an agent's tool call where a fake may be left is reported (`report`), or also stopped before it runs (`hold`). In your own settings for a project, `report` under a global `hold` is a loosening that waits for your approval; a repository file can only set `hold`.",
+      "title": "Leftovers"
+    },
     "llm_review": {
       "anyOf": [
         {

@@ -148,6 +148,7 @@ policies: {EMAIL: redact}
 - `ner`: solo `auto`;
 - `data`: solo `strict`; `images`: solo menos imágenes, `mask` y después `block`; `ocr`: solo
   `auto`; `dump_guard`: solo más bajo (consulta [Datos de producción](../production-data/));
+- `leftovers`: solo `hold` (consulta [Retener una llamada a una herramienta](../restoring-answers/#retener-una-llamada-a-una-herramienta));
 - `llm_review`: off, después background, después inline, cuando el revisor está activado (consulta
   [Revisor local](../llm-review/#en-un-proyecto)).
 
@@ -210,7 +211,10 @@ proyecto Latet considera [de confianza](#de-confianza-y-declarados):
 - reglas de secretos desactivadas;
 - un perfil o una política más débiles que los globales;
 - campos que se dejan en claro en el modo de datos estricto, el modo de datos estricto desactivado
-  (`data: normal`), imágenes enviadas, la protección contra volcados más alta o desactivada.
+  (`data: normal`), imágenes enviadas, la protección contra volcados más alta o desactivada;
+- llamadas a herramientas en las que puede quedar un valor ficticio, informadas donde la regla global
+  las retiene (`leftovers: report`, consulta
+  [Retener una llamada a una herramienta](../restoring-answers/#retener-una-llamada-a-una-herramienta)).
 
 Si el texto de las imágenes no se lee en el proyecto (`ocr: off`), se detiene allí cada petición con
 una imagen.

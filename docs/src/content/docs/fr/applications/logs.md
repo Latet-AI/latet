@@ -125,8 +125,12 @@ print(support.unmask(line).text)
 
 Pour trouver toutes les lignes d'un client, masquez son adresse avec un jeton qui peut masquer et
 cherchez la valeur factice dans le service de journaux. Chaque restauration est inscrite dans le
-journal d'administration du serveur, avec le jeton et le nombre de valeurs restaurées ;
-`latet server log --action apps.unmasked` les liste.
+journal d'administration du serveur, avec le jeton, le nombre de valeurs restaurées et le nombre
+d'endroits listés où une valeur factice peut être restée ; `latet server log --action apps.unmasked`
+les liste. Une ligne copiée depuis le service de journaux contient ses valeurs factices telles qu'elles
+ont été masquées, si bien que son `unrestored` est le plus souvent vide ; un endroit listé là (un mot
+qui est une partie de la valeur factice d'une personne, un numéro qui peut être une valeur factice
+dans une autre présentation) dit où regarder ([la réponse d'un modèle](../#la-réponse-dun-modèle)).
 
 ## À quelle vitesse, et combien d'instances
 

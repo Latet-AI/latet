@@ -126,6 +126,15 @@ const SCREENS = {
       await page.waitForTimeout(500)
     }
   },
+  // An answer where a fake may be left (0.18.0): how many places and why above it, and each place marked in the text
+  // as the agent got it with its reason, the last digits of a fake IBAN the model wrote without the rest of it.
+  leftover: async (page, ids) => {
+    await open(page, `/exchanges/${ids.leftover}`)
+    await page.locator('#response [data-leftovers]').waitFor()
+    await page.locator('#response mark.mask-leftover').first().waitFor()
+    await settle(page)
+    await top(page, '#response')
+  },
   // Texts waiting for approval: a name the local reviewer suggested, masked before the text leaves. The page opens on
   // its Texts tab, the change to the settings the sample has waiting counted on the Settings tab.
   approvals: async (page) => {
@@ -208,8 +217,8 @@ const SCREENS = {
 
 /**
  * What the screens open, read once from the mock's own modules: the exchange whose new blocks are the fixture the
- * agent writes (`customer.json`), the one that passed a provider's echo, the one that waits for approval, and Claude
- * Code's project.
+ * agent writes (`customer.json`), the one that passed a provider's echo, the one that waits for approval, the one whose
+ * answer may have a fake left in its text, and Claude Code's project.
  */
 async function lookups(browser, origin) {
   const page = await browser.newPage()
@@ -229,10 +238,13 @@ async function lookups(browser, origin) {
       if (!opaque) throw new Error('no exchange passes a provider echo in the mock')
       const waiting = initialExchanges.find((exchange) => exchange.summary.block_reason === 'body-new-parts-waiting')
       if (!waiting) throw new Error('no exchange waits for approval in the mock')
+      const leftover = initialExchanges.find((exchange) => (exchange.response?.leftovers ?? []).length > 0)
+      if (!leftover) throw new Error('no answer may have a fake left in its text in the mock')
       return {
         exchange: write.summary.id,
         coverage: opaque.summary.id,
         waiting: waiting.summary.id,
+        leftover: leftover.summary.id,
         project: projectOfAgent('claude-code').id,
       }
     }, BASE)

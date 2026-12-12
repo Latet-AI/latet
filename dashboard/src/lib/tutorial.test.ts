@@ -508,7 +508,7 @@ describe('Enter means Next', () => {
 const KEY = 'Qm7 xT2 pLw 9Rk 3Jd 8Hv'
 const KEY_FAKE = 'Zc4 bN1 vXu 6Es 5Ga 2Fy'
 const EMAIL = 'james.wilson@acme.com'
-const EMAIL_FAKE = 'emily.adams@proseware-4795.example'
+const EMAIL_FAKE = 'anna.walsh@proseware-4795.example'
 const PHONE = '+44 20 7946 0958'
 const PHONE_FAKE = '+44 28 9578 4573'
 
@@ -659,8 +659,8 @@ describe('targetOf: what the page points at in a request', () => {
   it('is the same for the part that shows what the local reviewer found under the request: its values, masked or in clear', () => {
     // The reviewer's finds are masked by a rule of its own (`llm:<category>`); the ward it leaves alone stays in the text.
     const ticket = 'Daniel Okafor is on Ward 7B.'
-    const ticketMasked = ticket.replace('Daniel Okafor', 'Thomas Adams')
-    const person = replacement('Daniel Okafor', 'Thomas Adams', { original: ticket, masked: ticketMasked }, { type: 'PERSON', class: 'LLM', rule: 'llm:person' })
+    const ticketMasked = ticket.replace('Daniel Okafor', 'Thomas Reed')
+    const person = replacement('Daniel Okafor', 'Thomas Reed', { original: ticket, masked: ticketMasked }, { type: 'PERSON', class: 'LLM', rule: 'llm:person' })
     const detail = detailOf([slotOf('read the ticket', 'read the ticket', []), slotOf(ticket, ticketMasked, [person], { kind: 'tool_result' })])
     const reviewed = (extra: Partial<TutorialShown>): TutorialShown => ({ component: 'review', exchange: 'ex_1', part: 'request', slot: 1, ...extra })
     expect(targetOf(detail, reviewed({ highlight: ['Daniel Okafor'] }))).toEqual({ pairs: ['ex_1:1:0'], blocks: [] })

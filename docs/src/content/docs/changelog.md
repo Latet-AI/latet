@@ -12,6 +12,215 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.18.0 (2026-12-12)
+
+Latet 0.18.0 puts back the fakes a model rewrote, on every path, and reports where one may be left.
+An application written for 0.17 (an n8n node of version 1, `latet-client` 0.1.0) gets the unmask of
+0.17, the fakes as they were given and nothing more, until its key checks every unmask
+(`latet server keys check-every-unmask`) or it moves to a client that asks for the check.
+
+- **Fakes a model rewrote come back, or are reported.** A model that was given fakes does not always
+  write them as it got them: it regroups an IBAN, drops a phone number's country code, calls a person
+  by the first name alone. Latet put a fake back only where the answer held it as it was given, so
+  the others stayed in the answer, where a customer or a file could get them: a wrong value, never a
+  leak, as the real one never reached the model. Latet now puts such a fake back where that is safe,
+  in the layout the model chose, in an agent's conversation (through the gateway and the Claude Code
+  plugin) and in a checked unmask of the applications API, and reports each place where a fake may
+  still be left, by one reason (`ambiguous`, `name-part`, `digits`, `number`, `accents`,
+  `translated` or `not-checked`), never by the text there. A first name or a surname alone, an
+  initial with the surname, and the codes and amounts of strict data mode come back too, where the
+  conversation, or the unmask's `shown`, holds that fake. What is not detected: a paraphrase, a
+  nickname, a number in words, a name in another alphabet, a city named in another language outside
+  a table of three towns, and a number the model computed from fakes. See
+  [Restoring answers](../concepts/restoring-answers/), which has the table of each case on each path.
+- **The applications API: a checked unmask, asked for or set for a key.** An unmask is checked when
+  it sends `"check": true` or `shown` (the masked text the model was given for each text), or when
+  its key checks every unmask; any other is restored exactly as 0.17 restored it, at the same speed,
+  and answers its text and `restored` alone. A checked unmask answers `unrestored` (the places where
+  a fake may be left), `restored_parts` (each place where a part of a person's name came back alone)
+  and, with `shown`, `shown_mismatch` (a text that holds a whole fake its entry does not, the one way a
+  wrong entry shows: each entry must be the masked text of its own text, or an answer that names a
+  customer by the first name alone can get another customer's first name back). Without `shown`, most
+  IBANs and card numbers come back from another layout, a phone number, a VAT number or an ID never,
+  and a name only whole. A checked unmask takes longer: with a key of 200,000 values, 1,278 log lines
+  a second against 2,775 for one that is not checked, and a call of 100 replies with their prompts as
+  `shown` in 362 ms. A call of 1,000 ordinary replies is checked whole, sent alone or with their
+  prompts; past what one call looks up, the texts that remain are `not-checked`, never those read
+  before. `latet server keys check-every-unmask KEY on` checks every unmask of a key with no change to
+  the application, which still reads only the text and `restored`; `keys list` marks such a key, and
+  `key.updated` records the change. The administration log's `apps.unmasked` adds, for a checked
+  unmask, the texts sent with `shown`, the values restored from another layout (`loose`), the parts of
+  names restored alone, the places listed, the texts `not-checked` and those with `shown_mismatch`.
+  See [A model's answer](../applications/#a-models-answer).
+- **Agents: reported, and held if you choose.** In an agent's conversation, a place where a fake may
+  be left gives the exchange the flag *Fake may be left*, by which **Live** filters, and the exchange
+  marks each place in the answer with its reason; Latet Enterprise's SIEM gets the places counted by
+  reason (`leftovers`) and a `leftover` event for a tool input of the Claude Code plugin. The rules are
+  sized for what agents write: the last digits of a fake are reported from six, or from four for a
+  card number, an IBAN or a phone number of the same request after a mask (`**** 4821`) or words such
+  as `ending in`, in the five languages. An answer Latet could not read, in a conversation that holds
+  a fake, is reported `not-checked`, never passed as clean. The new rule `leftovers: hold` (the
+  default is `report`) also stops, before it runs, a tool call with a place or whose check could not
+  run, and an answer, or the rest of one, that Latet could not read: Claude Code with the plugin denies
+  the call with Latet's words, and the model reads them; Codex shows the turn failed and does not try
+  again; the other protocols end the answer with an error that carries the words. Calls of the same
+  answer that ended before the held one have reached the agent already. Prose is never held. It is set
+  in the dashboard's **Rules** page or in `config.yaml`, for a project (a repository's `latet.yaml`
+  may only hold), in a rules file, and with Latet Enterprise in a company policy that locks it. See
+  [Hold a tool call](../concepts/restoring-answers/#hold-a-tool-call).
+- **A number in a tool call's JSON stays the fake, and is reported.** A fake the model wrote as a
+  JSON number in a tool call's arguments came back as its value through the gateway, which then sent
+  that value back to the provider in clear with the next request, as Latet knows a tool call that
+  comes back by its strings alone. Such a number now stays the fake and is reported (held under
+  `hold`), on the gateway and in a Claude Code tool input, where the plugin passed it to the tool
+  unchecked. A tool that takes amounts or phone numbers as JSON numbers gets the fake; an amount of
+  strict data mode still comes back by its value inside a string.
+- **An ordinary word is no longer restored as a name.** A part of a person's fake came back wherever
+  it stood as a word: with `Marco Rossi` masked as `Luca Gentile`, a reply opening `Gentile cliente`
+  came back `Rossi cliente`, and in a conversation `the Green button` could take a real surname. A
+  part that is an ordinary word of the five languages now comes back only inside the whole fake;
+  alone it stays as written, reported `name-part` where that person is in scope.
+- **A first name two people share stays as the fake.** Where two people an agent's conversation was
+  shown have fakes that share a part of the name (two fakes named Marco), that part, used alone in
+  the model's answer, came back as one of the two, whichever came first. It now stays as the model
+  wrote it, and is reported `ambiguous`; each full name still comes back.
+- **The domain of a fake address, written alone, comes back in a conversation.** An agent's
+  conversation shown `marco.rossi@acme.it` left the domain of its fake, written alone
+  (`see margie-6e5a.example`), as the fake, with nothing said, where the applications API put back
+  `acme.it`. It now comes back, through the gateway and in the plugin; where a server's store cannot
+  say yet which domain an address taught the vault, that conversation's answers are reported
+  `not-checked` until it can.
+- **Larger lists of fake names.** A person's fake is drawn from 753 Italian first names and 8,135
+  Italian surnames (from Wikidata), and 10,000 English first names and 10,000 surnames (from the US
+  Social Security Administration and the 2010 US Census), where a vault of many people drew the same
+  few names again. A name that is a frequent word, a month or a weekday of the five languages, a
+  common technical word, or a noun or an adjective of the five languages is left out, so no part of a
+  new fake is an ordinary word. The fakes a vault holds stay. The sources are credited in
+  `THIRD_PARTY_NOTICES.md`.
+- **The tutorial's people have plain names**, the same at every run and at every Start over (Laura
+  Bennett, `laura.bennett@...`).
+- **`latet-client` 0.2.0 and the n8n nodes 1.1.0.** `latet.unmask(texts, shown=...)` asks the server
+  to check every text, sends the masked texts (`shown` always named), and `UnmaskResult` gains
+  `unrestored`, a list of `Unrestored(type, entity_class, start, end, reason)` (`None` from a server
+  before 0.18.0, which checks nothing), `restored_parts` and `shown_mismatch`. `unmask_runnable`
+  takes `{"text": answer, "shown": prompt}`, the prompt a string, a prompt template's value or a
+  message, and with `result=True` gives the whole `UnmaskResult` ([RAG](../applications/rag/)). A
+  mapping or a set given as the texts is refused (`TypeError`), as their order is not the results';
+  `forget` still takes a set, or a mapping's keys, as 0.1.0 did. The n8n nodes add node version 2, which every new node gets: Unmask asks for the
+  check, takes a Masked Text and sends an item that may hold a fake to a second output, Needs Review,
+  or marks it, or stops the workflow (If a Fake May Be Left); it refuses a Masked Text that reads
+  another item (`.first()`, `.last()`, any `.all(` of another node) unless One Masked Text for All Items is on, sends items of
+  different texts that share one Masked Text to Needs Review (`sharedMaskedText`), counts the parts of
+  names restored alone (`restoredParts`, and A Name Used Alone to review them), and sends 100 items a
+  call unless Batch Size is set. An Unmask of node version 2 needs Latet 0.18.0 or later; nodes of
+  version 1 work as before, but for the fix of Continue On Fail, which gives an item that failed as
+  `error` alone in every operation ([n8n](../applications/n8n/), which also says where the fakes are
+  kept).
+- **A server: the tables change.** Migration 020 adds a table for the vaults' loose keys, the keyed
+  hashes of the letters and digits of a fake and of its value, of a phone number's national number
+  and of the words of persons' fakes, each with its print
+  ([what the server stores](../concepts/server/#what-the-server-stores)), and builds as it runs an
+  index of each vault's entries by type: about 5 s for 2 million entries, 10 to 25 s for 10 million,
+  1 to 2 minutes on slow disks. Migration 021 adds each API key's setting `check_every_unmask`, off.
+  Migration 704 adds a column where each company approval keeps, sealed and apart from the
+  approval, what its decision weighed: a renewal reads it, a read of the approvals never does. Every
+  server applies it, with or without a license. Take a copy of the database with `pg_dump`, stop every instance, run `latet server migrate` once
+  with 0.18.0 and start them all with it
+  ([Server operations](../concepts/server-operations/#upgrading-and-adding-instances)): an instance
+  of an earlier release writes no loose keys for the values it keeps, and retires none for the fakes
+  it forgets or gives anew. After the start, each vault's loose keys are made once, in the background;
+  until a key's are made, every text its unmask checks is answered `not-checked`; and until a vault's
+  are made, every answer in an agent's conversation of that space that holds a fake of a phone
+  number, an IBAN, a card, a VAT number or an ID is reported `not-checked`, and stopped under
+  `leftovers: hold`. An instance makes them one vault at a time, a waiting person's before a waiting API key's (one
+  under way ends first): set a
+  locked `hold` once the first are made, or expect such stops meanwhile. The loose keys'
+  prints count in an index's 16,777,216 prints (a phone number up to four, an IBAN or a card number
+  two, a person two or three); a vault whose words fit and whose loose keys do not keeps an index of
+  its words, and looks its loose keys up in PostgreSQL. A database that ran migration 020 from a
+  build of the repository made before this release must be made again: that migration changed. A fake
+  retired before 0.18.0 (its value forgotten, or the fake given anew) has no loose keys, so a fake
+  drawn later may share its letters and digits. Written as it was, the old fake is never restored;
+  regrouped, in an old text, it could come back as the newer fake's value. That takes an IBAN or a
+  card number of 12 drawn characters or more whose newer fake shares them, a chance near one in
+  10<sup>12</sup>, or a newer fake that the call's `shown` holds: this is the risk that remains.
+- **What it costs an agent.** Restoring a streamed answer takes as long as in 0.17 (1.01 times, a
+  conversation of 1,000 values, 300 of them phone numbers, IBANs, card numbers and IDs). Slower: the
+  first time a conversation's fakes of those kinds are judged, about 15 ms for 300 new ones, about 6 ms
+  of it reading each phone number once in each process; when the vault changed between a request and
+  its answer, the restores are made again, so that answer's stream takes 1.1 times as long, the
+  plugin's restore 1.45 times, and the request's step that makes them about 30 ms more at 1,000 values.
+  A conversation of 1,000 values keeps about 3.9 MB of restores in memory, at most 16 conversations' of
+  them outside a server. Checking each answer for places where a fake may be left, which runs by
+  default, adds about 2.4 ms for each 10 KB of it: with the check, a streamed answer takes 1.26 times
+  as long as in 0.17, and the plugin's restore 2.25 times.
+- **The security team renews the company's approvals, with Latet Enterprise.** An approval of
+  something new lasts 90 days, and nobody could renew one: on its last day each busy part stopped
+  everyone at once until a new card was decided. *Renew*, on *Approved by your security team*, now
+  grants one in use anew for 90 days from then, as an approval is granted: by someone of the
+  security role, while central approvals are on, under the requesters' rule. A renewal is weighed
+  under that rule twice, and must pass both: on what the approval kept of its decision (who had met
+  the part, and who controlled each API key among them then), and as things stand now. An approval
+  made by 0.17.0 or earlier kept none of it, nor did one whose part about a thousand people or more
+  met: nobody renews it (`not-renewable`), and once it ends, the next request that carries it opens
+  a new card. The list marks each approval that ends within 7 days and says how many do. A renewal
+  is in the administration log as `approval.new_part`, with the decision `renew`. A person's renewal
+  of their own approval of something new is now refused when the approval was revoked meanwhile, as
+  the security team's is: it extended the revoked approval before. See [Central
+  approvals](../enterprise/approvals/#new-in-requests).
+- **Keys nobody controls count together as one person, with Latet Enterprise.** Under central
+  approvals, someone of the security team who met a new part approves it for everyone only when two
+  other people met it too. The administration could make API keys that nobody controls and hand out
+  their tokens: someone of the security team holding the tokens of two such keys counted as three
+  people, and approved alone what they had sent. API keys that nobody controls now and nobody
+  controlled when they met the part, and people deleted since, now count together as one other
+  person, however many of them met it. See [Who may
+  decide](../enterprise/approvals/#who-may-decide).
+- **A card nobody decides ends after 30 days.** A card of something new waited until someone decided
+  it or a newer one pushed it out: an undecided company card kept its requester's text, and one of
+  the company's 512 places, long after the last request that carried it, and on a computer `latet
+  doctor` kept warning about it. A card now ends by itself 30 days after it opened, whether it is a
+  person's, an API key's or the company's, and approves nothing: the next request that carries what
+  it held opens a new card, one of the hour's 12. A card older than that ends at the upgrade. A
+  card's 30 days, a refused part's and those of the record of who met each new part are counted in
+  elapsed time, so that none ends an hour early or late when the clocks change. See [Approving what
+  is new](../getting-started/upgrading-to-0-11/#approving-what-is-new).
+- **12 new cards an hour on all of a server's instances together.** A person or an API key opens at
+  most 12 new cards an hour, but each instance of a server counted its own: cards refused on one
+  instance, a restart or a space closed while idle let someone open 12 more in the same hour. The
+  count is now one for the whole server, kept in Valkey under a keyed hash that names nobody. When
+  Valkey does not answer within half a second, each instance counts on its own for the next 30
+  seconds, as the limits on sign-in attempts do.
+- **A disabled API key's approval is revoked without enabling the key.** `latet server new-parts
+  revoke` refused the approval of a disabled key until the key was enabled again, and from that
+  moment the approval let its requests through until it was revoked. It now revokes it while the key
+  stays disabled. Disabling a key still leaves its approvals as they are. See [Server
+  administration](../reference/server-administration/#new-parts-of-an-api-key).
+- **A group SCIM pushes is named by its ID, with Latet Enterprise.** A SCIM token names its groups
+  as it likes, a person's e-mail or name included. One that had moved Alice's e-mail away could name
+  a group of its own after it, and `latet server roles grant alice.rossi@acme.com admin` then gave
+  the role to that group. `latet server roles` and `latet server controllers` now take a group SCIM
+  pushed by its ID alone (`latet server groups list` shows it), and refuse its name; a group made by
+  hand or for the sign-in settings is still named by its name. A name shaped like a person's ID
+  (`u_…`) names that person alone, and no group may take one: SCIM's change is refused, and so is
+  the next save of sign-in settings that map a provider's group to such a group. Every `latet`
+  before 0.18.0 finds such a group by its name on the administrator's computer, where the server
+  cannot refuse it: update `latet` on the computers administrators use it from. See [Sign-in, groups
+  and roles](../enterprise/sign-in/#the-first-administrator).
+- **The daily check of new agent versions opens issues.** The check that runs the newest Claude Code
+  and Codex through Latet each day failed alike on anything new, and only the e-mail of a failed run
+  told anyone. It now sorts what it finds in three: what stops a person (a refusal, an agent that
+  crashed or hung, and, on a released version, something new that waits for an approval), what the
+  check could not see, and news on a version not released yet; the first two fail the run, news does
+  not. Besides each request's body, it reads its method, path, query and headers, as the gateway
+  does. A second job, which runs none of the agents' code, opens a GitHub issue labelled
+  `agent-drift` for each agent family that breaks, comments on it when that changes and closes it
+  once the family works again, and one for news, each new name told once; new issues are assigned to
+  the login the repository variable `AGENT_DRIFT_ASSIGNEE` names.
+- **Releases are built with no cache.** The release and the documentation site restore no cache, and
+  every action of the release and of the daily check runs by its commit, so that nothing the daily
+  check runs can reach what a release builds.
+
 ## 0.17.0 (2026-12-06)
 
 - **Who met a new part is remembered for 30 days, with Latet Enterprise.** Under central approvals,

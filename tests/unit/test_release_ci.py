@@ -3,6 +3,7 @@
 import copy
 import importlib.util
 import io
+import re
 from pathlib import Path
 
 import pytest
@@ -337,3 +338,63 @@ def test_every_release_job_depends_on_ci_and_checkouts_use_verified_commit():
             if step.get("uses", "").startswith("actions/checkout@"):
                 assert step["with"]["ref"] == "${{ needs.ci.outputs.commit }}"
                 assert step["with"]["persist-credentials"] is False
+
+
+WORKFLOWS = ROOT / ".github" / "workflows"
+# A step's action by its commit, the tag it was taken from in a comment: ``uses: owner/repo@<40 hex> # v4``.
+PINNED = re.compile(r"\s*(?:- )?uses: ([\w.-]+/[\w.-]+)@([0-9a-f]{40}) # (v[0-9][\w./-]*)")
+
+
+def pinned(workflow: str) -> list[tuple[str, str, str]]:
+    """Each action of ``workflow`` as its ``uses:`` line names it: the action, its commit and the tag in its comment;
+    a line of another form fails."""
+    found = []
+    for line in (WORKFLOWS / workflow).read_text(encoding="utf-8").splitlines():
+        if "uses:" in line and not line.lstrip().startswith("#"):
+            matched = PINNED.fullmatch(line)
+            assert matched is not None, line
+            found.append((matched[1], matched[2], matched[3]))
+    return found
+
+
+@pytest.mark.parametrize("workflow", ["release.yml", "agent-drift.yml"])
+def test_every_action_of_the_release_and_of_the_drift_check_is_pinned_by_its_commit(workflow):
+    """A tag can be moved by whoever takes an action's repository over: the release (which publishes) and the drift
+    check (whose second job writes issues) run each action by its full commit, the tag it was taken from beside it."""
+    actions = pinned(workflow)
+    assert actions
+    loaded = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))
+    uses = [step["uses"] for job in loaded["jobs"].values() for step in job["steps"] if "uses" in step]
+    assert uses == [f"{action}@{commit}" for action, commit, _tag in actions]
+    # One commit for each action and tag, wherever it is used.
+    commits: dict[tuple[str, str], set[str]] = {}
+    for action, commit, tag in actions:
+        commits.setdefault((action, tag), set()).add(commit)
+    assert all(len(found) == 1 for found in commits.values()), commits
+
+
+@pytest.mark.parametrize("workflow", ["release.yml", "docs.yml"])
+def test_neither_the_release_nor_the_documentation_site_restores_a_cache(workflow):
+    """The daily drift check runs the agents' newest code from npm on the default branch, where a process can write
+    cache entries that every other ref restores: the release, and the documentation the site deploys, restore none.
+    No `cache` of setup-node's (nor its automatic one), setup-uv's turned off, no cache action, no image layer cache."""
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+    assert "actions/cache" not in text and "cache-from" not in text and "cache-to" not in text
+    steps = [step for job in yaml.safe_load(text)["jobs"].values() for step in job["steps"]]
+    nodes = [step for step in steps if "/setup-node@" in step.get("uses", "")]
+    uvs = [step for step in steps if "/setup-uv@" in step.get("uses", "")]
+    assert nodes
+    # The tag each action was taken from: its comment where it is pinned by its commit (the release), else its own.
+    tags: dict[str, str] = {}
+    if workflow == "release.yml":
+        tags = {f"{action}@{commit}": tag for action, commit, tag in pinned(workflow)}
+    for step in nodes:
+        given = step.get("with", {})
+        assert "cache" not in given and "cache-dependency-path" not in given, given
+        # setup-node turns a cache on by itself from v5, where a package.json names npm as its package manager.
+        uses: str = step["uses"]
+        tag = tags.get(uses, uses.rpartition("@")[2])
+        if int(tag.removeprefix("v").split(".")[0]) >= 5:
+            assert given.get("package-manager-cache") is False, step["uses"]
+    for step in uvs:
+        assert step.get("with", {}).get("enable-cache") is False

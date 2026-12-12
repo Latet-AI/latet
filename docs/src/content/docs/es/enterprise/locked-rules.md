@@ -56,6 +56,10 @@ predeterminado de Latet, escríbelo en el archivo.
   ([Nuevos miembros y valores](../../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores)).
   `unknown_members: check` no bloquea nada, porque cualquiera puede preguntar o rechazar. Con aprobaciones centrales, lo
   que espera lo decide el equipo de seguridad, para todos ([Nuevo en las peticiones](../approvals/#nuevo-en-las-peticiones)).
+- **Llamadas a herramientas en las que puede quedar un valor ficticio:** `leftovers: hold` las detiene antes de que se
+  ejecuten, para cada persona y clave de API y en cada proyecto, y los ajustes propios de nadie las devuelven a
+  `report` ([Retener una llamada a una herramienta](../../concepts/restoring-answers/#retener-una-llamada-a-una-herramienta)).
+  `leftovers: report` no bloquea nada.
 
 `latet policy check policy.yaml` lee un archivo antes de ponerlo en vigor: qué bloquea, qué deja a cada persona, de
 quién cuentan las excepciones y qué no se pudo leer en él. Un ajuste con un error, o escrito sin valor (`ocr:` solo),

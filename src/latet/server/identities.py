@@ -120,14 +120,16 @@ EXTERNAL_ID_LENGTH = 255  # characters of the id another system gave an identity
 VAULT_LIMIT_LEAST, VAULT_LIMIT_MOST = 1_000, 100_000_000
 SAY_EVERY = 60.0  # seconds between two lines of the log about rows that do not hold
 _COLUMNS: Final = (
-    "i.id, i.name, i.email, i.kind, i.disabled, i.created, i.last_seen, i.source, i.external_id, i.vault_limit"
+    "i.id, i.name, i.email, i.kind, i.disabled, i.created, i.last_seen, i.source, i.external_id, i.vault_limit,"
+    " i.check_every_unmask"
 )
 _SELECT: Final = f"SELECT {_COLUMNS} FROM identities i"  # noqa: S608 - built from this module's constants alone
 # An identity made, with the columns of ``_COLUMNS`` as its row has them: none made when the id is taken.
 _INSERTED: Final = (
     "INSERT INTO identities (id, kind, name, email, created, source, external_id)"
     " VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING"
-    " RETURNING id, name, email, kind, disabled, created, last_seen, source, external_id, vault_limit"
+    " RETURNING id, name, email, kind, disabled, created, last_seen, source, external_id, vault_limit,"
+    " check_every_unmask"
 )
 # An identity with the columns of the token it is found by, for the tag to be checked on.
 _OF_TOKEN: Final = (
@@ -380,6 +382,9 @@ class Identity:
     external_id: str | None = field(repr=False)
     # An API key's own limit of values in its vault (1,000 to 100,000,000); None: the server's (``vault_limit``).
     vault_limit: int | None = None
+    # An API key's own setting: every unmask of the key is checked, as if it sent "check": true (``bridge.apps``), so
+    # that an application written for 0.17 gets the loose restore and the checks unchanged. Never a person's.
+    check_every_unmask: bool = False
 
     def ref(self) -> IdentityRef:
         return IdentityRef(self.id, self.name, self.kind)
@@ -423,7 +428,9 @@ class Changes:
 
 
 def _identity(row: Any) -> Identity:
-    return Identity(row[0], row[1], row[2], row[3], bool(row[4]), row[5], row[6], row[7], row[8], row[9])
+    return Identity(
+        row[0], row[1], row[2], row[3], bool(row[4]), row[5], row[6], row[7], row[8], row[9], row[10] is True
+    )
 
 
 def _fresh(entry: tuple[Identity | Grant, float] | None, now: float) -> bool:
@@ -641,7 +648,7 @@ class Identities:
             row = conn.execute(query, (digest,)).fetchone()
         if row is None:
             return None
-        identity, (token_id, hashed, route, tag, permissions) = _identity(row), row[10:15]
+        identity, (token_id, hashed, route, tag, permissions) = _identity(row), row[11:16]
         granted = self._granted(token_id, identity.id, hashed, route, tag, permissions)
         if granted is None:
             self._tampering.met("a token")
@@ -1081,6 +1088,25 @@ class Identities:
                 "UPDATE identities SET vault_limit = %s WHERE id = %s AND kind = 'key'"
                 " AND vault_limit IS DISTINCT FROM %s",
                 (limit, identity_id, limit),
+            ).rowcount
+            if done:
+                changes.told.append((identity_id, "updated"))
+        return bool(done)
+
+    def check_unmasks(self, identity_id: str, every: bool, *, within: Changes | None = None) -> bool:
+        """Set an API key's ``check_every_unmask``: with ``every``, each unmask of the key is checked, as if it sent
+        ``"check": true`` (``bridge.apps``); without, only those that ask. True when it changed the setting; False when
+        there is no such API key (a person has no applications API) or it had that setting already (nothing changed,
+        and nothing is told to the other instances). The instances are told the identity was ``updated``: each forgets
+        what it kept of it, and the gate hands the next call of its tokens on with the setting as it is now. Raises
+        ValueError, nothing changed, for anything but True or False."""
+        if type(every) is not bool:
+            raise ValueError("check_every_unmask is true or false")
+        with self._within(within) as changes:
+            done = changes.conn.execute(
+                "UPDATE identities SET check_every_unmask = %s WHERE id = %s AND kind = 'key'"
+                " AND check_every_unmask <> %s",
+                (every, identity_id, every),
             ).rowcount
             if done:
                 changes.told.append((identity_id, "updated"))

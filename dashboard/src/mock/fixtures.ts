@@ -11,6 +11,7 @@ import type {
   Integrations,
   LaunchCategory,
   Leak,
+  LeftoverPlace,
   Mode,
   ReviewerPrompt,
   Slot,
@@ -116,7 +117,18 @@ const LEAKED_PG = chars(rng, ALNUM, 16)
 export interface MockResponse {
   headers: Header[]
   text: Part[]
-  tools: { name: string; args: Part[] }[]
+  tools: { name: string; args: Part[]; leftovers?: MockPlace[] }[]
+  /** Where a fake may be left in its text (plan 2's Task 11). */
+  leftovers?: MockPlace[]
+}
+
+/** A place of an answer where a fake may be left, as the guard reports it: `at` is the text there, as the model wrote
+ * it and as the agent got it (nothing was put back), which the API places by offsets. */
+export interface MockPlace {
+  at: string
+  type: string
+  class: string
+  reason: string
 }
 
 /** A leak of a mock request; `value` is the text in one of its blocks that stopped it, which the API places by offsets. */
@@ -204,6 +216,9 @@ interface ExchangeInput {
   /** What the daemon told the agent when it stopped the request. */
   blockReason?: string
   images?: MockImage[]
+  /** Places of its answer counted and not placed (a part not checked, a tool's arguments that arrive whole), by reason:
+   * added to those its response places. */
+  unplaced?: Record<string, number>
 }
 
 // The request profile a protocol's main call is admitted by, as the history names it.
@@ -233,6 +248,11 @@ export function makeExchange(input: ExchangeInput): MockExchange {
   const leaks = input.leaks ?? []
   const flags = [...(input.flags ?? [])]
   if (leaks.some((l) => !l.allowed) && !flags.includes('leak')) flags.push('leak') // let-through details are no leak
+  // The places of its answer where a fake may be left, by reason, as the recorder counts them (Task 10b).
+  const leftovers: Record<string, number> = { ...input.unplaced }
+  const places = [...(input.response?.leftovers ?? []), ...(input.response?.tools.flatMap((tool) => tool.leftovers ?? []) ?? [])]
+  for (const place of places) leftovers[place.reason] = (leftovers[place.reason] ?? 0) + 1
+  if (Object.keys(leftovers).length > 0 && !flags.includes('leftover')) flags.push('leftover')
   const bodyBytes = input.slots.reduce((n, s) => n + textOf(s.parts, 'sent').length, 0) + 2400
   return {
     summary: {
@@ -258,11 +278,17 @@ export function makeExchange(input: ExchangeInput): MockExchange {
       by_class: countClasses(input.slots),
       by_module: countModules(input.slots),
       restored,
+      leftovers,
       flags,
-      verified: input.mode !== 'passthrough' && leaks.length === 0 && !flags.includes('blocked'),
+      // A tool's input the Claude Code plugin restored is no request: nothing was checked on its way out.
+      verified: input.mode !== 'passthrough' && leaks.length === 0 && !flags.includes('blocked') && input.path !== '/plugin/tool-input',
       ...(input.blockReason ? { block_reason: input.blockReason } : {}),
       // What Latet read of it and what let it through (P2-7): every part read, unless a variant below says otherwise.
-      coverage: flags.includes('blocked') || input.transport === 'plugin' ? 'unknown' : 'complete-accounting',
+      // One the rule hold stopped at its answer was read and sent whole: its coverage is its own.
+      coverage:
+        (flags.includes('blocked') && input.blockReason !== 'leftover-held') || input.transport === 'plugin'
+          ? 'unknown'
+          : 'complete-accounting',
       launch: input.transport === 'plugin' ? null : (LAUNCH_OF[input.agent] ?? null),
       passes: [],
       // The mode that decided a member no request profile names (none here): an observed check records none.
@@ -293,6 +319,20 @@ function placed({ value, class: cls, rule, ...leak }: MockLeak, slots: readonly 
   const masked_start = count(slot.masked, slot.masked.indexOf(value))
   const start = count(original, original.indexOf(value))
   return { ...leak, block: slot.block, masked_start, masked_end: masked_start + size, class: cls, rule, start, end: start + size }
+}
+
+/** The places of a text of an answer as the API gives them: each found in the text as the model wrote it and as the
+ * agent got it (code points). */
+function leftoverPlaces(places: readonly MockPlace[] | undefined, masked: string, restored: string): LeftoverPlace[] | undefined {
+  if (!places?.length) return undefined
+  const count = (text: string, at: number) => [...text.slice(0, at)].length
+  return places.flatMap(({ at, ...place }) => {
+    const [inModel, inAgent] = [masked.indexOf(at), restored.indexOf(at)]
+    if (inModel < 0 || inAgent < 0) return []
+    const size = [...at].length
+    const [masked_start, start] = [count(masked, inModel), count(restored, inAgent)]
+    return [{ ...place, masked_start, masked_end: masked_start + size, start, end: start + size }]
+  })
 }
 
 /** The detail as the API returns it, originals rebuilt from the vault as it is now. */
@@ -335,8 +375,16 @@ export function detailOf(exchange: MockExchange): ExchangeDetail {
             text_spans: text.replacements,
             tool_calls: response.tools.map((tool) => {
               const args = annotate(tool.args, vault, restore)
-              return { name: tool.name, args_masked: args.masked, args_restored: args.original, spans: args.replacements }
+              const leftovers = leftoverPlaces(tool.leftovers, args.masked, args.original)
+              return {
+                name: tool.name,
+                args_masked: args.masked,
+                args_restored: args.original,
+                spans: args.replacements,
+                ...(leftovers ? { leftovers } : {}),
+              }
             }),
+            ...(response.leftovers ? { leftovers: leftoverPlaces(response.leftovers, text.masked, text.original) } : {}),
           }
         : null,
     leaks: exchange.leaks.map((leak) => placed(leak, slots)),
@@ -926,9 +974,11 @@ const codex: MockExchange[] = [
         CLIENT_NINO,
         '. The IBAN at the bottom of the page comes from `company.iban`: for 4822 it is ',
         SUPPLIER_IBAN,
-        ', which matches the CSV.',
+        ', which matches the CSV. For 4821 the CSV has the account ending in 9985, so its page is right too.',
       ],
       tools: [],
+      // The fake IBAN's last digits, written without the rest of it: nothing to put back, so left as written.
+      leftovers: [{ at: '9985', type: 'IBAN', class: 'PII', reason: 'digits' }],
     },
   }),
   makeExchange({
@@ -1137,6 +1187,98 @@ const others: MockExchange[] = [
   }),
 ]
 
+// In the Claude Code session, a tool's input the plugin restored, kept because a fake may be left in it: the model
+// searched for the last digits of the customer's fake IBAN, which the real fixture does not hold. No request: never sent
+// nor stopped. Made after the others, so that their ids stay as they were.
+const ccToolInput: MockExchange = makeExchange({
+  ...ccCommon,
+  transport: 'plugin',
+  path: '/plugin/tool-input',
+  headers: [
+    ['user-agent', 'claude-cli/plugin'],
+    ['x-claude-code-session-id', '3f2a9c1e-6b7d-4e21-9a0f-5c8d2e7b1a43'],
+  ],
+  ts: NOW - 30 * MIN,
+  model: null,
+  status: null,
+  latency: 2,
+  overhead: null,
+  tokens: null,
+  slots: [],
+  response: {
+    headers: [],
+    text: [],
+    tools: [
+      {
+        name: '',
+        args: ['{"command":"grep -rn 089985 test/fixtures","description":"Find the customer by the last digits of the IBAN"}'],
+        leftovers: [{ at: '089985', type: 'IBAN', class: 'PII', reason: 'digits' }],
+      },
+    ],
+  },
+})
+
+/**
+ * ?mock-held: two exchanges the rule hold (`leftovers: hold`) stopped, made only when asked for, after the others, so
+ * that every other id stays as it was, and kept out of the sample otherwise, whose counts the screenshots show. A Codex
+ * turn whose answer stopped at a shell call writing the last digits of the customer's fake IBAN (the request went,
+ * masked; the call never reached the agent), and a tool's input the Claude Code plugin denied for the same.
+ */
+export function heldExchanges(): MockExchange[] {
+  return [
+    makeExchange({
+      ...codexCommon,
+      ts: NOW - 2 * DAY,
+      latency: 6120,
+      overhead: 12,
+      tokens: { input: 9120, output: 214, cache_read: 0, cache_write: 0 },
+      slots: [cxInstructions, cxShellTool, cxEnvironment, cxPrompt],
+      flags: ['blocked'],
+      blockReason: 'leftover-held',
+      response: {
+        headers: codexResponseHeaders,
+        text: ['Looking for the customer in the fixtures first.'],
+        tools: [
+          {
+            name: 'shell',
+            args: ['{"command":["grep","-rn","089985","test/fixtures"]}'],
+            leftovers: [{ at: '089985', type: 'IBAN', class: 'PII', reason: 'digits' }],
+          },
+        ],
+      },
+    }),
+    makeExchange({
+      ...ccCommon,
+      transport: 'plugin',
+      path: '/plugin/tool-input',
+      headers: [
+        ['user-agent', 'claude-cli/plugin'],
+        ['x-claude-code-session-id', '3f2a9c1e-6b7d-4e21-9a0f-5c8d2e7b1a43'],
+      ],
+      ts: NOW - 2 * DAY + 5 * MIN,
+      model: null,
+      status: null,
+      latency: 2,
+      overhead: null,
+      tokens: null,
+      slots: [],
+      flags: ['blocked'],
+      blockReason: 'leftover-held',
+      response: {
+        headers: [],
+        text: [],
+        tools: [
+          {
+            name: '',
+            args: ['{"command":"grep -rn 089985 test/fixtures","description":"Find the customer by the last digits of the IBAN"}'],
+            leftovers: [{ at: '089985', type: 'IBAN', class: 'PII', reason: 'digits' }],
+          },
+        ],
+      },
+    }),
+  ]
+}
+
 /**
  * The sample's coverage variants, on a few exchanges chosen by their place alone (the same at every load): an older
  * record whose coverage is unknown, a Claude Code request passed with values checked only, another that carried the
@@ -1159,7 +1301,7 @@ function coverageVariants(): void {
 }
 coverageVariants()
 
-export const initialExchanges: MockExchange[] = [...cc, ...ccOld, ...codex, codexWaiting, ...opencode, ...others].sort(
+export const initialExchanges: MockExchange[] = [...cc, ccToolInput, ...ccOld, ...codex, codexWaiting, ...opencode, ...others].sort(
   (a, b) => b.summary.ts - a.summary.ts,
 )
 
@@ -1360,6 +1502,7 @@ export const initialConfig: ConfigView = {
   dump_guard: null,
   images: 'allow',
   unknown_members: 'check',
+  leftovers: 'report',
   llm_review: { ...DEFAULT_REVIEW, enabled: true, model: 'bonsai2-27b', guidance: MOCK_GUIDANCE },
   live_review: { ...DEFAULT_LIVE, enabled: true },
   identity: {

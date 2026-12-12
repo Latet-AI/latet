@@ -39,7 +39,7 @@ from latet.ee.people_api import connect_command
 from latet.ee.routes import VIA, EeRoute, Refused, Who, json_body
 from latet.ee.scim import BASE, DAY, MOST_DAYS
 from latet.ee.server import DatabaseSecrets, DatabaseSettings, settings_in
-from latet.ee.settings import DEFAULT_SECRET, SSO_SECRETS, SsoSettings, _field_names
+from latet.ee.settings import DEFAULT_SECRET, SSO_SECRETS, SsoSettings, _field_names, mapping_problem
 from latet.logline import Paced
 from latet.server import egress
 
@@ -336,6 +336,8 @@ class SignInApi:
             if isinstance(found := _sso_of(raw), JSONResponse):
                 return found
             if (problem := issuer_problem(found.issuer)) is not None:
+                raise Refused(400, problem)
+            if (problem := mapping_problem(found)) is not None:  # before anyone is regrouped (as the store asks it)
                 raise Refused(400, problem)
             sso = found
 

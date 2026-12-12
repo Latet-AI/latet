@@ -31,7 +31,8 @@ its transaction, and again before its entries.
 
 Who calls: the event loop, awaiting each method; the work runs in this module's threads (``PARTS_THREADS``), never the
 event loop's, nor the default executor, which the spaces' builds hold. The administration's list and counts
-(``administration_cards``, ``waiting_counts``) run in its own threads."""
+(``administration_cards``, ``waiting_counts``) run in its own threads, and so do the counts of each requester's new
+cards in the hour, which every instance shares in Valkey (``ValkeyHour``)."""
 
 from __future__ import annotations
 
@@ -40,26 +41,37 @@ import contextvars
 import functools
 import json
 import logging
-import re
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from latet.gateway import declared_parts
 from latet.gateway.approved_parts import (
     APPROVAL_DAYS,
+    ISSUED_BY,
     ApprovedPart,
+    NotRenewable,
+    NotWeighed,
     PartsScope,
     PartState,
+    Weighed,
+    WeighedApart,
+    approval_state,
     end_at,
     from_record,
     issued_counts,
+    kept_apart,
+    renewable,
     room,
     to_record,
+    weighed_held,
+    weighed_opened,
 )
 from latet.gateway.cards import (
     DEFAULT_LIMITS,
@@ -68,9 +80,12 @@ from latet.gateway.cards import (
     CardsKept,
     CardStale,
     RefusedPart,
+    Slot,
     Tally,
     card_from_record,
     card_record,
+    card_waits,
+    days_after,
     refused_from_record,
     refused_record,
     scope_text,
@@ -79,10 +94,12 @@ from latet.gateway.cards import (
 )
 from latet.gateway.declared_parts import Declared, declared_at, declaring
 from latet.gateway.profile_ids import profile_label
+from latet.logline import Paced
 from latet.server.sealing import Sealer
 
 if TYPE_CHECKING:
     from latet.server.app import Server
+    from latet.server.bus import Bus
     from latet.server.db import Database
 
 log = logging.getLogger(__name__)
@@ -94,10 +111,27 @@ _LASTS = timedelta(days=APPROVAL_DAYS)
 # A renewal's end as the space's clock (the database's, as last read, carried on) reads it may be a moment past the
 # database's own time in the renewal's transaction: cut to it within this much, refused beyond.
 _RENEW_SLACK = timedelta(minutes=1)
-CARD_ID: Final = re.compile(r"c[0-9a-f]{10}")  # a card's id, as ``cards.card_id`` makes them
+# How much older than the time a ``DatabaseClock`` holds a reading of the database's clock may be and still be one of
+# two readings that crossed (the one that read first ending last), which is not taken: a reading older by more is the
+# database's clock set back, which is. No more than ``_RENEW_SLACK``, so that a step the clock does not follow never
+# refuses a renewal.
+CLOCK_CROSSING = timedelta(minutes=1)
 APPROVED: Final = "approval.new_part"
 REVOKED: Final = "approval.new_part.revoked"
 DECLARED_PART: Final = "approval.new_part.declared"  # a release declared what it approved: it grants nothing now
+# The kind of the limit that counts each requester's new cards in the hour on every instance (``ValkeyHour``).
+NEW_CARDS: Final = "new-cards"
+HOUR_THREADS = 4  # the threads ``ValkeyHour`` asks Valkey in, on each instance: one call at a time for each card book
+_HOUR_THREADS = ThreadPoolExecutor(HOUR_THREADS, thread_name_prefix="latet-cards-hour")
+# Seconds a count of ``ValkeyHour`` has to answer, its card book's lock held meanwhile: past it, the instance counts on
+# its own (well under Valkey's own ``bus.SOCKET_TIMEOUT``, which a Valkey that hangs would take each time).
+HOUR_DEADLINE = 0.5
+# Seconds the instance counts on its own, asking Valkey nothing, once it did not answer a count in time or failed it.
+HOUR_QUIET = 30.0
+HOUR_UNANSWERED = Paced()  # Valkey's failures to count a new card: said once a minute for the instance
+# Requesters an instance remembers past the hour of new cards at most (as ``machines.BUCKETS_KEPT`` remembers buckets):
+# the one remembered longest ago goes first, its next new card asking Valkey again.
+HOUR_PAST_KEPT = 10_000
 
 Kind = Literal["card", "tally", "refused", "approval"]
 # What a write's audit hook is given: the transaction's connection, the entry's actor, its action and its details.
@@ -153,12 +187,16 @@ _LOCK: Final = (
 _BUMP: Final = "UPDATE change_counters SET counter = counter + 1 WHERE owner = %s RETURNING counter"
 _COUNTED: Final = "SELECT COALESCE((SELECT counter FROM change_counters WHERE owner = %s), 0), clock_timestamp()"
 # The cards that wait on the server, by whose they are (an API key's go to its controllers or the administration):
-# their rows and their counter rows in clear alone, nothing opened.
+# their rows and their counter rows in clear alone, nothing opened; a card opened, by the database's clock, longer ago
+# than a card waits (given in seconds, ``CardLimits.card_days`` times 86,400) waits no more, though its space has not
+# dropped its row yet. Elapsed seconds, never days: an interval of days is added in the session's zone, which the
+# server does not pin, an hour off across a change of its clocks.
 _WAITING: Final = (
     "SELECT c.identity, i.kind = 'key', count(*) FROM new_part_cards c"
     " JOIN identities i ON i.id = c.identity"
     " JOIN new_part_card_counters k ON k.identity = c.identity AND k.id = c.card AND k.counter = c.counter"
-    " WHERE c.state = 'waiting' AND k.ended IS NULL GROUP BY c.identity, i.kind"
+    " WHERE c.state = 'waiting' AND k.ended IS NULL AND c.opened > clock_timestamp() - make_interval(secs => %s)"
+    " GROUP BY c.identity, i.kind"
 )
 _HOLDING: Final = (
     "SELECT DISTINCT c.identity FROM new_part_cards c JOIN identities i ON i.id = c.identity"
@@ -173,7 +211,6 @@ _APPROVER: Final = (
     "SELECT a.identity FROM approved_parts a JOIN identities i ON i.id = a.identity"
     " WHERE a.approval = %s AND i.kind = 'key' ORDER BY a.identity"
 )
-APPROVAL_ID: Final = re.compile(r"a[0-9a-f]{10}")  # an approval's id, as ``approved_parts.approval_id`` makes them
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,7 +218,9 @@ class Statements:
     """What one store of new parts runs, by kind of row where it differs (``select``, ``delete``, ``put``), each given
     the store's key first (``SealedParts.key``: an identity's id; nothing for the company's); and its counter's: taken
     and locked (``lock``, which answers it and the database's time), moved (``bump``) and read (``counted``), each
-    given ``SealedParts.lock_key``."""
+    given ``SealedParts.lock_key``. ``weighed``: where the store keeps what an approval's decision weighed apart from
+    its record (the company's), what reads them for one approval (given the key and its id), its ``put`` of an approval
+    taking them sealed last (None: kept, leaving them as they are); None where the record holds them (a space's)."""
 
     select: Mapping[str, str]
     delete: Mapping[str, str]
@@ -194,6 +233,7 @@ class Statements:
     lock: str
     bump: str
     counted: str
+    weighed: str | None = None
 
 
 SPACE: Final = Statements(
@@ -206,7 +246,7 @@ _HOLDER: Final = (
 )
 
 
-def _one(conn: Any, statement: str, params: tuple[Any, ...]) -> tuple[Any, ...]:
+def one_row(conn: Any, statement: str, params: tuple[Any, ...]) -> tuple[Any, ...]:
     """The one row ``statement`` answers; an ``OSError`` where it answers none (the database's failure)."""
     row = conn.execute(statement, params).fetchone()
     if row is None:
@@ -224,24 +264,132 @@ class DatabaseClock:
     """PostgreSQL's clock as this instance last read it (``seen``: each request's freshness read, each read and write of
     the new parts), carried on by this machine's monotonic clock: what a space's cards are opened, refused and decided
     at, never this instance's wall clock, which may be off. It reads at most a round trip early: a time it gives was the
-    database's already."""
+    database's already; but for the database's clock set back by ``CLOCK_CROSSING`` at most, which it does not follow
+    (it cannot tell that step from two readings that crossed): it then runs ahead by the step until the database
+    catches up. ``provisional``: ``now`` is not the database's (this machine's, until the first read), and the first
+    time ``seen`` is told replaces it whatever it is."""
 
-    def __init__(self, now: datetime) -> None:
+    def __init__(self, now: datetime, *, provisional: bool = False) -> None:
         if now.utcoffset() is None:
             raise ValueError("the database's time, with its zone")
-        self._read = (now, time.monotonic())
+        self._lock = threading.Lock()
+        self._read = (now, time.monotonic(), not provisional)
 
     def seen(self, now: datetime) -> None:
-        """The database's time, read now."""
+        """The database's time, read now. One older than the time last read, and older than the time the clock gives
+        by ``CLOCK_CROSSING`` at most, is not taken: two readings at once, the one that read first ending last. One
+        older by more is the database's clock set back (a failover to a node behind it, a correction) and is taken, so
+        that the clock follows the database's rather than staying ahead of it by the step until it catches up."""
         if isinstance(now, datetime) and now.utcoffset() is not None:
-            self._read = (
-                now,
-                time.monotonic(),
-            )  # one assignment: a reader on another thread sees one pair or the other
+            with self._lock:  # the time held weighed and replaced in one step, whichever thread tells it
+                held, read, database = self._read
+                if database and now < held:
+                    carried = held + timedelta(seconds=max(0.0, time.monotonic() - read))
+                    if carried - now <= CLOCK_CROSSING:
+                        return
+                self._read = (now, time.monotonic(), True)  # one assignment: a reader sees one or the other
 
     def __call__(self) -> datetime:
-        at, read = self._read
+        at, read, _database = self._read
         return at + timedelta(seconds=max(0.0, time.monotonic() - read))
+
+
+class ValkeyHour:
+    """The new cards each requester opened in the hour on every instance of the server (``cards.SharedHour``), one for
+    the instance (``Server.card_hour``): one count per requester in the shared limiter (``Bus.slot``, under
+    ``rate:new-cards:<keyed hash of the requester>``, so that Valkey's keys name nobody), its hour running from the
+    requester's first new card; a person's own cards, an API key's and the company's count in it alike, each card book's
+    own count weighed beside it. Its calls run in threads of their own (``HOUR_THREADS``), never the new parts' writes'
+    nor the default executor, and never inside a transaction.
+
+    Each call is awaited under its card book's lock, which the book's every step (a freshness read's reading again
+    included) waits for, and has ``HOUR_DEADLINE`` to answer. An opening makes two calls at most (its take, and its give
+    back when its write fails), so it holds the lock for two deadlines at most beyond its own work; a Valkey that
+    answers each call just within the deadline holds it that long at every opening, never making the instance quiet.
+    A call that fails or does not answer in time leaves its slot uncounted, each card book on this instance counting on
+    its own, as before, and for ``HOUR_QUIET`` seconds no call asks Valkey, so that a Valkey that hangs holds a card
+    book's lock for two deadlines at most in each quiet period and queues no work behind it; said in the log once a
+    minute by the error's type alone (as ``machines.Known`` does for sign-in). A count that answers late, its thread
+    still running, may still count the slot (never given back: it errs on counting).
+
+    A requester Valkey finds past the limit is remembered so on this instance until its window there ends
+    (``Bus.slot`` says how long it has left, the window asked for at most), and refused here meanwhile with no call,
+    Valkey quiet or not, as ``machines.Limits`` remembers a bucket: an agent past the hour that loops on new values
+    costs its card book's lock (the company's, one for every space here) no round trip, however slowly Valkey answers.
+    Remembered past one limit, a requester is asked again under a higher one. A slot given back on another instance
+    meanwhile is not seen here until the window ends (it errs on refusing). ``HOUR_PAST_KEPT`` requesters at most, the
+    one remembered longest ago forgotten first (its next new card asks Valkey again); one whose window ended is
+    forgotten as it is looked up, or as the bound is reached. On the event loop, as every call of a card book.
+    ``clock``: seconds that never go back, for tests."""
+
+    def __init__(self, bus: Bus, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._bus = bus
+        self._clock = clock
+        self._quiet_until: float | None = None  # until when Valkey is asked nothing (``clock``'s time)
+        # Each requester Valkey found past the limit: until when (``clock``'s time), and the limit it was past.
+        self._past: OrderedDict[str, tuple[float, int]] = OrderedDict()
+
+    def _quiet(self) -> bool:
+        until = self._quiet_until
+        return until is not None and self._clock() < until
+
+    def _past_here(self, requester: str, limit: int) -> bool:
+        """Whether ``requester`` is remembered past ``limit`` now (one whose window ended is forgotten)."""
+        found = self._past.get(requester)
+        if found is None:
+            return False
+        until, past = found
+        if self._clock() >= until:
+            del self._past[requester]
+            return False
+        return limit <= past
+
+    def _remember_past(self, requester: str, limit: int, left: float, window: float) -> None:
+        """``requester`` past ``limit`` for ``left`` seconds more (the ``window`` at most), as Valkey says."""
+        now = self._clock()
+        self._past.pop(requester, None)
+        if len(self._past) >= HOUR_PAST_KEPT:  # the windows that ended go first, then the one remembered longest ago
+            for name in [name for name, (until, _past) in self._past.items() if until <= now]:
+                del self._past[name]
+            while len(self._past) >= HOUR_PAST_KEPT:
+                self._past.popitem(last=False)
+        self._past[requester] = (now + min(max(0.0, left), window), limit)
+
+    async def _asked[T](self, doing: str, work: Callable[..., T], *args: Any) -> tuple[T] | None:
+        """``work(*args)`` in the threads of the hour, within ``HOUR_DEADLINE``: its answer, or None when Valkey is not
+        asked (quiet) or did not answer in time or failed (from then on quiet for ``HOUR_QUIET`` seconds)."""
+        if self._quiet():
+            return None
+        try:
+            async with asyncio.timeout(HOUR_DEADLINE):
+                return (await asyncio.get_running_loop().run_in_executor(_HOUR_THREADS, work, *args),)
+        except Exception as exc:  # its words can name Valkey's address: its type alone
+            self._quiet_until = self._clock() + HOUR_QUIET
+            if count := HOUR_UNANSWERED.due():
+                log.warning(
+                    "a new card could not be %s Valkey (%s): this instance counts the new cards of the hour on its own"
+                    " for %.0f seconds%s",
+                    doing,
+                    type(exc).__name__,
+                    HOUR_QUIET,
+                    f" ({count} times since the line before)" if count > 1 else "",
+                )
+            return None
+
+    async def take(self, requester: str, limit: int, window: float) -> Slot:
+        if self._past_here(requester, limit):
+            return "past"
+        answered = await self._asked("counted in", self._bus.slot, f"{NEW_CARDS}:{requester}", limit, window)
+        if answered is None:
+            return "uncounted"
+        (left,) = answered
+        if left is None:
+            return "counted"
+        self._remember_past(requester, limit, left, window)
+        return "past"
+
+    async def give_back(self, requester: str) -> None:
+        await self._asked("given back in", self._bus.give_back, f"{NEW_CARDS}:{requester}")
 
 
 _GUARD: contextvars.ContextVar[Callable[[Any], object] | None] = contextvars.ContextVar(
@@ -278,12 +426,13 @@ class _RowStale(Exception):
 
 
 @dataclass(frozen=True, slots=True, repr=False)
-class _Row:
+class SealedRow:
     """A row one write keeps (``text``, its JSON, sealed there) or deletes (None): of ``kind``, ``id``, at
     ``counter``, one past the one kept (1 for a new row); ``clear``, its columns in clear after its data (a card's
     opening, a refused part's end, an approval's state and end; first, in the company's store, whose identity's it is);
-    ``scope``, whose it is (None where it is not known: a card ended by its id alone). Its text is the client's: its
-    repr names its kind, id and counter alone."""
+    ``scope``, whose it is (None where it is not known: a card ended by its id alone); ``weighed``, an approval's
+    inputs its store keeps apart (``Statements.weighed``), sealed there, None to leave them as they are. Its text is the
+    client's: its repr names its kind, id and counter alone."""
 
     kind: Kind
     id: str
@@ -291,9 +440,10 @@ class _Row:
     text: str | None
     clear: tuple[Any, ...] = ()
     scope: PartsScope | None = None
+    weighed: str | None = None
 
     def __repr__(self) -> str:
-        return f"_Row(kind={self.kind!r}, id={self.id!r}, counter={self.counter}, kept={self.text is not None})"
+        return f"SealedRow(kind={self.kind!r}, id={self.id!r}, counter={self.counter}, kept={self.text is not None})"
 
 
 @dataclass
@@ -357,7 +507,7 @@ class SealedParts:
         """A row's columns in clear, as its ``put`` takes them after its data."""
         return columns
 
-    def counter_params(self, row: _Row, ended: datetime | None, sealed: bytes) -> tuple[Any, ...]:
+    def counter_params(self, row: SealedRow, ended: datetime | None, sealed: bytes) -> tuple[Any, ...]:
         """What ``counter_put`` is given for ``row``'s counter row."""
         return (*self.key, row.id, row.counter, ended, sealed)
 
@@ -402,12 +552,22 @@ class SealedParts:
     async def refuse_for(self, id: str, person: str) -> int | None:
         return await self._off_loop(self._refuse_for, id, person)
 
-    async def renew(self, id: str, ends: datetime, *, actor: str | None = None) -> int | None:
+    async def renew(
+        self, id: str, ends: datetime, *, actor: str | None = None, active: bool = False, weighed: bool = False
+    ) -> int | None:
         if ends.utcoffset() is None:
             raise ValueError("an approval's end, with its zone")
         if not actor:
             raise ValueError("a renewal names who made it, for the administration log")
-        return await self._off_loop(self._renew, id, ends, actor)
+        return await self._off_loop(self._renew, id, ends, actor, active, weighed)
+
+    async def weighed(self, row: ApprovedPart) -> Weighed:
+        kept = row.weighed
+        if type(kept) is not WeighedApart or self.statements.weighed is None:
+            return weighed_held(row)
+        if kept.overflowed or not self.fits(row.scope):
+            raise NotWeighed()
+        return await self._off_loop(self._weighed, row.id, kept)
 
     # --- reading ----------------------------------------------------------------------------------------------------
 
@@ -416,6 +576,11 @@ class SealedParts:
 
     def _counter_aad(self, row_id: str) -> str:
         return f"new-parts-counter:{self._scope}:{row_id}"
+
+    def _weighed_aad(self, approval: str) -> str:
+        """What an approval's inputs kept apart are bound to: its id alone, never its counter, since every write of
+        the approval leaves them as they are; its record names them by digest (``WeighedApart``)."""
+        return f"new-parts-weighed:{self._scope}:{approval}"
 
     def _seen(self, now: Any) -> None:
         if self.clock is not None:
@@ -502,29 +667,55 @@ class SealedParts:
     def _load(self, guard: Any = None) -> tuple[list[ApprovedPart], int]:
         del guard  # a read takes no token's row
         with self._reading() as conn:
-            counter, now = _one(conn, self.statements.counted, self.lock_key)
+            counter, now = one_row(conn, self.statements.counted, self.lock_key)
             approvals = self._approvals(self._opened(conn, self._counters(conn), "approval"))
         self._seen(now)
         return sorted(approvals.values(), key=lambda row: row.id), int(counter)
+
+    def _weighed(self, approval: str, apart: WeighedApart, guard: Any = None) -> Weighed:
+        """What the decision of the approval ``approval`` weighed, as the store keeps it apart: read alone, opened under
+        the approval's id, and taken only with the digest its record names (``apart``); ``NotWeighed`` for none kept,
+        one that does not open (another key's, another approval's bytes) or another text."""
+        del guard  # a read takes no token's row
+        statement = self.statements.weighed
+        assert statement is not None
+        with self._reading() as conn:
+            found = conn.execute(statement, (*self.key, approval)).fetchone()
+        try:
+            if found is None or found[0] is None:
+                raise ValueError
+            text = self._sealer.open(bytes(found[0]), self._weighed_aad(approval)).decode()
+            return weighed_opened(text, apart)
+        except Exception:  # sealed with another key, another approval's bytes, another text: none is weighed
+            log.warning("what an approval's decision weighed cannot be read (%s): nobody renews it", self.identity)
+            raise NotWeighed() from None
 
     def kept_approvals(self) -> tuple[list[ApprovedPart], datetime]:
         """The approvals kept that are records this version reads, and the database's time they were read at, at one
         moment (in the caller's thread: the administration's list)."""
         with self._reading() as conn:
-            (now,) = _one(conn, "SELECT clock_timestamp()", ())
+            (now,) = one_row(conn, "SELECT clock_timestamp()", ())
             approvals = self._approvals(self._opened(conn, self._counters(conn), "approval"))
         self._seen(now)
         return sorted(approvals.values(), key=lambda row: row.id), now
 
     def kept_cards(self) -> CardsKept:
-        """The cards, tallies and refused parts kept that are records this version reads, each under the id and the
-        scope its row names, read at one moment (in the caller's thread: the administration's list)."""
-        return self._load_cards()
+        """The cards that wait, tallies and refused parts kept that are records this version reads, each under the id
+        and the scope its row names, read at one moment (in the caller's thread: the administration's list, a key's
+        controllers' list). A card past its days by the database's time they were read at (``cards.card_waits``) is
+        left out, as every read of its space's book leaves it out until its next write drops it."""
+        kept, now = self._read_cards()
+        return replace(kept, cards=tuple(card for card in kept.cards if card_waits(card, now)))
 
     def _load_cards(self, guard: Any = None) -> CardsKept:
         del guard
+        return self._read_cards()[0]
+
+    def _read_cards(self) -> tuple[CardsKept, datetime]:
+        """The cards, tallies and refused parts kept that are records this version reads, and the database's time they
+        were read at."""
         with self._reading() as conn:
-            (now,) = _one(conn, "SELECT clock_timestamp()", ())
+            (now,) = one_row(conn, "SELECT clock_timestamp()", ())
             counters = self._counters(conn)
             found = {kind: self._opened(conn, counters, kind) for kind in ("card", "tally", "refused")}
         self._seen(now)
@@ -551,15 +742,15 @@ class SealedParts:
         if unread:
             log.warning("%d cards, tallies or refused parts of %s are not ones this version reads", unread,
                         self.identity)  # fmt: skip
-        return kept
+        return kept, now
 
     # --- writing ----------------------------------------------------------------------------------------------------
 
-    def _sealed(self, row: _Row) -> bytes:
+    def _sealed(self, row: SealedRow) -> bytes:
         assert row.text is not None
         return self._sealer.seal(row.text.encode(), self._row_aad(row.kind, row.id, row.counter))
 
-    def _put(self, conn: Any, row: _Row, counters: dict[str, tuple[int, bool]], now: datetime) -> None:
+    def _put(self, conn: Any, row: SealedRow, counters: dict[str, tuple[int, bool]], now: datetime) -> None:
         """``row`` kept at its counter, or gone: a card's counter row ended at ``now`` (kept 30 days), any other's with
         it. Raises ``_RowStale`` for a row not at the write it was read at, or ended."""
         live = counters.get(row.id)
@@ -574,7 +765,11 @@ class SealedParts:
                 return
             ended: datetime | None = now
         else:
-            conn.execute(self.statements.put[row.kind], (*self.key, row.id, row.counter, self._sealed(row), *row.clear))
+            params: tuple[Any, ...] = (*self.key, row.id, row.counter, self._sealed(row), *row.clear)
+            if row.kind == "approval" and self.statements.weighed is not None:  # kept apart, sealed; None: as it is
+                apart = row.weighed
+                params += (None if apart is None else self._sealer.seal(apart.encode(), self._weighed_aad(row.id)),)
+            conn.execute(self.statements.put[row.kind], params)
             ended = None
         sealed = self._sealer.seal_json({"counter": row.counter, "ended": ended is not None}, self._counter_aad(row.id))
         conn.execute(self.statements.counter_put, self.counter_params(row, ended, sealed))
@@ -601,12 +796,12 @@ class SealedParts:
         with self._db.transaction() as conn:
             if guard is not None:
                 guard(conn)
-            counter, now = _one(conn, self.statements.lock, self.lock_key)
+            counter, now = one_row(conn, self.statements.lock, self.lock_key)
             counters = self._counters(conn)
             done = work(conn, now, counters)
             if done.changed:
                 self._sweep(conn, counters, now)
-                (counter,) = _one(conn, self.statements.bump, self.lock_key)
+                (counter,) = one_row(conn, self.statements.bump, self.lock_key)
             if done.entries:
                 if guard is not None:  # its token's day judged again, before the entries written last
                     guard(conn)
@@ -615,9 +810,16 @@ class SealedParts:
         self._seen(now)
         return int(counter)
 
-    def _approval_row(self, row: ApprovedPart, counter: int) -> _Row:
+    def _approval_row(self, row: ApprovedPart, counter: int) -> SealedRow:
+        """``row`` as kept at ``counter``: its record sealed; where the store keeps what its decision weighed apart, the
+        record naming them by digest and the inputs to keep apart beside it (a new approval's; None for one whose
+        record names them so already, whose inputs stay as they are)."""
+        apart = None
+        if self.statements.weighed is not None:
+            row, apart = kept_apart(row)
         text = json.dumps(to_record(row), ensure_ascii=False)
-        return _Row("approval", row.id, counter, text, self.clear_of(row.scope, row.state, row.ends), row.scope)
+        clear = self.clear_of(row.scope, row.state, row.ends)
+        return SealedRow("approval", row.id, counter, text, clear, row.scope, apart)
 
     def _add(
         self,
@@ -652,31 +854,30 @@ class SealedParts:
             if (
                 card is not None and live is not None and not live[1]
             ):  # the card they decide, at the write after its own
-                self._put(conn, _Row("card", card, live[0] + 1, None), counters, now)
+                self._put(conn, SealedRow("card", card, live[0] + 1, None), counters, now)
                 done.changed = True
             self._add(conn, made, counters, now, done)
             return done
 
         return self._written(work, guard)
 
-    def _card_rows(self, change: CardsChange) -> list[_Row]:
-        refused_days = timedelta(days=DEFAULT_LIMITS.refused_days)
+    def _card_rows(self, change: CardsChange) -> list[SealedRow]:
 
-        def card(row: Card) -> _Row:
+        def card(row: Card) -> SealedRow:
             text = json.dumps(card_record(row), ensure_ascii=False)
-            return _Row("card", row.id, row.counter, text, self.clear_of(row.scope, row.opened), row.scope)
+            return SealedRow("card", row.id, row.counter, text, self.clear_of(row.scope, row.opened), row.scope)
 
-        def tally(row: Tally) -> _Row:
+        def tally(row: Tally) -> SealedRow:
             text = json.dumps(tally_record(row), ensure_ascii=False)
-            return _Row("tally", row.id, row.counter, text, self.clear_of(row.scope), row.scope)
+            return SealedRow("tally", row.id, row.counter, text, self.clear_of(row.scope), row.scope)
 
-        def refused(row: RefusedPart) -> _Row:
+        def refused(row: RefusedPart) -> SealedRow:
             text = json.dumps(refused_record(row), ensure_ascii=False)
-            ends = row.refused + refused_days
-            return _Row("refused", row.id, row.counter, text, self.clear_of(row.scope, ends), row.scope)
+            ends = days_after(row.refused, DEFAULT_LIMITS.refused_days)  # in clear: when the record stops refusing
+            return SealedRow("refused", row.id, row.counter, text, self.clear_of(row.scope, ends), row.scope)
 
-        def gone(kind: Kind, row: Card | Tally | RefusedPart) -> _Row:
-            return _Row(kind, row.id, row.counter, None, scope=row.scope)
+        def gone(kind: Kind, row: Card | Tally | RefusedPart) -> SealedRow:
+            return SealedRow(kind, row.id, row.counter, None, scope=row.scope)
 
         rows = [
             *(card(row) for row in change.cards),
@@ -783,12 +984,21 @@ class SealedParts:
             approval, lambda row, _now: replace(row, refused_by=row.refused_by | {person}), lambda *_: None, guard
         )
 
-    def _renew(self, approval: str, ends: datetime, actor: str, guard: Any) -> int | None:
+    def _renew(self, approval: str, ends: datetime, actor: str, active: bool, weighed: bool, guard: Any) -> int | None:
         def renewed(row: ApprovedPart, now: datetime) -> ApprovedPart:
-            # Granted anew at the database's time, never one the caller gives (Ruling R25): its days run from it.
-            if ends > now + _LASTS + _RENEW_SLACK:
+            # Weighed as this transaction finds it, under the store's lock: a revoke or an end committed since the
+            # caller read it, on any instance, is never renewed; nor, for the security team, one an older instance
+            # rewrote meanwhile without what its decision weighed.
+            if row.state in ("revoked", "declared") or (active and approval_state(row, "", now) != "active"):
+                raise NotRenewable()
+            if weighed and not renewable(row):
+                raise NotWeighed()
+            # Granted anew at the database's time, never one the caller gives (Ruling R25): its days run from it, in
+            # elapsed time (in UTC: the session's zone, as psycopg gives the time, would add them in its wall time).
+            granted = now.astimezone(UTC)
+            if ends > granted + _LASTS + _RENEW_SLACK:
                 raise ValueError("an approval is renewed for 90 days at most from now")
-            return replace(row, granted=now, ends=max(now, min(ends, now + _LASTS)))
+            return replace(row, granted=granted, ends=max(granted, min(ends, granted + _LASTS)))
 
         def entry(_before: ApprovedPart, after: ApprovedPart) -> tuple[str, str, dict[str, Any]]:
             return (actor, APPROVED, logged(after, "renew"))
@@ -800,7 +1010,7 @@ class SealedParts:
             done = _Done()
             for row in self._approvals(self._opened(conn, counters, "approval")).values():
                 if row.ends < before:
-                    gone = _Row("approval", row.id, counters[row.id][0] + 1, None, scope=row.scope)
+                    gone = SealedRow("approval", row.id, counters[row.id][0] + 1, None, scope=row.scope)
                     self._put(conn, gone, counters, now)
                     done.changed = True
             return done
@@ -845,6 +1055,27 @@ class PgParts(SealedParts):
             self._audit(conn, actor, action, details)
 
 
+def parts_logged(
+    server: Server, identity_id: str, conn: Any, actor: str, action: str, details: Mapping[str, Any]
+) -> None:
+    """An approved new part made, renewed or revoked in an identity's store, in the administration log, in the
+    transaction of its write (``logged``: kinds and places, a member's left out; never a value): its actor whoever
+    approved it (the person, or the administration's token), the identity its target."""
+    server.audit.record(actor, action, identity_id, dict(details), conn=conn)
+
+
+def key_parts(server: Server, key_id: str) -> PgParts:
+    """In a worker thread: an API key's new parts as PostgreSQL keeps them, outside any space (the administration's
+    lists, its revoke of a disabled key's approval, the controllers' list): a store bound to that key's scope alone
+    (``PartsScope("key", key_id)``: no row of a person's, nor of another key's, is read or written through it), opened
+    with the key's root key, each write's entries in the administration log as its space's store writes them
+    (``parts_logged``, the key their target). No space is built for it, and none is told of what it writes."""
+    from latet.server.master import root_key
+
+    key = root_key(server.db, server.master, key_id, clock=server.clock)
+    return PgParts(server.db, key_id, key, kind="key", audit=functools.partial(parts_logged, server, key_id))
+
+
 # --- the administration's view ------------------------------------------------------------------------------------
 
 
@@ -852,9 +1083,10 @@ def waiting_counts(db: Database, route: Callable[[str], str] = lambda key: "admi
     """How many cards wait on the server (``waiting``), and of them how many an API key's that the administration
     decides (``administration``) and that the people who control the key decide (``controllers``), as ``route`` says
     of each key by its id (``Edition.parts_go_to``: the Community Edition's, the administration); counts of rows in
-    clear, nothing opened. A key whose cards go elsewhere now (the security team) counts in neither."""
+    clear, nothing opened. A key whose cards go elsewhere now (the security team) counts in neither, and a card past its
+    days by the database's clock (``CardLimits.card_days``) in nothing."""
     with db.connection() as conn:
-        rows = conn.execute(_WAITING).fetchall()
+        rows = conn.execute(_WAITING, (float(DEFAULT_LIMITS.card_days * 86_400),)).fetchall()
     counts = {"waiting": 0, "administration": 0, "controllers": 0}
     for identity, key, count in rows:
         counts["waiting"] += int(count)
@@ -914,8 +1146,6 @@ def _approved_view(row: ApprovedPart, now: datetime, *, company_counts: bool = F
     ``company_counts``: whether Latet Enterprise's approvals apply now (its license's state), by which one its key's
     controllers or the security team issued counts. One this release declares (``declared_parts``) is said ``declared``
     though its key's space has not moved it yet."""
-    from latet.api.rest import _ISSUED_BY, _approval_state  # here: the dashboard's words for the same states
-
     part = row.part
     # A key's own approvals count by who issued them (the administration's always; its cards go to the administration
     # or to Latet Enterprise's deciders, so one a person issued in its space grants nothing; the controllers' and the
@@ -924,7 +1154,7 @@ def _approved_view(row: ApprovedPart, now: datetime, *, company_counts: bool = F
     # One this release declares, of a key whose space has not read its approvals since (its first read moves it): said
     # as that read will make it, now known to Latet.
     declared = declaring(row, declared_parts.DECLARED) is not None
-    state = "declared" if declared else _approval_state(row, row.scope.owner, now, grants)
+    state = "declared" if declared else approval_state(row, row.scope.owner, now, grants)
     return {
         "id": row.id,
         "key": row.scope.owner,
@@ -934,7 +1164,7 @@ def _approved_view(row: ApprovedPart, now: datetime, *, company_counts: bool = F
         "leaf": part.leaf,
         "destination": row.destination.name,
         "profile_label": profile_label(row.profile),
-        "issued_by": _ISSUED_BY[row.issuer],
+        "issued_by": ISSUED_BY[row.issuer],
         "granted": row.granted.isoformat(),
         "ends": row.ends.isoformat(),
         "state": state,
@@ -945,18 +1175,13 @@ def _approved_view(row: ApprovedPart, now: datetime, *, company_counts: bool = F
 
 def administration_approvals(server: Server, key: str | None = None) -> list[dict[str, Any]]:
     """In the administration's threads: the API keys' approved new parts (``key``: that key's alone), newest first, as
-    ``_approved_view`` shows them, read from PostgreSQL with each key's root key."""
-    from latet.server.master import root_key
-
+    ``_approved_view`` shows them, read from PostgreSQL in each key's store (``key_parts``), a disabled key's too."""
     with server.db.connection() as conn:
         holders = [str(row[0]) for row in conn.execute(_APPROVING, (key, key)).fetchall()]
     shown: list[tuple[datetime, str, dict[str, Any]]] = []
     company_counts = server.edition.company_parts_apply()
     for identity in holders:
-        store = PgParts(
-            server.db, identity, root_key(server.db, server.master, identity, clock=server.clock), kind="key"
-        )
-        rows, now = store.kept_approvals()
+        rows, now = key_parts(server, identity).kept_approvals()
         shown += [(row.granted, row.id, _approved_view(row, now, company_counts=company_counts)) for row in rows]
     return [view for _granted, _id, view in sorted(shown, key=lambda item: (item[0], item[1]), reverse=True)]
 
@@ -965,10 +1190,8 @@ def administration_cards(server: Server, key: str | None = None) -> list[dict[st
     """In the administration's threads: the cards that wait for it, an API key's (``key``: that key's alone) whose
     cards go to the administration now (``Edition.parts_go_to``: with Latet Enterprise, a key with controllers sends
     them to its controllers, and under central approvals to the security team), oldest first, as
-    ``_administration_view`` shows them, read from PostgreSQL with each key's root key (a card a key's space holds in
-    memory and has not written yet is not there)."""
-    from latet.server.master import root_key
-
+    ``_administration_view`` shows them, read from PostgreSQL in each key's store (``key_parts``; a card a key's space
+    holds in memory and has not written yet is not there)."""
     with server.db.connection() as conn:
         holders = [str(row[0]) for row in conn.execute(_HOLDING, (key, key)).fetchall()]
     shown: list[tuple[datetime, str, dict[str, Any]]] = []
@@ -976,10 +1199,7 @@ def administration_cards(server: Server, key: str | None = None) -> list[dict[st
         found = server.identities.get(identity)
         if found is None or server.edition.parts_go_to(found.ref()) != "administration":
             continue
-        store = PgParts(
-            server.db, identity, root_key(server.db, server.master, identity, clock=server.clock), kind="key"
-        )
-        kept = store.kept_cards()
+        kept = key_parts(server, identity).kept_cards()
         tallies = {(tally.destination, tally.profile, tally.part.key()): tally for tally in kept.tallies}
         for card in kept.cards:
             shown.append((card.opened, card.id, _administration_view(card, tallies)))

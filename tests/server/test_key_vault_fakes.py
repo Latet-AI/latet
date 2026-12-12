@@ -13,6 +13,7 @@ import pytest
 
 from latet.engine import vault as engine_vault
 from latet.engine.stored import StoredVault
+from latet.engine.surrogates import generators
 from latet.engine.types import EntityClass
 from latet.engine.vault import FakeTaken
 from latet.server.vault import PgVaultStore
@@ -58,10 +59,33 @@ CASES = {
 }
 
 
+# The names a first.last address's first form draws from, in each language: about as many as 0.17's lists held (34 to
+# 45), whose pairs 0.9.10's F1 ran out of. 0.18.0's lists of thousands give 5,000 addresses hardly a pair twice, so
+# memory alone would keep them apart and the store would refuse none; drawn from lists this short again, they take
+# every pair of the first form, which a vault holding 100 of them in memory cannot tell apart, and go to the wider ones.
+NARROW = 40
+
+
+def _narrow_lists(monkeypatch) -> None:
+    """The first form of a name drawn from 0.17's short lists (each language's first ``NARROW`` names), the wider forms
+    from 0.18.0's whole lists, as ``generators._lists`` gives them."""
+    narrow = {
+        id(names): (tuple(names.first[:NARROW]), tuple(names.last[:NARROW]))
+        for names in (generators.ITALIAN, generators.ENGLISH)
+    }
+    whole = generators._lists
+    monkeypatch.setattr(
+        generators, "_lists", lambda names, wide: narrow[id(names)] if wide == 0 else whole(names, wide)
+    )
+    monkeypatch.setattr(generators, "_UNLIKE_LAST", {})  # the short lists' answers, dropped with them after the test
+
+
 @pytest.mark.parametrize("case", list(CASES))
-def test_a_keys_vault_never_runs_out_of_fakes_and_its_store_keeps_each_one_apart(server, case):
+def test_a_keys_vault_never_runs_out_of_fakes_and_its_store_keeps_each_one_apart(server, case, monkeypatch):
     etype, eclass, values = CASES[case]
     values = values()
+    if case == "first-last-gmail":
+        _narrow_lists(monkeypatch)
     key, _ = server.identities.add_key("Billing CI")
     store = PgVaultStore(server.db, key.id, ROOT_KEY)
     refused: Counter[str] = Counter()  # by value: the fakes the store refused it

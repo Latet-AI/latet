@@ -51,6 +51,9 @@ stricter values of their own. To lock a setting at Latet's default, write it in 
   included ([New members and values](../../getting-started/upgrading-to-0-11/#new-members-and-values)).
   `unknown_members: check` locks nothing, since anyone may ask or refuse. With central approvals, the security team
   decides what waits, for everyone ([New in requests](../approvals/#new-in-requests)).
+- **Tool calls where a fake may be left:** `leftovers: hold` stops them before they run, for every person and API key
+  and in every project, and nobody's own settings take it back to `report`
+  ([Hold a tool call](../../concepts/restoring-answers/#hold-a-tool-call)). `leftovers: report` locks nothing.
 
 `latet policy check policy.yaml` reads a file before it is put in place: what it locks, what it leaves to each person,
 whose exceptions count, and what in it could not be read. A setting with a mistake in it, or written with no value

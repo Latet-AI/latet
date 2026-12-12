@@ -83,7 +83,7 @@ _LISTS = (*UNION_KEYS, "upstreams")
 # edition; and, with ``OWN_KEYS``, every setting is in one of them (a test checks it).
 RULE_KEYS = (
     *UNION_KEYS, "profile", "pii", "id_regions", "phone_regions", "include_private_ips", "policies", "data",
-    "dump_guard", "ner", "images", "unknown_members", "auto_mode_review", "live_review",
+    "dump_guard", "ner", "images", "unknown_members", "auto_mode_review", "live_review", "leftovers",
 )  # fmt: skip
 SETTING_KEYS = ("upstreams", "llm_review", "ocr", "history", "retention_days", *SERVER_KEYS)
 # True on either edition (a server that names none is given them too, ``rules_for_everyone``): fix round 2 of the

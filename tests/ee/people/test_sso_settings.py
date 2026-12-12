@@ -5,7 +5,14 @@ from pydantic import ValidationError
 
 from latet.ee.oidc import secure_address
 from latet.ee.people import group_key, group_name
-from latet.ee.settings import EnterpriseSettings, EnterpriseSettingsError, SsoSettings, settings_from
+from latet.ee.settings import (
+    EnterpriseSettings,
+    EnterpriseSettingsError,
+    SsoSettings,
+    mapping_problem,
+    settings_from,
+    with_section,
+)
 
 BASE = {"issuer": "https://login.acme.com/realms/acme", "client_id": "latet", "accounts": "open"}
 GROUP = {**BASE, "accounts": "group", "access_group": "latet-users"}
@@ -35,6 +42,27 @@ GOOGLE = {"issuer": "https://accounts.google.com", "client_id": "latet", "accoun
 def test_sso_settings_refuse_what_cannot_work(field, value, why):
     with pytest.raises(ValidationError, match=why):
         SsoSettings.model_validate({**BASE, field: value})
+
+
+def test_a_mapping_to_a_group_named_as_a_persons_id_is_refused_when_saved_never_when_read():
+    """The branch security review's Low 3: no group takes a name shaped like a person's id (``group_name``), and the
+    mapping's Latet groups are names a sign-in makes groups of. A mapping saved before then still reads, as a server
+    reads its rows (every Enterprise setting with it); a save that keeps it is refused, saying where and why and quoting
+    nothing, whatever its case, while another section still saves and the mapping is still changed."""
+    stored = {**BASE, "groups": {"payments-leads": "u_abcdefghij"}}
+    loaded = settings_from({"sso": stored}, skip_unknown=True)
+    assert loaded.sso is not None and loaded.sso.groups == {"payments-leads": "u_abcdefghij"}
+    assert mapping_problem(loaded.sso) == "sso.groups: a group's name is not shaped like a group's id or a person's id"
+    with pytest.raises(EnterpriseSettingsError, match=r"sso\.groups: .*or a person's id"):
+        with_section(loaded, "sso", stored)  # saved again: refused
+    for name in ("u_abcdefghij", "U_ABCDEFGHIJ"):
+        with pytest.raises(EnterpriseSettingsError, match="or a person's id") as caught:
+            with_section(EnterpriseSettings(), "sso", {**BASE, "groups": {"payments-leads": name}})
+        assert "abcdefghij" not in str(caught.value).lower()
+    assert with_section(loaded, "reports", {"people": "named"}).reports.people == "named"  # another section saves
+    changed = with_section(loaded, "sso", {**BASE, "groups": {"payments-leads": "Payments leads"}}).sso
+    assert changed is not None and changed.groups == {"payments-leads": "Payments leads"}
+    assert mapping_problem(changed) is None and mapping_problem(None) is None
 
 
 def test_who_may_get_an_account_is_written_out():

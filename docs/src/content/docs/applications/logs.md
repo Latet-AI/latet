@@ -114,8 +114,12 @@ print(support.unmask(line).text)
 ```
 
 To find every line of a customer, mask their address with a token that may mask and search the log
-service for the fake. Every unmask is written in the server's administration log, with the token and
-how many values it restored; `latet server log --action apps.unmasked` lists them.
+service for the fake. Every unmask is written in the server's administration log, with the token,
+how many values it restored and how many places it listed where a fake may be left;
+`latet server log --action apps.unmasked` lists them. A line copied from the log service holds its
+fakes as they were masked, so its `unrestored` is most often empty; a place listed there (a word that
+is a part of a person's fake, a number that may be a fake in another layout) says where to look
+([a model's answer](../#a-models-answer)).
 
 ## How fast, and how many instances
 

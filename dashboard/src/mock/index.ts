@@ -13,6 +13,7 @@ import { addBatch, addChange, onDecided, resetQueue, routeApprovals, startApprov
 import {
   detailOf,
   initialConfig,
+  heldExchanges,
   initialExchanges,
   integrations,
   MOCK_GUIDANCE,
@@ -48,7 +49,9 @@ function inProject(exchange: MockExchange): MockExchange {
   return { ...exchange, summary: { ...exchange.summary, project: projectOfAgent(exchange.summary.agent) } }
 }
 
-let exchanges: MockExchange[] = TUTORIAL ? [] : initialExchanges.map(inProject)
+// ?mock-held: two exchanges the rule hold stopped, apart from the sample (`heldExchanges`).
+const HELD = REVIEW.includes('mock-held') ? heldExchanges() : []
+let exchanges: MockExchange[] = TUTORIAL ? [] : [...initialExchanges, ...HELD].sort((a, b) => b.summary.ts - a.summary.ts).map(inProject)
 let config: ConfigView = TUTORIAL ? sandboxBase(initialConfig) : structuredClone(initialConfig)
 if (TUTORIAL) vault.entities.clear() // a sandbox knows no value yet
 // ?mock-big-vault: 1,200 more addresses, a month old and a minute apart, to page through.
@@ -338,7 +341,7 @@ function route(method: Method, path: string, body: unknown): unknown {
 
   if (method === 'GET' && p === '/me') {
     const me: Me = {
-      version: '0.17.0',
+      version: '0.18.0',
       profile: config.profile,
       port: 5283,
       data_dir: 'C:\\Users\\dhayes\\AppData\\Local\\latet',

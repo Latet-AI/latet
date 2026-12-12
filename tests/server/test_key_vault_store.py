@@ -1171,6 +1171,8 @@ OWN = [
     "latet.server.migrations:017_request_exception_index",
     "latet.server.migrations:018_server_notes",
     "latet.server.migrations:019_new_parts",
+    "latet.server.migrations:020_vault_loose",
+    "latet.server.migrations:021_check_every_unmask",
 ]
 
 
@@ -1212,12 +1214,15 @@ def test_a_server_of_0_9_10_takes_the_api_keys_migrations_after_its_own(
             check_schema(db)
             identity = identity_in(db, "k_billingci0", "Billing CI", kind="key")
             at_0_9_10.setattr(vault_module, "_WORDS", "SELECT " + ", ".join(["%s"] * 10))  # 0.9.10 keeps none
-            # Its count alone, as 0.9.10 moved it (it stamps no word row: there is none).
+            # Its count alone, as 0.9.10 moved it (it stamps no word row nor loose row: there is none), given what
+            # this Latet's count is given.
             at_0_9_10.setattr(
                 vault_module,
                 "_COUNT",
                 "INSERT INTO change_counters (owner, counter) SELECT %s, %s"
-                " WHERE %s::text IS NOT NULL AND %s::text[] IS NOT NULL ON CONFLICT (owner) DO UPDATE SET counter = change_counters.counter + EXCLUDED.counter"
+                " WHERE %s::text IS NOT NULL AND %s::text[] IS NOT NULL AND %s::text IS NOT NULL"
+                " AND %s::text[] IS NOT NULL AND %s::text IS NOT NULL AND %s::bytea[] IS NOT NULL"
+                " ON CONFLICT (owner) DO UPDATE SET counter = change_counters.counter + EXCLUDED.counter"
                 " RETURNING counter",
             )
             kept = replace(_entity(1, LAURA, FAKE), decoded=True)

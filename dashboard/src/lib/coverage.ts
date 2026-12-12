@@ -3,6 +3,7 @@
 // category, a header by nothing at all here.
 
 import type { ExchangeSummary, LaunchCategory, PassCategory } from '../api/types'
+import { isHeld } from './blocks'
 import { isBlocked } from './flags'
 
 /** What became of a request, as the exchange page says it first. */
@@ -44,7 +45,8 @@ function passesOf(summary: ExchangeSummary): PassCategory[] {
 }
 
 export function coverageOutcome(summary: ExchangeSummary): CoverageOutcome {
-  if (isBlocked(summary.flags)) return { kind: 'blocked', sent: summary.overhead_ms === null ? 'before' : 'attempted' }
+  // Stopped by the rule hold at its answer (`isHeld`): the request was read and sent, its coverage is its own.
+  if (isBlocked(summary.flags) && !isHeld(summary)) return { kind: 'blocked', sent: summary.overhead_ms === null ? 'before' : 'attempted' }
   if (summary.transport === 'plugin') return { kind: 'observed' }
   // `legacy-uninspected` is written by nothing any more: like any older record, its coverage is unknown.
   if (summary.coverage !== 'complete-accounting') return { kind: 'unknown' }

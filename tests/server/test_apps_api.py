@@ -310,7 +310,7 @@ async def test_the_space_gets_the_grant_and_not_the_token(server, monkeypatch):
     async with _calling(server) as client:
         assert (await _post(client, secret, "mask", {"texts": ["hello"]})).status_code == 200
     [scope] = seen
-    assert scope["latet.grant"] == {"token": token, "permissions": ["mask", "scan"]}
+    assert scope["latet.grant"] == {"token": token, "permissions": ["mask", "scan"], "check_every_unmask": False}
     assert scope["latet.identity"] == key.id
     assert all(name != b"authorization" for name, _ in scope["headers"])
     assert secret.encode() not in b"".join(value for _, value in scope["headers"])
@@ -668,30 +668,44 @@ async def test_a_websocket_is_refused(server):
     assert sent == [{"type": "websocket.close", "code": 4404, "reason": "there is no such route"}]
 
 
+TEXTS = ("scan", "mask", "unmask")  # the operations that take texts
+KINDS = ("scan", "mask")  # those that take a kind: an unmask reads none
+SHOWN = "shown is a list as long as texts, each the masked text the model was given or null"
 BAD = [
-    pytest.param(b"[]", id="not-an-object"),
-    pytest.param(json.dumps([CANARY]).encode(), id="a-list"),
-    pytest.param(b"not json " + CANARY.encode(), id="not-json"),
-    pytest.param(json.dumps({"texts": CANARY}).encode(), id="texts-a-string"),
-    pytest.param(json.dumps({"texts": [CANARY, 1]}).encode(), id="texts-not-all-strings"),
-    pytest.param(json.dumps({"texts": []}).encode(), id="texts-empty"),
-    pytest.param(json.dumps({"texts": [CANARY] * (MOST_TEXTS + 1)}).encode(), id="too-many-texts"),
-    pytest.param(json.dumps({"texts": [CANARY], "kind": "poem"}).encode(), id="unknown-kind"),
-    pytest.param(json.dumps({"texts": [CANARY], "kind": CANARY}).encode(), id="kind-a-value"),
+    pytest.param(b"[]", TEXTS, None, id="not-an-object"),
+    pytest.param(json.dumps([CANARY]).encode(), TEXTS, None, id="a-list"),
+    pytest.param(b"not json " + CANARY.encode(), TEXTS, None, id="not-json"),
+    pytest.param(json.dumps({"texts": CANARY}).encode(), TEXTS, None, id="texts-a-string"),
+    pytest.param(json.dumps({"texts": [CANARY, 1]}).encode(), TEXTS, None, id="texts-not-all-strings"),
+    pytest.param(json.dumps({"texts": []}).encode(), TEXTS, None, id="texts-empty"),
+    pytest.param(json.dumps({"texts": [CANARY] * (MOST_TEXTS + 1)}).encode(), TEXTS, None, id="too-many-texts"),
+    pytest.param(json.dumps({"texts": [CANARY], "kind": "poem"}).encode(), KINDS, None, id="unknown-kind"),
+    pytest.param(json.dumps({"texts": [CANARY], "kind": CANARY}).encode(), KINDS, None, id="kind-a-value"),
+    pytest.param(json.dumps({"texts": ["a"], "shown": "a"}).encode(), ("unmask",), SHOWN, id="shown-a-string"),
+    pytest.param(json.dumps({"texts": ["a"], "shown": ["a", "b"]}).encode(), ("unmask",), SHOWN, id="shown-longer"),
+    pytest.param(json.dumps({"texts": ["a", "b"], "shown": ["a"]}).encode(), ("unmask",), SHOWN, id="shown-shorter"),
+    pytest.param(json.dumps({"texts": ["a"], "shown": [1]}).encode(), ("unmask",), SHOWN, id="shown-not-texts"),
+    pytest.param(json.dumps({"texts": ["a"], "shown": None}).encode(), ("unmask",), SHOWN, id="shown-null"),
+    pytest.param(
+        json.dumps({"texts": [CANARY], "shown": [CANARY, 1]}).encode(), ("unmask",), SHOWN, id="shown-a-value"
+    ),
 ]
 
 
-@pytest.mark.parametrize("body", BAD)
-async def test_bad_bodies(server, body):
+@pytest.mark.parametrize(("body", "operations", "words"), BAD)
+async def test_bad_bodies(server, body, operations, words):
+    """Each body refused (400) by each operation that reads what is wrong in it, in words that quote nothing of it:
+    ``words`` where they are the same for every operation."""
     _, secret = server.identities.add_key("Billing CI")
     async with _calling(server) as client:
         answers = [
             await client.post(f"{APPS_API}/{operation}", content=body, headers=_bearer(secret))
-            for operation in ("scan", "mask")
+            for operation in operations
         ]
     for answer in answers:
         assert answer.status_code == 400
         assert set(answer.json()) == {"error"} and CANARY not in answer.text and "poem" not in answer.text
+        assert words is None or answer.json() == {"error": words}
 
 
 async def test_body_too_large(server):
@@ -751,7 +765,7 @@ async def test_unmask_is_in_the_administration_log_without_values(server):
     assert restored.status_code == 200
     [entry] = server.audit.query(action="apps.unmasked")
     assert (entry.actor, entry.target, entry.address) == (key.id, key.id, WHERE[0])
-    assert entry.details == {"token": token, "texts": 3, "restored": 2}
+    assert entry.details == {"token": token, "texts": 3, "restored": 2}  # not checked: the counts of 0.17
     written = json.dumps([[e.action, e.details] for e in server.audit.query()])
     assert CANARY not in written and IBAN not in written and not any(fake in written for fake in fakes)
 
@@ -843,7 +857,8 @@ async def test_unmasks_waiting_on_the_log_hold_no_other_call(server):
             await asyncio.to_thread(holder.close)  # its transaction rolled back: the chain goes on
             answers = await asyncio.wait_for(asyncio.gather(*unmasks, return_exceptions=True), 30)
     assert [answer.status_code for answer in answers] == [200, 200]
-    assert all(answer.json() == {"results": [{"text": f"to {CANARY}", "restored": 1}]} for answer in answers)
+    unmasked = {"results": [{"text": f"to {CANARY}", "restored": 1}]}
+    assert all(answer.json() == unmasked for answer in answers)
     assert len(server.audit.query(action="apps.unmasked")) == 2
 
 

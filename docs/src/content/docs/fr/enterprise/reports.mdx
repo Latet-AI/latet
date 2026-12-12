@@ -23,6 +23,7 @@ Les événements ordinaires contiennent des comptages, codes de type, ID et noms
 | `sync` | Le serveur a synchronisé une source de termes, ou quelqu'un a supprimé des termes retirés de leur source : son `outcome` (`ok`, `failed`, `removed`) et, pour une synchronisation en échec, la raison en `reason` ; la source en `rule` (`term-sync:<name>`, ou `term-sync` seul pour une suppression qui ne nomme aucune source : toute suppression sauf `latet server terms remove --source` ; un filtre sur le préfixe `term-sync` les capture toutes) ; les termes par type dans `masked`, jamais un terme ; la personne qui a demandé la synchronisation ou supprimé les termes en `by` ([Synchronisation des termes](../term-sync/)) |
 | `license` | Installation, suppression, invalidité ou changement d'état de la licence, avec des codes indiquant la raison |
 | `admin` | Une entrée du journal d'administration transmise au SIEM, avec sa position dans la chaîne |
+| `leftover` | L'entrée d'un appel d'outil que le plugin Claude Code a restaurée avec un endroit où une valeur factice a pu rester, ou qu'il n'a pas pu vérifier : `outcome` `tool-input`, et les endroits par motif dans `leftovers` ([SIEM](../siem/)). Ce n'est pas une requête : les Rapports ne le comptent pas |
 
 Les opérations unmask et forget de l'API pour les applications sont des actions administratives (`apps.unmasked`, `apps.forgotten`), pas des événements `apps` supplémentaires. Les décisions sur les approbations sont comptées comme `approval` et `change`, par auteur de la décision là où le réglage des personnes le nomme ; chaque synchronisation et chaque suppression de termes synchronisés est un événement `sync`.
 
@@ -40,6 +41,7 @@ Le repli `uncounted` de l'enregistreur conserve le nombre de requêtes sans comp
 | `live-reviewer` | Le Relecteur en direct a refusé, abandonné ou dépassé son délai |
 | `local-reviewer` | Le relecteur local a arrêté la requête ou n'a pas pu la relire |
 | `settings-changed` | Les réglages ont changé pendant la préparation de la requête, par exemple lors d'une synchronisation des termes ; son agent est invité à l'envoyer de nouveau |
+| `leftover` | La règle `leftovers: hold` a arrêté la réponse à un appel d'outil : une valeur factice a pu rester dans son entrée, ou sa vérification a échoué ; ou elle a arrêté une réponse, ou sa suite, que Latet n'a pas pu lire, donc pas pu vérifier (`not-checked`). Son agent apprend l'outil, ou que la réponse n'a pas pu être lue, et la raison. Un appel d'outil que le plugin de Claude Code a refusé pour la même cause compte ici aussi |
 | `unread` | Contenu non lu, comme une image ou un document, avec des réglages qui l'arrêtent |
 | `unreadable` | Corps de requête illisible, y compris un corps qui donne deux fois une clé JSON |
 | `unread-request` | Un corps, un en-tête, un paramètre de requête ou une route que Latet ne lit pas : une forme ou un contenu qu'il ne prend pas en charge, ou une partie qu'aucun profil de requête ne prévoit |

@@ -213,7 +213,9 @@ quelles que soient ses permissions, y est refusé et appelle uniquement l'API po
 chaque restauration est inscrite au journal d'administration. Dès qu'une clé a plusieurs jetons, `keys rotate` demande `--token` avec l'identifiant que liste
 `keys tokens`, et `keys tokens "Billing CI" --revoke TOKEN_ID` en arrête un.
 `keys limit "Billing CI" 1000000` donne au coffre-fort de la clé une limite propre, au-dessus ou
-au-dessous du `vault_limit` du serveur.
+au-dessous du `vault_limit` du serveur, et `keys check-every-unmask "Billing CI" on` fait vérifier
+chaque restauration de la clé, pour une application écrite pour Latet 0.17
+([chaque restauration d'une clé, vérifiée](../../applications/#chaque-restauration-dune-clé-vérifiée)).
 
 ## Définir les réglages partagés et les règles des clés d'API
 

@@ -91,6 +91,7 @@
   "why.importHeld": { "page": "concepts/export-import/", "anchor": "your-rules-for-a-colleague" },
   "section.approveException": { "page": "getting-started/upgrading-to-0-11/", "anchor": "approving-an-exact-exception" },
   "section.newMembers": { "page": "getting-started/upgrading-to-0-11/", "anchor": "new-members-and-values" },
+  "section.leftovers": { "page": "concepts/restoring-answers/", "anchor": "hold-a-tool-call" },
   "why.newParts": { "page": "getting-started/upgrading-to-0-11/", "anchor": "approving-what-is-new" },
   "section.newParts": { "page": "dashboard/", "anchor": "new-in-requests" },
   "section.approvedParts": { "page": "dashboard/", "anchor": "approved-new-values" }

@@ -10,6 +10,10 @@ from latet_stand_in import TOKEN, URL, Fake, error
 
 MAIL = "mario.rossi@acme.it"
 TEXTS = [f"line {n}: {n}@acme.it" if n % 3 else f"line {n}, nothing" for n in range(2300)] + ["BLOCK", ""]
+# Answers with the stand-in's fakes in capitals (another layout), and for each the masked text shown, or none: a list
+# of 1,200 in two calls, each entry in the call of its answer.
+LOOSE = [f"x PERSON{n % 40 + 1}@MASKED.TEST" for n in range(1200)]
+SHOWN = [None if n % 7 == 6 else f"x person{n % 40 + 1}@masked.test" for n in range(1200)]
 
 
 async def test_async_client_matches_the_sync_one():
@@ -22,6 +26,8 @@ async def test_async_client_matches_the_sync_one():
             "scan data": one.scan(TEXTS, kind="data"),
             "mask all": one.mask(TEXTS),
             "unmask all": one.unmask([f"x person{n}@masked.test" for n in range(1, 40)]),
+            "unmask shown": one.unmask(LOOSE, shown=SHOWN),
+            "unmask one shown": one.unmask("to PERSON1@MASKED.TEST", shown="to person1@masked.test"),
         }
     async with asynchronous.aclient() as other:
         found = {
@@ -31,8 +37,12 @@ async def test_async_client_matches_the_sync_one():
             "scan data": await other.scan(TEXTS, kind="data"),
             "mask all": await other.mask(TEXTS),
             "unmask all": await other.unmask([f"x person{n}@masked.test" for n in range(1, 40)]),
+            "unmask shown": await other.unmask(LOOSE, shown=SHOWN),
+            "unmask one shown": await other.unmask("to PERSON1@MASKED.TEST", shown="to person1@masked.test"),
         }
     assert found == expected
+    assert [r.unrestored for r in found["unmask shown"]][:3] == [[], [], []]  # in scope: restored
+    assert any(r.unrestored for r in found["unmask shown"])  # an entry of None: answered where a fake may be
     assert [(c.operation, c.content) for c in asynchronous.calls] == [(c.operation, c.content) for c in sync.calls]
     assert len(asynchronous.calls) > 6  # the lists were sent in batches
     assert all(call.headers["authorization"] == f"Bearer {TOKEN}" for call in asynchronous.calls)

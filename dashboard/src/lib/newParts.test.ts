@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { ApprovedView, PartView } from '../api/types'
-import { approveAllOf, approvedActions, approvingAnyText, NEW_PARTS_POLL_MS, offersAnyText, parseShape, partShown } from './newParts'
+import {
+  approveAllOf,
+  approvedActions,
+  approvingAnyText,
+  companyApprovalActions,
+  endingSoon,
+  NEW_PARTS_POLL_MS,
+  offersAnyText,
+  parseShape,
+  partShown,
+} from './newParts'
 
 // What a card and the approvals list say of each new part, from what the daemon's views give: a value as it was sent,
 // an ID's or a cache key's shape in words, or what it is when no value is shown; what Approve all approves; and what
@@ -134,6 +144,37 @@ describe('what may be done to an approval', () => {
     const company = approved({ scope_kind: 'company', issued_by: 'security' })
     expect(approvedActions(company)).toEqual({ revoke: false, renew: false, refuseForMe: true })
     expect(approvedActions({ ...company, state: 'refused-for-you' })).toEqual({ revoke: false, renew: false, refuseForMe: false })
+  })
+})
+
+describe("what the security team may do to one of its approvals", () => {
+  it("in use: revoked, and renewed while the company's cards go to it", () => {
+    expect(companyApprovalActions({ state: 'active', renewable: true }, true)).toEqual({ revoke: true, renew: true })
+    expect(companyApprovalActions({ state: 'active', renewable: true }, false)).toEqual({ revoke: true, renew: false }) // central approvals off
+  })
+
+  it('one made by 0.17.0 or earlier, which kept nothing of how it was decided: revoked, never renewed', () => {
+    expect(companyApprovalActions({ state: 'active', renewable: false }, true)).toEqual({ revoke: true, renew: false })
+  })
+
+  it('suspended: revoked, never renewed; ended, revoked or now known to Latet: nothing', () => {
+    expect(companyApprovalActions({ state: 'suspended', renewable: true }, true)).toEqual({ revoke: true, renew: false })
+    for (const state of ['ended', 'revoked', 'declared'] as const) {
+      expect(companyApprovalActions({ state, renewable: true }, true)).toEqual({ revoke: false, renew: false })
+    }
+  })
+
+  it('those in use that end within 7 days, told before they end', () => {
+    const now = Date.parse('2026-12-08T12:00:00Z')
+    const at = (days: number) => new Date(now + days * 86_400_000).toISOString()
+    const items = [
+      { id: 'soon', state: 'active' as const, ends: at(6.9) },
+      { id: 'edge', state: 'active' as const, ends: at(7) },
+      { id: 'later', state: 'active' as const, ends: at(7.1) },
+      { id: 'suspended', state: 'suspended' as const, ends: at(1) },
+      { id: 'ended', state: 'ended' as const, ends: at(-1) },
+    ]
+    expect(endingSoon(items, now).map((item) => item.id)).toEqual(['soon', 'edge'])
   })
 })
 

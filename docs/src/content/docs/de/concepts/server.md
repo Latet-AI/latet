@@ -138,6 +138,37 @@ damit kein anderer Wert ihn erhält: Er zeigt, wie viele Ersatzwerte stillgelegt
 verwendet mit Schlüssel abgeleitete Namen, verschlüsselte sensible Nutzdaten und signierte
 Koordinationsnachrichten.
 
+Seit Latet 0.18.0 speichert jeder Tresor außerdem kompakte Schlüssel, über die eine geprüfte
+Wiederherstellung und die Unterhaltung eines Agenten einen Ersatzwert finden, den ein Modell in anderer
+Schreibweise geschrieben hat ([Antworten wiederherstellen](../restoring-answers/)). Für jeden Eintrag
+einer Telefonnummer, einer IBAN, einer Kartennummer, einer Umsatzsteuer-Identifikationsnummer oder einer
+nationalen Ausweisnummer: die schlüsselabhängigen Hashes der Buchstaben und Ziffern seines Ersatzwerts
+und seines Werts, in ihrer Reihenfolge, und der nationalen Nummer einer Telefonnummer, ohne
+Landesvorwahl, jeder davon, wo er eine Ziffer enthält; die Zeile eines Ersatzwerts behält außerdem den
+schlüsselabhängigen Hash der Buchstaben und Ziffern seines Werts, sodass zwei Einträge desselben Werts in
+zwei Schreibweisen als einer gelesen werden. Für jede Person: der schlüsselabhängige Hash jedes Wortes
+mit mindestens 3 Buchstaben des Ersatzwerts, nie des Werts. Jede Art von Schlüssel (eines Ersatzwerts
+oder eines Werts, einer ganzen oder einer nationalen Nummer, eines Namensteils) wird unter einer eigenen
+Bezeichnung gehasht, sodass zwei Arten nie denselben Hash ergeben. Ein Ersatzwert, der seinen Eintrag
+verlässt (sein Wert vergessen oder der Ersatzwert neu vergeben), behält seine Schlüssel als
+stillgelegte Zeilen ohne Eintrag, damit kein neuer Ersatzwert sie bekommt. Ein Eintrag, dessen
+Schlüssel sich nicht erstellen lassen (einer, der sich nicht öffnen lässt, eine Person, deren
+Ersatzwert kein Wort mit mindestens 3 Buchstaben hat, ein Ersatzwert und ein Wert nur aus Buchstaben),
+hat eine Zeile, die kein Schlüssel ergibt, damit die Zählung der Einträge mit erstellten Schlüsseln
+vollständig sein kann. Diese Zeilen enthalten keinen Wert und keinen Ersatzwert. Jede hat ihren
+Fingerabdruck, wie die Zeile eines Wortes, den ihrer Art, mit dem Zählwert der Änderung, die sie
+zuletzt geschrieben hat: Die Instanzen halten die Fingerabdrücke im Speicher und fragen PostgreSQL nur
+nach einem Schlüssel, der einen hat. Aus den Zeilen erfährt, wer die Datenbank liest, innerhalb einer
+Identität, welche Einträge dieselbe Nummer in verschiedenen Schreibweisen enthalten, was die Hashes
+ihrer Wörter nicht zeigen; welche Ersatzwerte von Personen einen Vor- oder Nachnamen gemeinsam haben;
+wie viele Schlüssel jeder Eintrag hat, und welcher Art, da die Art jeder Zeile im Klartext steht (ein
+Schlüssel eines Werts der Art `value-national` sagt, dass seine echte Telefonnummer mit `+` oder `00` geschrieben
+war); wie viele Ersatzwerte mit ihren Schlüsseln stillgelegt wurden;
+und aus den Zählwerten, welche Zeilen sich geändert haben und in welcher Reihenfolge. Die
+Fingerabdrücke zeigen nicht mehr als die Hashes. Wie bei den Wörtern werden die Hashes und die
+Fingerabdrücke mit einem eigenen Schlüssel der Identität gebildet: Die derselben Nummer sind bei einer
+anderen Identität andere.
+
 Die Verschlüsselung gespeicherter Daten verbirgt Originale nicht vor dem laufenden
 Server oder seinem Betreiber. Berechtigte Dashboardansichten erhalten Originale im
 Browser. Ein Administrator kann den Einmalcode einer Person ausstellen und

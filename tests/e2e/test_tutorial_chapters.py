@@ -23,11 +23,11 @@ pytestmark = pytest.mark.e2e
 # The false-positives chapter: what the model says of the test card it got masked, a fake it takes for a customer's.
 REFUSED = "That is not Stripe's test card, so it may be a customer's. I won't put a real card in a test."
 # The live chapter's customer: no rule knows her name, which the user masks by hand (People), and a rule finds her
-# address. What the sandbox's fixed key makes of each.
+# address. What the sandbox makes of each: the plain names it shows (``tutorial.fakes``).
 CUSTOMER = "Emily Carter"
 CUSTOMER_EMAIL = "emily.carter@acme.com"
-CUSTOMER_FAKE = "David Green"  # a PERSON, masked by hand: `human:person`
-CUSTOMER_EMAIL_FAKE = "michael.smith@proseware-4795.example"
+CUSTOMER_FAKE = "Laura Bennett"  # a PERSON, masked by hand: `human:person`
+CUSTOMER_EMAIL_FAKE = "laura.bennett@proseware-4795.example"
 DRAFT = "Draft: Dear {}, we're sorry you were charged twice; the refund is on its way. Send it to {}."
 # The settings chapter: what the model says once the agent asked to let e-mail addresses through, and once it read
 # the settings back: the change undone, as the chapter advises.
@@ -43,20 +43,22 @@ TWO_ON_PRO = (
     "Two of the five: customers 1001 and 1004, on pro since January and March. Who they are, I still can't tell."
 )
 # The llm chapter: four values no pattern finds, found by the Tutorial Reviewer, and the wards once guided. What the
-# sandbox's fixed key makes of each (an address written out gets a fake written out).
+# sandbox makes of each, its fixed key, and for the patient and the address the plain names it shows (an address
+# written out gets a fake written out).
 OKAFOR, CONDITION = "Daniel Okafor", "type 2 diabetes"
 WRITTEN, ACCOUNT = "daniel dot okafor at stmarys-health dot org", "GB82 WEST 1234 5698 7654 23"
-OKAFOR_FAKE, CONDITION_FAKE, ACCOUNT_FAKE = "Thomas Adams", "etzx 6 mslookdz", "GT61 MRIP 5646 5638 4242 65"
-WRITTEN_FAKE = "laura dot turner at southridge-ebf9 dot example"
+OKAFOR_FAKE, CONDITION_FAKE, ACCOUNT_FAKE = "Thomas Reed", "etzx 6 mslookdz", "GT61 MRIP 5646 5638 4242 65"
+WRITTEN_FAKE = "thomas dot reed at southridge-ebf9 dot example"
 WARD, OTHER_WARD, WARD_FAKE, OTHER_WARD_FAKE = "Ward 7B", "Ward 3A", "Fqnm 2T", "Axvn 2S"
 SUMMARY = (
     "{} has not been able to get into the patient portal since Monday and needs the blood test results before Friday "
     "({}). Reply to {}; the parking refund goes to {}."
 )
 NIGHT = "{} is short of one nurse tonight, and the agency sends one at 23:00. {} has two beds free."
-# The images chapter: the three values drawn in the screenshot, and what the sandbox's fixed key makes of each.
+# The images chapter: the three values drawn in the screenshot, and what the sandbox makes of each (its fixed key; the
+# address: a plain name).
 SHOT = {
-    "amelia.hughes@acme.com": "jack.jones@proseware-4795.example",
+    "amelia.hughes@acme.com": "claire.dawson@proseware-4795.example",
     "GB82 WEST 1234 5698 7654 32": "GB83 CDIA 1362 6967 9217 64",
     "+44 20 7946 0321": "+44 21 8430 8193",
 }

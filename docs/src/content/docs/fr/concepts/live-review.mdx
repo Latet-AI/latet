@@ -117,8 +117,10 @@ envoyé, et il attend de nouveau l'équipe quand l'agent l'envoie à nouveau. Vo
   requête. Vous relisez morceau par morceau chaque prompt, chaque fichier et chaque sortie d'outil, à
   mesure qu'ils arrivent. Claude Code construit ensuite la requête avec le texte que vous avez
   approuvé : aucune requête n'est donc modifiée après sa construction. Pendant qu'un texte attend, la
-  ligne d'état de Claude Code affiche *waiting for your approval in the dashboard*, ou *waiting for your
-  company's security team to approve it* là où l'équipe de sécurité de votre entreprise décide.
+  ligne d'état de Claude Code affiche *waiting for your approval in the dashboard* (en attente de
+  votre approbation dans le tableau de bord), ou, là où l'équipe de sécurité de votre entreprise
+  décide, *waiting for your company's security team to approve it* (en attente de l'approbation de
+  l'équipe de sécurité de votre entreprise).
 - **Pour les agents qui passent par la passerelle** (Codex, OpenCode, Hermes Agent...), dans le
   daemon : les nouveaux textes d'une requête attendent ensemble, et la requête part une fois que vous
   les avez approuvés. Certains agents abandonnent une requête qui prend trop de temps, et peuvent la

@@ -9,11 +9,12 @@ with a final text; any other (a title, a summary), with that text too. Each is a
 (Server-Sent Events, in the order and forms the provider sends them), or whole when the request does not ask to stream;
 a token count is answered with a count. Any other call is answered 404, and recorded.
 
-The record: one JSON line for each request (its method, path, query, headers, the names of its credential headers but
-never their values, its body as JSON, decoded first when it came coded) with what it was answered; then, when the
-stand-in ran the agent (the command after ``--``), one line saying how it ended: its status, ``timeout`` when it was
-stopped after ``--timeout`` seconds, or ``error`` when it did not start. The stand-in listens on 127.0.0.1 alone, at
-``--port``, and exits with the agent's status (124 when it hung, 127 when it did not start).
+The record: one JSON line of ASCII for each request (its method, path and query; its headers as name and value pairs,
+in the order sent, one sent twice twice; each credential header by its name and the bucket of its value's length,
+``empty``, ``ok`` or ``long``, never the value; its body as JSON, decoded first when it came coded) with what it was
+answered; then, when the stand-in ran the agent (the command after ``--``), one line saying how it ended: its status,
+``timeout`` when it was stopped after ``--timeout`` seconds, or ``error`` when it did not start. The stand-in listens
+on 127.0.0.1 alone, at ``--port``, and exits with the agent's status (124 when it hung, 127 when it did not start).
 
     uv run python scripts/agent_drift/stand_in.py --port 18601 --record claude.jsonl --timeout 300 -- claude -p ...
 """
@@ -43,8 +44,9 @@ FINAL = "Done: the command printed latet-canary."
 # `exec`, a freeform tool of its "functions" namespace that runs JavaScript, its shell a function of `tools` inside it.
 SHELL_TOOLS = ("Bash", "shell_command", "exec_command", "shell", "exec")
 CODE = f'const result = await tools.exec_command({{cmd: "{COMMAND}"}});\ntext(result);\n'
-# Request headers recorded by their name alone, never their value.
+# Request headers recorded by their name and the bucket of their value's length alone, never their value.
 CREDENTIALS = frozenset({"authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie"})
+CREDENTIAL_MOST = 8192  # the longest credential Latet's envelope admission takes (request_profiles._header)
 BODY_LIMIT = 64 << 20
 JSON_TYPE = "application/json"
 EVENTS_TYPE = "text/event-stream; charset=utf-8"
@@ -67,6 +69,14 @@ class Recorder:
     def close(self) -> None:
         with self._lock:
             self._file.close()
+
+
+def length_bucket(value: str) -> str:
+    """What the record keeps of a credential's value: whether it is ``empty``, ``ok`` (an ordinary length) or ``long``
+    (past ``CREDENTIAL_MOST``), the two Latet refuses; never the value, nor its exact length."""
+    if not value:
+        return "empty"
+    return "long" if len(value) > CREDENTIAL_MOST else "ok"
 
 
 def _id(prefix: str) -> str:
@@ -350,26 +360,27 @@ class _Handler(BaseHTTPRequestHandler):
     def _serve(self) -> None:
         raw = self._payload()
         path, _, query = self.path.partition("?")
-        headers: dict[str, str] = {}
-        credentials: list[str] = []
-        for name, value in self.headers.items():
+        headers: list[tuple[str, str]] = []
+        credentials: list[tuple[str, str]] = []
+        for name, value in self.headers.items():  # in the order sent, a header sent twice twice
             if name.lower() in CREDENTIALS:
-                credentials.append(name.lower())
+                credentials.append((name.lower(), length_bucket(value)))
             else:
-                headers[name.lower()] = value
+                headers.append((name.lower(), value))
         request: dict[str, Any] = {
             "method": self.command,
             "path": path,
             "query": query,
             "headers": headers,
-            "credentials": sorted(set(credentials)),
+            "credentials": credentials,
             "body": None,
         }
         if raw is None:
             request["unreadable"] = f"larger than {BODY_LIMIT} bytes"
         elif raw:
             try:  # the codec's errors are ValueErrors, as a body that is no JSON is
-                request["body"] = json.loads(codec.decode(raw, headers.get("content-encoding"), limit=BODY_LIMIT))
+                encoding = dict(headers).get("content-encoding")  # its last copy, as the gateway reads it
+                request["body"] = json.loads(codec.decode(raw, encoding, limit=BODY_LIMIT))
             except ValueError as error:
                 request["unreadable"] = type(error).__name__
         status, kind, payload, answered = answer(self.command, path, request["body"], "unreadable" in request)

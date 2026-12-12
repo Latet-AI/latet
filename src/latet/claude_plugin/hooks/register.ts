@@ -5,12 +5,13 @@
 // every request before it leaves. All detection happens in the local Latet daemon (the bridge).
 
 import { apiImages, copyId, copyPath, pastedImages, toolImages, type MaskedPicture, type Picture } from './images.ts'
-import { apiSlots, collectKeys, collectStrings, renameKeys, replaceStrings, rowTexts } from './walk.ts'
+import { apiSlots, collectKeys, collectStrings, numberLeaves, renameKeys, replaceStrings, rowTexts } from './walk.ts'
+import type { NumberLeaf } from './walk.ts'
 import type { EngineInterface } from 'claude-code'
 
 const DEFAULT_BRIDGE = 'http://127.0.0.1:5283'
 // Kept equal to plugin.json and the Python package by the release check.
-const PLUGIN_VERSION = '0.17.0'
+const PLUGIN_VERSION = '0.18.0'
 const API = '/_latet/engine/v1/'
 // Tools whose arguments leave this machine (web, Anthropic-hosted connectors) or start another
 // model conversation: they keep the surrogates the model wrote.
@@ -329,7 +330,8 @@ async function helperCall($: EngineInterface, operation: string, body: Record<st
       } else if (!Array.isArray(response.items)) refused()
     }
     if (operation === 'rehydrate' && (!Array.isArray(response.items) || !Array.isArray(body?.items) ||
-      response.items.length !== body.items.length || response.items.some((item) => typeof item !== 'string'))) refused()
+      response.items.length !== body.items.length || response.items.some((item) => typeof item !== 'string') ||
+      (response.held !== undefined && !heldReasons(response.held)))) refused()
     return response
   } catch (error) {
     if (error instanceof RemoteRefusal) throw error // its cause, said: never a raw child result or error
@@ -545,12 +547,46 @@ async function offerCopy(image: Picture): Promise<string> {
   return copyPath(cwd || '.', id, image.media_type)
 }
 
-/** Texts with the real values. `model`: a tool call's input as the model wrote it, which the next request carries back
- * as it is: the daemon's final check passes it as the model's own words. */
-async function restore($, texts: string[], json = false, model = false): Promise<string[]> {
+/** Texts with the real values, for the screen. A tool call's input is restored by `restoreInput`. */
+async function restore($, texts: string[], json = false): Promise<string[]> {
   if (texts.length === 0) return []
-  const result = await bridgeCall($, 'rehydrate', model ? { items: texts, json, model } : { items: texts, json })
+  const result = await bridgeCall($, 'rehydrate', { items: texts, json })
   return result.items
+}
+
+// A reason the daemon holds a tool call for (its guard's codes, `not-checked` among them), and a tool's name as the
+// denial repeats it: one of another shape is never repeated.
+const REASON = /^[a-z][a-z-]{0,39}$/
+const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
+
+/** The reasons of a hold as the daemon gives them, or null when they are not a list of reason codes. */
+function heldReasons(held: unknown): string[] | null {
+  return Array.isArray(held) && held.length > 0 && held.every((reason) => typeof reason === 'string' && REASON.test(reason))
+    ? (held as string[])
+    : null
+}
+
+/** A tool call's input with the real values, sent as the model wrote it (`model`): the next request carries it back as
+ * it is, and the daemon's final check passes it as the model's own words. Its numbers go with it (`numbers`, and
+ * whether each is the model's digits, `exact`), checked for a fake the model wrote as a number and never put back: one
+ * with a place is reported, and held under the rule. Or, under the rule `leftovers: hold`, the reasons the daemon holds
+ * it for: a place in it where a fake may be left, or a check of it that failed. A hold the plugin cannot read fails the
+ * call, as a daemon that does not answer does. */
+async function restoreInput($, texts: string[], numbers: NumberLeaf[] = []): Promise<{ items: string[]; held: string[] | null }> {
+  if (texts.length === 0 && numbers.length === 0) return { items: [], held: null }
+  const checked = numbers.length > 0 ? { numbers: numbers.map((n) => n.text), exact: numbers.map((n) => n.exact) } : {}
+  const result = await bridgeCall($, 'rehydrate', { items: texts, json: false, model: true, ...checked })
+  if (result.held === undefined) return { items: result.items, held: null }
+  const held = heldReasons(result.held)
+  if (held === null) throw new Error('Latet: the daemon held this tool call for reasons the plugin cannot read')
+  return { items: result.items, held }
+}
+
+/** What Claude Code shows of a tool call the rule `leftovers: hold` denied: the tool and the reasons, never a value. */
+function heldWords(tool: unknown, reasons: string[]): string {
+  const named = typeof tool === 'string' && TOOL_NAME.test(tool) ? `the tool ${tool}` : 'a tool'
+  return `Latet held this call to ${named}: a fake may be left in its input (${reasons.join(', ')}). It was not run ` +
+    '(the rule leftovers: hold); the call is in Latet\'s dashboard.'
 }
 
 /** The daemon's version, or null when it does not answer. */
@@ -883,8 +919,12 @@ export function register(on) {
       // gets its real value back too.
       const leaves = collectStrings(e, PINNED)
       const keys = collectKeys(e)
-      if (leaves.length === 0 && keys.length === 0) return maskToolResult($, e.tool, await next(e))
-      const restored = await restore($, [...leaves.map((leaf) => leaf.value), ...keys.map((leaf) => leaf.key)], false, true)
+      // Its numbers too: a fake the model wrote as a JSON number (a phone, a card) is checked, never put back.
+      const numbers = numberLeaves(e, PINNED)
+      if (leaves.length === 0 && keys.length === 0 && numbers.length === 0) return maskToolResult($, e.tool, await next(e))
+      const input = await restoreInput($, [...leaves.map((leaf) => leaf.value), ...keys.map((leaf) => leaf.key)], numbers)
+      if (input.held !== null) return { deny: heldWords(e.tool, input.held) }
+      const restored = input.items
       const values = restored.slice(0, leaves.length)
       const names = restored.slice(leaves.length)
       if (values.every((value, i) => value === leaves[i].value) && names.every((name, i) => name === keys[i].key)) {

@@ -278,15 +278,19 @@ parole dette all'agente non nominano nessun comando che potrebbe eseguire. Su un
 agente gira come te, e potrebbe aprire la dashboard tramite l'interfaccia locale di Latet: vedi
 [Sicurezza](../../security/#fuori-dal-perimetro).
 
-Le schede hanno dei limiti, così che un agente che invia qualcosa di nuovo in ogni richiesta non
-possa riempire la pagina: 16 tue schede attendono alla volta, e la più vecchia esce quando se ne apre
+Le schede hanno dei limiti, così che un agente che invia qualcosa di nuovo in ogni richiesta non possa
+riempire la pagina: 16 tue schede attendono alla volta, e la più vecchia esce quando se ne apre
 un'altra, e ne apri al massimo 12 nuove all'ora; con Latet Enterprise, l'azienda ne tiene 512, e finché
-sono piene la più vecchia delle tue esce anche prima che tu ne abbia 16. Oltre questi limiti la
-richiesta viene rifiutata, e al suo agente viene detto perché: oltre le 12 dell'ora, *Nell'ultima ora
-sono state messe in attesa troppe novità*, quindi riprova tra un'ora, perché decidere le schede in
-attesa non toglie questo limite; con le schede dell'azienda piene di quelle di altre persone, *Troppe
-novità sono in attesa*, finché qualcuna non viene decisa; con più di 64 novità in una sola richiesta,
-*Una richiesta può contenere al massimo 64 novità*, quindi dividi il lavoro in richieste più piccole.
+sono piene la più vecchia delle tue esce anche prima che tu ne abbia 16. Una scheda che nessuno decide
+finisce da sola 30 giorni dopo la sua apertura, per quante richieste vi si siano unite nel frattempo, e
+non approva nulla: la richiesta successiva che porta ciò che conteneva apre una nuova scheda, una delle
+12 dell'ora. Oltre questi limiti la richiesta viene rifiutata, e al suo agente viene detto perché:
+oltre le 12 dell'ora, *Too many new things have been held for review in the last hour* (Nell'ultima ora
+sono state messe in attesa troppe novità), quindi riprova tra un'ora, perché decidere le schede in
+attesa non toglie questo limite; con le schede dell'azienda piene di quelle di altre persone, *Too many
+new things are waiting* (Troppe novità sono in attesa), finché qualcuna non viene decisa o non finisce;
+con più di 64 novità in una sola richiesta, *One request can hold at most 64 new things for review*
+(Una richiesta può contenere al massimo 64 novità), quindi dividi il lavoro in richieste più piccole.
 `latet doctor` dice quante schede attendono, con un avviso finché ce n'è una.
 
 Su un server Latet ogni persona decide le schede delle proprie richieste nella propria dashboard. Con
@@ -642,7 +646,7 @@ non ci fossero impostazioni approvate: una modifica a `config.yaml` si applicher
 attendere la tua approvazione. Se ne hai scelto uno, ripristina la copia che l'aggiornamento alla 0.11 ha
 fatto, che contiene i due file com'erano prima: `latet upgrade --to` la propone mentre torna indietro
 (si trova nella cartella dei dati, in `backups/before-<versione>-<ora>`, e prende il nome dalla versione
-installata, per esempio `before-0.17.0-…`). Senza quella copia (la 0.11
+installata, per esempio `before-0.18.0-…`). Senza quella copia (la 0.11
 installata con l'installer, che non ne fa), togli la chiave da entrambi i file prima di tornare
 indietro: le righe `request_profile:` da `config.yaml`, e ogni membro `"request_profile": "…"` da
 `config.reviewed.json`, lasciandolo un JSON valido.
