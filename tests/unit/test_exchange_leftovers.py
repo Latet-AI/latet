@@ -20,8 +20,6 @@ import pytest
 from latet.api.rest import _stats_of, restore_detail
 from latet.bridge.api import Bridge
 from latet.config import Config, IdentityConfig
-from latet.ee.events.schema import checked
-from latet.ee.events.store import REQUESTS
 from latet.engine.build import build
 from latet.engine.guard import Place
 from latet.engine.types import EntityClass
@@ -56,6 +54,25 @@ from .test_unmask_checked import _learn, _person
 MARIO, LUCA = ("Mario Rossi", "Ettore Zanardi"), ("Luca Bianchi", "Ettore Brambilla")
 PEOPLE = "Write to Mario Rossi and Luca Bianchi."
 UPSTREAMS = {"anthropic": ANTHROPIC, "chat": OPENAI, "responses": OPENAI, "gemini": GEMINI}
+
+
+def _siem_checked(event: dict[str, Any]) -> dict[str, Any]:
+    """``event`` as the SIEM's schema checks it, the Enterprise Edition's; as it is in a Community run (--without-ee),
+    where there is no SIEM and nothing to check it against."""
+    try:
+        from latet.ee.events.schema import checked
+    except ImportError:
+        return event
+    return checked(event)
+
+
+def _siem_requests() -> frozenset[str]:
+    """The SIEM's kinds of request events, the Enterprise Edition's; none in a Community run (--without-ee)."""
+    try:
+        from latet.ee.events.store import REQUESTS
+    except ImportError:
+        return frozenset()
+    return frozenset(REQUESTS)
 
 
 async def _exchange(
@@ -186,7 +203,7 @@ async def test_shared_first_name_is_reported(tmp_path, protocol, stream):
     assert summary["leftovers"] == {"ambiguous": 2} and "leftover" in summary["flags"]
     event = exchange_event(summary)
     assert event["leftovers"] == {"ambiguous": 2} and event["v"] == 1
-    assert checked(event) == event
+    assert _siem_checked(event) == event
 
 
 async def test_a_data_number_as_a_json_number_in_a_tool_calls_arguments_reaches_the_exchange(tmp_path):
@@ -416,7 +433,7 @@ def test_a_plugins_tool_input_with_a_place_is_no_request_and_no_verified_exchang
         event = exchange_event(summary, "u_emilycarte", "person")
         assert (event["type"], event["outcome"], event["leftovers"]) == ("leftover", "tool-input", {"ambiguous": 1})
         assert (event["masked"], event["stopped"], event["agent"]) == ({}, 0, "claude-code")
-        assert checked(event) == event and "leftover" not in REQUESTS
+        assert _siem_checked(event) == event and "leftover" not in _siem_requests()
         [row] = store.list()[0]
         assert row["verified"] is False and "leftover" in row["flags"]
         assert _stats_of([[row]])["by_day"] == [] and _stats_of([[row]])["by_agent"] == {}

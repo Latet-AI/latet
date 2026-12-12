@@ -24,7 +24,6 @@ from websockets.sync.server import serve
 
 from latet.bridge.api import Bridge, held_input_words
 from latet.config import Config, IdentityConfig
-from latet.ee.events.schema import checked
 from latet.engine.build import build
 from latet.engine.loose import national_key
 from latet.engine.types import EntityClass
@@ -43,7 +42,7 @@ from latet.storage.exchanges import ExchangeStore
 
 from ..conftest import ROOT_KEY
 from .test_conversation_loose import PROTOCOLS, SESSION, _events, _prepared, _request, _sse, _stream
-from .test_exchange_leftovers import LUCA, MARIO, PEOPLE, _answer, _answered
+from .test_exchange_leftovers import LUCA, MARIO, PEOPLE, _answer, _answered, _siem_checked
 from .test_unmask_checked import PHONE, _learn, _person
 
 SAID = "Ettore wrote to Zanardi and Brambilla."  # prose with a shared first name: reported, never held
@@ -239,7 +238,7 @@ def _held_on_the_exchange(done: SimpleNamespace, places: dict[str, int]) -> None
     [summary] = done.events
     event = exchange_event(summary)
     assert (event["type"], event["stopped"], event["reason"], event["leftovers"]) == ("stopped", 1, "leftover", places)
-    assert checked(event) == event
+    assert _siem_checked(event) == event
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS)
@@ -1011,7 +1010,7 @@ def test_plugin_hold_denies_a_leftover(tmp_path, hold):
             assert "held" not in answer
             assert "blocked" not in row["flags"] and "leftover" in row["flags"]
             assert (event["type"], event["outcome"], event["stopped"]) == ("leftover", "tool-input", 0)
-        assert checked(event) == event
+        assert _siem_checked(event) == event
         # What the model shows on screen is never held: counted, not denied.
         shown = _answered(bridge, {"session": SESSION, "items": [f"call {regrouped}"]})
         assert "held" not in shown and shown["leftovers"] == {"ambiguous": 1}
