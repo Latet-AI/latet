@@ -13,7 +13,9 @@ import asyncio
 import json
 from typing import Any
 
+import httpx
 import pytest
+from starlette.testclient import TestClient
 
 from latet.bridge.api import Bridge
 from latet.engine import guard as guard_module
@@ -24,6 +26,7 @@ from latet.engine.stored import on_a_loop
 from latet.engine.surrogates.data.names import ordinary
 from latet.engine.types import EntityClass
 from latet.engine.vault import Entity, Vault
+from latet.gateway.app import GatewayConfig, create_app
 from latet.gateway.mediate import Prepared, WSResponseRewriter
 from latet.protocols import rewrite
 from latet.protocols.sse import serialize
@@ -413,10 +416,15 @@ def test_a_truncated_anthropic_stream_puts_back_what_it_held_and_checks_it():
     assert _blocks(prepared) == [(False, ["digits"])]
 
 
-def test_the_guards_tables_are_never_made_on_the_event_loop(monkeypatch):
+@pytest.mark.parametrize("small", [False, True], ids=["over-the-bound", "small"])
+def test_the_guards_tables_are_made_on_the_event_loop_only_for_a_small_conversation(monkeypatch, small):
     """Review 1's I1: the tables, made of every entity of the conversation, are made where the request is prepared
-    (``Engine.ready_guard``, off the loop); a scope made afresh on the loop (the vault moved since) has its blocks
-    checked on the engine's thread, where its tables are made, never on the loop."""
+    (``Engine.ready_guard``, off the loop); a scope made afresh on the loop (its entities changed since) of more than
+    ``guard.TABLED_ON_LOOP`` entities has its blocks checked on the engine's thread, where its tables are made, never
+    on the loop. One of that many at most (``guard.light``) has them made on the loop, its blocks checked there, none
+    sent to the engine's thread: a block sent there for so little waited for that thread's turn while another
+    identity's answers were restored on the loop (the public CI of 0.18.0, ``test_response_bound``'s light answer held
+    19 steps)."""
     made: list[bool] = []
     real = guard_module._tables
 
@@ -428,8 +436,20 @@ def test_the_guards_tables_are_never_made_on_the_event_loop(monkeypatch):
     mediator = _mediator()
     prepared = _prepared(mediator, "anthropic", stream=True)
     assert made == [False]  # made as the request was prepared
+    entities = len(prepared.session.entity_ids) if prepared.session is not None else 0
+    assert 0 < entities <= guard_module.TABLED_ON_LOOP
+    if not small:
+        monkeypatch.setattr(guard_module, "TABLED_ON_LOOP", entities - 1)
     mediator.engine._guard_scopes = type(mediator.engine._guard_scopes)(1_000, lambda kept: 1)  # forgotten since
     tail = _tail(mediator)
+    sent: list[str] = []
+    run = mediator.run
+
+    async def watched_run(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        sent.append(getattr(fn, "__name__", ""))
+        return await run(fn, *args, **kwargs)
+
+    monkeypatch.setattr(mediator, "run", watched_run)
 
     async def answer() -> None:
         transform = mediator.response_transform(prepared, "text/event-stream", None)  # its scope made on the loop
@@ -440,8 +460,153 @@ def test_the_guards_tables_are_never_made_on_the_event_loop(monkeypatch):
         await transform.restored_end()
 
     asyncio.run(answer())
-    assert made == [False, False]
+    assert made == ([False, True] if small else [False, False])
+    assert ("run_pending" in sent) is not small
     assert _blocks(prepared) == [(False, ["digits"]), (True, ["digits"])]
+
+
+def _checked_on_a_loop(guard: rewrite.Guard, texts: list[str]) -> None:
+    """Each of ``texts`` checked by ``guard`` as a block met on the event loop is."""
+
+    async def check() -> None:
+        for text in texts:
+            guard.check(restore_checked(text, []), False, frozenset())
+
+    asyncio.run(check())
+
+
+def _person(n: int, fake: str) -> Entity:
+    return _entity(100 + n, "PERSON", f"Person{n} Real", fake)
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        [MARIO, NUMBER],  # a `DATA` number: its rounded and cut forms cost by its decimals
+        [_person(0, "Ettore " + "Zanardi " * 300)],  # past the characters a scope tabled on the loop holds
+        [_person(n, f"Ettore Zanardi{n}") for n in range(33)],  # past the entities
+    ],
+    ids=["data-number", "long-values", "many-entities"],
+)
+def test_a_small_conversation_whose_tables_cost_more_has_them_made_off_the_event_loop(monkeypatch, scope):
+    """Fix round 1 of the fairness fix (its review's I1): what may be tabled on the loop is bounded by what the making
+    costs, not by the entities alone: 32 `DATA` numbers of 100 decimals took 73 ms there. A scope holding a `DATA`
+    number, or of more characters or entities than ``guard.light`` allows, has its blocks kept for the engine's thread,
+    `not-checked` until they are checked there."""
+    made: list[bool] = []
+    real = guard_module._tables
+
+    def watched(*args: Any) -> Any:
+        made.append(on_a_loop())
+        return real(*args)
+
+    monkeypatch.setattr(guard_module, "_tables", watched)
+    guard = rewrite.Guard(ConversationScope(scope), VAULT)
+    _checked_on_a_loop(guard, ["Ettore wrote"])
+    assert made == [] and len(guard.pending) == 1 and guard.blocks[0].not_checked
+    guard.run_pending()
+    assert made == [False] and not guard.pending and not guard.blocks[0].not_checked
+
+
+def test_a_small_conversations_tables_are_made_on_the_event_loop():
+    guard = rewrite.Guard(ConversationScope([MARIO, LUCA, ACCOUNT, TOWN]), VAULT)
+    _checked_on_a_loop(guard, ["Ettore wrote"])
+    assert not guard.pending and [p.reason for p in guard.blocks[0].places] == ["name-part"]
+
+
+def test_tables_that_failed_to_be_made_are_not_made_again_on_the_event_loop(monkeypatch):
+    """Fix round 1 (its review's M2): a making that fails leaves each block `not-checked` (fail closed), and the loop
+    does not try again block after block (16 ms each for the case the review found): the engine's thread does."""
+    made: list[bool] = []
+
+    def failing(*args: Any) -> Any:
+        made.append(on_a_loop())
+        raise RuntimeError("the tables could not be made")
+
+    monkeypatch.setattr(guard_module, "_tables", failing)
+    guard = rewrite.Guard(ConversationScope([MARIO, LUCA]), VAULT)
+    _checked_on_a_loop(guard, ["Ettore wrote", "Zanardi wrote", "Brambilla wrote"])
+    assert made == [True]  # tried once on the loop, where the first block was met
+    assert len(guard.pending) == 2 and all(block.not_checked for block in guard.blocks)
+    guard.run_pending()
+    assert made == [True, False, False] and all(block.not_checked for block in guard.blocks)
+
+
+# A `DATA` number of strict data mode with hundreds of decimals, as a tool's answer may hold one.
+LONG_VALUE, LONG_FAKE = "4500." + "1" * 400, "9974." + "7" * 400
+
+
+def _long_invoice(stream: bool) -> bytes:
+    call = {"id": "call_1", "type": "function", "function": {"name": "invoice", "arguments": "{}"}}
+    messages = [
+        {"role": "user", "content": "check the invoice"},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": json.dumps({"customer": "ACME", "amount": LONG_VALUE})},
+    ]
+    return json.dumps({"model": "gpt-4.1-mini", "messages": messages, "stream": stream}).encode()
+
+
+def test_a_data_number_of_hundreds_of_decimals_fails_no_request_through_the_gateway():
+    """Fix round 1 (its review's M2): the guard's tables of a conversation holding a `DATA` number of 400 decimals
+    compiled one search of its rounded and cut forms, each the beginning of the next, nested past what Python's `re`
+    reads: a RecursionError where each request of the conversation was prepared (``Engine.ready_guard``), a 500 the
+    agent got, nothing sent to the provider. Its forms longer than ``guard.ONE_PASS_LONGEST`` are looked up alone."""
+    mediator = _mediator("max")
+    _learn(mediator.engine, "DATA", EntityClass.STRUCT, LONG_VALUE, LONG_FAKE)
+    sent: list[str] = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content.decode())
+        message = {"role": "assistant", "content": "Total 9974.78."}
+        whole = {"id": "c", "object": "chat.completion", "choices": [{"index": 0, "message": message}]}
+        return httpx.Response(200, headers={"content-type": "application/json"}, stream=httpx.ByteStream(json.dumps(whole).encode()))  # fmt: skip
+
+    config = GatewayConfig(
+        mediator=mediator,
+        fixed_routes=[OPENAI],
+        client=lambda: httpx.AsyncClient(transport=httpx.MockTransport(provider), trust_env=False),
+    )
+    with TestClient(create_app(config), base_url="http://127.0.0.1:5283") as client:
+        headers = {**BEARER, "content-type": "application/json", "host": "127.0.0.1:5283"}
+        answer = client.post("/openai/v1/chat/completions", headers=headers, content=_long_invoice(False))
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["choices"][0]["message"]["content"] == "Total 9974.78."
+    assert len(sent) == 1 and LONG_FAKE in sent[0] and LONG_VALUE not in sent[0]
+
+
+def test_a_data_number_of_hundreds_of_decimals_written_rounded_is_reported():
+    """The same number rounded in the answer (`9974.78`) is reported `number`, in prose streamed and by the plugin,
+    whose check of a tool call's numbers failed on it as well."""
+    mediator = _mediator("max")
+    _learn(mediator.engine, "DATA", EntityClass.STRUCT, LONG_VALUE, LONG_FAKE)
+    prepared = mediator.prepare(OPENAI, "POST", "/openai/v1/chat/completions", BEARER, _long_invoice(True))
+    assert prepared.block_reason is None and LONG_FAKE in prepared.body.decode()
+    _answer(mediator, prepared, "chat", "Total 9974.78.", '{"amount":"x"}', stream=True)
+    assert _blocks(prepared) == [(False, ["number"]), (True, [])]
+    bridge = Bridge(mediator, "token")
+    bridge._mask({"session": SESSION, "items": [{"text": json.dumps({"amount": LONG_VALUE}), "kind": "tool_result"}]})
+    _, _, checked = bridge._rehydrate(
+        {"session": SESSION, "items": ["Total 9974.78"], "model": True, "numbers": ["9974.78"], "exact": [True]}
+    )
+    assert [[p.reason for p in block.places] for block in checked if block is not None] == [["number"], ["number"]]
+
+
+def test_a_conversations_scope_is_kept_while_its_entities_are_the_same():
+    """Fix round 1 (its review's M1): the vault moved (a value kept for another conversation), the conversation's
+    entities are the same: its scope and its tables are kept, and its answer is checked on the loop whatever its size.
+    A value of its own, and its scope is made again."""
+    mediator = _mediator()
+    prepared = _prepared(mediator, "anthropic", stream=True)
+    session, engine = prepared.session, mediator.engine
+    assert session is not None
+    scope = engine.guard_scope(session)
+    assert scope.tabled(engine.vault.phone_regions)
+    version = engine.vault.version
+    _learn(engine, "PERSON", EntityClass.NER, "Carla Neri", "Gualtiero Brambilla")  # another conversation's
+    assert engine.vault.version != version
+    assert engine.guard_scope(session) is scope
+    engine.show(session, [_learn(engine, "PERSON", EntityClass.NER, "Paola Verdi", "Ettore Gentile").id])
+    assert engine.guard_scope(session) is not scope
 
 
 def test_a_truncated_chat_stream_puts_back_what_it_held_and_checks_it():

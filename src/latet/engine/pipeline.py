@@ -851,21 +851,29 @@ class Engine:
 
     def guard_scope(self, session: Session) -> ConversationScope:
         """The entities ``session`` was shown as the guard of its answers reads them (``guard.conversation_leftovers``,
-        plan 2's Task 10a), with the tables it looks for made of them once: kept while neither its values nor the vault
-        moved, as its restores are. From memory, as ``restores``: on the event loop too."""
+        plan 2's Task 10a), with the tables it looks for made of them once: kept while its values do not change, as read
+        again where the vault moved (another conversation's value kept, one learnt from another instance): the same
+        entities keep their scope and its tables. From memory, as ``restores``: on the event loop too."""
         key, count, version = session.key, len(session.entity_ids), self.vault.version
         kept = self._guard_scopes.get(key)
         if kept is not None and kept[:2] == (count, version):
             return kept[2]
         # tuple(): a copy taken at once, while the engine thread may be adding to the set.
-        scope = ConversationScope(e for i in tuple(session.entity_ids) if (e := self.vault.get(i)) is not None)
+        entities = tuple(e for i in tuple(session.entity_ids) if (e := self.vault.get(i)) is not None)
+        scope = kept[2] if kept is not None and kept[2].holds(entities) else ConversationScope(entities)
         self._guard_scopes.put(key, (count, version, scope))
         return scope
 
     def ready_guard(self, session: Session) -> None:
         """The tables of ``session``'s guard made now (``guard_scope``), off the event loop, where its request is
-        prepared: its answer's blocks find them made, and the loop never makes them (``rewrite.Guard``)."""
-        self.guard_scope(session).tables(self.vault.phone_regions)
+        prepared: its answer's blocks find them made, and the loop makes none but a small conversation's
+        (``guard.light``). A making that fails fails no request: its answer's blocks are checked on the engine's
+        thread, which tries again, and are `not-checked` where it fails again (``rewrite.Guard``); its type logged
+        alone."""
+        try:
+            self.guard_scope(session).tables(self.vault.phone_regions)
+        except Exception as error:
+            log.error("a conversation's guard tables could not be made: %s", type(error).__name__)
 
     def _loose_restores(self, entities: Sequence[Entity], safe: dict[str, bool]) -> tuple[list[Restore], bool]:
         """The loose patterns of ``entities`` whose loose form ``safe`` says safe (a conversation's verdicts,

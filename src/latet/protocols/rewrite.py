@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from latet.engine import wellformed
-from latet.engine.guard import ConversationScope, Place, conversation_leftovers
+from latet.engine.guard import ConversationScope, Place, conversation_leftovers, light
 from latet.engine.loose import shifted
 from latet.engine.pipeline import conversation_numbers
 from latet.engine.rehydrate import Refusal, Restore, Restored, StreamRehydrator, Tries, restore_text
@@ -323,9 +323,10 @@ class Guard:
     undecided or an address's domain unread, read as each block is checked; a block is then `not-checked`, Rulings
     P2-16 and P2-37), and the blocks checked, in order (``blocks``: its request's,
     ``Prepared.checked``). A block met on the event loop that is longer than ``GUARD_ON_LOOP``, or whose conversation's
-    tables are not made yet (made of every entity, they would hold the loop longer than a block does), is kept in
-    ``pending``, `not-checked` until ``run_pending`` checks it on the engine's thread (``Mediator.checked_off_loop``):
-    the tables are made there, or where the request was prepared (``Engine.guard_scope``), never on the loop."""
+    tables are not made yet and are not ``guard.light`` (made of every entity, they would hold the loop longer than a
+    block does) or failed to be made, is kept in ``pending``, `not-checked` until ``run_pending`` checks it on the
+    engine's thread (``Mediator.checked_off_loop``): such tables are made there, or where the request was prepared
+    (``Engine.ready_guard``), never on the loop."""
 
     scope: Sequence[Entity]
     vault: Vault
@@ -349,7 +350,7 @@ class Guard:
         text is none."""
         if not done.text:
             return
-        if on_a_loop() and (len(done.text) > GUARD_ON_LOOP or not self._tabled()):
+        if on_a_loop() and not self._on_loop(done):
             whole = [Place("", "", 0, len(done.text), "not-checked")]
             block = Checked(tool, whole, list(done.spans), list(done.sources), written, name)
             self.pending.append((block, done, current))
@@ -383,10 +384,17 @@ class Guard:
         self.blocks.append(Checked(False, [Place("", "", 0, 0, "not-checked")]))
         self.held_unread = self.hold
 
-    def _tabled(self) -> bool:
-        """Whether the scope's tables are made: a scope that keeps none (a plain sequence) is made at each read."""
+    def _on_loop(self, done: Restored) -> bool:
+        """Whether ``done``, met on the event loop, is checked there: a block of ``GUARD_ON_LOOP`` characters at most,
+        whose scope's tables are made, or may be made there (``guard.light``) and did not fail to be (made there
+        then)."""
+        if len(done.text) > GUARD_ON_LOOP:
+            return False
         scope = self.scope
-        return isinstance(scope, ConversationScope) and scope.tabled(self.vault.phone_regions)
+        if not isinstance(scope, ConversationScope):
+            return light(scope)  # made at each read
+        regions = self.vault.phone_regions
+        return scope.tabled(regions) or (scope.light() and not scope.failed(regions))
 
     def checked(
         self, done: Restored, tool: bool, current: frozenset[str], written: str = "", name: str = ""

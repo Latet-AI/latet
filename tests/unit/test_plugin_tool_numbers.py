@@ -192,3 +192,29 @@ def test_screen_only_restores_never_read_numbers():
         assert json.loads(bytes(found.bridge._rehydrated(data).body))["leftovers"] == {}
     finally:
         found.close()
+
+
+def test_a_launch_credential_among_the_numbers_is_screened_when_the_tables_cannot_be_made(plugin, monkeypatch):
+    """The screen of a tool input's numbers for a launch credential never depends on whether the conversation's guard
+    tables could be made (the fairness fix's re-review, N1): with them failing, a `numbers` entry that holds one is
+    refused as it is when they are made."""
+    found, _ = plugin
+    launch = "latet_lk_" + "A" * 43
+    data = {"session": SESSION, "items": [], "json": False, "model": True, "numbers": [launch], "exact": [True]}
+
+    def outcome() -> str:
+        try:
+            response = found.bridge._rehydrated(dict(data))
+        except Exception as error:
+            return type(error).__name__
+        return f"{response.status_code} {launch in bytes(response.body).decode()}"
+
+    made = outcome()
+    assert made == "_ProtectedRequest"  # refused, as a launch credential in a tool input is
+
+    def failing(self, regions):
+        raise RuntimeError("tables")
+
+    scope = type(found.mediator.engine.guard_scope(found.mediator.engine.session(SESSION)))
+    monkeypatch.setattr(scope, "tables", failing)
+    assert outcome() == made

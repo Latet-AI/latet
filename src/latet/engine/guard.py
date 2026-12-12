@@ -279,14 +279,22 @@ def _joins(gap: str, tags: bool) -> bool:
 # keys again): at 64 keys, 1.2 ms one find a key, 1.3 ms compiled anew, 0.27 ms cached; at 1,000 keys, 17.7 ms,
 # 14.0 ms and 0.4 ms.
 ONE_PASS_KEYS = 64
+# The longest key the one search holds (``_one_pass``): a longer one is looked up alone (``str.find``, ``in``). The
+# search is nested a level for each key that ends inside a longer one, and its making recurses a level for each
+# character, so that a `DATA` number of strict data mode with hundreds of decimals, whose rounded and cut forms each
+# begin the next, went past what Python's `re` reads (a RecursionError from 350 decimals, where the request was
+# prepared: each request of its conversation failed). No key a model regroups is this long (an IBAN has 34 characters
+# at most); a number's forms past it are a few, looked up alone.
+ONE_PASS_LONGEST = 64
 _NOT_DIGITS = re.compile(r"[^0-9]+")
 _NOT_KEY = re.compile(r"[^A-Za-z0-9]+")
 
 
 @functools.lru_cache(maxsize=64)
 def _one_pass(keys: tuple[str, ...]) -> re.Pattern[str]:
-    """One search for ``keys`` (sorted), shaped as their trie (a key's characters once for every key they begin), in a
-    lookahead so that it stops at each place where one of them begins, overlapping ones too."""
+    """One search for ``keys`` (sorted, none longer than ``ONE_PASS_LONGEST``), shaped as their trie (a key's characters
+    once for every key they begin), in a lookahead so that it stops at each place where one of them begins, overlapping
+    ones too."""
     trie: dict[str, dict] = {}
     for key in keys:
         node = trie
@@ -308,7 +316,7 @@ def _occurrences(squeeze: str, keys: Collection[str]) -> Iterator[tuple[int, str
     """Where each of ``keys`` (distinct, ``WINDOW_SHORTEST`` long or more) begins in ``squeeze``, overlapping ones too,
     with the key: one ``str.find`` a key up to ``ONE_PASS_KEYS`` keys; past them, in a text so short that it has fewer
     runs than there are keys (a tool input's number, read one at a time: final review, agent I2), each run of it
-    looked up; else one pass of ``_one_pass`` for them all."""
+    looked up; else one pass of ``_one_pass`` for them all, but those longer than ``ONE_PASS_LONGEST``, found alone."""
     if len(keys) <= ONE_PASS_KEYS:
         for key in keys:
             at = squeeze.find(key)
@@ -323,8 +331,17 @@ def _occurrences(squeeze: str, keys: Collection[str]) -> Iterator[tuple[int, str
                     yield at, squeeze[at:end]
         return
     known = keys
-    lengths = sorted({len(key) for key in keys})
-    for found in _one_pass(tuple(sorted(keys))).finditer(squeeze):
+    searched = tuple(sorted(key for key in keys if len(key) <= ONE_PASS_LONGEST))
+    for key in keys:
+        if len(key) > ONE_PASS_LONGEST:
+            at = squeeze.find(key)
+            while at >= 0:
+                yield at, key
+                at = squeeze.find(key, at + 1)
+    if not searched:
+        return
+    lengths = sorted({len(key) for key in searched})
+    for found in _one_pass(searched).finditer(squeeze):
         at = found.start()
         for length in lengths:
             if squeeze[at : at + length] in known:
@@ -578,24 +595,34 @@ class _Tables:
     keys: dict[bool, dict[str, list[Entity]]]  # what ``_in_text`` looks for (``_text_keys``)
     # Each `DATA` number's value (``loose.number_value``) with its entities (``numbers``), and each of it rounded or
     # cut (``_shorter``, ``cut``), of ``loose.DATA_NUMBER_DIGITS`` digits or more; the digits of every value and of
-    # every cut one of ``loose.CONVERSATION_DIGITS`` or more (``always``, and ``always_search`` where they are many:
+    # every cut one of ``loose.CONVERSATION_DIGITS`` or more (``always``, and ``always_search`` where they are many,
+    # with ``always_long``, those too long for it:
     # ``_one_pass``), and of the shorter cut ones by their entities' ids (``short``): what a text's numbers are read
     # for at all (``_digits_held``).
     numbers: dict[str, tuple[Entity, ...]]
     cut: dict[str, tuple[Entity, ...]]
     always: tuple[str, ...]
     always_search: re.Pattern[str] | None
+    always_long: tuple[str, ...]
     short: dict[str, tuple[str, ...]]
     # The words of the fakes of words, by their bare form (``_bare``), each as written (casefolded): what a word that is
     # not ASCII may be written otherwise from.
     marked: dict[str, list[tuple[str, Entity]]]
 
 
-def _digits_held(digits: str, keys: Sequence[str], search: re.Pattern[str] | None) -> bool:
-    """Whether one of ``keys`` stands in ``digits`` (``loose.number_digits``): ``search`` where it is given."""
+def _digits_held(digits: str, keys: Sequence[str], search: re.Pattern[str] | None, long: Sequence[str] = ()) -> bool:
+    """Whether one of ``keys`` stands in ``digits`` (``loose.number_digits``): ``search`` where it is given (``_held``),
+    with ``long``, those of ``keys`` too long for it."""
     if search is not None:
-        return search.search(digits) is not None
+        return search.search(digits) is not None or any(key in digits for key in long)
     return any(key in digits for key in keys)
+
+
+def _held(keys: tuple[str, ...]) -> re.Pattern[str] | None:
+    """The one search for ``keys`` (``_one_pass``) up to ``ONE_PASS_LONGEST`` characters, where they are more than
+    ``ONE_PASS_KEYS``; None else (``_digits_held`` then looks each up)."""
+    searched = tuple(key for key in keys if len(key) <= ONE_PASS_LONGEST)
+    return _one_pass(searched) if len(searched) > ONE_PASS_KEYS else None
 
 
 def _tables(scope: Iterable[Entity], regions: Sequence[str]) -> _Tables:
@@ -662,23 +689,53 @@ def _tables(scope: Iterable[Entity], regions: Sequence[str]) -> _Tables:
         numbers={value: tuple(found) for value, found in numbers.items()},
         cut={value: tuple(found) for value, found in cut.items()},
         always=held,
-        always_search=_one_pass(held) if len(held) > ONE_PASS_KEYS else None,
+        always_search=_held(held),
+        always_long=tuple(key for key in held if len(key) > ONE_PASS_LONGEST),
         short={entity_id: tuple(sorted(found)) for entity_id, found in short.items()},
         marked=marked,
     )
 
 
+# What the tables of a conversation's guard may be made of on the event loop, where a block of its answer is met there
+# before they are made (its entities changed since its request, or no request of it made them: ``Engine.ready_guard``;
+# ``rewrite.Guard``): TABLED_ON_LOOP entities at most, of TABLED_ON_LOOP_CHARS characters at most in all (their fakes
+# and values), none a `DATA` number (``vault.data_number``), whose rounded and cut forms cost by its decimals (32 of 30
+# decimals took 8 to 26 ms, of 100 decimals 73 ms). Measured at the bound for each type (32 entities of 64 characters,
+# one of 2,048, four of 512), the making holds the loop some 6 ms of work, 10 ms with a garbage collection in it: phone
+# numbers are the costliest (two readings of each by ``phonenumbers``), 32 of them 3.6 to 5.8 ms, written in escapes the
+# most; every other type (a person, a city, an organisation, an email, an IBAN, a card, a VAT number, an ID, a `DATA`
+# code or text, a custom value, a secret) 2.5 ms at most, most under 0.7 ms. The loop waits as long at most for the
+# engine's thread making the same tables (one making at a time: ``ConversationScope.tables``).
+# A conversation over them has its tables made on the engine's thread, as before. A block sent to that thread for so
+# little work waits for the thread to be given the interpreter while other identities' answers are restored on the loop,
+# a step of theirs after another (some 10 ms each for 256 tiny events): 0.2 ms of work held a small answer 20 to 140 ms.
+TABLED_ON_LOOP = 32
+TABLED_ON_LOOP_CHARS = 2048
+
+
+def light(entities: Sequence[Entity]) -> bool:
+    """Whether the tables of ``entities`` may be made on the event loop: ``TABLED_ON_LOOP`` entities at most, of
+    ``TABLED_ON_LOOP_CHARS`` characters at most in all, none a `DATA` number."""
+    if len(entities) > TABLED_ON_LOOP:
+        return False
+    if sum(len(entity.surrogate) + len(entity.original) for entity in entities) > TABLED_ON_LOOP_CHARS:
+        return False
+    return not any(data_number(entity) is not None for entity in entities)
+
+
 class ConversationScope(Sequence[Entity]):
     """A conversation's entities as its guard reads them (``conversation_leftovers``), with the tables it looks for
     made of them once, at their first use, for the regions of phones they were made for: kept with the conversation
-    while neither its entities nor the vault move (``Engine.guard_scope``), so that each block of each answer reads
-    them as they are."""
+    while its entities do not change (``Engine.guard_scope``), so that each block of each answer reads them as they
+    are. Where their making failed, the regions it failed for (``failed``): the event loop does not try again."""
 
-    __slots__ = ("_entities", "_lock", "_made")
+    __slots__ = ("_entities", "_failed", "_light", "_lock", "_made")
 
     def __init__(self, entities: Iterable[Entity]) -> None:
         self._entities = tuple(entities)
         self._made: tuple[tuple[str, ...], _Tables] | None = None
+        self._failed: tuple[str, ...] | None = None
+        self._light: bool | None = None
         self._lock = threading.Lock()
 
     @overload
@@ -695,9 +752,27 @@ class ConversationScope(Sequence[Entity]):
 
     def tabled(self, regions: Sequence[str]) -> bool:
         """Whether its tables for ``regions`` are made: reading a text then costs no making (``rewrite.Guard``, which
-        makes them nowhere but off the event loop)."""
+        makes them off the event loop, but for a ``light`` scope)."""
         made = self._made
         return made is not None and made[0] == tuple(regions)
+
+    def light(self) -> bool:
+        """Whether its tables may be made on the event loop (``light``), read once."""
+        found = self._light
+        if found is None:
+            found = self._light = light(self._entities)
+        return found
+
+    def holds(self, entities: Sequence[Entity]) -> bool:
+        """Whether it is made of ``entities``, each the same (an entity is never changed in place: one kept anew is
+        another), in the same order: its tables are theirs."""
+        mine = self._entities
+        return len(mine) == len(entities) and all(a is b or a == b for a, b in zip(mine, entities, strict=True))
+
+    def failed(self, regions: Sequence[str]) -> bool:
+        """Whether the making of its tables for ``regions`` failed: the event loop then leaves it to the engine's
+        thread, which tries again (a block checked meanwhile is `not-checked`)."""
+        return self._failed == tuple(regions)
 
     def tables(self, regions: Sequence[str]) -> _Tables:
         """The tables of its entities, phones read in ``regions``: made at the first ask, and again where the regions
@@ -708,7 +783,12 @@ class ConversationScope(Sequence[Entity]):
             with self._lock:  # one making at a time: two blocks checked at once share the tables made
                 made = self._made
                 if made is None or made[0] != regions:
-                    made = self._made = (regions, _tables(self._entities, regions))
+                    try:
+                        made = self._made = (regions, _tables(self._entities, regions))
+                    except Exception:
+                        self._failed = regions
+                        raise
+                    self._failed = None
         return made[1]
 
 
@@ -831,7 +911,8 @@ def conversation_leftovers(
         # The numbers are read only where the digits of one that may be reported stand in the text (most texts: none).
         digits = number_digits(text)
         mine = [key for entity_id in current for key in tables.short.get(entity_id, ())]
-        if _digits_held(digits, tables.always, tables.always_search) or _digits_held(digits, mine, None):
+        always = _digits_held(digits, tables.always, tables.always_search, tables.always_long)
+        if always or _digits_held(digits, mine, None):
             for start, end, readings in number_runs(text):
                 for value in dict.fromkeys(number_value(reading) for reading in readings):
                     held = tables.numbers.get(value)  # the very number, written otherwise: whatever the request

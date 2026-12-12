@@ -1259,7 +1259,16 @@ class Bridge:
         given = data.get("exact")
         exact = given if isinstance(given, list) and len(given) == len(numbers) else [False] * len(numbers)
         regions = self.engine.vault.phone_regions
-        tables = self.engine.guard_scope(session).tables(regions)
+        try:
+            tables = self.engine.guard_scope(session).tables(regions)
+        except Exception as error:  # the numbers not checked, said so (fail closed): never the call failed
+            log.error("a tool call's numbers could not be checked for fakes left: %s", type(error).__name__)
+            for text in numbers:  # screened as when the tables are made: the screen never depends on them
+                if isinstance(text, str) and _JSON_NUMBER.fullmatch(text) is not None:
+                    _screen_text(text)
+                else:
+                    _screen_echo(text)
+            return [Checked(True, [Place("", "", 0, 0, "not-checked")])]
         # A conversation none of whose fakes holds a digit has none a number may be: its numbers are only read for
         # their form (final review, agent I2). Else each is looked up against its keys of digits in sets made once
         # for the call, so that a number costs the same whatever the conversation holds (``_number_fake``).

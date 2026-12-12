@@ -20,13 +20,17 @@ from collections.abc import Iterator
 from pathlib import Path
 
 SRC = Path(__file__).parents[2] / "src" / "latet"
-APPROVALS = (
+# The Enterprise Edition's, read where it is there: a Community run (the public CI's community job) has no src/latet/ee.
+APPROVALS_EE = (
     "ee/approvals.py",
     "ee/approvals_api.py",
     "ee/approvals_cli.py",
     "ee/new_part_met.py",
     "ee/new_parts.py",
     "ee/new_parts_api.py",
+)
+APPROVALS = (
+    *(APPROVALS_EE if (SRC / "ee").is_dir() else ()),
     "gateway/approvals.py",
     "gateway/approved_parts.py",
     "gateway/cards.py",
