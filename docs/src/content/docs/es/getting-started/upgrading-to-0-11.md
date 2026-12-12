@@ -277,13 +277,17 @@ consulta [Seguridad](../../security/#fuera-del-alcance).
 Las tarjetas tienen límites, para que un agente que envía algo nuevo en cada petición no pueda llenar
 la página: 16 de tus tarjetas esperan a la vez, y la más antigua sale cuando se abre otra, y abres como
 máximo 12 nuevas por hora; con Latet Enterprise, la empresa guarda 512, y mientras están llenas la más
-antigua de las tuyas sale aunque aún no tengas 16. Más allá de estos límites, la petición se rechaza, y
-su agente sabe por qué: por encima de las 12 de la hora, *En la última hora se retuvieron para revisar
-demasiadas cosas nuevas*, así que vuelve a intentarlo dentro de una hora, porque decidir sobre las
-tarjetas pendientes no levanta este límite; con las tarjetas de la empresa llenas de las de otras
-personas, *Hay demasiadas cosas nuevas pendientes*, hasta que se decidan algunas; con más de 64 cosas
-nuevas en una sola petición, *Una petición puede llevar como mucho 64 cosas nuevas*, así que divide el
-trabajo en peticiones más pequeñas. `latet doctor` dice cuántas tarjetas esperan, con un aviso
+antigua de las tuyas sale aunque aún no tengas 16. Una tarjeta que nadie decide termina sola 30 días
+después de abrirse, por muchas peticiones que se le hayan unido desde entonces, y no aprueba nada: la
+siguiente petición que lleve lo que contenía abre una tarjeta nueva, una de las 12 de la hora. Más allá
+de estos límites, la petición se rechaza, y su agente sabe por qué: por encima de las 12 de la hora,
+*Too many new things have been held for review in the last hour* (En la última hora se retuvieron para
+revisar demasiadas cosas nuevas), así que vuelve a intentarlo dentro de una hora, porque decidir sobre
+las tarjetas pendientes no levanta este límite; con las tarjetas de la empresa llenas de las de otras
+personas, *Too many new things are waiting* (Hay demasiadas cosas nuevas pendientes), hasta que se
+decidan o terminen algunas; con más de 64 cosas nuevas en una sola petición, *One request can hold at
+most 64 new things for review* (Una petición puede llevar como mucho 64 cosas nuevas), así que divide
+el trabajo en peticiones más pequeñas. `latet doctor` dice cuántas tarjetas esperan, con un aviso
 mientras espera alguna.
 
 En un servidor de Latet, cada persona decide las tarjetas de sus propias peticiones en su panel. Con
@@ -635,7 +639,7 @@ hubiera ajustes aprobados: un cambio en `config.yaml` se aplicaría entonces sin
 aprobación. Si elegiste uno, restaura la copia que hizo la actualización a la 0.11, que contiene los
 dos archivos tal como estaban antes: `latet upgrade --to` la ofrece al volver atrás (está en la
 carpeta de datos, en `backups/before-<versión>-<hora>`, con el nombre de la versión instalada, por
-ejemplo `before-0.17.0-…`). Sin esa copia (la 0.11 instalada con el
+ejemplo `before-0.18.0-…`). Sin esa copia (la 0.11 instalada con el
 instalador, que no hace ninguna), quita la clave de los dos archivos antes de volver atrás: las líneas
 `request_profile:` de `config.yaml`, y cada miembro `"request_profile": "…"` de
 `config.reviewed.json`, dejándolo como JSON válido.

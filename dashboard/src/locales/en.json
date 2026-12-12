@@ -285,7 +285,8 @@
     },
     "blocked": {
       "label": "Blocked",
-      "help": "Latet stopped this request: it would have sent a sensitive value in clear. Nothing left your machine; the agent got an error."
+      "help": "Latet stopped this request: it would have sent a sensitive value in clear. Nothing left your machine; the agent got an error.",
+      "heldHelp": "Latet stopped a tool call where a fake may be left, as your rule for such calls (Hold) says: the tool did not run. What went to the model went with its values masked."
     },
     "leak": {
       "label": "Leak",
@@ -343,6 +344,10 @@
       "label": "Stand-in to a tool outside",
       "help": "A tool that runs outside your computer (a web search, a page, a claude.ai connector, a tool the provider runs) got, or would have got, a value Latet replaced: it works on the stand-in, not on the real value."
     },
+    "leftover": {
+      "label": "Fake may be left",
+      "help": "In some places of the answer, the model wrote something that may be a fake in another form. Latet left it as written rather than guess the real value, so a fake may be left there. The exchange shows where."
+    },
     "route-bypass": {
       "label": "Around Latet",
       "help": "Claude Code was set to send its requests elsewhere, around Latet: its prompts were stopped. The reason says which settings file did it."
@@ -351,6 +356,7 @@
   "masked": {
     "empty": "Empty",
     "valueLabel": "{{type}}: {{value}}",
+    "leftoverLabel": "{{reason}}: a fake may be left here, {{value}}",
     "stoppedLabel": "{{type}} that stopped the request: {{value}}",
     "expand_one": "Show {{count}} line",
     "expand_other": "Show all {{count}} lines",
@@ -387,6 +393,11 @@
     "termAdded": "Added as a custom term ({{type}}): it is masked wherever it appears.",
     "termAddedInProject": "Added as a term of this project ({{type}}): it is masked wherever it appears there.",
     "noOriginal": "The real value is not available, so it can't be added to a list.",
+    "leftover": {
+      "title": "A fake may be left here: {{reason}}",
+      "note": "Nothing was put back here: the text is as the model wrote it, and it may also be an ordinary word or number.",
+      "written": "Written as"
+    },
     "pinHint": "Click or press Enter to keep this open.",
     "keepInProject": "Don't mask {{field}} in this project",
     "keep": "Don't mask {{field}} anywhere",
@@ -768,6 +779,7 @@
     "back": "Live",
     "copyId": "Copy exchange ID",
     "title": "Request to {{upstream}} at {{time}}",
+    "toolInputTitle": "Tool input at {{time}}",
     "notFound": {
       "title": "This exchange isn't in the history",
       "body": "It may have been cleared, or be older than the history keeps."
@@ -786,6 +798,10 @@
       "notRecorded": "Recorded by an older Latet.",
       "notRecordedDetail": "How much of this request it read was not recorded, so it is not shown as verified.",
       "pluginCheck": "A check of the Claude Code plugin's.",
+      "toolInput": "A tool's input, restored by the Claude Code plugin.",
+      "toolInputDetail": "The plugin put the real values back in a tool call's input before the tool ran on this computer, and kept it here because a fake may be left in it. Nothing was sent or stopped.",
+      "toolInputDenied": "A tool's input the Claude Code plugin denied.",
+      "toolInputDeniedDetail": "A fake may be left in the input of this tool call, and your rule for such calls is Hold: the plugin denied the call, so the tool did not run on this computer. Nothing was sent.",
       "pluginCheckDetail": "It ran inside Claude Code and sent nothing itself; the request it read is an exchange of its own.",
       "uninspected": "The check covers text only: {{what}} went as it was.",
       "reviewAllowed": "Sent to auto mode's reviewer.",
@@ -856,6 +872,18 @@
         "meant": "Nothing left your computer, and the agent got an error. Claude Code sends a tool's schema with every request once it has loaded the tool, and every tool's schema after an error: its requests stop here until you change something.",
         "todo": "If the value is not sensitive, such as a sample address in the tool's documentation, click it in the request below and choose Not sensitive. If it is, turn off the MCP server or plugin that gives the tool (in Claude Code, /mcp or /plugin), or ask its author to take the value out of the schema.",
         "todoUnmarked": "If the value is not sensitive, such as a sample address in the tool's documentation, add it to the Allow list in Rules. If it is, turn off the MCP server or plugin that gives the tool (in Claude Code, /mcp or /plugin), or ask its author to take the value out of the schema."
+      },
+      "held": {
+        "title": "Stopped at a tool call: a fake may be left in it",
+        "happened": "Latet sent the request with its values masked, and the model answered. A tool call of the answer may hold a fake that Latet could not put back for sure ({{reasons}}), and your rule for such calls is Hold: Latet stopped the answer there, before the call reached the agent.",
+        "meant": "The tool call did not run. The text of the answer before the call reached the agent, which then got an error that names the reasons, never a value.",
+        "todo": "Look at the places marked in the answer below. Ask the agent to try again, writing values exactly as they are. If these stops get in your way, choose Report in Rules: such a call then goes on, and this page shows each place."
+      },
+      "heldUnread": {
+        "title": "Stopped: Latet could not check the answer",
+        "happened": "Latet sent the request with its values masked, and the model answered. Latet could not check the answer, or a tool call of it, whole: it could not read it, or could not check it yet (after an upgrade, while a server still makes its vault's keys). Your rule for such calls is Hold, so Latet stopped the answer there, before what it could not check reached the agent.",
+        "meant": "What came after that point did not reach the agent, which got an error that names the reason, never a value.",
+        "todo": "If the answer was cut short, or written in a form Latet does not read, ask the agent to try again. If Latet could not check it yet, trying again helps only once the check can run: after an upgrade, once the server has made its vault's keys. If these stops get in your way, choose Report in Rules: such an answer then goes on, reported as not checked."
       },
       "other": {
         "title": "Not sent",
@@ -958,7 +986,8 @@
       "restored_one": "{{count}} value restored",
       "restored_other": "{{count}} values restored",
       "noResponse": "No response",
-      "pluginDetail": "Stopped in Claude Code"
+      "pluginDetail": "Stopped in Claude Code",
+      "heldDetail": "Answer stopped by Hold"
     },
     "leaks": {
       "title_one": "{{count}} value in clear",
@@ -1119,7 +1148,22 @@
       "noArgs": "No arguments",
       "blocked": "Not forwarded: Latet blocked the request, so the model never saw it and the agent got an error instead.",
       "none": "No response was recorded for this exchange.",
-      "plugin": "Nothing was sent: the Claude Code plugin stopped the request inside Claude Code."
+      "plugin": "Nothing was sent: the Claude Code plugin stopped the request inside Claude Code.",
+      "held": "The answer stopped at a tool call where a fake may be left. The history did not keep its text.",
+      "toolInputNone": "The input itself was not kept: this history keeps no texts."
+    },
+    "leftovers": {
+      "title_one": "A fake may be left in {{count}} place of this answer.",
+      "title_other": "A fake may be left in {{count}} places of this answer.",
+      "body": "Latet put back every value it could match. Here the model wrote something that may be a fake in another form, and Latet left it as written rather than guess. It may also be an ordinary word or number: check these places before relying on what they say.",
+      "reasons": "Reasons",
+      "unmarked_one": "{{count}} of them is counted but not marked below: where it is in the answer was not kept.",
+      "unmarked_other": "{{count}} of them are counted but not marked below: where they are in the answer was not kept.",
+      "notChecked_one": "In addition, {{count}} part of the answer could not be checked: a fake may be left there too.",
+      "notChecked_other": "In addition, {{count}} parts of the answer could not be checked: a fake may be left there too.",
+      "notCheckedTitle_one": "{{count}} part of this answer could not be checked.",
+      "notCheckedTitle_other": "{{count}} parts of this answer could not be checked.",
+      "notCheckedBody": "Latet could not read all of it, so a fake may be left. There is no place to mark below."
     },
     "headers": {
       "title": "Headers",
@@ -1803,8 +1847,48 @@
     "body": "The address may be mistyped, or the page may have moved.",
     "action": "Go to Live"
   },
+  "leftovers": {
+    "reasons": {
+      "ambiguous": {
+        "label": "Ambiguous",
+        "help": "A fake written in another layout that may stand for more than one value, or for none, so Latet left it as written."
+      },
+      "name-part": {
+        "label": "Part of a name",
+        "help": "A word that is part of a person's fake, written alone: it may be an ordinary word, or a name two people share, so Latet left it as written."
+      },
+      "digits": {
+        "label": "Last digits",
+        "help": "The last digits of a fake, written without the rest of it (a card ending in 4821)."
+      },
+      "number": {
+        "label": "Rounded number",
+        "help": "A number that may be a fake number rounded or cut short (9,975 or 9974 for 9974.76)."
+      },
+      "accents": {
+        "label": "Other accents",
+        "help": "A word of a fake written with other accents, or none (Nicolo for Nicolò)."
+      },
+      "translated": {
+        "label": "Translated name",
+        "help": "A city of a fake written by its name in another language (Lucques for Lucca)."
+      },
+      "not-checked": {
+        "label": "Not checked",
+        "help": "A part of the answer that could not be checked whole: a fake may be left in it, with no place to mark."
+      },
+      "other": {
+        "label": "Other",
+        "help": "A reason this dashboard does not know: a newer Latet may have recorded it."
+      }
+    }
+  },
   "transport": {
     "ws": "WS",
+    "toolInput": "Tool input",
+    "toolInputHelp": "A tool's input the Claude Code plugin restored on this computer, kept because a fake may be left in it. It is not a request: nothing was sent or stopped.",
+    "toolInputDenied": "Tool input denied",
+    "toolInputDeniedHelp": "A tool's input the Claude Code plugin denied on this computer: a fake may be left in it, and your rule for such calls is Hold. The tool did not run, and nothing was sent.",
     "websocket": "WebSocket turn",
     "plugin": "Stopped in Claude Code",
     "pluginHelp": "The Claude Code plugin's final check found sensitive values in clear and stopped the request inside Claude Code: it never reached the network."
@@ -1909,6 +1993,9 @@
       "newMembersChecked": "Read and checked",
       "newMembersRefused": "Refused",
       "newMembersAsked": "Held for your approval",
+      "leftovers": "Fakes that may be left",
+      "leftoversReported": "Reported",
+      "leftoversHeld": "Tool calls held before they run",
       "reviewer": "Local reviewer"
     },
     "repo": {
@@ -2050,6 +2137,12 @@
       "check": "Read and checked",
       "ask": "Ask: stop the request until I approve it",
       "refuse": "Refused"
+    },
+    "leftovers": {
+      "title": "Tool calls where a fake may be left",
+      "help": "A value the model wrote in another form, which Latet could not restore for sure: a fake may be left in the answer. Report: the answer goes on, and the exchange shows each place. Hold: a tool call with such a place, or whose check could not run, is stopped before it runs, and so is an answer, or the rest of one, that Latet could not read to check; the agent shows why. Text that Latet could read and that is no tool call always goes on. A project's settings may set it too, and its repository's latet.yaml may only hold (`leftovers: hold`).",
+      "report": "Report",
+      "hold": "Hold: stop the tool call before it runs"
     },
     "ruleStrict": "Strict data mode: {{field}}",
     "ruleField": "Field rule: {{field}}"
@@ -2614,6 +2707,7 @@
         "ocr": "The text in images is always read",
         "unknownMembers": "New request members stay refused (unknown_members: refuse)",
         "unknownMembersAsk": "New request members and values wait for approval, or are refused if you choose (unknown_members: ask)",
+        "leftovers": "Tool calls where a fake may be left are always held (leftovers: hold)",
         "project": "Latet stays on in this project"
       }
     },
@@ -2984,6 +3078,7 @@
         "localReviewer": "The local reviewer",
         "liveReviewer": "Not approved in the Live Reviewer",
         "settingsChanged": "The settings changed while it was prepared",
+        "leftover": "A tool call where a fake may be left, or an answer Latet could not read (the rule hold)",
         "awsSigning": "AWS signing",
         "routeBypass": "A session going around Latet",
         "outboundTool": "A tool outside the computer",
@@ -3197,8 +3292,14 @@
         "refusedBy_other": "Refused for themselves by {{count}} people",
         "revokeHelp": "Revoked, it stops at once for everyone it applied to.",
         "revoked": "Revoked for everyone: a request that carries it waits for approval again.",
+        "renewHelp": "Renewed, it lasts 90 days from now, for everyone it applies to.",
+        "endsSoon": "Ends within 7 days",
+        "endingSoon_one": "{{count}} approval ends within 7 days. Renew it before then if it is still needed: once it ends, a request that carries what it lets through waits for approval again.",
+        "endingSoon_other": "{{count}} approvals end within 7 days. Renew those still needed before then: once one ends, a request that carries what it let through waits for approval again.",
         "answer": {
           "requesters": "You met this yourself, so you may not approve it: another person of your security team decides it, or two other people meet it first.",
+          "renewRequesters": "You met this yourself, so you may not renew it: another person of your security team renews it.",
+          "renewNotRouted": "Central approvals are off, so your security team renews nothing now. The approval still applies until it ends or is revoked.",
           "notYours": "It is not yours to decide on: it waits for someone else.",
           "notRouted": "Your security team no longer decides these: each person decides their own now, and this card was dropped.",
           "stale": "It no longer waits as it was listed: it was decided elsewhere, or dropped.",

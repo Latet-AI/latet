@@ -273,12 +273,60 @@ def test_each_request_is_recorded_without_a_credentials_value_as_the_report_read
     assert [entry.get("answered") for entry in entries] == ["tool call", "final text", "tool call", "final text", None]
     first = entries[0]["request"]
     assert first["method"] == "POST" and first["path"] == "/anthropic/v1/messages" and first["query"] == "beta=true"
-    assert first["credentials"] == ["x-api-key"] and "x-api-key" not in first["headers"]
-    assert first["headers"]["x-claude-code-session-id"] == CLAUDE_CODE["x-claude-code-session-id"]
+    # Each credential header by its name and the bucket of its value's length, never the value; the others as sent.
+    assert first["credentials"] == [["x-api-key", "ok"]] and "x-api-key" not in dict(first["headers"])
+    assert dict(first["headers"])["x-claude-code-session-id"] == CLAUDE_CODE["x-claude-code-session-id"]
     assert first["body"] == _first_claude()
-    assert entries[2]["request"]["credentials"] == ["authorization"]
-    assert "authorization" not in entries[2]["request"]["headers"]
-    assert report.main(["--summary", str(path.with_suffix(".md")), str(path)]) == 0
+    assert entries[2]["request"]["credentials"] == [["authorization", "ok"]]
+    assert "authorization" not in dict(entries[2]["request"]["headers"])
+    findings = path.with_suffix(".json")
+    assert report.main(["--summary", str(path.with_suffix(".md")), "--json", str(findings), str(path)]) == 0
+    # Read as the gateway reads them, the envelope included (each credential a placeholder of its form): clean.
+    assert json.loads(findings.read_text(encoding="ascii"))["verdict"] == "clean"
+
+
+LONG_KEY = "sk-drift-stand-in-long-" + "k" * 9000
+
+
+def test_a_credential_is_recorded_by_the_bucket_of_its_length_and_a_header_sent_twice_twice(served):
+    """A credential's value is never recorded, nor its exact length: only whether it is empty, of an ordinary length,
+    or past the 8192 bytes Latet takes; the other headers as they were sent, in order, one sent twice twice, so the
+    report admits what the gateway would have been given."""
+    port, path, recorder = served
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    body = json.dumps(_first_codex()).encode()
+    try:
+        connection.putrequest("POST", "/openai/v1/responses")
+        for name, value in [
+            ("Content-Type", "application/json"),
+            ("Originator", "codex_exec"),
+            ("Authorization", ""),
+            ("X-Api-Key", LONG_KEY),
+            ("Cookie", f"session={OPENAI_KEY}"),
+            ("Originator", "codex_exec"),
+            ("Content-Length", str(len(body))),
+        ]:
+            connection.putheader(name, value)
+        connection.endheaders(body)
+        assert connection.getresponse().read()
+    finally:
+        connection.close()
+    recorder.write({"agent": {"exit": 0}})
+    text = path.read_text(encoding="utf-8")
+    assert LONG_KEY[-100:] not in text and OPENAI_KEY not in text and "9023" not in text
+    request = json.loads(text.splitlines()[0])["request"]
+    assert request["credentials"] == [["authorization", "empty"], ["x-api-key", "long"], ["cookie", "ok"]]
+    assert [name for name, _ in request["headers"]].count("originator") == 2
+    findings = path.with_suffix(".json")
+    assert report.main(["--summary", str(path.with_suffix(".md")), "--json", str(findings), str(path)]) == 0
+    [found] = json.loads(findings.read_text(encoding="ascii"))["runs"]
+    assert found["breakage"][0] == {
+        "kind": "refused",
+        "reading": "envelope",
+        "code": "envelope-header-duplicate",
+        "request": "POST /openai/v1/responses",
+        "count": 1,
+    }
 
 
 def test_another_call_is_recorded_and_answered_not_found(served):
@@ -307,11 +355,19 @@ def test_a_body_that_is_no_json_is_recorded_unreadable_and_the_report_fails_it(s
     recorder.write({"agent": {"exit": 0}})
     entry = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
     assert entry["request"]["body"] is None and entry["request"]["unreadable"] == "JSONDecodeError"
-    summary = path.with_suffix(".md")
-    assert report.main(["--summary", str(summary), str(path)]) == 1
-    assert "request 1, POST /anthropic/v1/messages: refused (unreadable body: JSONDecodeError)" in summary.read_text(
-        encoding="utf-8"
-    )
+    summary, findings = path.with_suffix(".md"), path.with_suffix(".json")
+    assert report.main(["--summary", str(summary), "--json", str(findings), str(path)]) == 0
+    written = summary.read_text(encoding="utf-8")
+    assert "request 1, `POST /anthropic/v1/messages`: refused (unreadable body: JSONDecodeError)" in written
+    [found] = json.loads(findings.read_text(encoding="ascii"))["runs"]
+    assert found["breakage"][0] == {
+        "kind": "refused",
+        "reading": "both",
+        "code": "unreadable body",
+        "error": "JSONDecodeError",
+        "request": "POST /anthropic/v1/messages",
+        "count": 1,
+    }
 
 
 def test_an_agent_that_hangs_is_stopped_and_recorded(tmp_path):

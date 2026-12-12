@@ -15,21 +15,24 @@ import asyncio
 import dataclasses
 import json
 import threading
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from latet.gateway import declared_parts
 from latet.gateway.approved_parts import (
+    APPROVAL_DAYS,
     IDENTITY_APPROVALS_MOST,
     ApprovalsFull,
     Destination,
     PartsScope,
     approve_parts,
 )
+from latet.gateway.cards import days_after
 from latet.gateway.declared_parts import Declared
 from latet.gateway.new_parts import NewPart
+from latet.server import space_parts
 from latet.server.master import root_key
 from latet.server.space_parts import PgParts
 from latet.server.spaces import database_now
@@ -153,6 +156,32 @@ async def test_a_revoke_or_a_renewal_names_who_made_it(server):
         await store.renew(row.id, database_now(server.db) + timedelta(days=1))
     [kept] = (await store.load())[0]
     assert kept.state == "active" and kept.granted == row.granted
+
+
+async def test_a_renewal_lasts_90_days_of_seconds_whatever_zone_the_database_s_time_comes_in(server, monkeypatch):
+    """A renewal is granted at the database's time in its own write and lasts 90 times 86,400 seconds from it: given
+    that time in a zone whose clocks go forward an hour within those 90 days (psycopg gives it in the session's zone,
+    which the server does not pin), a renewal asked for a moment past 90 days of seconds from the caller's reading is
+    granted, not refused as an hour too long, and ends 90 days of seconds after it was granted."""
+    from .support import Forward
+
+    ada, _ = server.identities.add_person("Ada", "ada@example.com")
+    store = _store(server, ada.id)
+    [row] = await _approved(server, store, "ultra")
+    read = database_now(server.db)
+    zone = Forward(read + timedelta(days=45))  # the clocks go forward within the renewal's 90 days
+    answered = space_parts.one_row
+
+    def zoned(conn: Any, statement: str, params: tuple[Any, ...]) -> tuple[Any, ...]:
+        found = answered(conn, statement, params)
+        return tuple(value.astimezone(zone) if isinstance(value, datetime) else value for value in found)
+
+    monkeypatch.setattr(space_parts, "one_row", zoned)
+    asked = days_after(read, APPROVAL_DAYS) + timedelta(seconds=30)  # within the slack its write cuts
+    assert await store.renew(row.id, asked, actor=ada.id) is not None
+    [renewed] = (await store.load())[0]
+    granted, ends = renewed.granted.astimezone(UTC), renewed.ends.astimezone(UTC)
+    assert granted >= read and ends - granted == timedelta(seconds=APPROVAL_DAYS * 86_400), (granted, ends)
 
 
 async def test_two_decisions_on_two_instances_with_room_for_one(instances, monkeypatch):

@@ -31,7 +31,7 @@ company's sign-in where its settings ask for it), and writes its entry in the ad
 from __future__ import annotations
 
 import functools
-import re
+import logging
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime
@@ -43,13 +43,24 @@ from starlette.responses import JSONResponse, Response
 from latet.ee.approvals import SECURITY
 from latet.ee.approvals_api import from_our_pages, opened_by_company_sign_in, opened_since, write_opening
 from latet.ee.new_part_met import MetFound, MetPlace, NewPartMet
-from latet.ee.new_parts import NOBODY_MAY, may_approve
+from latet.ee.new_parts import NOBODY_MAY, as_weighed, may_approve, weighed
 from latet.ee.roles import can
 from latet.ee.routes import VIA, EeRoute, Refused, company_sign_in, held, json_body
 from latet.ee.server import settings_in
-from latet.gateway.approved_parts import ApprovalsFull, ApprovedPart
+from latet.gateway.approved_parts import (
+    APPROVAL_ID,
+    ISSUED_BY,
+    ApprovalsFull,
+    ApprovedPart,
+    NotRenewable,
+    NotWeighed,
+    Weighed,
+    approval_state,
+    renewable,
+)
 from latet.gateway.cards import (
     ANY_TEXT_WORDS,
+    CARD_ID,
     Allowed,
     AnyTextChosen,
     Card,
@@ -58,9 +69,12 @@ from latet.gateway.cards import (
     NotWithoutOthers,
     PartsChosen,
     Tally,
+    Weighing,
     field_tally,
 )
+from latet.gateway.parts_service import chosen_parts
 from latet.gateway.profile_ids import profile_label
+from latet.logline import Paced
 
 if TYPE_CHECKING:
     from latet.ee.approvals import CentralApprovals
@@ -72,9 +86,10 @@ if TYPE_CHECKING:
     from latet.server.app import Server
 
 T = TypeVar("T")
+log = logging.getLogger(__name__)
+# The list's failures to read whether the security team renews now: said once a minute at most for the instance.
+RENEWABLE_UNREAD = Paced()
 FEATURE: Final = "approvals"
-CARD_ID: Final = re.compile(r"c[0-9a-f]{10}")
-APPROVAL_ID: Final = re.compile(r"a[0-9a-f]{10}")
 NOT_YOURS: Final = "only the people who decide on it see it and decide on it"
 REQUESTERS: Final = (
     "you met this yourself: another person of your security team decides it, or two others meet it first"
@@ -88,6 +103,11 @@ ANY_TEXT: Final = ANY_TEXT_WORDS
 UNREAD: Final = "the company's new parts cannot be read now: try again"
 UNREACHED: Final = "the key's space cannot be reached on this instance now: try again"
 NOT_ROUTED: Final = "the security team does not decide these now: each person decides their own"
+NOT_IN_USE: Final = "only an approval in use is renewed: one that ended, was revoked or is suspended is not"
+NOT_RENEWABLE: Final = (
+    "this approval does not keep how it was decided (made before Latet kept it, or met by too many people to keep):"
+    " nobody renews it, and once it ends the next request that carries it opens a new card"
+)
 # How long a decider's opening of a card's values counts as written (seconds): opened again within it, through any
 # instance, no new entry; past it, a new one (the instances' own clocks, as the administration log's times are).
 OPENED_FOR: Final = 3600.0
@@ -191,10 +211,10 @@ def approved_view(row: ApprovedPart, now: datetime, *, applies: bool, owner_name
     scope and whose own it is (by id and name), its kind, place (none for a new member), holder and leaf, destination
     and profile, who issued it, when, until when, its state now by the database's clock (``applies``: whether the
     company's approvals apply now, its license's state), how many requesters met it, how many people refused it for
-    themselves, and whether it lets any text through at its place (design §4a); never a value, a shape, a model's name
-    or a member's name."""
-    from latet.api.rest import _ISSUED_BY, _approval_state  # the dashboard's words for the same states
-
+    themselves, whether it lets any text through at its place (design §4a), and whether it can be renewed at all
+    (``renewable``: it keeps what its decision weighed, whole; one made by 0.17.0 or earlier does not, nor one whose
+    kept inputs overflowed, and nobody renews it);
+    never a value, a shape, a model's name or a member's name."""
     part = row.part
     return {
         "id": row.id,
@@ -207,13 +227,14 @@ def approved_view(row: ApprovedPart, now: datetime, *, applies: bool, owner_name
         "leaf": part.leaf,
         "destination": row.destination.name,
         "profile_label": profile_label(row.profile),
-        "issued_by": _ISSUED_BY[row.issuer],
+        "issued_by": ISSUED_BY[row.issuer],
         "granted": row.granted.isoformat(),
         "ends": row.ends.isoformat(),
-        "state": _approval_state(row, "", now, applies),
+        "state": approval_state(row, "", now, applies),
         "requesters": len(row.requesters),
         "refused_by": len(row.refused_by),
         "any_text": row.any_text,
+        "renewable": renewable(row),
     }
 
 
@@ -247,6 +268,7 @@ class NewPartsApi:
             EeRoute("GET", "/approvals/new-parts/{card}/values", self.values, **serve),
             EeRoute("POST", "/approvals/new-parts/{card}", self.decide, **serve),
             EeRoute("DELETE", "/approvals/new-parts/approved/{approval}", self.revoke, **serve),
+            EeRoute("POST", "/approvals/new-parts/approved/{approval}/renew", self.renew, **serve),
         ]
 
     # --- who asks -------------------------------------------------------------------------------------------------
@@ -272,14 +294,15 @@ class NewPartsApi:
         """The security team now, each with the keys they control: who the requesters' rule is weighed for when a
         card says whether anyone may approve it."""
         directory = self.central.directory
-        team = self.central._deciding()
+        team = self.central.deciding()
         return [(person.id, frozenset(key.id for key in directory.controlled(person.id))) for person in team]
 
     def _people(self, requesters: Collection[str]) -> People:
         """In the request's threads: whom each of ``requesters`` stands for now in the requesters' rule (R39): a person
         themselves; an API key the enabled people who control it, as People has them now, nobody (an empty set) where
         none does; an identity that is gone, nobody. The rule counts one that stands for nobody as the people who stood
-        behind it when it met the part, as the record keeps them, and as itself where it keeps none."""
+        behind it when it met the part, as the record keeps them, and where it keeps none, together with every other
+        such requester as one."""
         people = self.edition.people
         assert people is not None
         named: People = {}
@@ -303,7 +326,10 @@ class NewPartsApi:
             raise Refused(503, UNREAD, code="unread") from exc
 
     def _met_held(
-        self, me: Decider, named: People, weighed: Callable[[], Collection[tuple[MetPlace, Tally | None]]]
+        self,
+        me: Decider,
+        named: People,
+        weighed: Callable[[], Collection[tuple[MetPlace, Tally | None]]],
     ) -> Callable[[Any], None]:
         """The approval's second weighing of the requesters' rule, for the writes it makes (``guarded``): at its first
         call it keeps the transaction it is given, the decision's own write. In that transaction, every time it is
@@ -312,11 +338,12 @@ class NewPartsApi:
         last before the write, the ones the approval writes, each at its place, by value or by field for any text, with
         the tally the write uses), and weighs the rule again on that read for each of them (``may_approve``, for
         ``me``): whom each requester stands for is ``named``, as the decision read it, and one it does not name (met
-        since) the rule counts as it counts a requester who stands for nobody, as the people behind it or as itself
-        (one of a field row or a closed record only finds the decider). Where it says no for a part, the approval is
-        refused (``NotWithoutOthers``, 403 ``requesters``), nothing written; 503 ``unread`` where it cannot be read. In
-        any later transaction (a write after the decision committed, the approvals' prune) it reads nothing and passes,
-        so that no meeting since turns a decision written into a refusal."""
+        since) the rule counts as it counts a requester who stands for nobody, as the people behind it or, where it
+        names none, together with every other such requester as one (one of a field row or a closed record only finds
+        the decider). Where it says no for a part, the approval is refused (``NotWithoutOthers``, 403 ``requesters``),
+        nothing written; 503 ``unread`` where it cannot be read. In any later transaction (a write after the decision
+        committed, the approvals' prune) it reads nothing and passes, so that no meeting since turns a decision written
+        into a refusal."""
         met = self.met
         kept: list[Any] = []  # the decision's transaction, once its first call has read it
 
@@ -344,16 +371,26 @@ class NewPartsApi:
     async def _fresh(self, who: Who, *, settle: bool = False) -> None:
         """The company's approvals and cards read again where any instance wrote them since; 503 when they cannot be.
         ``settle``: once the cards no longer go to the security team, those that still wait (one an instance opened from
-        a copy of the settings older than the change) dropped first, as turning central approvals off drops them."""
+        a copy of the settings older than the change) dropped first, as turning central approvals off drops them; the
+        drop decided again in its own transaction (``_drop_unrouted``)."""
         try:
             await self.company.refresh(cards=True)
             if settle and await self.company.cards.count() and not await who.run(self.central.company_routes):
                 drop = getattr(self.company.backend, "drop_pending", None)
                 if drop is not None:
-                    await who.run(drop)
+                    await who.run(self._drop_unrouted, drop)
                     await self.company.refresh(cards=True)
         except Exception as exc:  # its words can name the database
             raise Refused(503, UNREAD, code="unread") from exc
+
+    def _drop_unrouted(self, drop: Callable[..., int]) -> None:
+        """In the request's threads: the company's cards that wait dropped (``drop_pending``), unless its transaction,
+        once the company's lock is taken, finds that they still go to the security team (``company_routes`` with the
+        settings as stored: ``_routes_in``), so that this instance's copy of the settings, older than a change made on
+        another (central approvals turned on), drops no card opened since. The license is this instance's copy, as
+        ``company_routes`` reads it, read before that transaction: no second connection while it holds the lock."""
+        licensed = bool(self.central.licensed())
+        drop(unless=lambda conn: licensed and self._routes_in(conn))
 
     def _routes_in(self, conn: Any) -> bool:
         """In a decision's transaction: whether the company's cards go to the security team as it finds the settings
@@ -365,13 +402,25 @@ class NewPartsApi:
         except Exception:
             return True
 
-    def _in_force(self, person: str, via: object, key: str | None, conn: Any, *, deciding: bool = True) -> None:
+    def _in_force(
+        self,
+        person: str,
+        via: object,
+        key: str | None,
+        conn: Any,
+        *,
+        deciding: bool = True,
+        routed: Callable[[Any], str] | None = None,
+    ) -> None:
         """In a decision's or a revoke's own transaction, first and again before its entry: the license as it finds it
         lets the company decide (``serve``), the person decides as they asked to (the security role, or the control of
         ``key``) as it finds them, past every copy, and their session may change what applies to everyone. Whether the
         company's cards go to the security team weighs a decision alone (``deciding``): with central approvals turned
         off, the company's approvals keep applying until revoked or ended (design §4), so the security team still
-        revokes them for everyone."""
+        revokes them for everyone. A decision on a key's card weighs there too that the key's cards go to its
+        controllers (``routed``: ``Edition.parts_go_to_in``, prepared before the write; none given refuses): one routed
+        elsewhere meanwhile (central approvals turned on while its parts were read again) is someone else's, 403
+        ``not-yours``; a read that fails raises, nothing written."""
         people = self.edition.people
         assert people is not None
         if (refused := held(self.edition.licensing.standing_in(conn), "serve", FEATURE)) is not None:
@@ -384,6 +433,8 @@ class NewPartsApi:
         if deciding and key is None and not self._routes_in(conn):  # central approvals off since the card opened
             raise Refused(403, NOT_ROUTED, code="not-routed")
         if key is not None and person not in people.controlling(key, conn=conn):
+            raise Refused(403, NOT_YOURS, code="not-yours")
+        if deciding and key is not None and (routed is None or routed(conn) != "controllers"):
             raise Refused(403, NOT_YOURS, code="not-yours")
         if (refused := company_sign_in(lambda: settings_in(conn), via)) is not None:
             raise refused
@@ -549,9 +600,8 @@ class NewPartsApi:
 
     def _keys_cards(self, keys: frozenset[str]) -> list[tuple[Card, tuple[Tally | None, ...]]]:
         """In the request's threads: the cards of ``keys`` whose cards go to their controllers now, oldest first, read
-        from PostgreSQL with each key's root key (as the administration's list reads them)."""
-        from latet.server.master import root_key
-        from latet.server.space_parts import PgParts
+        from PostgreSQL in each key's store (``key_parts``, as the administration's list reads them)."""
+        from latet.server.space_parts import key_parts
 
         server = self.server
         found: list[tuple[Card, tuple[Tally | None, ...]]] = []
@@ -559,9 +609,7 @@ class NewPartsApi:
             key = server.identities.get(key_id)
             if key is None or key.disabled or self.edition.parts_go_to(key.ref()) != "controllers":
                 continue
-            key_root = root_key(server.db, server.master, key_id, clock=server.clock)
-            store = PgParts(server.db, key_id, key_root, kind="key")
-            kept = store.kept_cards()
+            kept = key_parts(server, key_id).kept_cards()
             tallies = {(tally.destination, tally.profile, tally.part.key()): tally for tally in kept.tallies}
             for card in kept.cards:
                 found.append((card, tuple(tallies.get((card.destination, card.profile, p.key())) for p in card.parts)))
@@ -587,6 +635,10 @@ class NewPartsApi:
             raise Refused(400, CHOSEN) from None
         except AnyTextChosen:
             raise Refused(400, ANY_TEXT, code="any-text") from None
+        except NotWeighed:
+            raise Refused(409, NOT_RENEWABLE, code="not-renewable") from None
+        except NotRenewable:
+            raise Refused(409, NOT_IN_USE, code="stale") from None
 
     async def decide(self, request: Request, who: Who) -> Response:
         """``{action: "approve" | "refuse", parts?: [int], any_text?: [int]}``: a card decided, whole or by its parts'
@@ -601,11 +653,9 @@ class NewPartsApi:
         out, the parts its list shows now (``NewParts.listed``) and no other (R39). A key's by one of its controllers
         (issuer ``controllers``), for that key alone, reading no record. ``{ok, state, approvals}``; 400 ``any-text``,
         403 ``not-yours``, 404 for no card that waits for this person with that id, 409 ``stale`` or ``full``."""
-        from latet.api.rest import _chosen_parts
-
         card_id = request.path_params["card"]
         try:
-            chosen = _chosen_parts(await json_body(request, who))
+            chosen = chosen_parts(await json_body(request, who))
         except AnyTextChosen:
             raise Refused(400, ANY_TEXT, code="any-text") from None
         if chosen is None:
@@ -628,7 +678,7 @@ class NewPartsApi:
                     raise Refused(409, STALE, code="stale")
                 indices = list(listed)
             # A refusal weighs no rule: it reads no record, and goes through where none can be read.
-            allowed, met_held = await self._weighed(who, me, waiting, wide) if approve else (None, None)
+            allowed, met_held, weighing = await self._weighed(who, me, waiting, wide) if approve else (None, None, None)
             in_force = functools.partial(self._in_force, me.id, via, None)
 
             def check(conn: Any) -> None:
@@ -647,6 +697,7 @@ class NewPartsApi:
                     issuer="security",
                     allowed=allowed,
                     any_text=wide,
+                    weighing=weighing,
                 ),
             )
         else:
@@ -655,7 +706,7 @@ class NewPartsApi:
 
     async def _weighed(
         self, who: Who, me: Decider, waiting: Card, wide: list[int] | None
-    ) -> tuple[Allowed, Callable[[Any], None]]:
+    ) -> tuple[Allowed, Callable[[Any], None], Weighing]:
         """For ``me``'s approval of the company's card ``waiting`` (``wide``: the indices of its parts approved as any
         text), the requesters' rule: whether ``me`` may approve each part, given its tally (``CardBook.decide``'s
         ``allowed``), weighing who met it in the last 30 days, by its value and by its field where it is approved as
@@ -663,8 +714,12 @@ class NewPartsApi:
         record as the decision's own transaction reads it (``_met_held``, one check, its transaction kept), of the
         parts ``allowed`` weighed last: ``CardBook.decide`` weighs the parts chosen before the re-check, and those the
         re-check left again right before the write, in the same order, so that a part weighed again starts that last
-        pass. The people each requester stands for are read once, in the request's threads; a requester the first read
-        did not name refuses the part, never guessed."""
+        pass; where the re-check left none, no such pass is made, and the transaction weighs nothing (Ruling 13: the
+        decision only ends the card, and writes no approval). The people each requester stands for are read once, in
+        the request's threads; a requester the first read did not name refuses the part, never guessed. And what the
+        rule weighed of each part approved (``weighed``: what the record said of it, and whom each requester stood for),
+        which its approval keeps, so that a renewal weighs the rule again as it was weighed then (``CardBook.decide``'s
+        ``weighing``)."""
         held = await self.company.cards.deciding()
         kept = [tallies for card, tallies in held if card.id == waiting.id]
         met = {one for tallies in kept for tally in tallies if tally is not None for one in tally.requesters}
@@ -703,7 +758,14 @@ class NewPartsApi:
                 return False
             return may_approve(me.id, tally, me.keys, named, of_part)
 
-        return allowed, self._met_held(me, named, lambda: list(passes[-1].values()))
+        def weighing(card: Card, part: Any, tally: Tally | None) -> Weighed:
+            place = MetPlace(card.scope, card.destination, card.profile, part, wide=part.key() in by_field)
+            return weighed(tally.requesters if tally is not None else (), named, found.met(place))
+
+        # Ruling 13: weighed in the write's transaction, the pass made after the re-check alone; where it left no part,
+        # there is none, and a decision that only ends the card is never refused for what was met meanwhile.
+        held = self._met_held(me, named, lambda: list(passes[-1].values()) if len(passes) > 1 else [])
+        return allowed, held, weighing
 
     async def _decide_a_keys(
         self,
@@ -734,8 +796,11 @@ class NewPartsApi:
         parts = runtime.new_parts
         if parts is None:
             raise Refused(503, UNREACHED, code="unreached")
+        # Whom the key's cards go to, weighed again in the write's transaction (``_in_force``): what is read outside
+        # it (the license, this instance's copy) read here, never while that transaction holds a connection.
+        routed = await who.run(self.edition.parts_go_to_in, key.ref())
         return await self._guarded(
-            functools.partial(self._in_force, me.id, via, key.id),
+            functools.partial(self._in_force, me.id, via, key.id, routed=routed),
             lambda: parts.decide_card(
                 card_id, approve=approve, parts=indices, decider=me.id, issuer="controllers", any_text=wide
             ),
@@ -744,15 +809,110 @@ class NewPartsApi:
     # --- the company's approvals --------------------------------------------------------------------------------
 
     async def approved(self, request: Request, who: Who) -> Response:
-        """``{approved: [...]}``: the company's approvals, and those its security team made for a person alone, newest
-        first, each by its kind, place and counts and its state now (``approved_view``); for the security team alone."""
+        """``{approved: [...], renewable}``: the company's approvals, and those its security team made for a person
+        alone, newest first, each by its kind, place and counts and its state now (``approved_view``); and whether the
+        security team renews them now (``renewable``: while the company's cards go to it, as ``renew`` weighs it); for
+        the security team alone."""
         await self._decider(who, security=True)
         await self._fresh(who)
         now, applies = self.company.now(), await who.run(self.edition.company_parts_apply)
+        renewable = await self._renewable(who)
         rows = sorted(self.company.approved.rows, key=lambda row: (row.granted, row.id), reverse=True)
         names = await who.run(self._names, [row.scope.owner for row in rows])
         listed = [approved_view(row, now, applies=applies, owner_name=names.get(row.scope.owner)) for row in rows]
-        return JSONResponse({"approved": listed})
+        return JSONResponse({"approved": listed, "renewable": renewable})
+
+    async def _renewable(self, who: Who) -> bool:
+        """Whether the security team renews the company's approvals now: while the company's cards go to it, as
+        ``renew`` weighs it first. False where that cannot be read (the settings, the license), so that no Renew is
+        offered while the list, and each revoke, still answer; the failure logged by its type alone (its words can name
+        the database), once a minute at most."""
+        try:
+            return bool(await who.run(self.central.company_routes))
+        except Exception as exc:
+            if count := RENEWABLE_UNREAD.due():
+                log.warning(
+                    "whether the security team renews approvals now could not be read (%s): none is offered%s",
+                    type(exc).__name__,
+                    f" ({count} times since the line before)" if count > 1 else "",
+                )
+            return False
+
+    async def renew(self, request: Request, who: Who) -> Response:
+        """An approval of the company's, or one its security team made for a person alone, renewed by a person of the
+        security team for 90 days from the database's clock (``NewParts.renew_for_everyone``: granted anew then), its
+        entry ``approval.new_part`` with the decision ``renew`` in the write's transaction. It widens, so it is
+        weighed as a decision is: by a person of the security role alone (403 ``not-yours`` to anyone else, whom it
+        lets through, an administrator, an auditor, a key's controller), while the company's cards go to the security
+        team (403 ``not-routed`` once central approvals are off, where a revoke still goes through), in a session the
+        company's sign-in opened where the settings ask for it, the license letting the company decide (``serve``):
+        each weighed again in the write's own transaction (``_in_force``). Under the requesters' rule (403
+        ``requesters``): its requesters are those the approval keeps and those of the record of who met each company
+        field in the last 30 days, by its value or, for one of any text, by its field (``_renewal_weighed``), read
+        before and again in that transaction, where the rule is weighed again (``_met_held``; 503 ``unread`` where it
+        cannot be read, nothing written). Only one in use now, as listed and as its write finds it: 409 ``stale`` for
+        one that ended, was revoked, was declared or is suspended. Only one that keeps what its decision weighed
+        (``ApprovedPart.weighed``), whole, as listed and as its write finds it: 409 ``not-renewable`` for one made by
+        0.17.0 or earlier, or rewritten by such an instance, or whose kept inputs overflowed, or cannot be read whole
+        as its record names them (nobody renews it; it ends, and a new card opens). Those inputs are read here, for
+        this renewal alone (``NewParts.weighed``: the company's store keeps them apart, and no read of the approvals
+        fetches them); 503 ``unread`` where the store cannot be reached. ``{ok, ends}``; 404 for no approval of that
+        id."""
+        approval = request.path_params["approval"]
+        if not APPROVAL_ID.fullmatch(approval):
+            raise Refused(404, NO_APPROVAL)
+        me = await self._decider(who, security=True)
+        via = request.scope.get(VIA)
+        await self._fresh(who)
+        row = self.company.approved.get(approval)
+        if row is None:
+            raise Refused(404, NO_APPROVAL)
+        if not await who.run(self.central.company_routes):  # weighed again in the write's own transaction
+            raise Refused(403, NOT_ROUTED, code="not-routed")
+        if approval_state(row, "", self.company.now()) != "active":
+            raise Refused(409, NOT_IN_USE, code="stale")
+        if row.weighed is None or not renewable(row):  # and again as its write finds it (``NotWeighed``)
+            raise Refused(409, NOT_RENEWABLE, code="not-renewable")
+        try:
+            kept = await self.company.weighed(row)  # read now, for this renewal alone
+        except NotWeighed:
+            raise Refused(409, NOT_RENEWABLE, code="not-renewable") from None
+        except Exception as exc:  # its words can name the database
+            raise Refused(503, UNREAD, code="unread") from exc
+        met_held = await self._renewal_weighed(who, me, row, kept)
+        in_force = functools.partial(self._in_force, me.id, via, None)
+
+        def check(conn: Any) -> None:
+            in_force(conn)
+            met_held(conn)
+
+        company = self.company
+        done = await self._guarded(check, lambda: company.renew_for_everyone(approval, actor=me.id))
+        renewed = self.company.approved.get(approval)
+        if not done or renewed is None:
+            raise Refused(404, NO_APPROVAL)
+        return JSONResponse({"ok": True, "ends": renewed.ends.isoformat()})
+
+    async def _renewal_weighed(self, who: Who, me: Decider, row: ApprovedPart, kept: Weighed) -> Callable[[Any], None]:
+        """For ``me``'s renewal of ``row``, the requesters' rule (``may_approve``) twice, each of which must let ``me``
+        (403 ``requesters`` otherwise). As things stand now, as a decision weighs it: over the requesters the approval
+        keeps (the first 64 its card's tally gave it, or its field's for one of any text), as one tally of its part at
+        its place, and those the record of who met each company field holds of it in the last 30 days (``_met``: 503
+        ``unread`` where it cannot be read), by its value, or by its field for one of any text, the people each stands
+        for read once; and as the decision weighed it then (``as_weighed``), on the inputs the approval kept of it
+        (``kept``), the keys ``me`` controlled then and controls now theirs, nobody where they overflowed. A part a
+        company approval lets through is not recorded while it applies, and the record lapses long before a renewal,
+        so that the kept inputs say who met it then. Gives the rule's second weighing as things stand, on the record
+        as the write's own transaction reads it (``_met_held``)."""
+        place = MetPlace(row.scope, row.destination, row.profile, row.part, wide=row.any_text)
+        # Never written: its id only has to be one (a tally's "t" and 10 hexadecimal characters, as an approval's ten).
+        tally = Tally("t" + row.id[1:], row.scope, row.destination, row.profile, row.part, row.requesters, 0, (), (), 0)
+        found = await self._met([place])
+        named = await who.run(self._people, {*row.requesters, *found.requesters()})
+        now = may_approve(me.id, tally, me.keys, named, found.met(place))
+        if not now or not as_weighed(me.id, tally, me.keys, kept):
+            raise Refused(403, REQUESTERS, code="requesters")
+        return self._met_held(me, named, lambda: [(place, tally)])
 
     async def revoke(self, request: Request, who: Who) -> Response:
         """An approval of the company's revoked for everyone by a person of the security team, at once (it narrows:

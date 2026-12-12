@@ -139,7 +139,9 @@ class SsoSettings(BaseModel):
     @classmethod
     def _groups(cls, value: dict[str, str]) -> dict[str, str]:
         """Each group of the ID token compared as ``latet.ee.people.group_key`` does, each Latet group's name kept as
-        ``group_name`` keeps it (its twins in ee/people.py)."""
+        ``group_name`` keeps it (its twins in ee/people.py), a mapping as it was saved: a name shaped like a person's id
+        that a mapping saved before such names were refused still reads, and ``mapping_problem`` refuses it at the
+        next save of the section."""
         from latet.ee.people import group_key, group_name  # psycopg: the server extra, as every section's reader
 
         mapped: dict[str, str] = {}
@@ -149,7 +151,7 @@ class SsoSettings(BaseModel):
             if key in seen:
                 raise ValueError("a group of the ID token is written twice (case and a leading / aside)")
             seen.add(key)
-            mapped[claimed.strip()] = group_name(group)
+            mapped[claimed.strip()] = group_name(group, kept=True)
         return mapped
 
     @model_validator(mode="after")
@@ -164,6 +166,22 @@ class SsoSettings(BaseModel):
         if not google and self.allowed_domains:
             raise ValueError("allowed_domains is Google's (its ID tokens' hd claim): use access_group elsewhere")
         return self
+
+
+def mapping_problem(sso: SsoSettings | None) -> str | None:
+    """Asked when the sign-in settings are saved, never when they are read (as ``siem_problem``): a Latet group of the
+    mapping named as a person's id, which no group takes now (``latet.ee.people.group_name``: a subject shaped like an
+    identity's id names a person alone, the branch security review's Low 3), in fixed words; None when there is none.
+    A mapping saved before then still reads, and its sign-ins still make and join that group, until a save that keeps
+    it is refused."""
+    from latet.ee.people import group_name  # psycopg: the server extra, as every section's reader
+
+    for group in (sso.groups if sso is not None else {}).values():
+        try:
+            group_name(group)
+        except ValueError as exc:  # its words quote nothing given
+            return f"sso.groups: {exc}"
+    return None
 
 
 def _token_group(value: str) -> str:
@@ -993,7 +1011,7 @@ def with_section(settings: EnterpriseSettings, name: str, value: Mapping[str, An
     """``settings`` with the section ``name`` set to ``value`` (None: back to its defaults). UnknownSection, or
     EnterpriseSettingsError saying what is wrong in ``value`` (a value that is not a mapping included; for ``siem``, an
     output at an address the server never reaches: ``siem_problem``; for ``term_sync``, a source at one:
-    ``terms_problem``)."""
+    ``terms_problem``; for ``sso``, a Latet group of the mapping named as a person's id: ``mapping_problem``)."""
     if name not in EnterpriseSettings.model_fields:
         raise UnknownSection(name)
     sections = settings.model_dump(mode="json", exclude_defaults=True)
@@ -1006,6 +1024,8 @@ def with_section(settings: EnterpriseSettings, name: str, value: Mapping[str, An
     if name == "siem" and value is not None and (problem := siem_problem(changed.siem)) is not None:
         raise EnterpriseSettingsError(problem)
     if name == "term_sync" and value is not None and (problem := terms_problem(changed.term_sync)) is not None:
+        raise EnterpriseSettingsError(problem)
+    if name == "sso" and value is not None and (problem := mapping_problem(changed.sso)) is not None:
         raise EnterpriseSettingsError(problem)
     return changed
 

@@ -87,7 +87,7 @@ def server(monkeypatch):
     from latet.ee.sync import cli
 
     fake = Server()
-    monkeypatch.setattr(cli, "admin_call", fake)
+    monkeypatch.setattr("latet.cli.server.admin_call", fake)
     monkeypatch.setattr("latet.cli.agent.agent_name", lambda strict=False: None)  # run by you, not by an agent
     monkeypatch.setattr("latet.cli.agent.at_your_terminal", lambda strict=False: False)
     now = [0.0]

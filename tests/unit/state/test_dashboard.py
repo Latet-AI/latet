@@ -192,8 +192,10 @@ async def test_the_vault_counts_the_conversations_of_the_values_on_a_later_page(
     second = await _vault_page(live, b"page=2")
     assert [item["id"] for item in second["items"]] == _newest_first(vault)[50:100]
     counted = {item["id"]: item["sessions"] for item in second["items"]}
-    assert counted[vault.by_original(EMAIL).id] == 2
-    assert all(count == 0 for entity_id, count in counted.items() if entity_id != vault.by_original(EMAIL).id)
+    # The address's domain is shown with it (defect D1 of the leftover-fakes plan), so it counts both conversations too.
+    shown = {vault.by_original(EMAIL).id, vault.by_original(EMAIL.rpartition("@")[2]).id}
+    assert {entity_id: counted[entity_id] for entity_id in shown} == dict.fromkeys(shown, 2)
+    assert all(count == 0 for entity_id, count in counted.items() if entity_id not in shown)
 
 
 async def test_the_vault_filters_by_type_and_class_and_names_every_type_it_holds(live):

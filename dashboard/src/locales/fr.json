@@ -290,7 +290,8 @@
     },
     "blocked": {
       "label": "Bloquée",
-      "help": "Latet a arrêté cette requête : elle aurait envoyé une valeur sensible en clair. Rien n'a quitté votre machine ; l'agent a reçu une erreur."
+      "help": "Latet a arrêté cette requête : elle aurait envoyé une valeur sensible en clair. Rien n'a quitté votre machine ; l'agent a reçu une erreur.",
+      "heldHelp": "Latet a arrêté un appel d'outil où une valeur factice a pu rester, comme le prévoit votre règle pour ces appels (Bloquer) : l'outil ne s'est pas exécuté. Ce qui est parti vers le modèle est parti avec ses valeurs masquées."
     },
     "leak": {
       "label": "Fuite",
@@ -348,6 +349,10 @@
       "label": "Valeur factice à un outil externe",
       "help": "Un outil qui s'exécute hors de votre machine (une recherche web, une page, un connecteur claude.ai, un outil exécuté par le fournisseur) a reçu, ou aurait reçu, une valeur que Latet a remplacée : il travaille sur la valeur factice, pas sur la vraie valeur."
     },
+    "leftover": {
+      "label": "Valeur factice peut-être restée",
+      "help": "À certains endroits de la réponse, le modèle a écrit quelque chose qui peut être une valeur factice sous une autre forme. Latet l'a laissé tel quel plutôt que de deviner la vraie valeur : une valeur factice peut donc y être restée. L'échange montre où."
+    },
     "route-bypass": {
       "label": "Latet contourné",
       "help": "Claude Code était configuré pour envoyer ses requêtes ailleurs, en contournant Latet : ses prompts ont été arrêtés. La raison indique quel fichier de réglages en est la cause."
@@ -356,6 +361,7 @@
   "masked": {
     "empty": "Vide",
     "valueLabel": "{{type}} : {{value}}",
+    "leftoverLabel": "{{reason}} : une valeur factice peut être restée ici, {{value}}",
     "stoppedLabel": "{{type}} qui a arrêté la requête : {{value}}",
     "expand_one": "Afficher {{count}} ligne",
     "expand_many": "Afficher les {{count}} lignes",
@@ -394,6 +400,11 @@
     "termAdded": "Ajoutée comme terme personnalisé ({{type}}) : elle est masquée partout où elle apparaît.",
     "termAddedInProject": "Ajoutée comme terme de ce projet ({{type}}) : elle y est masquée partout où elle apparaît.",
     "noOriginal": "La vraie valeur n'est pas disponible, elle ne peut donc pas être ajoutée à une liste.",
+    "leftover": {
+      "title": "Une valeur factice peut être restée ici : {{reason}}",
+      "note": "Rien n'a été remis en place ici : le texte est tel que le modèle l'a écrit, et ce peut aussi être un mot ou un nombre ordinaire.",
+      "written": "Tel qu'écrit"
+    },
     "pinHint": "Cliquez ou appuyez sur Entrée pour garder ce panneau ouvert.",
     "keepInProject": "Ne pas masquer {{field}} dans ce projet",
     "keep": "Ne masquer {{field}} nulle part",
@@ -798,6 +809,7 @@
     "back": "En direct",
     "copyId": "Copier l'ID de l'échange",
     "title": "Requête vers {{upstream}} à {{time}}",
+    "toolInputTitle": "Entrée d'outil à {{time}}",
     "notFound": {
       "title": "Cet échange n'est pas dans l'historique",
       "body": "Il a peut-être été effacé, ou est plus ancien que ce que l'historique conserve."
@@ -817,6 +829,10 @@
       "notRecorded": "Enregistrée par une version antérieure de Latet.",
       "notRecordedDetail": "La part de cette requête qu'elle a lue n'a pas été enregistrée : elle n'est donc pas indiquée comme vérifiée.",
       "pluginCheck": "Une vérification du plugin Claude Code.",
+      "toolInput": "L'entrée d'un outil, où le plugin Claude Code a remis les valeurs en place.",
+      "toolInputDetail": "Le plugin a remis les vraies valeurs dans l'entrée d'un appel d'outil avant que l'outil ne s'exécute sur cette machine, et l'a conservée ici parce qu'une valeur factice peut y être restée. Rien n'a été envoyé ni arrêté.",
+      "toolInputDenied": "L'entrée d'un outil que le plugin Claude Code a refusée.",
+      "toolInputDeniedDetail": "Une valeur factice peut être restée dans l'entrée de cet appel d'outil, et votre règle pour ces appels est Bloquer : le plugin a refusé l'appel, l'outil ne s'est donc pas exécuté sur cette machine. Rien n'a été envoyé.",
       "pluginCheckDetail": "Elle a eu lieu dans Claude Code et n'a rien envoyé elle-même ; la requête qu'elle a lue est un échange à part.",
       "uninspected": "La vérification ne porte que sur le texte : Latet a envoyé {{what}} sans y toucher.",
       "reviewAllowed": "Envoyée au relecteur du mode auto.",
@@ -887,6 +903,18 @@
         "meant": "Rien n'a quitté votre machine, et l'agent a reçu une erreur. Claude Code envoie le schéma d'un outil avec chaque requête dès qu'il a chargé l'outil, et après une erreur celui de tous les outils : ses requêtes s'arrêtent ici tant que vous ne changez rien.",
         "todo": "Si la valeur n'est pas sensible, comme une adresse d'exemple dans la documentation de l'outil, cliquez dessus dans la requête ci-dessous et choisissez Non sensible. Si elle l'est, désactivez le serveur MCP ou le plugin qui fournit l'outil (dans Claude Code, /mcp ou /plugin), ou demandez à son auteur de retirer la valeur du schéma.",
         "todoUnmarked": "Si la valeur n'est pas sensible, comme une adresse d'exemple dans la documentation de l'outil, ajoutez-la à la liste d'autorisation sur la page Règles. Si elle l'est, désactivez le serveur MCP ou le plugin qui fournit l'outil (dans Claude Code, /mcp ou /plugin), ou demandez à son auteur de retirer la valeur du schéma."
+      },
+      "held": {
+        "title": "Arrêtée à un appel d'outil : une valeur factice a pu y rester",
+        "happened": "Latet a envoyé la requête avec ses valeurs masquées, et le modèle a répondu. Un appel d'outil de la réponse peut contenir une valeur factice que Latet n'a pas pu remettre en place avec certitude ({{reasons}}), et votre règle pour ces appels est Bloquer : Latet a arrêté la réponse à cet endroit, avant que l'appel n'atteigne l'agent.",
+        "meant": "L'appel d'outil ne s'est pas exécuté. Ce que la réponse disait avant est parvenu à l'agent, qui a reçu une erreur nommant les motifs, jamais une valeur.",
+        "todo": "Regardez les endroits marqués dans la réponse ci-dessous. Demandez à l'agent de réessayer en écrivant les valeurs exactement telles qu'elles sont. Si ces arrêts vous gênent, choisissez Signaler sur la page Règles : un tel appel continue alors, et cette page montre chaque endroit."
+      },
+      "heldUnread": {
+        "title": "Arrêtée : Latet n'a pas pu vérifier la réponse",
+        "happened": "Latet a envoyé la requête avec ses valeurs masquées, et le modèle a répondu. Latet n'a pas pu vérifier la réponse, ou l'un de ses appels d'outil, en entier : il n'a pas pu la lire, ou ne pouvait pas encore la vérifier (après une mise à niveau, tant qu'un serveur crée encore les clés de son coffre-fort). Votre règle pour ces appels est Bloquer, Latet a donc arrêté la réponse à cet endroit, avant que ce qu'il n'a pas pu vérifier n'atteigne l'agent.",
+        "meant": "Ce qui venait après cet endroit n'est pas parvenu à l'agent, qui a reçu une erreur nommant le motif, jamais une valeur.",
+        "todo": "Si la réponse a été coupée, ou écrite sous une forme que Latet ne lit pas, demandez à l'agent de réessayer. Si Latet ne pouvait pas encore la vérifier, réessayer n'aide qu'une fois la vérification possible : après une mise à niveau, une fois que le serveur a créé les clés de son coffre-fort. Si ces arrêts vous gênent, choisissez Signaler sur la page Règles : une telle réponse continue alors, signalée comme non vérifiée."
       },
       "other": {
         "title": "Non envoyée",
@@ -992,7 +1020,8 @@
       "restored_many": "{{count}} valeurs remises en place",
       "restored_other": "{{count}} valeurs remises en place",
       "noResponse": "Aucune réponse",
-      "pluginDetail": "Arrêtée dans Claude Code"
+      "pluginDetail": "Arrêtée dans Claude Code",
+      "heldDetail": "Réponse arrêtée par Bloquer"
     },
     "leaks": {
       "title_one": "{{count}} valeur en clair",
@@ -1168,7 +1197,26 @@
       "noArgs": "Aucun argument",
       "blocked": "Non transmise : Latet a bloqué la requête, le modèle ne l'a donc jamais vue et l'agent a reçu une erreur à la place.",
       "none": "Aucune réponse n'a été enregistrée pour cet échange.",
-      "plugin": "Rien n'a été envoyé : le plugin Claude Code a arrêté la requête dans Claude Code."
+      "plugin": "Rien n'a été envoyé : le plugin Claude Code a arrêté la requête dans Claude Code.",
+      "held": "La réponse s'est arrêtée à un appel d'outil où une valeur factice a pu rester. L'historique n'en a pas gardé le texte.",
+      "toolInputNone": "L'entrée elle-même n'a pas été gardée : cet historique ne garde aucun texte."
+    },
+    "leftovers": {
+      "title_one": "Une valeur factice peut être restée à un endroit de cette réponse.",
+      "title_many": "Une valeur factice peut être restée à {{count}} endroits de cette réponse.",
+      "title_other": "Une valeur factice peut être restée à {{count}} endroits de cette réponse.",
+      "body": "Latet a remis en place chaque valeur qu'il a pu reconnaître. Ici, le modèle a écrit quelque chose qui peut être une valeur factice sous une autre forme, et Latet l'a laissé tel quel plutôt que de deviner. Ce peut aussi être un mot ou un nombre ordinaire : vérifiez ces endroits avant de vous fier à ce qu'ils disent.",
+      "reasons": "Motifs",
+      "unmarked_one": "L'un d'eux est compté mais pas marqué ci-dessous : sa place dans la réponse n'a pas été conservée.",
+      "unmarked_many": "{{count}} d'entre eux sont comptés mais pas marqués ci-dessous : leur place dans la réponse n'a pas été conservée.",
+      "unmarked_other": "{{count}} d'entre eux sont comptés mais pas marqués ci-dessous : leur place dans la réponse n'a pas été conservée.",
+      "notChecked_one": "De plus, une partie de la réponse n'a pas pu être vérifiée : une valeur factice peut y être restée aussi.",
+      "notChecked_many": "De plus, {{count}} parties de la réponse n'ont pas pu être vérifiées : une valeur factice peut y être restée aussi.",
+      "notChecked_other": "De plus, {{count}} parties de la réponse n'ont pas pu être vérifiées : une valeur factice peut y être restée aussi.",
+      "notCheckedTitle_one": "Une partie de cette réponse n'a pas pu être vérifiée.",
+      "notCheckedTitle_many": "{{count}} parties de cette réponse n'ont pas pu être vérifiées.",
+      "notCheckedTitle_other": "{{count}} parties de cette réponse n'ont pas pu être vérifiées.",
+      "notCheckedBody": "Latet n'a pas pu tout lire en entier : une valeur factice peut donc être restée. Il n'y a aucun endroit à marquer ci-dessous."
     },
     "headers": {
       "title": "En-têtes",
@@ -1871,8 +1919,48 @@
     "body": "L'adresse est peut-être mal saisie, ou la page a peut-être été déplacée.",
     "action": "Aller à la page En direct"
   },
+  "leftovers": {
+    "reasons": {
+      "ambiguous": {
+        "label": "Ambigu",
+        "help": "Une valeur factice écrite dans une autre mise en forme, qui peut correspondre à plusieurs valeurs ou à aucune : Latet l'a laissée telle quelle."
+      },
+      "name-part": {
+        "label": "Partie d'un nom",
+        "help": "Un mot qui fait partie de la valeur factice d'une personne, écrit seul : ce peut être un mot courant ou un nom que deux personnes partagent, alors Latet l'a laissé tel quel."
+      },
+      "digits": {
+        "label": "Derniers chiffres",
+        "help": "Les derniers chiffres d'une valeur factice, écrits sans le reste (une carte se terminant par 4821)."
+      },
+      "number": {
+        "label": "Nombre arrondi",
+        "help": "Un nombre qui peut être un nombre factice arrondi ou tronqué (9 975 ou 9974 pour 9974,76)."
+      },
+      "accents": {
+        "label": "Autres accents",
+        "help": "Un mot d'une valeur factice écrit avec d'autres accents, ou sans (Nicolo pour Nicolò)."
+      },
+      "translated": {
+        "label": "Nom traduit",
+        "help": "Une ville d'une valeur factice écrite sous son nom dans une autre langue (Lucques pour Lucca)."
+      },
+      "not-checked": {
+        "label": "Non vérifié",
+        "help": "Une partie de la réponse qui n'a pas pu être vérifiée en entier : une valeur factice peut y être restée, sans endroit à marquer."
+      },
+      "other": {
+        "label": "Autre",
+        "help": "Un motif que ce tableau de bord ne connaît pas : une version plus récente de Latet l'a peut-être enregistré."
+      }
+    }
+  },
   "transport": {
     "ws": "WS",
+    "toolInput": "Entrée d'outil",
+    "toolInputHelp": "L'entrée d'un outil où le plugin Claude Code a remis les valeurs en place sur cette machine, conservée parce qu'une valeur factice peut y être restée. Ce n'est pas une requête : rien n'a été envoyé ni arrêté.",
+    "toolInputDenied": "Entrée d'outil refusée",
+    "toolInputDeniedHelp": "L'entrée d'un outil que le plugin Claude Code a refusée sur cette machine : une valeur factice peut y être restée, et votre règle pour ces appels est Bloquer. L'outil ne s'est pas exécuté, et rien n'a été envoyé.",
     "websocket": "Tour WebSocket",
     "plugin": "Arrêtée dans Claude Code",
     "pluginHelp": "La vérification finale du plugin Claude Code a trouvé des valeurs sensibles en clair et a arrêté la requête dans Claude Code : elle n'a jamais atteint le réseau."
@@ -1979,6 +2067,9 @@
       "newMembersChecked": "Lus et vérifiés",
       "newMembersRefused": "Refusés",
       "newMembersAsked": "En attente de votre approbation",
+      "leftovers": "Valeurs factices peut-être restées",
+      "leftoversReported": "Signalées",
+      "leftoversHeld": "Appels d'outils bloqués avant de s'exécuter",
       "reviewer": "Relecteur local"
     },
     "repo": {
@@ -2121,6 +2212,12 @@
       "check": "Lus et vérifiés",
       "ask": "Demander : bloquer la requête jusqu'à ce que je l'approuve",
       "refuse": "Refusés"
+    },
+    "leftovers": {
+      "title": "Appels d'outils où une valeur factice a pu rester",
+      "help": "Une valeur que le modèle a écrite sous une autre forme et que Latet n'a pas pu restaurer avec certitude : une valeur factice a pu rester dans la réponse. Signaler : la réponse continue, et l'échange montre chaque endroit. Bloquer : un appel d'outil avec un tel endroit, ou dont la vérification n'a pas pu se faire, est arrêté avant de s'exécuter, de même qu'une réponse, ou la suite d'une réponse, que Latet n'a pas pu lire pour la vérifier ; l'agent en montre la raison. Le texte que Latet a pu lire et qui n'est pas un appel d'outil continue toujours. Les paramètres d'un projet peuvent aussi le choisir, et le latet.yaml de son dépôt peut seulement bloquer (`leftovers: hold`).",
+      "report": "Signaler",
+      "hold": "Bloquer : arrêter l'appel d'outil avant qu'il s'exécute"
     },
     "ruleStrict": "Mode données strict : {{field}}",
     "ruleField": "Règle de champ : {{field}}"
@@ -2698,6 +2795,7 @@
         "ocr": "Le texte des images est toujours lu",
         "unknownMembers": "Les nouveaux membres des requêtes restent refusés (unknown_members: refuse)",
         "unknownMembersAsk": "Les nouveaux membres et valeurs des requêtes attendent une approbation, ou sont refusés si vous le choisissez (unknown_members: ask)",
+        "leftovers": "Les appels d'outils où une valeur factice a pu rester sont toujours bloqués (leftovers: hold)",
         "project": "Latet reste activé dans ce projet"
       }
     },
@@ -3072,6 +3170,7 @@
         "localReviewer": "Le relecteur local",
         "liveReviewer": "Non approuvé dans le Relecteur en direct",
         "settingsChanged": "Les réglages ont changé pendant sa préparation",
+        "leftover": "Un appel d'outil où une valeur factice a pu rester, ou une réponse que Latet n'a pas pu lire (la règle hold)",
         "awsSigning": "Signature AWS",
         "routeBypass": "Une session qui contourne Latet",
         "outboundTool": "Un outil hors de la machine",
@@ -3296,8 +3395,15 @@
         "refusedBy_other": "Refusée par {{count}} personnes, chacune pour elle seule",
         "revokeHelp": "Révoquée, elle cesse aussitôt pour tous ceux à qui elle s'appliquait.",
         "revoked": "Révoquée pour tout le monde : une requête qui contient ce qu'elle laissait passer attend de nouveau une approbation.",
+        "renewHelp": "Renouvelée, elle dure 90 jours à partir de maintenant, pour tous ceux à qui elle s'applique.",
+        "endsSoon": "Prend fin dans les 7 jours",
+        "endingSoon_one": "{{count}} approbation prend fin dans les 7 jours. Renouvelez-la avant si elle sert encore : une fois terminée, une requête qui contient ce qu'elle laissait passer attend de nouveau une approbation.",
+        "endingSoon_many": "{{count}} approbations prennent fin dans les 7 jours. Renouvelez avant celles qui servent encore : quand l'une d'elles prend fin, une requête qui contient ce qu'elle laissait passer attend de nouveau une approbation.",
+        "endingSoon_other": "{{count}} approbations prennent fin dans les 7 jours. Renouvelez avant celles qui servent encore : quand l'une d'elles prend fin, une requête qui contient ce qu'elle laissait passer attend de nouveau une approbation.",
         "answer": {
           "requesters": "Vous l'avez envoyé vous-même, vous ne pouvez donc pas l'approuver : une autre personne de votre équipe de sécurité en décide, ou deux autres personnes l'envoient d'abord.",
+          "renewRequesters": "Vous avez envoyé vous-même ce qu'elle laisse passer, vous ne pouvez donc pas la renouveler : une autre personne de votre équipe de sécurité le fait.",
+          "renewNotRouted": "Les approbations centralisées sont désactivées : votre équipe de sécurité ne renouvelle donc rien pour l'instant. L'approbation reste en vigueur jusqu'à ce qu'elle prenne fin ou soit révoquée.",
           "notYours": "Ce n'est pas à vous d'en décider : il attend quelqu'un d'autre.",
           "notRouted": "Votre équipe de sécurité n'en décide plus : chaque personne décide maintenant des siens, et cette carte a été écartée.",
           "stale": "Il n'attend plus tel qu'il était listé : une décision a été prise ailleurs, ou il a été écarté.",

@@ -1217,6 +1217,7 @@ class Admin:
         self.etag = "e1"
         self.edition = None  # the edition the shared settings name: None, a server that names none (before it did)
         self.limit = None  # Billing CI's own limit of values in its vault; None: the server's
+        self.checks = False  # Billing CI's check_every_unmask
         self.values = 0  # the values its vault holds
         self.vault: set[str] = set()  # the values its vault holds, for a forget
         self.forget_waits: list[tuple[float | None, float | None]] = []  # each forget's read timeout and deadline
@@ -1305,6 +1306,10 @@ class Admin:
             return {"identity": {**EMILY, "name": body["name"]}, "code": "code_1234"}
         if method == "PATCH" and path == "identities/u_billingci2" and "vault_limit" in body:
             return self._limited(body)
+        if method == "PATCH" and path == "identities/u_billingci2" and "check_every_unmask" in body:
+            assert set(body) == {"check_every_unmask"} and type(body["check_every_unmask"]) is bool, body
+            self.checks = body["check_every_unmask"]
+            return {"identity": {**BILLING, "check_every_unmask": self.checks}}
         if method == "PATCH":
             return {"identity": {**EMILY, **body}}
         if path.endswith("/rotate"):
@@ -1920,6 +1925,56 @@ def test_the_key_list_says_the_limit_of_a_key_that_has_one(admin, monkeypatch):
     monkeypatch.setattr("latet.cli.server.admin_call", limited)
     done = run_cli("server", "keys", "list")
     assert done.exit_code == 0 and "u_billingci2  Billing CI  enabled  last used never  vault limit 5000" in done.output
+
+
+def test_a_key_checks_every_unmask_or_only_those_that_ask(admin):
+    done = run_cli("server", "keys", "check-every-unmask", "Billing CI", "on")
+    assert done.exit_code == 0, done.output
+    assert admin.calls[-1] == ("PATCH", "identities/u_billingci2", {"check_every_unmask": True})
+    assert "Every unmask of Billing CI" in done.output and "within seconds" in done.output and admin.checks is True
+    off = run_cli("server", "keys", "check-every-unmask", "Billing CI", "off")
+    assert off.exit_code == 0, off.output
+    assert admin.calls[-1] == ("PATCH", "identities/u_billingci2", {"check_every_unmask": False})
+    assert "that ask" in off.output and admin.checks is False
+
+
+@pytest.mark.parametrize("given", ["yes", "true", "ON", "1", ""])
+def test_check_every_unmask_takes_on_or_off_before_anything_is_sent(admin, given):
+    done = run_cli("server", "keys", "check-every-unmask", "Billing CI", given)
+    assert done.exit_code == 2, done.output
+    assert "on" in done.output and "off" in done.output
+    assert not admin.calls and admin.checks is False
+
+
+def test_check_every_unmask_the_server_does_not_keep_is_not_a_success(admin, monkeypatch):
+    original = admin.__call__
+
+    def other(method, path, body=None, **kwargs):
+        answer = original(method, path, body, **kwargs)
+        if method == "PATCH":
+            answer["identity"]["check_every_unmask"] = False  # not what was asked
+        return answer
+
+    monkeypatch.setattr("latet.cli.server.admin_call", other)
+    done = run_cli("server", "keys", "check-every-unmask", "Billing CI", "on")
+    assert done.exit_code == 1 and "keys list" in done.output and "within seconds" not in done.output
+
+
+def test_the_key_list_says_a_key_checks_every_unmask(admin, monkeypatch):
+    plain = run_cli("server", "keys", "list")
+    assert plain.exit_code == 0 and "checks every unmask" not in plain.output
+    original = admin.__call__
+
+    def checking(method, path, body=None, **kwargs):
+        answer = original(method, path, body, **kwargs)
+        if method == "GET" and answer.get("identities"):
+            answer["identities"] = [{**i, "check_every_unmask": True} for i in answer["identities"]]
+        return answer
+
+    monkeypatch.setattr("latet.cli.server.admin_call", checking)
+    done = run_cli("server", "keys", "list")
+    assert done.exit_code == 0
+    assert "u_billingci2  Billing CI  enabled  last used never  checks every unmask" in done.output
 
 
 def test_the_vault_limits_here_are_the_servers():

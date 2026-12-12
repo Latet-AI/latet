@@ -152,6 +152,7 @@ def rig(tmp_path, monkeypatch):
             launch_prepare=None,  # a server's launch authority (P2-6a), none here: its spaces read no launch
             launch_authority=None,
             bus=None,  # no Valkey here: the request audit binds no status (``RequestAudit.bind_status``)
+            card_hour=None,  # no Valkey here either: each card book counts its own hour (``Server.card_hour``)
             edition=Community(),  # a real server's, whose permanent exceptions a space reads when it is built
         )
         builder = Spaces(server)

@@ -115,7 +115,7 @@ Las atestaciones conservadas se comprueban antes que la antigüedad. Solo los ra
 | `v` | Versión del esquema, 1 |
 | `id` | Identificador del evento, 32 cifras hexadecimales; clave de deduplicación |
 | `ts` | Hora del evento en UTC |
-| `type` | Productores actuales: `exchange`, `stopped`, `apps`, `policy`, `approval`, `change`, `sign-in`, `sync`, `license`, `admin`; `test` solo en pruebas |
+| `type` | Productores actuales: `exchange`, `stopped`, `apps`, `policy`, `approval`, `change`, `sign-in`, `sync`, `license`, `admin`, `leftover`; `test` solo en pruebas |
 | `identity` | La persona tal como la guarda el ajuste de personas, o el ID de la clave de API; el actor admin sigue la [política administrativa](../reports/#identidades-administrativas-enviadas-al-siem) |
 | `kind` | `person`, `key` o null, incluidos eventos de sistema/marcadores |
 | `group` | Primer grupo de la persona en el momento del registro, o null |
@@ -128,6 +128,7 @@ Las atestaciones conservadas se comprueban antes que la antigüedad. Solo los ra
 | `by` | Quién decidió un `approval` o un `change` cuando no fue la persona ([aprobaciones centrales](../approvals/)), o la persona que pidió un `sync` o quitó términos sincronizados ([sincronización de términos](../term-sync/)), guardado como el ajuste de personas guarda a una persona; si no, null |
 | `rule` | ID de regla o de ajuste, el ID del token `t_…` de quien llama a `apps` (nunca su valor), la fuente de un `sync` como `term-sync:<name>` (solo `term-sync` para una eliminación que no nombra ninguna fuente), o el objeto de una acción admin según la política de privacidad; si no, null |
 | `chain` | `prev`/`hash` admin, 64 cifras hexadecimales cada uno (`prev` vacío al inicio); extremos del marcador como arriba; si no, null |
+| `leftovers` | En un evento `exchange`, y en un evento `stopped` de una respuesta que la regla `leftovers: hold` detuvo, los puntos de su respuesta, y en un evento `leftover` los de la entrada de la herramienta, donde puede haber quedado un valor ficticio, contados por motivo (`ambiguous`, `name-part`, `digits`, `number`, `accents`, `translated`, o `not-checked` para una parte que Latet no pudo comprobar); si no, `{}`. Solo va al SIEM: los recuentos horarios de Informes no lo guardan |
 
 ## Métricas y comprobaciones
 

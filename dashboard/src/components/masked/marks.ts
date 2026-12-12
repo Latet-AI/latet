@@ -1,9 +1,10 @@
 // From the API's replacements to highlighted ranges on both sides of a block.
 
-import type { ExchangeDetail, Replacement } from '../../api/types'
+import type { ExchangeDetail, LeftoverPlace, Replacement } from '../../api/types'
 import { stoppedValues, type StoppedValue } from '../../lib/blocks'
 import { isBlocked } from '../../lib/flags'
 import { viewClass } from '../../lib/labels'
+import { leftoverReason } from '../../lib/leftovers'
 import { alignRestored, type KnownValue } from '../../lib/restore'
 import { codePointMapper } from '../../lib/spans'
 import type { Side, SpanInfo, TextMark } from './types'
@@ -225,4 +226,74 @@ export function pairMarks(
     return { model: marks.sent, agent: marks.original ?? [], aligned: true }
   }
   return responseMarks(masked, restored, known, scope)
+}
+
+/**
+ * Marks for the places of an answer's text where a fake may be left (`places`, the detail's offsets in code points:
+ * `masked_*` in the text as the model wrote it, `start`/`end` in the text as your agent got it), each with its reason.
+ * A part that could not be checked has no place to mark (its count says it), and a place outside its text is left out.
+ */
+export function leftoverMarks(
+  masked: string,
+  restored: string,
+  places: readonly LeftoverPlace[] | undefined,
+  scope: string,
+): { model: TextMark[]; agent: TextMark[] } {
+  const model: TextMark[] = []
+  const agent: TextMark[] = []
+  if (!places?.length) return { model, agent }
+  const [toModel, toAgent] = [codePointMapper(masked), codePointMapper(restored)]
+  const [modelLength, agentLength] = [[...masked].length, [...restored].length]
+  const inside = (start: unknown, end: unknown, length: number): start is number =>
+    Number.isInteger(start) && Number.isInteger(end) && (start as number) >= 0 && (start as number) < (end as number) && (end as number) <= length
+  places.forEach((place, index) => {
+    const reason = leftoverReason(place.reason)
+    if (reason === 'not-checked') return
+    if (!inside(place.masked_start, place.masked_end, modelLength) || !inside(place.start, place.end, agentLength)) return
+    const sent = { start: toModel(place.masked_start), end: toModel(place.masked_end) }
+    const got = { start: toAgent(place.start), end: toAgent(place.end) }
+    const base: Omit<SpanInfo, 'side'> = {
+      pair: `${scope}:leftover:${index}`,
+      footnote: null,
+      type: place.type,
+      cls: viewClass(place.class),
+      rule: null,
+      module: null,
+      via: null,
+      entity: null,
+      original: restored.slice(got.start, got.end),
+      sent: masked.slice(sent.start, sent.end),
+      redacted: false,
+      known: true,
+      json: false,
+      leftover: reason,
+    }
+    model.push({ ...sent, info: { ...base, side: 'model' } })
+    agent.push({ ...got, info: { ...base, side: 'agent' } })
+  })
+  return { model, agent }
+}
+
+/**
+ * The marks of a text of an answer (`pairMarks`), with the places where a fake may be left (`leftoverMarks`) that
+ * overlap no value put back, in either text; `leftovers` says how many are marked.
+ */
+export function answerMarks(
+  masked: string,
+  restored: string,
+  spans: readonly Replacement[] | undefined,
+  places: readonly LeftoverPlace[] | undefined,
+  known: ReturnType<typeof knownValues>,
+  scope: string,
+): { model: TextMark[]; agent: TextMark[]; aligned: boolean; leftovers: number } {
+  const values = pairMarks(masked, restored, spans, known, scope)
+  const left = leftoverMarks(masked, restored, places, scope)
+  const overlaps = (mark: TextMark, marks: readonly TextMark[]) => marks.some((other) => mark.start < other.end && other.start < mark.end)
+  const kept = left.agent.map((mark, i) => !overlaps(mark, values.agent) && !overlaps(left.model[i]!, values.model))
+  return {
+    model: [...values.model, ...left.model.filter((_, i) => kept[i])],
+    agent: [...values.agent, ...left.agent.filter((_, i) => kept[i])],
+    aligned: values.aligned,
+    leftovers: kept.filter(Boolean).length,
+  }
 }

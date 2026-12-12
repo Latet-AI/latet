@@ -1,7 +1,7 @@
 """`latet server terms` (Latet Enterprise, E6): the synced terms of this server, through its administration API with an
 administration token (E0c's `admin_call`, which refuses an agent's change). What it prints holds no term, but `gone`'s
-list, which an agent is refused (`_values`). What the server said is printed escaped (E3's ``_said``); a refusal of the
-server, and a server that cannot be reached or named, exit 2."""
+list, which an agent is refused (`_values`). What the server said is printed escaped (E3's ``escaped``); a refusal of
+the server, and a server that cannot be reached or named, exit 2."""
 
 from __future__ import annotations
 
@@ -14,8 +14,9 @@ from typing import Annotated, Any, NoReturn
 
 import typer
 
-from latet.cli.server import _id, _mutation, _not_secret, admin_call, server_app
-from latet.ee.server_cli import _said
+from latet.cli import server as cli_server
+from latet.cli.server import _id, _mutation, not_secret, server_app
+from latet.ee.server_cli import escaped
 from latet.ee.settings import SOURCE_NAME, SOURCES_CHANGED
 from latet.server.client import ServerError
 from latet.server.connection import NotConnected
@@ -44,11 +45,11 @@ _NAME_SHAPE = re.compile(SOURCE_NAME)  # a source's name, as the settings take o
 
 def _out(words: str, **style: Any) -> None:
     """Each composed line escaped once (what the server says can hold what a terminal acts on)."""
-    typer.secho(_said(words), **style)
+    typer.secho(escaped(words), **style)
 
 
 def _stop(words: str, code: int = 2) -> NoReturn:
-    typer.secho(_said(words), fg="red", err=True)
+    typer.secho(escaped(words), fg="red", err=True)
     raise typer.Exit(code)
 
 
@@ -57,7 +58,9 @@ def _call(method: str, path: str, body: Any = None, *, refused: str, query: dict
     a server that cannot be named or reached."""
     try:
         answer = (
-            admin_call(method, f"{PATH}{path}", body, query=query) if query else admin_call(method, PATH + path, body)
+            cli_server.admin_call(method, f"{PATH}{path}", body, query=query)
+            if query
+            else cli_server.admin_call(method, PATH + path, body)
         )
     except ServerError as exc:
         if exc.status == 409 and exc.message == SOURCES_CHANGED:  # told by its words: a change made from a version read
@@ -217,9 +220,7 @@ def terms_run(
 def terms_gone(source: Annotated[str | None, typer.Option("--source", help="Only this source's.")] = None) -> None:
     """The terms no longer in their source, still masked until they are removed. It shows the terms themselves: run it
     yourself, never through an agent."""
-    from latet.cli import server as server_cli
-
-    server_cli._values()  # an agent is refused: the list holds the terms
+    cli_server._values()  # an agent is refused: the list holds the terms
     if source is not None:
         _named(source)
     answer = _call("GET", "/gone", refused="Not shown", query={"source": source} if source is not None else None)
@@ -232,7 +233,7 @@ def terms_gone(source: Annotated[str | None, typer.Option("--source", help="Only
 
 
 def _named(name: str) -> str:
-    _not_secret(name)
+    not_secret(name)
     if not _NAME_SHAPE.fullmatch(name):
         _stop("Not a source's name: lowercase letters, digits and hyphens, as `latet server terms status` lists them.")
     return name
@@ -346,9 +347,7 @@ def sources_show() -> None:
     """The sources, as `latet server terms sources set` takes them (YAML): the company's addresses, directories,
     filters and excluded values, so run it yourself, never through an agent. A source names its secret, never holds
     it."""
-    from latet.cli import server as server_cli
-
-    server_cli._values()  # an agent is refused: the sources hold the company's addresses and values
+    cli_server._values()  # an agent is refused: the sources hold the company's addresses and values
     answer = _call("GET", "/sources", refused="Not shown")
     text = answer.get("text")
     if not isinstance(text, str):

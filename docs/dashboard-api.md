@@ -346,6 +346,9 @@ type ConfigView = {
   unknown_members: "check" | "refuse"     // a request member no request profile names: read and checked, or refused
                                           // (0.15.0); your own value, what a save sends back: a company's policy that
                                           // locks `refuse` raises it in use (GET /ee/policy says so)
+  leftovers: "report" | "hold"            // an agent's tool call where a fake may be left: reported, or also held
+                                          // (the rule hold); your own value: a company's policy that locks `hold`
+                                          // raises it in use
   etag: string                            // the settings in use as this answer read them: a save sends it back
 }
 
@@ -468,8 +471,9 @@ type CompanyBatchRow = Asked & { agent: string; kinds: string[]; items: number }
 // security team, and an API key's, for its controllers. The lists say kinds, places and counts alone: never a value, a
 // shape, an example, a length, nor a new field's place (a new member's leaf sits at or below the member the client
 // named, so its place, its parent's too, can be the client's names). Lists: in every standing of a license that lists
-// approvals; a card's values, a decision and a revoke: refused once a trial ended (403 trial-ended); a decision and a
-// revoke from a session the company's sign-in did not open while company_changes says sso (403 company-sign-in).
+// approvals; a card's values, a decision, a revoke and a renewal: refused once a trial ended (403 trial-ended); a
+// decision, a revoke and a renewal from a session the company's sign-in did not open while company_changes says sso
+// (403 company-sign-in).
 type DeciderPart = { index: number; kind: 'member' | 'value' | 'id' | 'cache-key' | 'model'; place: string | null
                      // place: null for a new field, but on a card whose values are opened
                      holder: string; leaf: string; people: number; requests: number; alone: boolean
@@ -507,10 +511,27 @@ type DeciderCard = { id: string; scope_kind: 'company' | 'identity' | 'key'; own
 //   card goes at the list's next read); 404; 409 stale, full
 // GET /ee/approvals/new-parts/approved → {approved: [{id, scope_kind, owner, owner_name, kind, place (null for a new
 //   field), holder, leaf, destination, profile_label, issued_by, granted, ends, state, requesters: number,
-//   refused_by: number}]}   (the security team's;
-//   newest first; state by the database's clock and the license: suspended while the company's approvals do not apply)
+//   refused_by: number, any_text: boolean, renewable: boolean}], renewable: boolean}   (the security team's;
+//   newest first; state by the database's clock and the license: suspended while the company's approvals do not apply;
+//   each row's renewable: whether it can be renewed at all, false for one made by 0.17.0 or earlier, which keeps
+//   nothing of how it was decided, and for one met by too many people to keep it; the list's renewable: whether the
+//   company's cards go to the security team now, which a renewal needs)
 // DELETE /ee/approvals/new-parts/approved/{id} → {ok}: revoked for everyone (the security team alone: 403 not-yours to
 //   anyone else, who refuses one for themselves with DELETE /approved-parts/{id}); 404
+// POST /ee/approvals/new-parts/approved/{id}/renew → {ok, ends}: one in use renewed for 90 days from the database's
+//   clock, granted anew then, for everyone it applies to (a person's own destination's, for that person): weighed as a
+//   decision is, by a person of the security role alone (403 not-yours to anyone else: whom it lets through, an
+//   administrator, an auditor, a key's controller), while the company's cards go to the security team (403 not-routed),
+//   under the requesters' rule (403 requesters: its requesters those the approval keeps and those the record of who met
+//   each company field holds of the last 30 days, by its value, or by its field for one of any text, read again in the
+//   write's transaction; 503 unread where the record cannot be read), each weighed again in the write's own
+//   transaction, and weighed again as its decision weighed it, on what the approval kept of it (who had met it, whom
+//   each requester stood for then); 409 stale for one that ended, was revoked, was declared or is suspended, as listed
+//   or as the write finds it; 409 not-renewable for one that does not keep how it was decided (made by 0.17.0 or
+//   earlier, rewritten by such an instance, or met by too many people to keep it), as listed or as the write finds it;
+//   404. In the administration log as approval.new_part, decision "renew", by kind and place alone. An API key's
+//   approvals that its controllers or the administration made are not renewed: once one ends, the key's next request
+//   that carries it opens a new card
 ```
 
 ## Term sync (Latet Enterprise, on a server, src/latet/ee/sync/api.py)
@@ -561,7 +582,8 @@ type PolicyFloor = {                  // GET /ee/policy, as a person is told it
   rules: {                                       // a rules file naming only what it locks, without a value:
     latet_rules: 1; profile?: Profile; pii?: string[]; id_regions?: string[]; phone_regions?: string[]
     include_private_ips?: boolean; ner?: "auto" | "off"; data?: "normal" | "strict"; dump_guard?: number
-    images?: "allow" | "mask" | "block"; ocr?: "auto" | "off"; policies?: Record<string, "allow" | "mask" | "redact">
+    images?: "allow" | "mask" | "block"; ocr?: "auto" | "off"; leftovers?: "report" | "hold"
+    policies?: Record<string, "allow" | "mask" | "redact">
     data_tools?: string[]; disabled_secret_rules?: string[]
     terms?: number; allow_values?: number; allow_patterns?: number; data_files?: number; data_hosts?: number   // counts
     recognizers?: string[]; fields?: string[]    // by name (fields: those that mask)
@@ -607,15 +629,16 @@ type ProjectDetail = ProjectSummary & {
   notices: { source: "repo" | "personal"; key: string; level: "ignored" | "error"; message: string }[]
   effective: { profile; pii: string[]; id_regions; phone_regions; include_private_ips; ner;
                terms: number; recognizers: number; allow_values: number; allow_patterns: number; policies;
-               data; data_tools; fields; dump_guard; images; unknown_members }
+               data; data_tools; fields; dump_guard; images; unknown_members; leftovers }
                                              // data: as it applies there, max's when unset; unknown_members: every
-                                             // layer together (a project, or its latet.yaml, may only refuse)
+                                             // layer together (a project, or its latet.yaml, may only refuse);
+                                             // leftovers: every layer together (its latet.yaml may only hold)
   recognizer_status: RecognizerStatus[]      // of the project's rules (empty: the global ones apply)
 }
 // ProjectSettings: the masking keys of config.yaml (profile, pii, id_regions, phone_regions,
 // include_private_ips, ner, terms, recognizers, allow_values, allow_patterns, policies,
-// disabled_secret_rules, data, data_tools, fields, dump_guard, images). A repository file may set
-// profile to policies, data, fields, dump_guard and images, and only to add protection.
+// disabled_secret_rules, data, data_tools, fields, dump_guard, images, leftovers). A repository file
+// may set profile to policies, data, fields, dump_guard, images and leftovers, and only to add protection.
 ```
 
 ## Local reviewer

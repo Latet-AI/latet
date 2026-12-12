@@ -11,13 +11,15 @@ import psycopg
 import pytest
 
 import latet.server.index as index_module
+from latet.engine.detectors.pii import DEFAULT_PHONE_REGIONS
+from latet.engine.loose import LOOSE_TYPES
 from latet.engine.stored import edges_of, word_of
 from latet.engine.types import EntityClass
-from latet.engine.vault import Entity
+from latet.engine.vault import Entity, fake_parts, loose_keys
 from latet.server import vault as vault_module
 from latet.server.db import Database, DatabaseError
 from latet.server.index import PrintCache, PrintIndex
-from latet.server.prints import SLOT, print_key, prints
+from latet.server.prints import LOOSE_SLOT, SLOT, loose_prints, part_print, print_key, prints
 from latet.server.vault import PgVaultStore
 
 from ..conftest import ROOT_KEY
@@ -43,10 +45,12 @@ def _entity(n: int, value: str, fake: str) -> Entity:
 
 
 def _vault_prints(store: PgVaultStore) -> list[int]:
-    """Every print of the identity's word rows, as many times as rows have it."""
+    """Every print of the identity's word rows and loose rows (plan 2's Task 2), as many times as rows have it."""
     with store.db.connection() as conn:
         rows = conn.execute(
-            "SELECT print FROM vault_words WHERE identity_id = %s AND print IS NOT NULL", (store.identity,)
+            "SELECT print FROM vault_words WHERE identity_id = %s AND print IS NOT NULL"
+            " UNION ALL SELECT print FROM vault_loose WHERE identity_id = %s",
+            (store.identity, store.identity),
         ).fetchall()
     return [found for (found,) in rows]
 
@@ -58,7 +62,9 @@ def _counter(store: PgVaultStore) -> int:
 
 
 def _prints_of(e: Entity) -> set[int]:
-    """The prints of ``e``'s word rows: its value's and its fake's words, and their edges, each in its role's slot."""
+    """The prints of ``e``'s word rows (its value's and its fake's words, and their edges, each in its role's slot) and
+    of its loose rows (its fake's and its value's loose keys, each in its family's slot, the words of a person's fake:
+    plan 2's Task 2)."""
     found = set()
     for role in ("original", "surrogate"):
         word = word_of(e, role)
@@ -68,7 +74,18 @@ def _prints_of(e: Entity) -> set[int]:
         for side, edge in (("head", head), ("tail", tail)):
             if edge is not None:
                 found.add(prints(KEY, edge)[SLOT[f"{role}-{side}"]])
+    if e.etype == "PERSON":
+        found |= {part_print(KEY, part) for part in fake_parts(e)}
+    for side, text in (("fake", e.surrogate), ("value", e.original)):
+        for key, kind in loose_keys(e.etype, text, DEFAULT_PHONE_REGIONS) if e.etype in LOOSE_TYPES else ():
+            found.add(loose_prints(KEY, key)[LOOSE_SLOT[f"{side}-{kind}"]])
     return found
+
+
+def _retired_of(e: Entity) -> set[int]:
+    """The prints of ``e``'s fake's keys once retired (a forget, a fake given anew): its fake rows'."""
+    found = loose_keys(e.etype, e.surrogate, DEFAULT_PHONE_REGIONS) if e.etype in LOOSE_TYPES else []
+    return {loose_prints(KEY, key)[LOOSE_SLOT[f"retired-{kind}"]] for key, kind in found}
 
 
 def _held(index: PrintIndex, found: set[int] | list[int]) -> list[bool]:
@@ -184,8 +201,9 @@ def test_rows_of_a_call_still_open_are_caught_up_once_it_commits(key):
 
 
 def test_a_fake_given_anew_is_caught_up(key):
-    """Another instance gives a value a new fake: the index takes in the new fake's word and edges by their count, and
-    names the entry, whose fake the cache holds no longer; the old fake's prints stay, and find nothing."""
+    """Another instance gives a value a new fake: the index takes in the new fake's word, edges and loose keys by their
+    count, and the old fake's keys retired, and names the entry, whose fake the cache holds no longer; the old fake's
+    prints stay, and find nothing."""
     mine, theirs, _ = key
     assert mine.save_entity(IBAN) is None
     index = PrintIndex(mine.db, mine.identity, KEY)
@@ -195,7 +213,8 @@ def test_a_fake_given_anew_is_caught_up(key):
     new = _prints_of(drawn) - _prints_of(IBAN)
     assert new and not any(_held(index, new))
     entities, found = index.catch_up() or (set(), set())
-    assert entities == {IBAN.id} and found == _prints_of(drawn) and all(_held(index, _prints_of(drawn)))
+    assert entities == {IBAN.id} and found == _prints_of(drawn) | _retired_of(IBAN)
+    assert all(_held(index, _prints_of(drawn)))
     assert all(_held(index, _prints_of(IBAN)))  # the old fake's, until built again
 
 
@@ -213,7 +232,7 @@ def test_a_value_restamped_before_its_message_is_handled_is_caught_up(key):
     drawn = replace(IBAN, surrogate="IT02L1234512345123456789012", counter=1)
     assert theirs.replace_fake(IBAN, drawn) is None
     assert (told, _counter(mine)) == (2, 3)
-    assert index.catch_up(told) == ({IBAN.id}, _prints_of(drawn)) and index.watermark == 3
+    assert index.catch_up(told) == ({IBAN.id}, _prints_of(drawn) | _retired_of(IBAN)) and index.watermark == 3
     assert all(_held(index, _prints_of(drawn))) and index.catch_up() is None
 
 
@@ -240,7 +259,7 @@ def test_a_change_between_the_counter_read_and_the_rows_is_caught_up(key, monkey
     monkeypatch.setattr(index_module, "_reading", changed_between)
     entities, found = index.catch_up() or (set(), set())
     drawn = replace(IBAN, surrogate="IT02L1234512345123456789012", counter=1)
-    assert len(reads) == 2 and entities == {IBAN.id} and found == _prints_of(drawn)
+    assert len(reads) == 2 and entities == {IBAN.id} and found == _prints_of(drawn) | _retired_of(IBAN)
     assert index.watermark == _counter(mine) == 3 and all(_held(index, _prints_of(drawn)))
     monkeypatch.undo()
     assert index.catch_up() is None
@@ -334,7 +353,7 @@ def test_a_catch_up_leaves_the_pools_connection_as_it_came(key, schema, monkeypa
         with db.connection() as conn:
             assert not conn.autocommit
         assert theirs.save_entity(SECRET) is None
-        broken = "SELECT no_such_column FROM vault_words WHERE %s AND %s AND %s AND %s"  # _SINCE's four arguments
+        broken = "SELECT no_such_column FROM vault_words WHERE %s AND %s AND %s AND %s AND %s AND %s"  # _SINCE's six
         monkeypatch.setattr(index_module, "_SINCE", broken)
         with pytest.raises(psycopg.errors.UndefinedColumn):
             index.catch_up()
@@ -352,13 +371,15 @@ def test_a_catch_up_leaves_the_pools_connection_as_it_came(key, schema, monkeypa
 # --- Task 8 fix round 1: the build's cost back to Task 6's, every bound kept ------------------------------------------
 
 # The build as Task 8 first shipped it (b1d6d466): a bounded count, a materialized bounded aggregate and the readings
-# in the same snapshot. The oracle of what the index must hold.
+# in the same snapshot; the loose rows' prints beside the words' since plan 2's Task 2. The oracle of what the index
+# must hold.
 _TASK8_ROWS = (
-    "SELECT count(*) FROM (SELECT 1 FROM vault_words WHERE identity_id = %s AND print IS NOT NULL LIMIT %s) AS bounded"
+    "SELECT count(*) FROM (SELECT 1 FROM vault_words WHERE identity_id = %s AND print IS NOT NULL"
+    " UNION ALL SELECT 1 FROM vault_loose WHERE identity_id = %s LIMIT %s) AS bounded"
 )
 _TASK8_PRINTS = (
-    "WITH bounded AS MATERIALIZED (SELECT print FROM vault_words WHERE identity_id = %s"
-    " AND print IS NOT NULL LIMIT %s) SELECT count(*),"
+    "WITH bounded AS MATERIALIZED (SELECT print FROM vault_words WHERE identity_id = %s AND print IS NOT NULL"
+    " UNION ALL SELECT print FROM vault_loose WHERE identity_id = %s LIMIT %s) SELECT count(*),"
     " CASE WHEN count(*) <= %s THEN string_agg(int8send(print), ''::bytea) END FROM bounded"
 )
 _TASK8_READINGS = (
@@ -373,8 +394,9 @@ def _task8_build(store: PgVaultStore) -> tuple[np.ndarray, int, bool]:
     with store.db.connection() as conn, conn.transaction():
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         counter = conn.execute(index_module._COUNTER, (store.identity,)).fetchone()
-        assert conn.execute(_TASK8_ROWS, (store.identity, room + 1)).fetchone()[0] <= room
-        row = conn.execute(_TASK8_PRINTS, (store.identity, room + 1, room), binary=True).fetchone()
+        assert conn.execute(_TASK8_ROWS, (store.identity, store.identity, room + 1)).fetchone()[0] <= room
+        args = (store.identity, store.identity, room + 1, room)
+        row = conn.execute(_TASK8_PRINTS, args, binary=True).fetchone()
         readings = conn.execute(_TASK8_READINGS, (store.identity,)).fetchone()[0]
     raw = row[1]
     held = np.unique(np.frombuffer(raw, dtype=">i8").astype(np.int64)) if raw else np.empty(0, dtype=np.int64)

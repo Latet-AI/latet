@@ -347,6 +347,7 @@ def admin_event(
         "outcome": code_of(action, 80),
         "rule": rule,
         "chain": _chain(entry),
+        "leftovers": {},  # an exchange's alone (plan 2's Task 10b)
     }
     return checked(event)
 

@@ -455,8 +455,10 @@ A Latet server also masks for your own programs, through its applications API: a
 its log lines before it ships them to Datadog, Splunk or Elastic, or its documents before a RAG
 pipeline indexes them, and a support tool, or the RAG application itself, puts the real values back.
 **scan** says what is sensitive in a text and where; **mask** replaces each value with the API key's
-fake, the same fake every time; **unmask** puts the real values back, and is written in the
-administration log; **forget** takes a person's values out of the key's vault. Each token of a key
+fake, the same fake every time; **unmask** puts the real values back, those of a fake the model
+regrouped too where that is safe, lists the places where a fake may still be left (by type, position
+and reason, never by text), and is written in the administration log; **forget** takes a person's
+values out of the key's vault. Each token of a key
 has its own permissions: the application that ships its logs can only mask, the support tool only
 unmask.
 

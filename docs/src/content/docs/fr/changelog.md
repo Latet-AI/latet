@@ -18,6 +18,261 @@ auto, les outils MCP masqués avant que Claude Code ne les lise, un programme d'
 pour Windows, vos propres modèles de noms, d'autres agents, et la documentation dans d'autres
 langues.
 
+## 0.18.0 (2026-12-12)
+
+Latet 0.18.0 remet en place les valeurs factices qu'un modèle a réécrites, sur chaque chemin, et signale
+où il a pu en rester une. Une application écrite pour la 0.17 (un nœud n8n de la version 1,
+`latet-client` 0.1.0) reçoit la restauration de la 0.17, les valeurs factices telles qu'elles ont été
+données et rien de plus, tant que sa clé ne vérifie pas chaque restauration
+(`latet server keys check-every-unmask`) ou qu'elle ne passe pas à un client qui demande la
+vérification.
+
+- **Les valeurs factices qu'un modèle a réécrites reviennent, ou sont signalées.** Un modèle qui a reçu
+  des valeurs factices ne les écrit pas toujours telles qu'il les a reçues : il regroupe un IBAN
+  autrement, retire l'indicatif international d'un numéro de téléphone, appelle une personne par son
+  seul prénom. Latet ne remettait une valeur factice en place que là où la réponse la contenait telle
+  qu'elle avait été donnée, si bien que les autres restaient dans la réponse, où un client ou un
+  fichier pouvait les recevoir : une valeur fausse, jamais une fuite, puisque la vraie valeur n'a
+  jamais atteint le modèle. Latet remet maintenant une telle valeur factice en place là où c'est sûr,
+  dans la présentation que le modèle a choisie, dans la conversation d'un agent (par la passerelle et
+  par le plugin de Claude Code) et dans une restauration vérifiée de l'API pour les applications, et
+  signale chaque endroit où une valeur factice a pu rester, avec un seul motif (`ambiguous`,
+  `name-part`, `digits`, `number`, `accents`, `translated` ou `not-checked`), jamais avec le texte qui
+  s'y trouve. Reviennent aussi un prénom ou un nom seul, une initiale avec le nom, et les codes et
+  montants du mode données strict, là où la conversation, ou le `shown` de la restauration, contient
+  cette valeur factice. Ce qui n'est pas détecté : une paraphrase, un surnom, un nombre écrit en
+  lettres, un nom dans un autre alphabet, une ville nommée dans une autre langue hors d'un tableau de
+  trois villes, et un nombre que le modèle a calculé à partir de valeurs factices. Voir
+  [Restaurer les réponses](../concepts/restoring-answers/), qui donne le tableau de chaque cas sur
+  chaque chemin.
+- **L'API pour les applications : une restauration vérifiée, demandée ou réglée pour une clé.** Une
+  restauration est vérifiée quand elle envoie `"check": true` ou `shown` (le texte masqué que le modèle
+  a reçu pour chaque texte), ou quand sa clé vérifie chaque restauration ; toute autre est restaurée
+  exactement comme la 0.17 le faisait, à la même vitesse, et ne rend que son texte et `restored`. Une
+  restauration vérifiée rend `unrestored` (les endroits où une valeur factice a pu rester),
+  `restored_parts` (chaque endroit où une partie du nom d'une personne est revenue seule) et, avec
+  `shown`, `shown_mismatch` (un texte qui contient une valeur factice entière que son entrée ne contient
+  pas, la seule manière dont une entrée erronée se voit : chaque entrée doit être le texte masqué de son
+  propre texte, sinon une réponse qui appelle un client par son seul prénom peut recevoir le prénom
+  d'un autre client). Sans `shown`, la plupart des IBAN et des numéros de carte reviennent d'une autre
+  présentation, un numéro de téléphone, un numéro de TVA ou un numéro d'identité jamais, et un nom
+  seulement entier. Une restauration vérifiée prend plus de temps : avec une clé de 200 000 valeurs,
+  1 278 lignes de journal par seconde contre 2 775 pour une restauration non vérifiée, et un appel de
+  100 réponses avec leurs prompts comme `shown` en 362 ms. Un appel de 1 000 réponses ordinaires est
+  vérifié en entier, envoyées seules ou avec leurs prompts ; au-delà de ce qu'un appel consulte, les
+  textes qui restent sont `not-checked`, jamais ceux lus avant.
+  `latet server keys check-every-unmask KEY on` vérifie chaque restauration d'une clé sans changer
+  l'application, qui ne lit toujours que le texte et `restored` ; `keys list` signale une telle clé, et
+  `key.updated` inscrit le changement. `apps.unmasked` dans le journal d'administration ajoute, pour
+  une restauration vérifiée, les textes envoyés avec `shown`, les valeurs restaurées depuis une autre
+  présentation (`loose`), les parties de noms restaurées seules, les endroits listés, les textes
+  `not-checked` et ceux avec `shown_mismatch`. Voir
+  [La réponse d'un modèle](../applications/#la-réponse-dun-modèle).
+- **Les agents : signalé, et bloqué si vous le choisissez.** Dans la conversation d'un agent, un
+  endroit où une valeur factice a pu rester donne à l'échange le marqueur *Valeur factice peut-être
+  restée*, par lequel **En direct** filtre, et l'échange marque chaque endroit dans la réponse avec son
+  motif ; le SIEM de Latet Enterprise reçoit les endroits comptés par motif (`leftovers`) et un
+  événement `leftover` pour une entrée d'outil du plugin de Claude Code. Les règles sont pensées pour
+  ce qu'écrivent les agents : les derniers chiffres d'une valeur factice sont signalés à partir de
+  six, ou de quatre pour un numéro de carte, un IBAN ou un numéro de téléphone de la même requête après
+  un masque (`**** 4821`) ou des mots comme `se terminant par`, dans les cinq langues. Une réponse que
+  Latet n'a pas pu lire, dans une conversation qui contient une valeur factice, est signalée
+  `not-checked`, jamais transmise comme propre. La nouvelle règle `leftovers: hold` (par défaut
+  `report`) arrête aussi, avant qu'il s'exécute, un appel d'outil avec un endroit ou dont la
+  vérification n'a pas pu se faire, et une réponse, ou le reste d'une réponse, que Latet n'a pas pu
+  lire : Claude Code avec le plugin refuse l'appel avec les mots de Latet, et le modèle les lit ; Codex
+  montre le tour comme échoué et ne réessaie pas ; les autres protocoles terminent la réponse par une
+  erreur qui porte les mots. Les appels de la même réponse terminés avant celui qui est bloqué ont déjà
+  atteint l'agent. La prose n'est jamais bloquée. Elle se règle dans la page **Règles** du tableau de
+  bord ou dans `config.yaml`, pour un projet (le `latet.yaml` d'un dépôt ne peut que bloquer), dans un
+  fichier de règles, et avec Latet Enterprise dans une directive d'entreprise qui la verrouille. Voir
+  [Bloquer un appel d'outil](../concepts/restoring-answers/#bloquer-un-appel-doutil).
+- **Un nombre dans le JSON d'un appel d'outil reste la valeur factice, et il est signalé.** Une valeur
+  factice que le modèle a écrite comme nombre JSON dans les arguments d'un appel d'outil revenait comme
+  sa valeur par la passerelle, qui renvoyait ensuite cette valeur en clair au fournisseur avec la
+  requête suivante, car Latet ne reconnaît un appel d'outil qui revient que par ses chaînes. Un tel
+  nombre reste maintenant la valeur factice et il est signalé (bloqué avec `hold`), sur la passerelle et
+  dans une entrée d'outil de Claude Code, où le plugin le passait à l'outil sans le vérifier. Un outil
+  qui prend des montants ou des numéros de téléphone comme nombres JSON reçoit la valeur factice ; un
+  montant du mode données strict revient toujours par sa valeur à l'intérieur d'une chaîne.
+- **Un mot ordinaire n'est plus restauré comme un nom.** Une partie de la valeur factice d'une personne
+  revenait partout où elle figurait comme mot : avec `Marco Rossi` masqué en `Luca Gentile`, une
+  réponse qui commençait par `Gentile cliente` revenait `Rossi cliente`, et dans une conversation
+  `the Green button` pouvait prendre un vrai nom de famille. Une partie qui est un mot ordinaire des
+  cinq langues ne revient plus qu'à l'intérieur de la valeur factice entière ; seule, elle reste telle
+  qu'elle est écrite, signalée `name-part` là où cette personne est dans le périmètre.
+- **Un prénom que deux personnes partagent reste la valeur factice.** Là où deux personnes montrées à
+  la conversation d'un agent ont des valeurs factices qui partagent une partie du nom (deux valeurs
+  factices prénommées Marco), cette partie, employée seule dans la réponse du modèle, revenait comme
+  l'une des deux, celle qui venait en premier. Elle reste maintenant telle que le modèle l'a écrite, et
+  elle est signalée `ambiguous` ; chaque nom complet revient toujours.
+- **Le domaine d'une adresse factice, écrit seul, revient dans une conversation.** La conversation
+  d'un agent à qui `marco.rossi@acme.it` avait été montré laissait le domaine de sa valeur factice,
+  écrit seul (`voir margie-6e5a.example`), comme valeur factice, sans rien dire, là où l'API pour les
+  applications remettait `acme.it`. Il revient maintenant, par la passerelle et dans le plugin ; là où
+  le stockage d'un serveur ne sait pas encore dire quel domaine une adresse a appris au coffre-fort, les
+  réponses de cette conversation sont signalées `not-checked` jusqu'à ce qu'il le sache.
+- **Des listes de noms factices plus grandes.** La valeur factice d'une personne est tirée de 753
+  prénoms et 8 135 noms de famille italiens (de Wikidata), et de 10 000 prénoms et 10 000 noms de
+  famille anglais (de la Social Security Administration américaine et du recensement américain de
+  2010), là où un coffre-fort de nombreuses personnes tirait encore et encore les mêmes quelques noms.
+  Un nom qui est un mot fréquent, un mois ou un jour de la semaine des cinq langues, un mot technique
+  courant, ou un nom commun ou un adjectif des cinq langues est écarté, si bien qu'aucune partie d'une
+  nouvelle valeur factice n'est un mot ordinaire. Les valeurs factices qu'un coffre-fort contient
+  restent. Les sources sont citées dans `THIRD_PARTY_NOTICES.md`.
+- **Les personnes du tutoriel ont des noms simples**, les mêmes à chaque exécution et à chaque
+  Recommencer (Laura Bennett, `laura.bennett@...`).
+- **`latet-client` 0.2.0 et les nœuds n8n 1.1.0.** `latet.unmask(texts, shown=...)` demande au serveur
+  de vérifier chaque texte, envoie les textes masqués (`shown` toujours nommé), et `UnmaskResult` gagne
+  `unrestored`, une liste de `Unrestored(type, entity_class, start, end, reason)` (`None` d'un serveur
+  antérieur à la 0.18.0, qui ne vérifie rien), `restored_parts` et `shown_mismatch`. `unmask_runnable`
+  prend `{"text": réponse, "shown": prompt}`, le prompt une chaîne, la valeur d'un modèle de prompt ou
+  un message, et avec `result=True` renvoie l'`UnmaskResult` entier ([RAG](../applications/rag/)). Un
+  dictionnaire ou un ensemble donné comme textes est refusé (`TypeError`), car son ordre n'est pas
+  celui des résultats ; `forget` prend toujours un ensemble, ou les clés d'un dictionnaire, comme la
+  0.1.0. Les nœuds n8n ajoutent la version 2 du nœud, que reçoit chaque
+  nouveau nœud : Unmask demande la vérification, prend un Masked Text et envoie un élément qui peut
+  contenir une valeur factice vers une seconde sortie, Needs Review, ou le marque, ou arrête le
+  workflow (If a Fake May Be Left) ; il refuse un Masked Text qui lit un autre élément (`.first()`,
+  `.last()`, tout `.all(` d'un autre nœud) sauf si One Masked Text for All Items est activée, envoie vers Needs Review les éléments
+  aux textes différents qui partagent un même Masked Text (`sharedMaskedText`), compte les parties de
+  noms restaurées seules (`restoredParts`, et A Name Used Alone pour les faire relire), et envoie 100
+  éléments par appel si Batch Size n'est pas défini. Unmask dans la version 2 du nœud demande Latet
+  0.18.0 ou plus récent ; les nœuds de la version 1 fonctionnent comme avant, sauf la correction de
+  Continue On Fail, qui rend un élément en échec avec `error` seul dans chaque opération
+  ([n8n](../applications/n8n/), qui dit aussi où sont conservées les valeurs factices).
+- **Un serveur : les tables changent.** La migration 020 ajoute une table pour les clés compactes des
+  coffres-forts, les hachages à clé des lettres et chiffres d'une valeur factice et de sa valeur, du
+  numéro national d'un téléphone et des mots des valeurs factices des personnes, chacun avec son
+  empreinte ([ce que le serveur conserve](../concepts/server/#ce-que-le-serveur-conserve)), et
+  construit en s'exécutant un index des entrées de chaque coffre-fort par type : environ 5 s pour 2
+  millions d'entrées, 10 à 25 s pour 10 millions, 1 à 2 minutes sur des disques lents. La migration 021
+  ajoute à chaque clé d'API le réglage `check_every_unmask`, désactivé. La migration 704 ajoute une
+  colonne où chaque approbation de l'entreprise garde, scellé et à part de l'approbation, ce que sa
+  décision a examiné : un renouvellement le lit, une lecture des approbations jamais. Chaque serveur
+  l'applique, avec ou sans licence. Faites une copie de la base avec
+  `pg_dump`, arrêtez chaque instance, lancez une fois `latet server migrate` avec la 0.18.0 et
+  démarrez-les toutes avec elle
+  ([Exploitation du serveur](../concepts/server-operations/#mettre-à-jour-et-ajouter-des-instances)) :
+  une instance d'une version antérieure n'écrit pas de clés compactes pour les valeurs qu'elle garde,
+  et n'en retire aucune pour les valeurs factices qu'elle oublie ou redonne. Après le démarrage, les
+  clés compactes de chaque coffre-fort sont créées une fois, en arrière-plan ; tant que celles d'une
+  clé ne sont pas créées, chaque texte que sa restauration vérifie reçoit `not-checked` ; et tant que
+  celles d'un coffre-fort ne sont pas créées, chaque réponse d'une conversation d'un agent de cet espace
+  qui contient une valeur factice d'un numéro de téléphone, d'un IBAN, d'une carte, d'un numéro de TVA
+  ou d'une pièce d'identité est signalée `not-checked`, et arrêtée avec `leftovers: hold`. Une instance
+  les crée un coffre-fort à la fois, celui d'une personne en attente avant celui d'une clé d'API en
+  attente (une tâche déjà lancée finit d'abord) : posez une règle
+  `hold` verrouillée une fois les premières créées, ou attendez-vous à ces arrêts entre-temps. Les
+  empreintes
+  des clés compactes comptent dans les 16 777 216 empreintes d'un index (un numéro de téléphone jusqu'à
+  quatre, un IBAN ou un numéro de carte deux, une personne deux ou trois) ; un coffre-fort dont les mots
+  tiennent et dont les clés compactes ne tiennent pas garde un index de ses mots, et cherche ses clés
+  compactes dans PostgreSQL. Une base qui a exécuté la migration 020 d'une version du dépôt construite
+  avant cette version doit être recréée : cette migration a changé. Une valeur factice retirée avant la
+  0.18.0 (sa valeur oubliée, ou la valeur factice redonnée) n'a pas de clés compactes, si bien qu'une
+  valeur factice tirée plus tard peut avoir les mêmes lettres et chiffres. Écrite telle qu'elle était,
+  l'ancienne valeur factice n'est jamais restaurée ; regroupée autrement, dans un ancien texte, elle
+  pourrait revenir comme la valeur de la valeur factice plus récente. Il faut pour cela un IBAN ou un
+  numéro de carte d'au moins 12 caractères tirés que partage sa valeur factice plus récente, avec
+  une probabilité proche d'une sur 10<sup>12</sup>, ou une valeur factice plus récente que contient le
+  `shown` de l'appel : c'est le risque qui reste.
+- **Ce que cela coûte à un agent.** Restaurer une réponse en streaming prend autant de temps qu'avec la
+  0.17 (1,01 fois, une conversation de 1 000 valeurs, dont 300 numéros de téléphone, IBAN, numéros de
+  carte et numéros d'identité). Plus lent : la première fois que les valeurs factices de ces types
+  d'une conversation sont jugées, environ 15 ms pour 300 nouvelles, dont environ 6 ms pour lire chaque
+  numéro de téléphone une fois dans chaque processus ; quand le coffre-fort a changé entre une requête
+  et sa réponse, les restaurations sont refaites, si bien que le streaming de cette réponse prend 1,1
+  fois le temps d'avant, la restauration du plugin 1,45 fois, et l'étape de la requête qui les prépare
+  environ 30 ms de plus à 1 000 valeurs. Une conversation de 1 000 valeurs garde environ 3,9 Mo de
+  restaurations en mémoire, pour 16 conversations au plus hors d'un serveur. Vérifier chaque réponse
+  pour trouver les endroits où une valeur factice a pu rester, ce qui se fait par défaut, ajoute
+  environ 2,4 ms pour chaque tranche de 10 Ko de réponse : avec la vérification, une réponse en
+  streaming prend 1,26 fois le temps qu'elle prenait avec la 0.17, et la restauration du plugin 2,25
+  fois.
+- **L'équipe de sécurité renouvelle les approbations de l'entreprise, avec Latet Enterprise.** Une
+  approbation d'une nouveauté dure 90 jours, et personne ne pouvait la renouveler : à son dernier
+  jour, chaque partie très utilisée arrêtait tout le monde à la fois jusqu'à ce qu'une nouvelle
+  carte soit décidée. *Renouveler*, dans *Approuvé par l'équipe de sécurité*, accorde désormais de
+  nouveau une approbation en vigueur pour 90 jours à partir de ce moment, comme on accorde une
+  approbation : par une personne du rôle Sécurité, tant que les approbations centralisées sont
+  activées, et selon la règle des demandeurs. Un renouvellement est examiné deux fois selon cette
+  règle et doit passer les deux examens : d'après ce que l'approbation a gardé de sa décision (qui
+  avait envoyé la partie, et qui contrôlait alors chaque clé d'API parmi eux), et selon l'état
+  actuel des choses. Une approbation accordée par la 0.17.0 ou une version antérieure n'en a rien
+  gardé, pas plus qu'une dont la partie a été envoyée par un millier de personnes ou plus : personne
+  ne la renouvelle (`not-renewable`), et une fois qu'elle a pris fin, la requête suivante qui porte
+  ce qu'elle laissait passer ouvre une nouvelle carte. La liste marque chaque approbation qui prend
+  fin dans les 7 jours et indique combien il y en a. Un renouvellement figure dans le journal
+  d'administration comme `approval.new_part`, avec la décision `renew`. Le renouvellement par une
+  personne de sa propre approbation d'une nouveauté est désormais refusé si l'approbation a été
+  révoquée entre-temps, comme celui de l'équipe de sécurité : auparavant, il prolongeait
+  l'approbation révoquée. Voir [Approbations
+  centralisées](../enterprise/approvals/#nouveau-dans-les-requêtes).
+- **Les clés que personne ne contrôle comptent ensemble pour une seule personne, avec Latet
+  Enterprise.** Avec les approbations centralisées, une personne de l'équipe de sécurité qui a
+  envoyé une nouveauté ne l'approuve pour tout le monde que si deux autres personnes l'ont envoyée
+  aussi. L'administration pouvait créer des clés d'API que personne ne contrôle et en distribuer les
+  jetons : une personne de l'équipe de sécurité qui détenait les jetons de deux telles clés comptait
+  pour trois personnes, et approuvait seule ce qu'elle avait envoyé. Les clés d'API que personne ne
+  contrôle maintenant ni ne contrôlait quand elles ont envoyé la partie, et les personnes supprimées
+  depuis, comptent désormais toutes ensemble pour une seule autre personne, quel que soit leur
+  nombre. Voir [Qui peut décider](../enterprise/approvals/#qui-peut-décider).
+- **Une carte dont personne ne décide prend fin après 30 jours.** Une carte d'une nouveauté
+  attendait qu'on en décide ou qu'une plus récente la fasse sortir : une carte de l'entreprise non
+  décidée gardait le texte de la personne qui l'avait envoyée, et l'une des 512 places de
+  l'entreprise, longtemps après la dernière requête qui la portait, et sur un ordinateur `latet
+  doctor` continuait d'avertir. Une carte prend désormais fin d'elle-même 30 jours après son
+  ouverture, qu'elle soit celle d'une personne, d'une clé d'API ou de l'entreprise, sans rien
+  approuver : la requête suivante qui porte ce qu'elle contenait ouvre une nouvelle carte, l'une des
+  12 de l'heure. Une carte plus ancienne prend fin à la mise à jour. Les 30 jours d'une carte, ceux
+  d'une partie refusée et ceux du registre de qui a envoyé chaque nouveauté se comptent en temps
+  écoulé, si bien qu'aucun ne prend fin une heure trop tôt ou trop tard au changement d'heure. Voir
+  [Approuver ce qui est
+  nouveau](../getting-started/upgrading-to-0-11/#approuver-ce-qui-est-nouveau).
+- **12 nouvelles cartes par heure sur toutes les instances d'un serveur ensemble.** Une personne ou
+  une clé d'API ouvre au plus 12 nouvelles cartes par heure, mais chaque instance d'un serveur
+  comptait les siennes : des cartes refusées sur une instance, un redémarrage ou un espace fermé
+  faute d'activité permettaient d'en ouvrir 12 de plus dans la même heure. Le compte est désormais
+  unique pour tout le serveur, tenu dans Valkey sous un hachage à clé qui ne nomme personne. Quand
+  Valkey ne répond pas dans la demi-seconde, chaque instance compte seule pendant les 30 secondes
+  suivantes, comme le font les limites de tentatives de connexion.
+- **L'approbation d'une clé d'API désactivée se révoque sans réactiver la clé.** `latet server
+  new-parts revoke` refusait l'approbation d'une clé désactivée tant que la clé n'était pas
+  réactivée, et dès ce moment l'approbation laissait passer ses requêtes jusqu'à ce qu'elle soit
+  révoquée. Elle la révoque désormais pendant que la clé reste désactivée. Désactiver une clé laisse
+  toujours ses approbations telles qu'elles sont. Voir [Administration du
+  serveur](../reference/server-administration/#les-nouveautés-dune-clé-dapi).
+- **Un groupe que SCIM envoie se désigne par son ID, avec Latet Enterprise.** Un jeton SCIM nomme
+  ses groupes comme il veut, y compris d'après l'e-mail ou le nom d'une personne. Un jeton qui avait
+  déplacé l'e-mail d'Alice pouvait donner ce nom à un groupe à lui, et `latet server roles grant
+  alice.rossi@acme.com admin` donnait alors le rôle à ce groupe. `latet server roles` et `latet
+  server controllers` n'acceptent plus un groupe envoyé par SCIM que par son ID (`latet server
+  groups list` l'affiche), et refusent son nom ; un groupe créé à la main ou pour les réglages de
+  connexion se désigne toujours par son nom. Un nom qui a la forme de l'ID d'une personne (`u_…`) ne
+  désigne que cette personne, et aucun groupe ne peut le prendre : la modification de SCIM est
+  refusée, de même que le prochain enregistrement de réglages de connexion qui associent un groupe
+  du fournisseur à un tel groupe. Tout `latet` antérieur à la 0.18.0 trouve un tel groupe par son
+  nom sur l'ordinateur de l'administrateur, où le serveur ne peut pas le refuser : mettez à jour
+  `latet` sur les ordinateurs d'où les administrateurs l'utilisent. Voir [Connexion, groupes et
+  rôles](../enterprise/sign-in/#le-premier-administrateur).
+- **Le contrôle quotidien des nouvelles versions d'agents ouvre des issues.** Le contrôle qui fait
+  passer chaque jour les dernières versions de Claude Code et de Codex par Latet échouait de la même
+  façon sur toute nouveauté, et seul l'e-mail d'une exécution en échec prévenait quelqu'un. Il
+  classe désormais ce qu'il trouve en trois : ce qui arrête une personne (un refus, un agent qui a
+  planté ou s'est bloqué, et, sur une version publiée, une nouveauté qui attend une approbation), ce
+  que le contrôle n'a pas pu voir, et les nouveautés d'une version pas encore publiée ; les deux
+  premiers font échouer l'exécution, les nouveautés non. En plus du corps de chaque requête, il en
+  lit la méthode, le chemin, les paramètres d'URL et les en-têtes, comme le fait la passerelle. Un
+  second job, qui n'exécute aucun code des agents, ouvre une issue GitHub étiquetée `agent-drift`
+  pour chaque famille d'agents qui casse, la commente quand cela change et la ferme quand la famille
+  fonctionne de nouveau, et une pour les nouveautés, chaque nouveau nom signalé une fois ; les
+  nouvelles issues sont assignées au compte que nomme la variable du dépôt `AGENT_DRIFT_ASSIGNEE`.
+- **Les versions se construisent sans cache.** La publication et le site de la documentation ne
+  restaurent aucun cache, et chaque action de la publication et du contrôle quotidien s'exécute par
+  son commit, afin que rien de ce que le contrôle quotidien exécute ne puisse atteindre ce qu'une
+  version construit.
+
 ## 0.17.0 (2026-12-06)
 
 - **Qui a envoyé une nouveauté est noté pendant 30 jours, avec Latet Enterprise.** Avec les

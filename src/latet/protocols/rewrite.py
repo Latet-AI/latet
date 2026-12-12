@@ -7,16 +7,26 @@ masked bytes) so the history the client sends back maps to exactly what the mode
 
 from __future__ import annotations
 
+import bisect
 import copy
 import json
+import logging
+import re
 from collections import Counter
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Container, Iterable, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from latet.engine import wellformed
-from latet.engine.rehydrate import Restore, StreamRehydrator, restore_text
+from latet.engine.guard import ConversationScope, Place, conversation_leftovers
+from latet.engine.loose import shifted
+from latet.engine.pipeline import conversation_numbers
+from latet.engine.rehydrate import Refusal, Restore, Restored, StreamRehydrator, Tries, restore_text
+from latet.engine.stored import on_a_loop
+from latet.engine.vault import Entity, Vault
 from latet.protocols import sse
+
+log = logging.getLogger(__name__)
 
 
 class _BufferBudget:
@@ -103,6 +113,312 @@ def _json_bound(value: Any) -> int:
     return len(json.dumps(value).encode("utf-8"))
 
 
+def json_strings(raw: str) -> list[tuple[int, int]]:
+    """Where each string of the JSON text ``raw`` is, its quotes included, in order: read as a JSON reader reads them
+    (a backslash escapes the next character), whatever else ``raw`` holds."""
+    found: list[tuple[int, int]] = []
+    i, n = 0, len(raw)
+    while i < n:
+        if raw[i] != '"':
+            i += 1
+            continue
+        j = i + 1
+        while j < n and raw[j] != '"':
+            j += 2 if raw[j] == "\\" else 1
+        found.append((i, min(j + 1, n)))
+        i = j + 1
+    return found
+
+
+def in_string(strings: Sequence[tuple[int, int]], at: int) -> bool:
+    """Whether the character at ``at`` stands inside one of ``strings`` (``json_strings``), past its opening quote."""
+    k = bisect.bisect_right(strings, (at, at + 1)) - 1
+    return k >= 0 and strings[k][0] < at < strings[k][1]
+
+
+def tool_restored(
+    text: str,
+    restores: Sequence[Restore],
+    scope: Sequence[Entity] = (),
+    current: Container[str] = frozenset(),
+    *,
+    document: bool,
+    _admit: Callable[[str], None] | None = None,
+    tries: Tries | None = None,
+) -> tuple[Restored, list[Restore], frozenset[str]]:
+    """A tool call's arguments restored (design revision items 16 and 18): ``text`` as the model wrote it, a JSON
+    document (``document``, restored by the JSON restores) or a string of one (by the text restores), with
+    ``restores`` and the `DATA` numbers of ``scope`` whose fakes are in ``current`` by their value
+    (``conversation_numbers``); and the restore of each replacement, one for each of its ``spans``. In a document,
+    only its strings (keys and values) are restored: a match outside them, a JSON number (`9974.76`, `[9974,76]`),
+    whatever restore it is of (exact, loose or a number's), is left as written and among its ``refused``, kept for the
+    report. A value put back as a JSON number would leave in clear when the agent sends the call back (the request reads
+    a tool call's numbers as no text, so none is ever given back as the model wrote it), and an agent could read
+    another document; arguments given as an object are restored in their strings alone too (``restore_leaves``), so
+    every shape agrees. The recorder reads a tool call so too (``Recorder._record``), and finds the bytes the client
+    got. And the patterns of those numbers (``conversation_numbers``), which none of ``restores`` is. ``tries``: the
+    tries of ``restores`` made ahead (``Tries``), read where nothing is added to them."""
+    numbers = conversation_numbers(text, scope, current) if scope else []
+    patterns = frozenset(r.pattern for r in numbers)
+    stream = StreamRehydrator([*restores, *numbers] if numbers else restores, _admit=_admit, tries=tries)
+    out = stream.feed(text) + stream.flush()
+    done = Restored(out, stream.restored, stream.loose_ids, stream.spans, stream.refused, stream.sources, stream.parts)
+    matched = stream.matched
+    if not document or not done.sources:
+        return done, matched, patterns
+    strings = json_strings(text)
+    bad = {i for i, (start, _) in enumerate(done.sources) if not in_string(strings, start)}
+    if not bad:
+        return done, matched, patterns
+    return _left_as_written(text, done, matched, bad), [r for i, r in enumerate(matched) if i not in bad], patterns
+
+
+def _left_as_written(raw: str, done: Restored, matched: list[Restore], bad: set[int]) -> Restored:
+    """``done``, the restore of ``raw``, with the replacements ``bad`` (by their place among its ``spans``) left as
+    written and each a refusal of its entity, the matches the stream left as written moved with them."""
+    out: list[str] = []
+    ids: list[str] = []
+    loose: list[str] = []
+    spans: list[tuple[int, int]] = []
+    sources: list[tuple[int, int]] = []
+    refused: list[Refusal] = []
+    moves: list[tuple[int, int]] = []  # (where a run left as written ends in ``done.text``, the shift from there)
+    parts = shift = taken = size = 0  # ``taken``: of ``raw`` copied so far; ``size``: of the output made so far
+    for i, ((start, end), (at, until), restore) in enumerate(zip(done.sources, done.spans, matched, strict=True)):
+        out.append(raw[taken:start])
+        size += start - taken
+        if i in bad:
+            out.append(raw[start:end])
+            refused.append(Refusal(size, size + end - start, restore.entity_id))
+            size += end - start
+            shift += (end - start) - (until - at)
+            moves.append((until, shift))
+        else:
+            out.append(done.text[at:until])
+            ids.append(restore.entity_id)
+            if restore.loose:
+                loose.append(restore.entity_id)
+            spans.append((size, size + until - at))
+            sources.append((start, end))
+            parts += restore.part
+            size += until - at
+        taken = end
+    out.append(raw[taken:])
+    for r in done.refused:  # where the stream left a match as written: moved by the runs left before it
+        k = bisect.bisect_right(moves, (r.start, len(done.text) + 1)) - 1
+        moved = moves[k][1] if k >= 0 else 0
+        refused.append(Refusal(r.start + moved, r.end + moved, r.entity_id))
+    refused.sort(key=lambda r: r.start)
+    return Restored("".join(out), ids, loose, spans, refused, sources, parts)
+
+
+def _restored(
+    text: str, restores: Sequence[Restore], admit: Callable[[str], None] | None, tries: Tries | None = None
+) -> Restored:
+    """``text`` restored whole by ``restores`` (their ``tries`` made ahead, where they are theirs), with where each
+    replacement is and the matches left as written (``rehydrate.restore_checked``), each piece admitted by ``admit``
+    (``RestoreContext._admission``)."""
+    stream = StreamRehydrator(restores, _admit=admit, tries=tries)
+    out = stream.feed(text) + stream.flush()
+    return Restored(out, stream.restored, stream.loose_ids, stream.spans, stream.refused, stream.sources, stream.parts)
+
+
+# The longest block of an answer the guard checks on the event loop (``Guard.check``), in characters; a longer one met
+# there is checked on the engine's thread (``Guard.run_pending``), as an answer too large to restore on the loop is
+# restored there (``mediate.RESTORED_ON_LOOP``). The guard reads 10 KB of coding-agent output in about 3 ms with a
+# conversation of 430 entities (plan 2's Task 10a report), so that a block this long holds the loop some 5 ms at most.
+GUARD_ON_LOOP = 16 * 1024
+
+
+@dataclass(slots=True)
+class Checked:
+    """One block of an answer (a text, or a tool call's arguments: ``tool``) as the guard read it once restored (plan
+    2's Task 10a; design section 6): the places where a fake of the conversation may still be, in the text restored
+    (``guard.conversation_leftovers``), one `not-checked` place over the whole block first where it could not be
+    checked whole (the conversation's last judgment could not decide, the check failed, or it waits for the engine's
+    thread and was never read); and where each value put back is in it, with where its run was in the text as the model
+    wrote it (``spans``, ``sources``). What the report on the exchange reads (Task 10b), with the block as the model
+    wrote it (``written``; a tool call's arguments given as an object, as the history writes them): what the recorder
+    finds the block by among the texts it keeps of the answer, whose lanes and calls each protocol keys otherwise, so
+    that its places are kept as offsets there. Never printed."""
+
+    tool: bool
+    places: list[Place]
+    spans: list[tuple[int, int]] = field(default_factory=list)
+    sources: list[tuple[int, int]] = field(default_factory=list)
+    written: str = field(default="", repr=False)
+    # A tool call's name as the model wrote it, where its protocol gives one: what the rule "hold" names when it stops
+    # the call (``held_words``, which repeats it only when it has the shape of a tool's name).
+    name: str = field(default="", repr=False)
+
+    @property
+    def not_checked(self) -> bool:
+        return any(place.reason == "not-checked" for place in self.places)
+
+    def as_written(self) -> list[Place]:
+        """Its places in the text as the model wrote it (a tool call's arguments given as an object: as the history
+        writes them, ``RestoreContext.leaves_block``), each moved back by the values put back before it: a place is
+        never over one. A document written anew (``RestoreContext.json_checked``, two keys that would be one) has no
+        replacement to move by, and keeps its places as they are."""
+        back = shifted(self.spans, self.sources)
+        return [replace(place, start=back(place.start), end=back(place.end)) for place in self.places]
+
+
+# What a tool's name is, as Latet repeats it in a refusal: the agents' tools are named so (Anthropic's and OpenAI's
+# `[A-Za-z0-9_-]`, an MCP tool's `mcp__server__tool`, a dotted one). A name of another shape, which a model could write
+# with anything in it, is never repeated.
+_TOOL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+
+
+def held_words(tool: str, reasons: Sequence[str]) -> str:
+    """What an agent is told of a tool call the rule "hold" stopped (``leftovers: hold``; plan 2's Task 12a): the tool,
+    by its name, and the reasons by their codes (``guard.Reason``); never a value, a fake or a text of the call."""
+    named = f"the tool {tool}" if _TOOL_NAME.fullmatch(tool or "") else "a tool"
+    return (
+        f"Latet held this answer's call to {named}: a fake may be left in its input ({', '.join(reasons)}). The call "
+        "and the rest of the answer were not passed on (the rule leftovers: hold); the exchange is in Latet's dashboard"
+    )
+
+
+def unread_words() -> str:
+    """What an agent is told of an answer the rule "hold" stopped because Latet could not read it, so could not check
+    its tool calls (Ruling P2-29): an answer that does not parse, of a content type Latet does not read, or the bytes a
+    stream never ended."""
+    return (
+        "Latet held this answer: it could not be read, so its tool calls could not be checked for a fake left "
+        "(not-checked). The rest of the answer was not passed on (the rule leftovers: hold); the exchange is in "
+        "Latet's dashboard"
+    )
+
+
+class LeftoverHeld(sse.ResponseError):
+    """A tool call of an answer the rule "hold" stopped: one with a place where a fake may be left, or whose check
+    failed or could not run (`not-checked`). Its words are ``held_words``: the tool and the reason codes; for an answer
+    Latet could not read at all (``unread``), ``unread_words``."""
+
+    def __init__(self, tool: str, reasons: Sequence[str], *, unread: bool = False) -> None:
+        self.tool = tool
+        self.reasons = list(reasons)
+        self.unread = unread
+        super().__init__(unread_words() if unread else held_words(tool, self.reasons))
+
+
+def held_reasons(blocks: Iterable[Checked | None]) -> list[str]:
+    """The reasons of the places of ``blocks``, each once, in the order they are first found: what a hold names."""
+    return list(dict.fromkeys(place.reason for block in blocks if block is not None for place in block.places))
+
+
+def leftover_counts(blocks: Iterable[Checked | None]) -> dict[str, int]:
+    """The places of ``blocks`` by reason, as the report on an exchange counts them (plan 2's Task 10b: the summary's
+    and the event's ``leftovers``, the plugin's ``rehydrate`` answer): every place, `not-checked` ones too, whether the
+    history can show where it is or not."""
+    return dict(Counter(place.reason for block in blocks if block is not None for place in block.places))
+
+
+@dataclass(slots=True)
+class Guard:
+    """What checks each block of a conversation's answer once, at its end (``RestoreContext.check``; design section 6,
+    revision item 11): the conversation's entities (``Engine.guard_scope``, with the tables made of them once), its
+    vault, whether its blocks cannot be checked whole (``undecided``: ``Session.leftovers_unchecked``, its last judgment
+    undecided or an address's domain unread, read as each block is checked; a block is then `not-checked`, Rulings
+    P2-16 and P2-37), and the blocks checked, in order (``blocks``: its request's,
+    ``Prepared.checked``). A block met on the event loop that is longer than ``GUARD_ON_LOOP``, or whose conversation's
+    tables are not made yet (made of every entity, they would hold the loop longer than a block does), is kept in
+    ``pending``, `not-checked` until ``run_pending`` checks it on the engine's thread (``Mediator.checked_off_loop``):
+    the tables are made there, or where the request was prepared (``Engine.guard_scope``), never on the loop."""
+
+    scope: Sequence[Entity]
+    vault: Vault
+    undecided: Callable[[], bool] = lambda: False
+    blocks: list[Checked] = field(default_factory=list)
+    pending: list[tuple[Checked, Restored, frozenset[str]]] = field(default_factory=list)
+    # The rule "hold" (``leftovers: hold``, plan 2's Task 12a): a tool call's block with a place, `not-checked`
+    # included, is the one its answer stops at (``held``, the first found). Its stream holds a tool's input whole
+    # meanwhile (``_Channel``), and waits for a block kept for the engine's thread (``waiting``) before what follows it
+    # goes out.
+    hold: bool = False
+    held: Checked | None = None
+    # Under the rule "hold": a part of the answer passed on unread (``unread``), which stops it where it has not gone
+    # out yet (Ruling P2-29: whose check could not run, fail closed).
+    held_unread: bool = False
+
+    def check(self, done: Restored, tool: bool, current: frozenset[str], written: str = "", name: str = "") -> None:
+        """``done``, a block restored, checked now or, long and on the event loop, kept for the engine's thread: its
+        place among ``blocks`` taken now. ``current``: the ids of the entities its request masked for the first time;
+        ``written``: the block as the model wrote it (``Checked.written``); ``name``: a tool call's name. A block of no
+        text is none."""
+        if not done.text:
+            return
+        if on_a_loop() and (len(done.text) > GUARD_ON_LOOP or not self._tabled()):
+            whole = [Place("", "", 0, len(done.text), "not-checked")]
+            block = Checked(tool, whole, list(done.spans), list(done.sources), written, name)
+            self.pending.append((block, done, current))
+        else:
+            block = self.checked(done, tool, current, written, name)
+            self._hold(block)
+        self.blocks.append(block)
+
+    def _hold(self, block: Checked) -> None:
+        if self.hold and block.tool and block.places and self.held is None:
+            self.held = block
+
+    def waiting(self) -> bool:
+        """Whether a tool call's block waits for the engine's thread under the rule "hold": what follows its end waits
+        for its check (``Mediator.checked_off_loop``)."""
+        return self.hold and any(block.tool for block, _, _ in self.pending)
+
+    def stop(self) -> LeftoverHeld | None:
+        """The error that stops the answer at the tool call held (``held``), or where a part of it could not be read
+        (``held_unread``); None while neither is."""
+        block = self.held
+        if block is not None:
+            return LeftoverHeld(block.name, held_reasons([block]))
+        return LeftoverHeld("", ["not-checked"], unread=True) if self.held_unread else None
+
+    def unread(self) -> None:
+        """A part of the answer passed on as it came, never read (an answer that does not parse or that Latet does not
+        read, a content type it does not read, the last event of a stream that never ended it; Ruling P2-26): one block
+        `not-checked`, which nothing places, so the exchange is never reported clean. Under the rule "hold" it stops
+        the answer (``stop``)."""
+        self.blocks.append(Checked(False, [Place("", "", 0, 0, "not-checked")]))
+        self.held_unread = self.hold
+
+    def _tabled(self) -> bool:
+        """Whether the scope's tables are made: a scope that keeps none (a plain sequence) is made at each read."""
+        scope = self.scope
+        return isinstance(scope, ConversationScope) and scope.tabled(self.vault.phone_regions)
+
+    def checked(
+        self, done: Restored, tool: bool, current: frozenset[str], written: str = "", name: str = ""
+    ) -> Checked:
+        """``done`` checked now: a check that fails leaves it `not-checked`, never clean, and logs the error's type
+        alone (its message could quote the text)."""
+        whole = [Place("", "", 0, len(done.text), "not-checked")]
+        block = Checked(tool, whole, list(done.spans), list(done.sources), written, name)
+        self._run(block, done, current)
+        return block
+
+    def _run(self, block: Checked, done: Restored, current: frozenset[str]) -> None:
+        try:
+            places = conversation_leftovers(
+                done.text, scope=self.scope, current=current, vault=self.vault, refused=done.refused, spans=done.spans
+            )
+        except Exception as error:  # a block not checked is reported so, and the answer goes on
+            log.error("a block of an answer could not be checked for fakes left: %s", type(error).__name__)
+            return
+        if self.undecided():
+            # Ahead of the others, and over them: the guard's places never overlap one another, this one stands apart.
+            places.insert(0, Place("", "", 0, len(done.text), "not-checked"))
+        block.places = places
+
+    def run_pending(self) -> None:
+        """The blocks kept for the engine's thread, checked there."""
+        pending, self.pending = self.pending, []
+        for block, done, current in pending:
+            self._run(block, done, current)
+            self._hold(block)
+
+
 @dataclass(slots=True)
 class RestoreContext:
     text_restores: list[Restore]
@@ -112,6 +428,60 @@ class RestoreContext:
     budget: _BufferBudget | None = None
     _admit: Callable[[str], None] | None = None
     _json_scope: bool = False
+    # The entities masked for the first time in the request the answer is to (``Prepared.current``), and the
+    # conversation's `DATA` entities where one of them is a number (``Engine.number_scope``): a `DATA` number a tool
+    # call's arguments write with other separators is put back by its value for a fake of ``current`` alone (design
+    # revision items 15 and 16).
+    current: frozenset[str] = frozenset()
+    number_scope: tuple[Entity, ...] = ()
+    # Each tool call's arguments written as a text, restored, as ``json_checked`` gives them (where each replacement is,
+    # the matches left as written), at every restore of them: on a Responses stream several times for one call (its
+    # channel's end, then ``function_call_arguments.done``, ``output_item.done``, ``response.completed``), and with
+    # nothing to give where the document is written anew. The guard does not read it: it reads each block once, at its
+    # end (``guard``).
+    checked: Callable[[Restored], None] = lambda done: None
+    # What checks each block of the answer once, at its end (plan 2's Task 10a), None where nothing does: a text's or a
+    # tool call's arguments as their channel ends (``_Channel.finish``: the stream's own restore, every piece of it); a
+    # whole answer's, or a block a stream gives whole and no channel carries (a Gemini call's or a Responses shell
+    # call's arguments, given as an object; a Gemini signed part; a Responses item no delta carried), as it is
+    # restored (``text_block``, ``json_block``, ``leaves_block``). The other restores of a block a stream repeats (the
+    # events that end a Responses item or response, ``text`` and ``json_text``) are checked no more.
+    guard: Guard | None = None
+    # The tries of ``text_restores`` and ``json_restores`` (``rehydrate.Tries``): made ahead where the request was
+    # prepared (``Engine.ready_restores``), and read for those very lists alone; else made once, by the first restore of
+    # the answer that reads them, for every other (``tries``).
+    text_tries: Tries | None = None
+    json_tries: Tries | None = None
+
+    def tries(self, json_mode: bool) -> Tries:
+        """The tries of the restores of that mode: those given, where they are of that very list, else made now and
+        kept for the answer's other restores. Made whole before they are kept, never changed after: a restore on the
+        engine's thread and one on the loop read the same, or each its own."""
+        restores = self.json_restores if json_mode else self.text_restores
+        tries = self.json_tries if json_mode else self.text_tries
+        if tries is None or not tries.of_list(restores):
+            tries = Tries.of(restores)
+            if json_mode:
+                self.json_tries = tries
+            else:
+                self.text_tries = tries
+        return tries
+
+    def check(self, done: Restored, tool: bool, written: str, name: str = "") -> None:
+        """``done``, a block of the answer restored whole, checked by ``guard`` (a tool call's arguments: ``tool``, the
+        tool's ``name``); ``written``: the block as the model wrote it."""
+        if self.guard is not None:
+            self.guard.check(done, tool, self.current, written, name)
+
+    @property
+    def holds(self) -> bool:
+        """Whether a tool's input is held whole until it is checked (the rule "hold")."""
+        return self.guard is not None and self.guard.hold
+
+    def unread(self) -> None:
+        """A part of the answer passed on as it came, never read: reported `not-checked` (``Guard.unread``)."""
+        if self.guard is not None:
+            self.guard.unread()
 
     def _admission(self, value: str) -> Callable[[str], None] | None:
         if self.budget is None:
@@ -131,17 +501,80 @@ class RestoreContext:
 
     def text(self, value: str) -> str:
         admit = self._admit or (self._admission(value) if self._json_scope else None)
-        out, ids = restore_text(value, self.text_restores, _admit=admit)
+        out, ids = restore_text(value, self.text_restores, _admit=admit, tries=self.tries(False))
         self.restored_ids.extend(ids)
         return out
 
+    def text_block(self, value: str, tool: bool = False, name: str = "") -> str:
+        """A whole block of text (a whole answer's, or one a stream gives whole), restored as ``text`` and checked (a
+        tool's input written as a text: ``tool``, the tool's ``name``)."""
+        admit = self._admit or (self._admission(value) if self._json_scope else None)
+        done = _restored(value, self.text_restores, admit, self.tries(False))
+        self.restored_ids.extend(done.ids)
+        self.check(done, tool, value, name)
+        return done.text
+
+    def json_block(self, value: str, name: str = "") -> str:
+        """A whole tool call's arguments written as a text, restored as ``json_text`` and checked (the tool's
+        ``name``)."""
+        done = self.json_checked(value)
+        self.check(done, True, value, name)
+        return done.text
+
+    def leaves_block(self, value: Any, name: str = "") -> Any:
+        """A whole tool call's arguments given as an object, restored (``restore_leaves``) and checked as the history
+        reads them (``Recorder._record``): written compactly as JSON and restored as a document is (``tool_restored``,
+        its strings alone, as ``restore_leaves`` restores them), so that the places' offsets are in the text the history
+        keeps. Restored that once more only where a guard reads it."""
+        restored = restore_leaves(self, value)
+        if self.guard is not None:
+            raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            done, _, _ = tool_restored(
+                raw, self.json_restores, self.number_scope, self.current, document=True, tries=self.tries(True)
+            )
+            self.check(done, True, raw, name)
+        return restored
+
+    def leaf(self, value: str) -> str:
+        """A string of a tool call's arguments given as an object (``restore_leaves``): restored as a text, and the
+        `DATA` numbers of ``current`` by their value (``tool_restored``), as in arguments written as a text."""
+        if not self.number_scope:
+            return self.text(value)
+        admit = self._admit or (self._admission(value) if self._json_scope else None)
+        done, _, _ = tool_restored(
+            value,
+            self.text_restores,
+            self.number_scope,
+            self.current,
+            document=False,
+            _admit=admit,
+            tries=self.tries(False),
+        )
+        self.restored_ids.extend(done.ids)
+        return done.text
+
     def json_text(self, value: str) -> str:
+        """``json_checked``'s text."""
+        return self.json_checked(value).text
+
+    def json_checked(self, value: str) -> Restored:
         """A JSON document the model wrote as a text (a tool call's arguments), restored where it is written, its keys
-        too. Two keys of an object that would be one so (a fake beside the value it stands for) are each left as the
-        model wrote them, as ``restore_leaves`` leaves them: the document is then restored string by string and written
-        anew, compactly (an object holds a key once, and an agent would read the last of the two)."""
+        too, loose matches and the `DATA` numbers of ``current`` among them (``tool_restored``), with where each
+        replacement is and the matches left as written, handed to ``checked``. Two keys of an object that would be one
+        so (a fake beside the value it stands for) are each left as the model wrote them, as ``restore_leaves`` leaves
+        them: the document is then restored string by string and written anew, compactly (an object holds a key once,
+        and an agent would read the last of the two), and no replacement has a place of its own to give."""
         admit = self._admission(value)
-        out, ids = restore_text(value, self.json_restores, _admit=admit)
+        done, _, _ = tool_restored(
+            value,
+            self.json_restores,
+            self.number_scope,
+            self.current,
+            document=True,
+            _admit=admit,
+            tries=self.tries(True),
+        )
+        out, ids = done.text, done.ids
         if ids and _repeats(out):
             try:
                 found = wellformed.read(value)
@@ -158,15 +591,17 @@ class RestoreContext:
                 finally:
                     self._admit = previous
                 ids = []
+                done = Restored(out, [], [], [], [])  # written anew: each leaf's restores counted as it was restored
         if self.budget is not None:
             result_charge = 3 * _utf8_size(out) + 2 * _quoted_size(out)
             self.budget.check(3 * len(value.encode("utf-8")) + result_charge)
             self.budget.keep_reconstructed(result_charge)
         self.restored_ids.extend(ids)
-        return out
+        self.checked(done)
+        return done
 
     def stream(self, json_mode: bool) -> StreamRehydrator:
-        return StreamRehydrator(self.json_restores if json_mode else self.text_restores)
+        return StreamRehydrator(self.json_restores if json_mode else self.text_restores, tries=self.tries(json_mode))
 
 
 def _repeats(raw: str) -> bool:
@@ -214,10 +649,10 @@ def restore_leaves(ctx: RestoreContext, value: Any) -> Any:
     fake in it gets its value back, as a string does. Two keys that would be one so (a fake beside the value it stands
     for) are each left as the model wrote them: an object holds a key once, and a value would be lost."""
     if isinstance(value, str):
-        return ctx.text(value)
+        return ctx.leaf(value)
     if isinstance(value, dict):
         keys = list(value)
-        names = [ctx.text(k) for k in keys]
+        names = [ctx.leaf(k) for k in keys]
         while len(set(names)) != len(names):  # what one key restores to, another is: those keep their own
             counts = Counter(names)
             names = [key if counts[name] > 1 else name for key, name in zip(keys, names, strict=True)]
@@ -228,12 +663,26 @@ def restore_leaves(ctx: RestoreContext, value: Any) -> Any:
 
 
 class _Channel:
-    __slots__ = ("charge", "ctx", "initial", "json_mode", "masked", "restored", "stream")
+    """One block of a stream (a text, a tool call's arguments), restored as it comes, and checked once at its end
+    (``finish``: ``RestoreContext.check``). ``tool``: a tool call's input (its arguments as JSON, ``json_mode``, or a
+    tool's input written as a text: a Responses custom tool's, a Gemini argument streamed), and its ``name``. Arguments
+    as JSON are held whole until their end; a tool's input written as a text is too under the rule "hold"
+    (``held``): what it restores goes out at its end, once checked."""
 
-    def __init__(self, ctx: RestoreContext, json_mode: bool, identity: tuple = ()) -> None:
+    __slots__ = (
+        "charge", "ctx", "done", "held", "initial", "json_mode", "masked", "name", "restored", "stream", "tool",
+    )  # fmt: skip
+
+    def __init__(
+        self, ctx: RestoreContext, json_mode: bool, identity: tuple = (), tool: bool | None = None, name: str = ""
+    ) -> None:
         self.ctx = ctx
         self.stream = ctx.stream(json_mode)
         self.json_mode = json_mode
+        self.tool = json_mode if tool is None else tool
+        self.name = name
+        self.held = self.tool and not json_mode and ctx.holds
+        self.done: Restored | None = None  # in JSON mode, the arguments restored whole at the end (``flush``)
         self.masked: list[str] = []
         self.restored: list[str] = []
         self.charge = 0
@@ -256,7 +705,7 @@ class _Channel:
         self.masked.append(piece)
         out = self.stream.feed(piece)
         self.restored.append(out)
-        return out
+        return "" if self.held else out
 
     def flush(self) -> str:
         if self.json_mode:
@@ -267,12 +716,12 @@ class _Channel:
                 wellformed.read(raw)
             except (ValueError, RecursionError):
                 raise _unfinished() from None
-            out = self.ctx.json_text(raw)
-            self.restored = [out]
-            return out
+            self.done = self.ctx.json_checked(raw)
+            self.restored = [self.done.text]
+            return self.done.text
         out = self.stream.flush()
         self.restored.append(out)
-        return out
+        return "".join(self.restored) if self.held else out
 
     def finish(self, ctx: RestoreContext) -> None:
         if not self.json_mode:
@@ -280,12 +729,26 @@ class _Channel:
         masked, restored = "".join(self.masked), "".join(self.restored)
         if self.json_mode:
             _remember_json_leaves(ctx, masked, restored)
+            if self.done is not None:
+                ctx.check(self.done, self.tool, masked, self.name)
         else:
             ctx.remember(masked, restored)
+            stream = self.stream  # its offsets are the block's: the stream began with it
+            ctx.check(
+                Restored(restored, stream.restored, stream.loose_ids, stream.spans, stream.refused, stream.sources),
+                self.tool,
+                masked,
+                self.name,
+            )
         if self.json_mode and ctx.budget is not None:
             ctx.budget.release(self.charge)
         self.masked.clear()
         self.restored.clear()
+
+
+def _name(value: Any) -> str:
+    """A tool call's name as its protocol gives it, "" where it gives none."""
+    return value if isinstance(value, str) else ""
 
 
 class _Stream:
@@ -293,9 +756,13 @@ class _Stream:
         self.ctx = ctx
         self.budget = ctx.budget = _BufferBudget()
         self.channels: dict[Any, _Channel] = {}
+        # Each tool call's name, by what its protocol keys the call's later events with (a Chat call's index, a
+        # Responses item's id, a Gemini candidate's open call), where those events carry none: what a hold names.
+        self.names: dict[Any, str] = {}
 
     def close(self) -> None:
         self.channels.clear()
+        self.names.clear()
 
     def on_end(self) -> list[dict[str, Any]]:
         if any(channel.json_mode for channel in self.channels.values()):
@@ -325,7 +792,9 @@ class AnthropicStream(_Stream):
                     out["content_block"]["text"] = self.channels[index].feed(block["text"])
                     return [out]
             elif block.get("type") == "tool_use":
-                self.channels[index] = _Channel(self.ctx, json_mode=True, identity=(index,))
+                self.channels[index] = _Channel(
+                    self.ctx, json_mode=True, identity=(index,), name=_name(block.get("name"))
+                )
                 if block.get("input"):
                     channel = self.channels[index]
                     channel.feed(json.dumps(block["input"], ensure_ascii=False, separators=(",", ":")))
@@ -363,8 +832,33 @@ class AnthropicStream(_Stream):
             synthetic = {"type": "content_block_delta", "index": index, "delta": {"type": dtype, key: tail}}
             return [synthetic, event]
         if etype in ("message_stop", "error"):
-            self.on_end()
+            added = self._flush_texts()
+            _Stream.on_end(self)
+            return [*added, event] if added else None
         return None
+
+    def _flush_texts(self) -> list[dict[str, Any]]:
+        """What a text block still holds back where the message ends with no block's end: never dropped, each block
+        ended (and checked) there."""
+        added = []
+        for index in [i for i, channel in self.channels.items() if not channel.json_mode]:
+            channel = self.channels.pop(index)
+            tail = channel.flush()
+            channel.finish(self.ctx)
+            if tail:
+                added.append(
+                    {"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": tail}}
+                )
+        return added
+
+    def on_end(self) -> list[dict[str, Any]]:
+        """A stream cut short, with no ``message_stop``: what its text blocks still hold goes out, as at the message's
+        end (9b's review, minor M4); an unfinished tool call stops it, as before."""
+        if any(channel.json_mode for channel in self.channels.values()):
+            raise _unfinished()
+        added = self._flush_texts()
+        super().on_end()
+        return added
 
 
 def restore_anthropic_message(ctx: RestoreContext, body: dict[str, Any]) -> dict[str, Any]:
@@ -372,11 +866,11 @@ def restore_anthropic_message(ctx: RestoreContext, body: dict[str, Any]) -> dict
     for block in out.get("content") or []:
         if block.get("type") == "text" and isinstance(block.get("text"), str):
             original = block["text"]
-            block["text"] = ctx.text(original)
+            block["text"] = ctx.text_block(original)
             ctx.remember(original, block["text"])
         elif block.get("type") == "tool_use" and "input" in block:
             masked = block["input"]
-            block["input"] = restore_leaves(ctx, masked)
+            block["input"] = ctx.leaves_block(masked, _name(block.get("name")))
             _remember_json_leaves(ctx, json.dumps(masked), json.dumps(block["input"]))
     return out
 
@@ -404,10 +898,12 @@ class ChatStream(_Stream):
         super().close()
         self._last(None)
 
-    def _channel(self, key: tuple, json_mode: bool) -> _Channel:
+    def _channel(self, key: tuple, json_mode: bool, tool: bool | None = None) -> _Channel:
         if key not in self.channels:
-            self.channels[key] = _Channel(self.ctx, json_mode, identity=key)
-        return self.channels[key]
+            self.channels[key] = _Channel(self.ctx, json_mode, identity=key, tool=tool, name=self.names.get(key, ""))
+        channel = self.channels[key]
+        channel.name = channel.name or self.names.get(key, "")
+        return channel
 
     def on_chunk(self, chunk: dict[str, Any]) -> dict[str, Any] | None:
         self._last(chunk)
@@ -422,13 +918,17 @@ class ChatStream(_Stream):
                 restored = self._channel((ci, "content"), False).feed(delta["content"])
                 changed |= restored != delta["content"]
                 delta["content"] = restored
+            # The legacy `function_call` and a custom tool's call (final review, agent M2): restored, checked at their
+            # end and held under the rule "hold", as `tool_calls[].function` is.
+            legacy = delta.get("function_call")
+            if isinstance(legacy, dict):
+                changed |= self._fed(legacy, (ci, "function_call", 0), "name", "arguments", True)
             for call in delta.get("tool_calls") or []:
+                if isinstance(call.get("custom"), dict):
+                    changed |= self._fed(call["custom"], (ci, "custom", call.get("index", 0)), "name", "input", False)
+                    continue
                 fn = call.get("function") or {}
-                if isinstance(fn.get("arguments"), str):
-                    channel = self._channel((ci, "tool", call.get("index", 0)), True)
-                    restored = channel.feed(fn["arguments"])
-                    changed |= restored != fn["arguments"]
-                    fn["arguments"] = restored
+                changed |= self._fed(fn, (ci, "tool", call.get("index", 0)), "name", "arguments", True)
             if choice.get("finish_reason"):
                 for key in [k for k in self.channels if k[0] == ci]:
                     channel = self.channels.pop(key)
@@ -437,16 +937,33 @@ class ChatStream(_Stream):
                     if not tail:
                         continue
                     changed = True
-                    choice.setdefault("delta", {})
-                    if key[1] == "content":
-                        choice["delta"]["content"] = (choice["delta"].get("content") or "") + tail
-                    else:
-                        choice["delta"].setdefault("tool_calls", []).append(
-                            {"index": key[2], "function": {"arguments": tail}}
-                        )
+                    _chat_tail(choice.setdefault("delta", {}), key, tail)
         if not self.channels:
             self._last(None)
         return out if changed else None
+
+    def _fed(self, call: dict[str, Any], key: tuple, name_key: str, input_key: str, json_mode: bool) -> bool:
+        """A piece of a tool call's input, ``call[input_key]``, fed to its channel ``key`` (its arguments as JSON, or a
+        custom tool's input written as a text) and replaced by what it restores; its name noted. Whether it changed."""
+        if _name(call.get(name_key)):
+            self.names[key] = call[name_key]
+        piece = call.get(input_key)
+        if not isinstance(piece, str):
+            return False
+        restored = self._channel(key, json_mode, tool=True).feed(piece)
+        call[input_key] = restored
+        return restored != piece
+
+    def on_end(self) -> list[dict[str, Any]]:
+        """A stream cut short, with no ``finish_reason`` nor ``[DONE]``: what its text channels still hold goes out in
+        one chunk, each ended (and checked) there, as at ``[DONE]``; an unfinished tool call stops it, as before. Ended
+        by an error chunk (``on_chunk``), its text channels are ended and checked there, what they held back not sent
+        (as before)."""
+        if any(channel.json_mode for channel in self.channels.values()):
+            raise _unfinished()
+        extra = self.on_done()
+        super().on_end()
+        return [extra] if extra is not None else []
 
     def on_done(self) -> dict[str, Any] | None:
         """Leftovers when no chunk carried a finish_reason: one synthetic chunk before ``[DONE]``."""
@@ -460,12 +977,26 @@ class ChatStream(_Stream):
             if tail and key[1] == "content":
                 choices.append({"index": key[0], "delta": {"content": tail}, "finish_reason": None})
             elif tail:
-                choices.append(
-                    {"index": key[0], "delta": {"tool_calls": [{"index": key[2], "function": {"arguments": tail}}]}}
-                )
+                delta: dict[str, Any] = {}
+                _chat_tail(delta, key, tail)
+                choices.append({"index": key[0], "delta": delta})
         self.channels.clear()
         self._last(None)
         return {**base, "choices": choices} if choices else None
+
+
+def _chat_tail(delta: dict[str, Any], key: tuple, tail: str) -> None:
+    """What a Chat channel ``key`` still held, ``tail``, added to ``delta`` in its shape: the text's, a tool call's
+    arguments, the legacy `function_call`'s, a custom tool's input."""
+    if key[1] == "content":
+        delta["content"] = (delta.get("content") or "") + tail
+    elif key[1] == "function_call":
+        legacy = delta.setdefault("function_call", {})
+        legacy["arguments"] = (legacy.get("arguments") or "") + tail
+    elif key[1] == "custom":
+        delta.setdefault("tool_calls", []).append({"index": key[2], "custom": {"input": tail}})
+    else:
+        delta.setdefault("tool_calls", []).append({"index": key[2], "function": {"arguments": tail}})
 
 
 def restore_chat_completion(ctx: RestoreContext, body: dict[str, Any]) -> dict[str, Any]:
@@ -474,13 +1005,21 @@ def restore_chat_completion(ctx: RestoreContext, body: dict[str, Any]) -> dict[s
         message = choice.get("message") or {}
         if isinstance(message.get("content"), str):
             original = message["content"]
-            message["content"] = ctx.text(original)
+            message["content"] = ctx.text_block(original)
             ctx.remember(original, message["content"])
-        for call in message.get("tool_calls") or []:
-            fn = call.get("function") or {}
-            if isinstance(fn.get("arguments"), str):
+        # The legacy `function_call` beside `tool_calls`, and a custom tool's call (final review, agent M2).
+        calls = [*(message.get("tool_calls") or []), {"function": message.get("function_call")}]
+        for call in calls:
+            custom = call.get("custom")
+            if isinstance(custom, dict) and isinstance(custom.get("input"), str):
+                masked = custom["input"]
+                custom["input"] = ctx.text_block(masked, tool=True, name=_name(custom.get("name")))
+                ctx.remember(masked, custom["input"])
+                continue
+            fn = call.get("function")
+            if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
                 masked = fn["arguments"]
-                fn["arguments"] = ctx.json_text(masked)
+                fn["arguments"] = ctx.json_block(masked, _name(fn.get("name")))
                 _remember_json_leaves(ctx, masked, fn["arguments"])
     return out
 
@@ -499,28 +1038,53 @@ _RESPONSES_DONE = {
 }
 
 
-def restore_response_item(ctx: RestoreContext, item: dict[str, Any], remember: bool = False) -> dict[str, Any]:
+# The Responses items that are tool calls, whose input the rule "hold" checks (``restore_response_item``).
+_TOOL_ITEMS = frozenset({"function_call", "mcp_call", "custom_tool_call", "local_shell_call", "shell_call"})
+
+
+def _input_of(item: dict[str, Any]) -> str | None:
+    """A Responses tool call's input as its item gives it (its arguments, its input, a shell call's action written as
+    JSON), None where it gives none: what a check of the item read, compared by content (``ResponsesStream``)."""
+    itype = item.get("type")
+    if itype in ("function_call", "mcp_call") and isinstance(item.get("arguments"), str):
+        return item["arguments"] or None
+    if itype == "custom_tool_call" and isinstance(item.get("input"), str):
+        return item["input"] or None
+    if itype in ("local_shell_call", "shell_call") and item.get("action"):
+        return json.dumps(item["action"], ensure_ascii=False, sort_keys=True)
+    return None
+
+
+def restore_response_item(
+    ctx: RestoreContext, item: dict[str, Any], remember: bool = False, *, whole: bool = False, checked: bool = False
+) -> dict[str, Any]:
+    """An output item restored in a copy, remembered where ``remember``. ``whole``: no delta gave its blocks (a whole
+    answer's item, or a stream's that came at once), each checked here (``RestoreContext.check``); a shell call's
+    action, which no delta carries, is checked wherever it is remembered (the item's end, once), unless ``checked``
+    (checked before with this very input, ``ResponsesStream``)."""
     out = copy.deepcopy(item)
     itype = out.get("type")
     if itype == "message":
         for part in out.get("content") or []:
             if part.get("type") in ("output_text", "text") and isinstance(part.get("text"), str):
                 masked = part["text"]
-                part["text"] = ctx.text(masked)
+                part["text"] = ctx.text_block(masked) if whole else ctx.text(masked)
                 if remember:
                     ctx.remember(masked, part["text"])
     elif itype in ("function_call", "mcp_call") and isinstance(out.get("arguments"), str):
         masked = out["arguments"]
-        out["arguments"] = ctx.json_text(masked)
+        out["arguments"] = ctx.json_block(masked, _name(out.get("name"))) if whole else ctx.json_text(masked)
         if remember:
             _remember_json_leaves(ctx, masked, out["arguments"])
     elif itype == "custom_tool_call" and isinstance(out.get("input"), str):
         masked = out["input"]
-        out["input"] = ctx.text(masked)
+        out["input"] = ctx.text_block(masked, tool=True, name=_name(out.get("name"))) if whole else ctx.text(masked)
         if remember:
             ctx.remember(masked, out["input"])
     elif itype in ("local_shell_call", "shell_call") and isinstance(out.get("action"), dict):
-        out["action"] = restore_leaves(ctx, out["action"])
+        # An item the rule "hold" checks where a stream gives it whole and unseen.
+        checking = (remember or whole) and not checked
+        out["action"] = ctx.leaves_block(out["action"], itype) if checking else restore_leaves(ctx, out["action"])
     return out
 
 
@@ -534,6 +1098,19 @@ class ResponsesStream(_Stream):
         self.held: tuple[tuple, dict[str, Any], str] | None = None  # (channel, event, key)
         self.held_charge = 0
         self.seq_offset = 0
+        # The items a delta gave a block of: their blocks are checked as their channels end, an item's own end restoring
+        # them again unchecked (``restore_response_item``'s ``whole``).
+        self.channelled: set[Any] = set()
+        # The items an `output_item.done` gave: under the rule "hold", the response's end checks only those it gives
+        # that were never seen (``_unseen``).
+        self.seen: set[Any] = set()
+        # The tool calls whose input an event gave whole, no delta carrying it, checked there (a `.done`, or under the
+        # rule "hold" an `output_item.added`), by item id, with that input: a later event that gives the same input is
+        # not checked again, one that gives another (the whole after a part) is (re-review P2-42). A call with no id
+        # is never kept here: each event of one is checked.
+        self.whole_inputs: dict[Any, str] = {}
+        # The tool calls with no id an `output_item.done` gave, as given (``_unseen``, under the rule "report").
+        self.seen_unnamed: list[dict[str, Any]] = []
 
     def _emit_held(self, tail: str = "") -> list[dict[str, Any]]:
         if self.held is None:
@@ -546,14 +1123,82 @@ class ResponsesStream(_Stream):
             event[key] = event[key] + tail
         return [event]
 
+    def _flush_texts(self) -> list[dict[str, Any]]:
+        """What the text channels still hold back where the response ends with no event that ends them (a stream may
+        go from its last delta to ``response.completed``): never dropped. A channel whose last delta is the one kept
+        late puts it there; another's goes out as one delta of its own, before the end. A loose match at the end of a
+        delta (whether a digit follows is not known yet) and an exact one that needs a word's end are held so."""
+        added: list[dict[str, Any]] = []
+        for chan_key in [k for k, channel in self.channels.items() if not channel.json_mode]:
+            channel = self.channels.pop(chan_key)
+            tail = channel.flush()
+            channel.finish(self.ctx)
+            if not tail:
+                continue
+            if self.held is not None and self.held[0] == chan_key:
+                _, event, key = self.held
+                event[key] = event[key] + tail
+                continue
+            item_id, sub, at = chan_key
+            if sub == "content_index":
+                added.append(
+                    {"type": "response.output_text.delta", "item_id": item_id, "content_index": at, "delta": tail}
+                )
+            else:
+                added.append({"type": "response.custom_tool_call_input.delta", "item_id": item_id, "delta": tail})
+        return added
+
     def _renumber(self, event: dict[str, Any]) -> dict[str, Any]:
         if self.seq_offset and isinstance(event.get("sequence_number"), int):
             event = dict(event)
             event["sequence_number"] += self.seq_offset
         return event
 
+    def _ended_tools(self, item_id: Any = None, every: bool = False) -> list[dict[str, Any]]:
+        """Under the rule "hold" (fix round 1 of plan 2's Task 12a): the tool inputs still open of the item ``item_id``
+        (of every item: ``every``) ended and checked now, as their own `.done` would end them, where a provider ends the
+        item or the response without it: a call held then stops the answer at this event (``Guard.held``), and none of
+        its input went out. What a clean one held goes out in the delta kept late, or in one of its own."""
+        emitted: list[dict[str, Any]] = []
+        for chan_key in [k for k, c in self.channels.items() if c.tool and (every or k[0] == item_id)]:
+            channel = self.channels.pop(chan_key)
+            tail = channel.flush()
+            channel.finish(self.ctx)
+            if self.held is not None and self.held[0] == chan_key:
+                emitted += self._emit_held(tail)
+            elif tail:
+                kind = "function_call_arguments" if channel.json_mode else "custom_tool_call_input"
+                emitted += self._emit_held()
+                emitted.append({"type": f"response.{kind}.delta", "item_id": chan_key[0], "delta": tail})
+        return emitted
+
+    def _unseen(self, item: Any) -> bool:
+        """Whether an item the response's end gives was never seen, so never checked: checked there under either rule
+        (final review, agent M3: checking changes no byte). A tool call with no id cannot be told from one seen before:
+        under the rule "hold" it is checked again, fail closed (Ruling P2-33); under "report", unless an item with no id
+        equal to it ended before, so that its places are not counted twice."""
+        if not isinstance(item, dict):
+            return False
+        item_id = item.get("id")
+        if item_id is None:
+            return item.get("type") in _TOOL_ITEMS and (self.ctx.holds or item not in self.seen_unnamed)
+        # A tool call checked whole before with this very input is not checked again; an item that gives no input (a
+        # message) is checked whenever it was not seen (re-review P2-44).
+        given = _input_of(item)
+        return (
+            item_id not in self.seen
+            and item_id not in self.channelled
+            and (given is None or self.whole_inputs.get(item_id) != given)
+        )
+
     def on_event(self, event: dict[str, Any]) -> list[dict[str, Any]] | None:
         etype = event.get("type", "")
+        ended: list[dict[str, Any]] = []
+        if self.ctx.holds:  # a call ended otherwise than by its `.done`: checked before anything of it goes out
+            if etype == "response.output_item.done" and isinstance(event.get("item"), dict):
+                ended = self._ended_tools(event["item"].get("id"))
+            elif etype in ("response.completed", "response.done", "response.incomplete"):
+                ended = self._ended_tools(every=True)
         if etype in ("response.completed", "response.done", "response.incomplete", "error") and any(
             channel.json_mode for channel in self.channels.values()
         ):
@@ -562,7 +1207,11 @@ class ResponsesStream(_Stream):
             key, json_mode, sub = _RESPONSES_DELTAS[etype]
             chan_key = (event.get("item_id"), sub, event.get(sub) if sub == "content_index" else sub)
             if chan_key not in self.channels:
-                self.channels[chan_key] = _Channel(self.ctx, json_mode, identity=chan_key)
+                name = self.names.get(event.get("item_id"), "")
+                self.channels[chan_key] = _Channel(
+                    self.ctx, json_mode, identity=chan_key, tool=sub != "content_index", name=name
+                )
+                self.channelled.add(event.get("item_id"))
             channel = self.channels[chan_key]
             out = dict(event)
             out[key] = channel.feed(event.get(key) or "")
@@ -596,14 +1245,51 @@ class ResponsesStream(_Stream):
                     emitted.append(synthetic)
             out = dict(event)
             if isinstance(event.get(key), str):
-                out[key] = self.ctx.json_text(event[key]) if json_mode else self.ctx.text(event[key])
+                item_id = event.get("item_id")
+                value = event[key]
+                fresh = item_id is None or self.whole_inputs.get(item_id) != value
+                if channel is None and sub != "content_index" and item_id not in self.channelled and fresh:
+                    # A tool's input given whole in its own `.done`, no delta before it (final review, agent I1):
+                    # checked here, so that under the rule "hold" a call held stops the answer at this very event,
+                    # none of its input gone out; its item's end, giving the same input, restores it again unchecked.
+                    name = self.names.get(item_id, "")
+                    out[key] = (
+                        self.ctx.json_block(value, name)
+                        if json_mode
+                        else self.ctx.text_block(value, tool=True, name=name)
+                    )
+                    if item_id is not None:
+                        self.whole_inputs[item_id] = value
+                else:
+                    out[key] = self.ctx.json_text(event[key]) if json_mode else self.ctx.text(event[key])
             emitted.append(self._renumber(out))
             return emitted
-        emitted = self._emit_held()
+        ends = etype in ("response.completed", "response.done", "response.incomplete", "response.failed", "error")
+        added = self._flush_texts() if ends else []
+        emitted = ended + self._emit_held() + added
         out = event
         if etype in ("response.output_item.added", "response.output_item.done") and isinstance(event.get("item"), dict):
+            if _name(event["item"].get("name")):
+                self.names[event["item"].get("id")] = event["item"]["name"]
             out = dict(event)
-            out["item"] = restore_response_item(self.ctx, event["item"], remember=etype.endswith(".done"))
+            done = etype.endswith(".done")
+            item_id = event["item"].get("id")
+            if done:
+                self.seen.add(item_id)
+                if item_id is None and event["item"].get("type") in _TOOL_ITEMS:
+                    self.seen_unnamed.append(event["item"])
+            given = _input_of(event["item"])
+            # Checked before with this very input (a `.done`, or the item as it was added): not checked again.
+            checked = item_id is not None and given is not None and self.whole_inputs.get(item_id) == given
+            whole = done and item_id not in self.channelled and not checked
+            if not done and self.ctx.holds and given is not None and item_id not in self.channelled and not checked:
+                # Under the rule "hold", a tool call whose item, as it is added, already carries its input (final
+                # review, agent I1): checked here, before any of it goes out; its end, or its `.done`, giving the same
+                # input restores it again unchecked, and another (the whole after a part) checks it again.
+                whole = True
+                if item_id is not None:
+                    self.whole_inputs[item_id] = given
+            out["item"] = restore_response_item(self.ctx, event["item"], remember=done, whole=whole, checked=checked)
         elif etype in ("response.content_part.added", "response.content_part.done") and isinstance(
             event.get("part"), dict
         ):
@@ -619,7 +1305,7 @@ class ResponsesStream(_Stream):
                 out = dict(event)
                 out["response"] = {
                     **response,
-                    "output": [restore_response_item(self.ctx, i) for i in response["output"]],
+                    "output": [restore_response_item(self.ctx, i, whole=self._unseen(i)) for i in response["output"]],
                 }
         out = self._renumber(out)
         if out is event and not emitted:
@@ -629,7 +1315,8 @@ class ResponsesStream(_Stream):
     def on_end(self) -> list[dict[str, Any]]:
         if any(channel.json_mode for channel in self.channels.values()):
             raise _unfinished()
-        emitted = self._emit_held()
+        added = self._flush_texts()
+        emitted = self._emit_held() + added
         super().on_end()
         return emitted
 
@@ -637,12 +1324,16 @@ class ResponsesStream(_Stream):
         super().close()
         self.held = None
         self.held_charge = 0
+        self.channelled = set()
+        self.seen = set()
+        self.whole_inputs = {}
+        self.seen_unnamed = []
 
 
 def restore_response_body(ctx: RestoreContext, body: dict[str, Any]) -> dict[str, Any]:
     out = copy.deepcopy(body)
     if isinstance(out.get("output"), list):
-        out["output"] = [restore_response_item(ctx, i, remember=True) for i in out["output"]]
+        out["output"] = [restore_response_item(ctx, i, remember=True, whole=True) for i in out["output"]]
     return out
 
 
@@ -709,7 +1400,8 @@ def _restore_call(ctx: RestoreContext, part: dict[str, Any], remember: bool) -> 
     args_key, args = _gemini_field(call, "args")
     if args_key is None or not isinstance(args, dict):
         return
-    restored = restore_leaves(ctx, args)
+    # Remembered: its end, checked once.
+    restored = ctx.leaves_block(args, _name(call.get("name"))) if remember else restore_leaves(ctx, args)
     if remember:
         _remember_json_leaves(ctx, json.dumps(args), json.dumps(restored))
     call[args_key] = restored
@@ -735,7 +1427,7 @@ def restore_gemini_answer(ctx: RestoreContext, body: dict[str, Any] | list[Any])
                 continue
             if isinstance(part.get("text"), str) and not part.get("thought"):
                 masked = part["text"]
-                part["text"] = ctx.text(masked)
+                part["text"] = ctx.text_block(masked)
                 ctx.remember(masked, part["text"])
             else:
                 _restore_call(ctx, part, remember=True)
@@ -773,6 +1465,8 @@ class GeminiStream(_Stream):
         key, call = _gemini_field(part, "functionCall")
         if key is None or not isinstance(call, dict):
             return
+        if _name(call.get("name")):
+            self.names[index] = call["name"]
         pieces_key, pieces = _gemini_field(call, "partialArgs")
         for piece in pieces if isinstance(pieces, list) else []:
             if not isinstance(piece, dict) or not isinstance(piece.get("jsonPath"), str):
@@ -783,7 +1477,9 @@ class GeminiStream(_Stream):
             path = piece["jsonPath"]
             channel = self.channels.get((index, "args", path))
             if channel is None:
-                channel = self.channels[(index, "args", path)] = _Channel(self.ctx, json_mode=False)
+                channel = self.channels[(index, "args", path)] = _Channel(
+                    self.ctx, json_mode=False, tool=True, name=self.names.get(index, "")
+                )
             piece[value_key] = channel.feed(value)
             if not _gemini_field(piece, "willContinue")[1]:
                 piece[value_key] += self._close(index, path)
@@ -818,7 +1514,7 @@ class GeminiStream(_Stream):
             if not isinstance(part, dict):
                 out.append(part)
             elif isinstance(part.get("text"), str) and not part.get("thought"):  # signed: restored whole, in place
-                restored = self.ctx.text(part["text"])
+                restored = self.ctx.text_block(part["text"])
                 self.ctx.remember(part["text"], restored)
                 changed |= restored != part["text"]
                 out.append({**part, "text": restored})

@@ -65,7 +65,9 @@ printf 'Authorization: Bearer %s' "$(cat shop.key)" | curl -sS -H @- \
 (`-H @-`). So steht das Token nicht in der Befehlszeile von curl, wo andere Benutzer des Rechners es
 lesen könnten. Die Ersatzwerte sind die des Schlüssels: Ein anderer Schlüssel oder ein anderer Server
 liefert andere. Mit einem Token, das wiederherstellen darf, kommt derselbe Text, an
-`/_latet/apps/v1/unmask` gesendet, so zurück, wie er war, mit `"restored": 2`.
+`/_latet/apps/v1/unmask` gesendet, so zurück, wie er war, mit `"restored": 2`; mit `"check": true`
+gesendet, sagt die Antwort außerdem mit einem leeren `unrestored`, dass kein Ersatzwert darin
+geblieben ist ([die Antwort eines Modells](#die-antwort-eines-modells)).
 
 ## API-Schlüssel und Tokens
 
@@ -179,22 +181,237 @@ erneut maskiert, und die Antwort des Modells kommt mit den Ersatzwerten der API 
 RAG-Anwendung sendet den maskierten Text deshalb direkt an das Modell und stellt die Antwort über die
 API wieder her ([RAG](rag/)).
 
+## Die Antwort eines Modells
+
+Wiederherstellen setzt einen Ersatzwert dort zurück, wo der Text ihn so enthält, wie er ausgegeben
+wurde, auch in Groß- oder Kleinbuchstaben oder in einem Link kodiert. Ein Modell schreibt ihn nicht
+immer so: Es kann eine IBAN in Vierergruppen gliedern, bei einer Telefonnummer die Landesvorwahl
+weglassen, eine Person nur beim Vornamen nennen oder den Namen einer Stadt in seiner eigenen Sprache
+schreiben. Ein solcher Ersatzwert ist kein Datenleck, denn der echte Wert hat das Modell nie erreicht,
+aber bleibt er in der Antwort, bekommt eine Person oder eine Datei einen falschen Wert: einen Kunden,
+der mit dem Vornamen des Ersatzwerts begrüßt wird, eine falsche IBAN in einer Zahlungsanweisung.
+
+Seit Latet 0.18.0 kann eine Wiederherstellung **geprüft** werden: Dann setzt sie einen solchen
+Ersatzwert zurück, wo das sicher ist, in der Schreibweise, die das Modell gewählt hat, und listet die
+Stellen auf, an denen noch ein Ersatzwert stehen kann. Eine Wiederherstellung wird geprüft, wenn sie
+`"check": true` oder `shown` sendet (unten), oder wenn ein Administrator jede Wiederherstellung ihres
+Schlüssels prüfen lässt ([weiter unten](#jede-wiederherstellung-eines-schlüssels-geprüft)); jede
+andere wird so wiederhergestellt, wie Latet 0.17 es tat, jedes Ergebnis nur mit seinem Text und
+`restored`, im selben Tempo. Eine geprüfte Wiederherstellung dauert länger: bei Logzeilen etwa doppelt
+so lange ([wie schnell es ist](#wie-schnell-es-ist)).
+[Antworten wiederherstellen](../concepts/restoring-answers/#was-zurückkommt-was-gemeldet-wird-was-nicht-erkannt-wird)
+hat die Tabelle dessen, was zurückkommt, was aufgelistet und was nicht erkannt wird, hier und in den
+Unterhaltungen von Agenten.
+
+Senden Sie neben den Texten in `shown` den maskierten Text, den das Modell für jeden bekommen hat:
+
+```sh
+printf 'Authorization: Bearer %s' "$(cat support.token)" | curl -sS -H @- \
+  -H "Content-Type: application/json" \
+  -d '{"texts": ["Erledigt: Die Erstattung für tommaso.gallo@margie-6e5a.example geht auf IT17 F394 5471 0873 2035 6678 487.",
+                 "Wir rufen Sie unter 351 555 0123 zurück."],
+       "shown": ["Bitte erstatten Sie die Bestellung von tommaso.gallo@margie-6e5a.example auf IT17F3945471087320356678487.",
+                 null]}' \
+  https://latet.acme.lan/_latet/apps/v1/unmask
+```
+
+```json
+{"results": [{"text": "Erledigt: Die Erstattung für mario.rossi@acme.it geht auf IT60 X054 2811 1010 0000 0123 456.",
+              "restored": 2, "restored_parts": 0, "unrestored": []},
+             {"text": "Wir rufen Sie unter 351 555 0123 zurück.", "restored": 0, "restored_parts": 0,
+              "unrestored": [{"type": "PHONE", "class": "pii", "start": 20, "end": 32, "reason": "ambiguous"}]}]}
+```
+
+Die IBAN kommt in den Vierergruppen des Modells zurück. Die Telefonnummer des zweiten Texts, ohne
+Landesvorwahl geschrieben und ohne maskierten Text gesendet, kann ein Ersatzwert des Schlüssels sein
+oder jede andere Nummer: Sie bleibt, wie sie geschrieben ist, und ihre Stelle wird aufgelistet.
+
+**Was aus einer anderen Schreibweise zurückkommt.** Die Ersatzwerte von Telefonnummern, IBANs,
+Kartennummern, Umsatzsteuer-Identifikationsnummern und nationalen Ausweisnummern, mit ihren Buchstaben
+und Ziffern in der richtigen Reihenfolge geschrieben (der kompakte Schlüssel des Ersatzwerts), aber in
+anderer Groß- und Kleinschreibung oder mit anderen Trennzeichen (Leerzeichen, Bindestrichen, Punkten,
+Schrägstrichen und Klammern, eines oder zwei zwischen zwei Zeichen, nie ein Zeilenumbruch), und eine
+Telefonnummer auch ohne Landesvorwahl. Der Wert kommt in der Schreibweise und Groß- und Kleinschreibung
+des Modells zurück. Ein Ersatzwert kommt so nur zurück, wenn all dies gilt, und wird sonst als
+`ambiguous` aufgelistet:
+
+- `shown` enthält ihn, und mindestens 8 seiner Buchstaben und Ziffern wurden zufällig gezogen (die,
+  die Latet aus dem Wert übernimmt, etwa die Landesvorwahl und die erste Ziffer einer Telefonnummer,
+  oder berechnet, etwa Prüfziffern, zählen nicht); oder, wo `shown` ihn nicht enthält, er ist eine
+  IBAN oder eine Kartennummer mit mindestens 12 gezogenen Zeichen, mit all ihren Buchstaben und Ziffern geschrieben:
+  die meisten IBANs und Kartennummern, nicht eine IBAN mit 15 Zeichen oder eine Kartennummer mit 13
+  Ziffern, und nie eine Telefonnummer, eine Umsatzsteuer-Identifikationsnummer oder eine Ausweisnummer.
+  Eine Ziffernfolge, die niemandem gehört (eine Bestellnummer, ein Datum), kann zufällig den Ziffern
+  eines kurzen Ersatzwerts gleichen und käme sonst als die echte Nummer eines anderen Kunden zurück;
+- sein kompakter Schlüssel ist der der Ersatzwerte eines einzigen Werts im Tresor des Schlüssels
+  (dieselbe Nummer in zwei Schreibweisen zählt als einer), und nicht der eines Werts, den der Tresor
+  kennt, oder eines Ersatzwerts, den er stillgelegt hat;
+- die Folge enthält keinen Wert, den der Tresor kennt, gleich welcher Art, und hat so viele Buchstaben
+  und Ziffern wie der Wert;
+- kein Buchstabe und keine Ziffer hängt an ihr, und keine Zahl setzt sie über ein Trennzeichen hinweg
+  fort (`347 555 1234 99` ist eine längere Nummer).
+
+Mit `shown` kommt eine Person, deren Ersatzwert es enthält, auch über einen allein geschriebenen Teil
+des Namens mit mindestens 3 Buchstaben zurück (`Hallo Luca,` für den Ersatzwert `Luca Ferri` liefert
+den echten Vornamen), mit dem englischen Genitiv `'s`, als `Ferri, Luca` oder nach einer Initiale
+(`L. Ferri` liefert die echte Initiale und den echten Nachnamen). Ein Teil, der ein gewöhnliches Wort
+ist, kommt nie allein zurück: Mit dem Ersatzwert `Luca Gentile` bleibt `Gentile cliente`, wie es
+geschrieben ist, und wird mit `shown` als `name-part` aufgelistet. Ohne `shown` kommt ein Name nur als
+Ganzes zurück, denn ein Teil allein kann ein gewöhnliches Wort oder der Name einer anderen Person sein.
+Ein Teil, den zwei Personen aus `shown` gemeinsam haben, oder eine Nummer, die zwei Werte
+beanspruchen, wird nicht wiederhergestellt. Eine Anrede vor einem Namen (`Herr`, `Frau`, `Dr.`) wird
+nie aufgelistet.
+
+**Strikter Datenmodus.** Bei einem Schlüssel, dessen Regeln jeden Wert von JSON-Dokumenten, Tabellen
+und `data`-Texten maskieren ([strikter Datenmodus](../concepts/production-data/#strikter-datenmodus)),
+kommt ein Code aus mindestens 8 Buchstaben und Ziffern, den `shown` enthält, auch anders gruppiert
+zurück, wie eine IBAN, und ein Betrag mit mindestens 4 Ziffern, den `shown` enthält, kommt über seinen
+Wert zurück, wenn das Modell ihn mit anderen Trennzeichen geschrieben hat (`9.974,76` für `9974.76`),
+in der Schreibweise des Modells. Derselbe Betrag gerundet oder gekürzt (`9,975` oder `9974`) wird als
+`number` aufgelistet; ein Betrag mit 3 Ziffern oder weniger wird weder wiederhergestellt noch
+aufgelistet.
+
+Ein Ersatzwert ohne Ziffer hat keinen kompakten Schlüssel: Ein Wert ohne Ziffer in einem Feld, dem
+Sie einen dieser Typen geben (eine Spalte `iban` mit `ZAHLUNG AUSGESETZT`, mit
+`{name: iban, type: IBAN}`), bekommt einen Ersatzwert nur aus Buchstaben, der nur so zurückkommt, wie
+er vergeben wurde, und in einer anderen Schreibweise bleibt, wie er geschrieben ist, ohne aufgelistet
+zu werden.
+
+**Was bleiben kann: `unrestored`.** Jedes Ergebnis listet die Stellen des zurückgegebenen Texts auf,
+an denen noch ein Ersatzwert des Schlüssels stehen kann, nach ihrem Anfang geordnet:
+`{"type", "class", "start", "end", "reason"}`, in Codepoints dieses Texts. `type` und `class` sind die
+des Werts, für den der Ersatzwert stehen kann, leer, wo keiner bekannt ist. Der Text an der Stelle wird
+nie geliefert, und jede Stelle hat einen einzigen Grund:
+
+| Grund | Was es ist | Ohne `shown` |
+| --- | --- | --- |
+| `ambiguous` | Ein Ersatzwert in anderer Schreibweise, der nicht wiederhergestellt wird, weil er zu einem anderen Wert gehören oder gar kein Ersatzwert sein kann (eine Telefonnummer ohne `shown`, eine Nummer, die zwei Werte teilen), oder ein Teil eines Namens, den zwei Personen aus `shown` gemeinsam haben. | Aufgelistet |
+| `name-part` | Ein Wort mit mindestens 3 Buchstaben, das Teil des Ersatzwerts einer Person ist und nicht wiederhergestellt wurde. Mit `shown` wird ein Wort, das `shown` im Klartext enthält, nicht aufgelistet. | Aufgelistet für die Wörter der Ersatzwerte von Personen, außer einem kleingeschriebenen Wort und einem gewöhnlichen Wort |
+| `digits` | Die letzten 4 Ziffern oder mehr eines Ersatzwerts, den `shown` enthält, ohne den Rest (`Karte mit der Endung 4821`). | Nicht geprüft |
+| `number` | Ein Betrag des strikten Datenmodus, den `shown` enthält, mit mindestens 4 Ziffern, gerundet oder gekürzt geschrieben (`9,975` oder `9974` für `9974.76`). | Nicht geprüft |
+| `accents` | Ein Wort eines Ersatzwerts, den `shown` enthält, mit anderen Akzenten oder ohne geschrieben (`Nicolo` für `Nicolò`). | Nicht geprüft |
+| `translated` | Eine Stadt aus `shown`, mit ihrem Namen in einer anderen Sprache geschrieben (`Lucques` für `Lucca`). | Nicht geprüft |
+| `not-checked` | Der Text oder sein Eintrag in `shown` konnte nicht ganz gelesen werden: Die Stelle umfasst den ganzen zurückgegebenen Text, mit leerem `type` und `class`. | Aufgelistet |
+
+Ein leeres `unrestored` bedeutet, dass der ganze Text geprüft und nichts gefunden wurde. Jede Stelle
+bleibt, wie das Modell sie geschrieben hat: Geben Sie einen Text mit Stellen einer Person zum Lesen,
+bevor er einen Kunden oder eine Datei erreicht.
+
+**`not-checked`.** Ein Aufruf schlägt im Tresor des Schlüssels nur bis zu einer Grenze nach, und ein
+teilweise gelesener Text gilt nie als geprüft. Seine Texte werden in ihrer Reihenfolge gelesen, jeder
+mit seinem Eintrag in `shown` direkt danach, und von ihren Buchstaben und Ziffern werden nur die
+Abschnitte nachgeschlagen, die eine Ziffer enthalten, denn jeder kompakte Schlüssel enthält eine. Ein
+Text und sein Eintrag in `shown` zählen zusammen. Ein Aufruf mit 1.000 gewöhnlichen Antworten (je etwa
+115 Wörter mit einem Betrag, einem Datum, einer Referenz und einer IBAN) wird ganz geprüft, allein
+gesendet oder jede mit ihrem Prompt als `shown` (Anweisungen, für jeden Text dieselben oder jeweils
+eigene, dann die Nachricht eines Kunden, so lang wie die Antwort). Längere oder vielfältigere Texte und
+Prompts ergeben weniger. Jenseits der Grenze des Aufrufs sind ein Text und alle Texte danach
+`not-checked`, wiederhergestellt ohne einen Ersatzwert aus einer anderen Schreibweise; die vorher
+gelesenen Texte bleiben geprüft. Senden Sie einen sehr langen Text in einem eigenen Aufruf, und senden
+Sie weniger Texte in einem Aufruf, wenn Stellen `not-checked` zurückkommen. Eine fehlgeschlagene
+Prüfung macht jeden Text des Aufrufs `not-checked`, ebenso so viele oder so lange Texte, dass die
+Nachschlagevorgänge des Aufrufs nach
+den Ersatzwerten, wie sie vergeben wurden, ihre Grenzen überschreiten; und ebenso ist es jeder Text
+direkt nach dem Update auf 0.18.0, bis der Server die neuen Schlüssel des Tresors erstellt hat
+([einen Server aktualisieren](#einen-server-aktualisieren)).
+
+**`shown`.** Eine Liste so lang wie `texts`: für jeden Text der maskierte Text, den das Modell bekommen
+hat, sein Prompt, oder `null`, wo es keinen gibt. Lassen Sie den Schlüssel weg, wenn kein Text einen
+hat: `"shown": null` wird abgelehnt (400). Eine leere Zeichenkette ist ein Eintrag wie jeder andere.
+`shown` zählt zur Größengrenze des Aufrufs. Latet liest einen Eintrag nur auf die Ersatzwerte hin, die
+er so enthält, wie sie ausgegeben wurden, und auf die Wörter, die er im Klartext enthält: Nichts davon
+wird wiederhergestellt, zurückgegeben, gespeichert oder protokolliert. `shown` fügt Wiederherstellungen
+und Prüfungen für die Ersatzwerte hinzu, die es enthält: Jeder Text wird weiterhin aus dem ganzen
+Tresor wiederhergestellt und geprüft, ob `shown` angegeben ist oder nicht. Ohne `shown` wird eine
+Telefonnummer in anderer Schreibweise aufgelistet statt
+wiederhergestellt, und in einem Tresor mit vielen Personen sind die meisten gängigen Vornamen Teil
+irgendeines Ersatzwerts, sodass eine Antwort, die jemanden nennt, etwa eine Supportkraft, die mit
+einem Vornamen unterschreibt, eine Stelle `name-part` bekommt. Mit `shown` werden die Wörter, die es im
+Klartext enthält, etwa dieser Name in den Anweisungen an das Modell, nicht aufgelistet.
+
+**Ein Eintrag zum selben Text.** Jeder Eintrag muss der maskierte Text sein, den das Modell für genau
+diesen Text bekommen hat. Ein falscher Eintrag fällt als `shown_mismatch` (unten) nur dort auf, wo die
+Antwort einen ganzen Ersatzwert des Schlüssels enthält, den der Eintrag nicht enthält. Eine Antwort, die
+keinen enthält, etwa eine, die den Kunden nur beim Vornamen nennt, wird gelesen, als hätte das Modell
+den falschen Eintrag bekommen: Ein Vorname oder eine Nummer in anderer Schreibweise aus dem Ersatzwert
+eines anderen Kunden kann darin als der echte Wert dieses Kunden zurückkommen, und ein Wort, das der
+falsche Eintrag im Klartext enthält, wird nicht aufgelistet.
+
+**`shown_mismatch`.** Ein Ergebnis sagt `"shown_mismatch": true`, wenn sein Text einen ganzen
+Ersatzwert des Schlüssels enthält, den sein Eintrag in `shown` nicht enthält: Der Eintrag ist nicht der
+maskierte Text, aus dem diese Antwort stammt (der eines anderen Items, der Text im Klartext, ein leerer).
+Wo das markiert wird, wird der Text wie ohne `shown` wiederhergestellt und geprüft, sodass die
+Namensteile eines anderen Texts nie darin landen. Ein Text ohne Ersatzwert und ein Eintrag ohne
+passen zusammen: Ein Ticket ohne personenbezogene Daten wird nicht markiert. Sonst fehlt das Feld.
+
+**`restored_parts`.** Ein geprüftes Ergebnis zählt außerdem die Stellen, an denen ein Teil des
+Ersatzwerts einer Person allein zurückkam (ein Vorname, ein Nachname, eine Initiale mit dem
+Nachnamen): `Hallo Luca` und `danke, Luca` in einem Text sind zwei, wo `restored` diese Person einmal
+zählt. Ein Teil kommt nur für die Personen aus `shown` allein zurück: Eine Anwendung, die eine solche
+Antwort zuerst von einer Person lesen lassen will, schickt sie zur Prüfung, wenn die Zählung über 0
+liegt, wie es die Option *A Name Used Alone* des n8n-Nodes tut.
+
+**Bitten Sie das Modell, Werte unverändert zu lassen.** Latet fügt dem Prompt eines Modells nichts
+hinzu. Eine Zeile wie diese in Ihrem eigenen Prompt lässt weniger Ersatzwerte zum Wiederherstellen oder
+Auflisten übrig:
+
+```text
+Übernimm Namen, Nummern, E-Mail-Adressen und IBANs genau so, wie sie geschrieben sind; formatiere sie nicht um und übersetze sie nicht.
+```
+
+`latet-client` 0.2.0 verlangt bei jeder Wiederherstellung die Prüfung, sendet `shown` und liest diese
+Felder ([RAG](rag/)), und die n8n-Nodes der Version 2 tun dasselbe und schicken ein Item, das einen
+Ersatzwert enthalten kann, an einen Ausgang Needs Review ([n8n](n8n/)). Ein Server vor Latet 0.18.0
+liefert weder `unrestored` noch `restored_parts` noch `shown_mismatch`.
+
+### Jede Wiederherstellung eines Schlüssels, geprüft
+
+Eine für Latet 0.17 geschriebene Anwendung, etwa ein n8n-Node der Version 1 oder `latet-client` 0.1.0,
+sendet weder `check` noch `shown`: Ihre Wiederherstellung wird nicht geprüft, also bleibt ein
+Ersatzwert, den das Modell umgeschrieben hat, im Text, und nichts sagt es. Ein Administrator kann
+jede Wiederherstellung ihres Schlüssels prüfen lassen, ohne die Anwendung zu ändern:
+
+```sh
+latet server --server https://latet.acme.lan keys check-every-unmask "Shop" on
+```
+
+Jede Wiederherstellung des Schlüssels stellt dann wieder her, wie es `"check": true` tut, und liefert
+`unrestored`; ein älterer Client liest den Text und `restored` und lässt die übrigen Felder ungelesen,
+sodass eine Stelle, an der ein Ersatzwert stehen kann, unbemerkt weitergeht. Besser ist ein Client,
+der sie liest: Nutzen Sie diese Einstellung für die Zeit des Umstiegs auf einen solchen. `off` nimmt
+sie zurück. `keys list` kennzeichnet einen solchen Schlüssel mit `checks every unmask`, jede Instanz
+übernimmt die Änderung innerhalb von Sekunden, und das Administrationsprotokoll hält sie fest
+(`key.updated`, mit `check_every_unmask`).
+
 ## Wer was erfahren kann
 
 **Wiederherstellen** liefert die echten Werte zu den Ersatzwerten des Schlüssels, gleich welcher Aufruf oder
 welche Unterhaltung des Schlüssels sie erzeugt hat, auch die vom letzten Jahr. Es erreicht keine
 Ersatzwerte eines anderen Schlüssels und keine einer Person: Text, der kein Ersatzwert des Schlüssels
-ist, bleibt, wie er ist. Der Name einer Person kommt nur als Ganzes zurück: Ein Teil davon allein (ein
-Vorname) kann ein gewöhnliches Wort oder der Name einer anderen Person sein und bleibt, wie er ist. Jede
-Wiederherstellung wird im Administrationsprotokoll festgehalten, bevor ihre Antwort gesendet wird
-(`apps.unmasked`, mit dem Token, wie viele Texte und wie viele Werte; nie ein Text oder ein Wert), und
-ein Protokoll, das sie nicht aufnehmen kann, lehnt den Aufruf ab (503). Das erste Token des
+ist, bleibt, wie er ist. Der Name einer Person kommt nur als Ganzes zurück, oder über einen Teil, wo
+das `shown` des Aufrufs den Ersatzwert dieser Person enthält: Ein Teil davon allein (ein Vorname) kann
+ein gewöhnliches Wort oder der Name einer anderen Person sein. Jede Wiederherstellung wird im
+Administrationsprotokoll festgehalten, bevor ihre Antwort gesendet wird (`apps.unmasked`, mit dem
+Token und Zählungen: die Texte und die wiederhergestellten Werte, und bei einer geprüften
+Wiederherstellung die mit `shown` gesendeten Texte, die aus einer anderen Schreibweise
+wiederhergestellten Werte, die allein wiederhergestellten Namensteile, die in `unrestored`
+aufgelisteten Stellen, die Texte `not-checked` und die mit `shown_mismatch`; nie ein Text oder ein
+Wert), und ein Protokoll,
+das sie nicht aufnehmen kann, lehnt den Aufruf ab (503). Das erste Token des
 Schlüssels, das analysieren, maskieren und wiederherstellen darf, bedient auch Agenten über das
 Gateway: In ihren Antworten werden die echten Werte wie bei jedem Agenten wieder eingesetzt, ohne einen
 Eintrag im Administrationsprotokoll für jede Wiederherstellung. Ein Token, das mit `keys add-token`
 erstellt wurde, tut das nie, daher ist jede seiner Wiederherstellungen ein Eintrag `apps.unmasked`.
 Geben Sie `unmask` den Tools der Personen, die die echten Daten sehen dürfen, und lesen Sie das
 Protokoll mit `latet server log --action apps.unmasked`.
+
+**Was `unrestored` verrät.** Ein Token, das nur wiederherstellen darf, erfährt daraus, welche Wörter
+eines Texts Teil des Ersatzwerts irgendeiner Person des Schlüssels sind (`name-part`), und dass eine
+Nummer einer seiner Ersatzwerte in anderer Schreibweise sein kann (`ambiguous`): nie welcher Ersatzwert,
+noch warum er nicht wiederhergestellt wurde, denn jede Stelle hat einen einzigen Grund und nicht mehr.
+Das ist wenig neben dem, was dasselbe Token schon kann: eine Liste geratener Ersatzwerte
+wiederherstellen und sehen, welche zurückkommen. `shown` gibt ihm nichts weiter: Die Teile eines
+Namens, die es zurückbringt, bekommt das Token, indem es den ganzen Namen wiederherstellt.
 
 **Auch Maskieren verrät etwas.** Mit einem Token, das maskieren darf, und Zugriff auf die maskierten
 Logs kann jemand eine Vermutung bestätigen: `mario.rossi@acme.it` maskieren und in den Logs nach dem
@@ -235,7 +452,11 @@ keinem Ersatzwert, und PostgreSQL wird nicht danach gefragt. Die Werte und Ersat
 einen haben, werden aus PostgreSQL gelesen, alle des Aufrufs auf einmal, und jeder wird entschlüsselt
 und mit dem Text verglichen, bevor er etwas maskiert oder wiederherstellt, denn zwei Wörter können
 denselben Fingerabdruck haben. Weder die Fingerabdrücke noch der Index der Wörter in PostgreSQL
-enthalten ein Wort im Klartext. Vor jedem Aufruf liest die Instanz in PostgreSQL den Änderungszähler
+enthalten ein Wort im Klartext. Seit Latet 0.18.0 enthalten die Fingerabdrücke auch die kompakten
+Schlüssel des Tresors, über die eine geprüfte Wiederherstellung einen Ersatzwert in anderer
+Schreibweise findet ([die Antwort eines Modells](#die-antwort-eines-modells)): Eine Folge ohne
+Fingerabdruck gehört keinem Eintrag, und PostgreSQL wird nur nach den anderen gefragt. Vor jedem
+Aufruf liest die Instanz in PostgreSQL den Änderungszähler
 des Schlüssels und übernimmt, was die anderen Instanzen seither gespeichert oder vergessen haben;
 ein Wert, der auf einer Instanz gespeichert wurde, bevor ein Aufruf beginnt, wird also von diesem
 Aufruf auf jeder anderen gefunden, auch wenn die Nachricht darüber verloren ging. Ein Schlüssel mit
@@ -292,7 +513,8 @@ Commit, der PostgreSQL nicht erreicht), behält keinen seiner neuen Werte, wenn 
 Transaktionen der Instanz hielt, von denen es mit dem standardmäßigen `database_pool` drei
 gleichzeitig gibt: Der Bereich des Schlüssels vergisst sie. Waren diese belegt, hat der Aufruf jeden
 neuen Wert sofort gespeichert, und diese bleiben im Tresor des Schlüssels. Ein Fehler nach dem
-Maskieren, in der lokalen Prüfung oder beim Erstellen der Antwort, kommt nach dem Commit; auch dann bleiben die neuen Werte des Aufrufs. Die Texte
+Maskieren, in der lokalen Prüfung oder beim Erstellen der Antwort, kommt nach dem Commit; auch dann
+bleiben die neuen Werte des Aufrufs. Die Texte
 erneut zu maskieren ist in jedem Fall sicher: Ein Wert, den der Tresor behalten hat, hat seinen
 Ersatzwert, und einer, den er vergessen hat, erhält wieder einen. Ein Agent desselben Schlüssels, der
 einen vergessenen Wert inzwischen über das Gateway verwendet hat, hat dessen Ersatzwert bereits
@@ -313,9 +535,14 @@ gesendet, den keine spätere Wiederherstellung zurückverwandelt.
   Fingerabdrücken aufgebaut, etwa acht Millionen Werten der Art, die
   [Wie schnell es ist](#wie-schnell-es-ist) misst: Darüber wird kein Index aufgebaut, solange der
   Bereich des Schlüssels besteht, und seine Aufrufe suchen ihre Wörter allein in PostgreSQL,
-  langsamer.
+  langsamer. Seit Latet 0.18.0 zählen die kompakten Schlüssel mit: Eine Telefonnummer fügt bis zu vier
+  Fingerabdrücke hinzu, eine IBAN oder eine Kartennummer zwei, eine Person einen für jedes Wort mit
+  mindestens 3 Buchstaben ihres Ersatzwerts (zwei oder drei). Ein Tresor, dessen Wörter passen, dessen
+  Wörter und kompakte Schlüssel zusammen aber nicht, bekommt einen Index nur seiner Wörter, und seine
+  kompakten Schlüssel werden in PostgreSQL nachgeschlagen.
 - **Ein Aufruf** nimmt höchstens 1.000 Texte und das `apps_request_mb` des Servers (8 MiB, wenn seine
-  Einstellungen nichts anderes sagen, nie mehr als sein `max_request_mb`): Ein Aufruf wartet im
+  Einstellungen nichts anderes sagen, nie mehr als sein `max_request_mb`; das `shown` einer
+  Wiederherstellung zählt dazu): Ein Aufruf wartet im
   Speicher auf den Thread des Schlüssels, und `latet-client` teilt eine längere Liste in Aufrufe von
   höchstens 8 MiB auf. Texte, deren Wörter mehr als 100.000 Werte oder Ersatzwerte des
   Tresors nennen, werden ganz mit 422 abgelehnt, in festen Worten, die keinen Wert nennen: Vom
@@ -370,11 +597,25 @@ bei 1.000.000 Werten (der Median von drei Öffnungen, 1,42 bis 1,62 s). Bis sie 
 des Schlüssels ihre Wörter allein in PostgreSQL: In einer früheren Messung mit Latet 0.11, mit abgeschalteten
 Fingerabdrücken, maskierte der Schlüssel mit 200.000 Werten 494 Zeilen pro Sekunde und stellte 1.382 wieder her.
 Jeder Aufruf liest zuerst den Änderungszähler des Schlüssels, 0,51 ms im Median, und übernimmt, was sich seither
-geändert hat: 1,87 ms für einen neuen Wert und 2,11 ms für 100, ebenfalls im Median.
+geändert hat: 1,87 ms für einen neuen Wert und 2,11 ms für 100, ebenfalls im Median. Seit Latet 0.18.0 enthält
+der Index auch die Fingerabdrücke der kompakten Schlüssel des Tresors ([Grenzen](#grenzen)), die ein Tresor mit
+Adressen wie dieser nicht hat: Ein Tresor mit Telefonnummern oder IBANs belegt mehr.
 
 In einem Aufruf bereits maskierter Texte werden nur die neuen erneut gelesen, aber jeder der anderen
 wird trotzdem nachgeschlagen und mit dem verglichen, was der Schlüssel maskiert hat: 500 bereits
 maskierte Texte und ein neuer brauchten 168 ms, der neue allein 6,1 ms (Mediane von drei Läufen).
+
+Eine geprüfte Wiederherstellung ([die Antwort eines Modells](#die-antwort-eines-modells)) liest mehr
+als die Ersatzwerte, wie sie ausgegeben wurden. Gemessen mit Latet 0.18.0 auf demselben Rechner, mit
+einem Schlüssel von 200.000 Werten, den Zeilen und Dokumenten von oben, gegen die vorherige Version,
+in drei Runden (Mediane von drei): Eine nicht geprüfte Wiederherstellung schaffte 2.775 Zeilen pro
+Sekunde, einen Aufruf mit 500 Zeilen in 178 ms und ein Dokument in 32 ms (die vorherige Version:
+2.970, 166 und 32); geprüft 1.278 Zeilen pro Sekunde, 376 ms und 47 ms. Ein Aufruf mit 100 Antworten
+von etwa 115 Wörtern, jede mit ihrem Prompt als `shown`, brauchte 362 ms, wo die vorherige Version
+dieselben Antworten in 69 ms wiederherstellte. Ein Maskierungsaufruf, der 100 neue IBANs speichert,
+brauchte 900 ms gegenüber 672: Jeder neue Ersatzwert einer Telefonnummer, einer IBAN, einer
+Kartennummer, einer Umsatzsteuer-Identifikationsnummer oder einer Ausweisnummer wird beim Ziehen in
+PostgreSQL geprüft, damit er nie den kompakten Schlüssel eines anderen Eintrags bekommt.
 
 Auf einer Linux-Maschine addieren sich die Worker. Gemessen in Docker auf demselben Rechner (eine
 virtuelle Linux-Maschine mit 20 Prozessoren und 16 GB, PostgreSQL 18.6 und Valkey 9.1.2 in Containern
@@ -449,3 +690,17 @@ gleich lässt, wird ein Wert, den eine ältere Instanz schreibt, von den neueren
 ihn im Speicher halten, aber nicht in PostgreSQL, bis der Bereich des Schlüssels neu aufgebaut wird.
 Wenn die API für Anwendungen genutzt wird, stoppen Sie jede ältere Instanz, bevor die neuen starten,
 auch wenn die Tabellen gleich bleiben.
+
+Latet 0.18.0 ändert die Tabellen ebenfalls: Migration 020 fügt eine Tabelle für die kompakten
+Schlüssel der Tresore hinzu (die, über die [die Antwort eines Modells](#die-antwort-eines-modells)
+einen Ersatzwert in anderer Schreibweise findet), und einen Index der Einträge jedes Tresors nach Typ,
+den sie beim Laufen aufbaut: etwa 5 s für 2 Millionen Einträge, 10 bis 25 s für 10 Millionen, 1 bis 2
+Minuten auf langsamen Festplatten; Migration 021 gibt jedem API-Schlüssel die Einstellung
+`check_every_unmask`, ausgeschaltet. Stoppen Sie jede Instanz, führen Sie `latet server migrate` einmal
+mit 0.18.0 aus und starten Sie dann alle damit
+([aktualisieren](../concepts/server-operations/#aktualisieren-und-instanzen-hinzufügen)). Die erste
+Instanz, die den Bereich eines Schlüssels aufbaut, erstellt danach die kompakten Schlüssel seines
+Tresors im Hintergrund, einmal. Bis sie erstellt sind, wird jeder Text, den eine Wiederherstellung
+dieses Schlüssels prüft, mit `not-checked` beantwortet, ohne einen Ersatzwert aus einer anderen
+Schreibweise, und eine nicht geprüfte Wiederherstellung arbeitet wie zuvor: Ein n8n-Workflow mit
+Unmask in der Node-Version 2 schickt seine Items so lange an Needs Review.

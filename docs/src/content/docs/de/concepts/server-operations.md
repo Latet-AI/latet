@@ -510,7 +510,12 @@ Das Log meldet einmal, wenn der Index eines Bereichs nicht mehr genutzt wird (`t
 of <id> is not used (<why>): its lookups go to PostgreSQL until it is built again`), und einmal,
 wenn er wieder genutzt wird. Ein Tresor über 16.777.216 Fingerabdrücken, etwa acht Millionen Werten,
 bekommt keinen Index, solange sein Bereich besteht: Seine Suchen gehen an PostgreSQL, und ein neuer
-Bereich versucht es einmal erneut. Der Tresor einer Person, der vor Latet 0.10.0 angelegt wurde und
+Bereich versucht es einmal erneut. Seit Latet 0.18.0 haben auch die kompakten Schlüssel eines Tresors
+Fingerabdrücke, die in diesen 16.777.216 mitzählen: Eine Telefonnummer fügt bis zu vier hinzu, eine
+IBAN oder eine Kartennummer zwei, eine Person einen für jedes Wort mit mindestens 3 Buchstaben ihres
+Ersatzwerts (zwei oder drei). Ein Tresor, dessen Wörter passen, dessen Wörter und kompakte Schlüssel
+zusammen aber nicht, bekommt einen Index nur seiner Wörter, und seine kompakten Schlüssel werden in
+PostgreSQL nachgeschlagen. Der Tresor einer Person, der vor Latet 0.10.0 angelegt wurde und
 dessen Werte noch keine Wörter haben, wird wie bisher ganz im Speicher gehalten, bis seine Wörter
 und Fingerabdrücke einmal auf einer Instanz erzeugt sind; der danach aufgebaute Bereich der Person
 arbeitet mit PostgreSQL. 0.11 bildet die Wörter keines Schlüssels neu ([einen Server
@@ -586,6 +591,41 @@ nicht kennt, geht an das Sicherheitsteam, einschließlich der Werte
 ([Zentrale Freigaben](../../enterprise/approvals/#neu-in-anfragen)). Um zu einer Version vor 0.16.0 zurückzukehren,
 spielen Sie die vor dem Update erstellte Kopie wieder ein, wie bei jeder Version, die die Tabellen ändert: Sie enthält
 die Einstellungen so, wie sie vor der Umstellung auf `ask` waren, und eine frühere Version kann sie lesen.
+
+**Auf 0.18.0.** Die Tabellen von Latet 0.18.0 ändern sich. Migration 020 fügt eine Tabelle für die kompakten
+Schlüssel jedes Tresors hinzu, dem einer Person wie dem eines API-Schlüssels (die schlüsselabhängigen Hashes, über die
+[die Antwort eines Modells](../../applications/#die-antwort-eines-modells) einen Ersatzwert in anderer Schreibweise
+findet), und baut beim Laufen einen Index der Einträge jedes Tresors nach Typ auf: etwa 5 s für 2 Millionen Einträge,
+10 bis 25 s für 10 Millionen, 1 bis 2 Minuten auf langsamen Festplatten; Migration 021 gibt jedem API-Schlüssel die
+Einstellung `check_every_unmask`, ausgeschaltet
+([jede Wiederherstellung eines Schlüssels, geprüft](../../applications/#jede-wiederherstellung-eines-schlüssels-geprüft));
+Migration 704 fügt eine Spalte hinzu, in der jede Freigabe des Unternehmens versiegelt und getrennt von der Freigabe
+festhält, was ihre Entscheidung geprüft hat (eine Verlängerung liest es, ein Lesen der Freigaben nie), auf jedem
+Server, mit oder ohne Lizenz. Halten Sie jede Instanz an, führen Sie `latet server migrate` einmal mit 0.18.0 aus und starten Sie alle damit. Keine
+Instanz einer früheren Version darf auf
+den neuen Tabellen laufen (eine, die gestartet ist, während die Migration lief, und die `latet server migrate` nennt,
+bevor es mit 1 endet): Sie wartet auf diesen Index, um einen neuen Wert zu speichern, schreibt danach keine kompakten
+Schlüssel für die Werte, die sie speichert, und legt keine für die Ersatzwerte still, die sie vergisst oder neu
+vergibt, während die Instanzen von 0.18.0 die Schlüssel eines Tresors für vollständig halten. Halten Sie sie an
+und starten Sie sie mit 0.18.0. Nach dem Start erstellt die erste Instanz, die einen Bereich aufbaut, die kompakten
+Schlüssel seines Tresors im Hintergrund, einmal, eine Instanz nach der anderen; bis sie erstellt sind, wird jeder
+Text, den eine Wiederherstellung dieses Schlüssels prüft, mit `not-checked` beantwortet, ohne einen Ersatzwert aus
+einer anderen Schreibweise. Dasselbe gilt für die Unterhaltungen eines Agenten in diesem Bereich: Bis die
+Schlüssel seines Tresors erstellt sind, wird jede Antwort in einer Unterhaltung, die einen Ersatzwert einer
+Telefonnummer, einer IBAN, einer Karte, einer USt-IdNr. oder einer Ausweisnummer enthält, als `not-checked`
+gemeldet (im Dashboard, in den Ereignissen und im SIEM) und mit `leftovers: hold` angehalten. Eine Instanz
+erstellt die Schlüssel ihrer Tresore nacheinander, die einer wartenden Person vor denen eines wartenden
+API-Schlüssels (ein schon laufender Auftrag endet zuerst); bei einem
+Upgrade mit vielen Personen dauert das Warten also so lange wie diese Warteschlange: Setzen Sie ein gesperrtes
+`hold` (eine Enterprise-Richtlinie) erst, wenn die ersten erstellt sind, oder rechnen Sie bis dahin mit
+solchen Stopps. Ein vor 0.18.0 stillgelegter Ersatzwert (sein Wert vergessen oder der Ersatzwert neu
+vergeben) hat keine kompakten Schlüssel, ein später gezogener Ersatzwert kann also dieselben Buchstaben und Ziffern
+haben. So geschrieben, wie er war, wird der alte Ersatzwert nie wiederhergestellt, denn seine Zeichenkette bleibt
+stillgelegt; anders gegliedert, in einem alten Text, könnte er als der Wert des neueren Ersatzwerts zurückkommen. Dazu
+braucht es eine IBAN oder eine Kartennummer mit mindestens 12 gezogenen Zeichen, deren neuerer Ersatzwert dieselben
+Buchstaben und Ziffern hat wie der alte, mit einer Wahrscheinlichkeit von etwa eins zu 10<sup>12</sup>, oder einen
+neueren Ersatzwert, den das `shown` des Aufrufs enthält: Eine Telefonnummer kommt ohne `shown` nie aus einer anderen
+Schreibweise zurück.
 
 **Eine Version, die etwas deklariert, das vorher freigegeben wurde** (ihr Änderungsprotokoll sagt es): Ersetzen Sie
 alle Instanzen zusammen. Eine Instanz der älteren Version hält einen solchen Teil noch für freigabepflichtig, während
@@ -804,7 +844,9 @@ Mit der Begriffssynchronisierung von Latet Enterprise richten Sie einen Alarm f�
 liegt: Diese Instanz hat die synchronisierten Begriffe nie geladen oder maskiert ältere, als der Server hat.
 
 Jede Wiederherstellung über die API für Anwendungen ist ein Eintrag `apps.unmasked` im
-Administrationsprotokoll, mit dem Token und der Zahl der wiederhergestellten Werte, und jedes
+Administrationsprotokoll, mit dem Token, der Zahl der gelesenen Texte und der wiederhergestellten
+Werte und bei einer geprüften Wiederherstellung der Zahl der aufgelisteten Stellen, an denen ein
+Ersatzwert geblieben sein kann (`unrestored`, mit den Texten `not-checked` darunter), und jedes
 Vergessen ein Eintrag `apps.forgotten`, mit dem Token und der Zahl der aus dem Tresor des Schlüssels
 entfernten Werte; Analysieren und Maskieren
 werden nur in den Metriken gezählt (`latet_apps_texts_total` und `latet_apps_values_total`, nach Operation,

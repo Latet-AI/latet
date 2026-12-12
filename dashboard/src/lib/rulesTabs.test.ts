@@ -146,7 +146,7 @@ describe('projectDirtyTabs', () => {
     const sections: readonly string[] = PROJECT_TABS.flatMap((tab) => tab.anchors)
     for (const section of Object.values(PROJECT_FIELD_SECTIONS)) expect(sections).toContain(section)
     const unplaced = Object.keys(personalDraftOf(null)).filter((field) => !(field in PROJECT_FIELD_SECTIONS))
-    expect(unplaced.sort()).toEqual(['disabled_secret_rules', 'id_regions', 'include_private_ips', 'ner', 'ocr', 'phone_regions', 'pii', 'unknown_members'])
+    expect(unplaced.sort()).toEqual(['disabled_secret_rules', 'id_regions', 'include_private_ips', 'leftovers', 'ner', 'ocr', 'phone_regions', 'pii', 'unknown_members'])
   })
 })
 
@@ -205,6 +205,7 @@ describe('dirtyTabs', () => {
     expect(FIELD_SECTIONS.terms).toBe(ANCHORS.terms)
     expect(FIELD_SECTIONS.profile).toBe(ANCHORS.profile)
     expect(FIELD_SECTIONS.data_tools).toBe(ANCHORS.data)
+    expect(FIELD_SECTIONS.leftovers).toBe(ANCHORS.data)
     expect(FIELD_SECTIONS.auto_mode_review).toBe(ANCHORS.identity)
   })
 })

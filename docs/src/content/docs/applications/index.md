@@ -58,7 +58,9 @@ printf 'Authorization: Bearer %s' "$(cat shop.key)" | curl -sS -H @- \
 `printf`, which the shell runs itself, hands the header to curl on its standard input (`-H @-`), so
 the token is not on curl's command line, where other users of the computer could read it. The fakes
 are the key's own: another key, or another server, gives other ones. With a token that may unmask,
-the same text sent to `/_latet/apps/v1/unmask` comes back as it was, with `"restored": 2`.
+the same text sent to `/_latet/apps/v1/unmask` comes back as it was, with `"restored": 2`; sent with
+`"check": true`, its answer also says, in an empty `unrestored`, that no fake is left in it
+([a model's answer](#a-models-answer)).
 
 ## API keys and tokens
 
@@ -161,19 +163,209 @@ and then sent to a model through Latet's gateway is masked again there, and the 
 back with the API's fakes in it. A RAG application therefore sends the masked text to the model
 directly and unmasks the answer through the API ([RAG](rag/)).
 
+## A model's answer
+
+Unmask puts a fake back where the text holds it as it was given, in capitals or small letters too, or
+encoded in a link. A model does not always write it so: it may regroup an IBAN in fours, drop a phone
+number's country code, call a person by the first name alone, or write a city's name in its own
+language. Such a fake is no leak, since the real value never reached the model, but left in the
+answer it gives a person or a file a wrong value: a customer greeted by the fake's first name, a fake
+IBAN in payment instructions.
+
+Since Latet 0.18.0, an unmask can be **checked**: it then puts such a fake back where that is safe,
+in the layout the model chose, and lists the places where a fake may still be. An unmask is checked
+when it sends `"check": true` or `shown` (below), or when an administrator had every unmask of its key
+checked ([below](#every-unmask-of-a-key-checked)); any other is restored as Latet 0.17 restored it,
+each result its text and `restored` alone, at the same speed. A checked unmask takes longer: about
+twice as long for log lines ([how fast it is](#how-fast-it-is)).
+[Restoring answers](../concepts/restoring-answers/#what-comes-back-what-is-reported-what-is-not-detected)
+has the table of what comes back, what is listed and what is not detected, here and in agents'
+conversations.
+
+Send beside the texts, in `shown`, the masked text the model was given for each one:
+
+```sh
+printf 'Authorization: Bearer %s' "$(cat support.token)" | curl -sS -H @- \
+  -H "Content-Type: application/json" \
+  -d '{"texts": ["Done: the refund of tommaso.gallo@margie-6e5a.example goes to IT17 F394 5471 0873 2035 6678 487.",
+                 "We will call 351 555 0123 back."],
+       "shown": ["Refund the order of tommaso.gallo@margie-6e5a.example to IT17F3945471087320356678487, please.",
+                 null]}' \
+  https://latet.acme.lan/_latet/apps/v1/unmask
+```
+
+```json
+{"results": [{"text": "Done: the refund of mario.rossi@acme.it goes to IT60 X054 2811 1010 0000 0123 456.",
+              "restored": 2, "restored_parts": 0, "unrestored": []},
+             {"text": "We will call 351 555 0123 back.", "restored": 0, "restored_parts": 0,
+              "unrestored": [{"type": "PHONE", "class": "pii", "start": 13, "end": 25, "reason": "ambiguous"}]}]}
+```
+
+The IBAN comes back in the model's groups of four. The phone number of the second text, written
+without its country code and sent with no masked text, may be a fake of the key or any other number:
+it stays as written, and its place is listed.
+
+**What comes back from another layout.** The fakes of phone numbers, IBANs, card numbers, VAT numbers
+and national IDs, written with their letters and digits in order (the fake's loose key) but in another
+case or with other separators (spaces, dashes, dots, slashes and parentheses, one or two between two
+characters, never a line break), and a phone number without its country code too. The value comes
+back in the model's layout and case. A fake comes back so only when all of these hold, and is listed
+`ambiguous` otherwise:
+
+- `shown` holds it, and 8 or more of its letters and digits were drawn at random (those Latet keeps
+  from the value, such as a phone number's country code and first digit, or computes, such as check
+  digits, do not count); or, where `shown` does not hold it, it is an IBAN or a card number with 12
+  or more drawn,
+  written with all its letters and digits: most IBANs and card numbers, not a 15-character IBAN or a
+  13-digit card number, and never a phone number, a VAT number or an ID. A run of digits that
+  belongs to nobody (an order number, a date) can equal the digits of a short fake by chance, and
+  would otherwise come back as another customer's real number;
+- its loose key is that of the fakes of one value of the key's vault alone (one number met in two
+  layouts counts as one), and not that of a value the vault knows or of a fake it retired;
+- the run holds no value the vault knows, of any kind, and has as many letters and digits as the
+  value;
+- no letter or digit is glued to it, and no number continues it across a separator
+  (`347 555 1234 99` is a longer number).
+
+With `shown`, a person whose fake it holds also comes back by a part of the name of 3 letters or
+more, written alone (`Dear Luca,` for the fake `Luca Ferri` gives the real first name), with `'s`,
+as `Ferri, Luca`, or after an initial (`L. Ferri` gives the real initial and surname). A part that is
+an ordinary word never comes back alone: with the fake `Luca Gentile`, `Gentile cliente` stays as
+written, and with `shown` is listed `name-part`. Without `shown`, a name comes back whole only, as a
+part alone may be an ordinary word or another person's. A part that two people of `shown` share, or
+a number two values claim, is not restored. A title before a name (`Mr.`, `Dott.`, `Dear`) is never
+listed.
+
+**Strict data mode.** On a key whose rules mask every value of JSON documents, tables and `data`
+texts ([strict data mode](../concepts/production-data/#strict-data-mode)), a code of 8 letters and
+digits or more that `shown` holds comes back regrouped as an IBAN does, and an amount of 4 digits
+or more that `shown` holds comes back by its value when the model wrote it with other separators
+(`9.974,76` for `9974.76`), in the model's layout. The same amount rounded or cut (`9,975` or `9974`)
+is listed `number`; an amount of 3 digits or fewer is neither restored nor listed.
+
+A fake without a digit has no loose key: a value with no digit in a field you type as one of these
+kinds (an `iban` column that says `DEFERRED PAYMENT`, with `{name: iban, type: IBAN}`) gets a fake of
+letters alone, which comes back only as it was given, and in another layout is left as written and
+not listed.
+
+**What may be left: `unrestored`.** Each result lists the places of the text answered where a fake of
+the key may still be, sorted by where they start: `{"type", "class", "start", "end", "reason"}`, in
+code points of that text. `type` and `class` are those of the value the fake may stand for, empty
+where none is known. The text there is never given, and each place has one reason:
+
+| Reason | What it is | Without `shown` |
+| --- | --- | --- |
+| `ambiguous` | A fake in another layout that is not restored, as it may be another value's or no fake at all (a phone number without `shown`, a number two values share), or a part of a name two people of `shown` share. | Listed |
+| `name-part` | A word of 3 letters or more that is a part of a person's fake, not restored. With `shown`, a word that `shown` holds in clear is not listed. | Listed for the words of persons' fakes, but for a word in small letters and an ordinary word |
+| `digits` | The last 4 digits or more of a fake `shown` holds, the rest of it absent (`card ending in 4821`). | Not checked |
+| `number` | An amount of strict data mode that `shown` holds, of 4 digits or more, written rounded or cut (`9,975` or `9974` for `9974.76`). | Not checked |
+| `accents` | A word of a fake `shown` holds, written with other accents or none (`Nicolo` for `Nicolò`). | Not checked |
+| `translated` | A city of `shown` written by its name in another language (`Lucques` for `Lucca`). | Not checked |
+| `not-checked` | The text, or its `shown` entry, could not be read whole: the place spans the whole text answered, with an empty `type` and `class`. | Listed |
+
+An empty `unrestored` means that the whole text was checked and nothing was found. Each place is left
+as the model wrote it: hold a text that has places for a person to read before it reaches a customer
+or a file.
+
+**`not-checked`.** A call looks up only so much of the key's vault, and a text read in part is never
+answered as checked. Its texts are read in their order, each with its `shown` entry right after it,
+and of their letters and digits only the runs that hold a digit are looked up, as every loose key
+holds one. A text and its `shown` entry count together. A call of 1,000 ordinary replies (about 115
+words, with an amount, a date, a reference and an IBAN each) is checked whole, sent alone or each
+with its prompt as `shown` (instructions, the same for every text or each text's own, then a
+customer's message as long as the reply). Longer or more varied texts and prompts give fewer. Past
+what the call looks up, a text and every text after it are `not-checked`, unmasked with no fake
+restored from another layout; the texts read before it stay checked. Send a very long text in a call
+of its own, and send fewer texts in a call when `not-checked` places come back. A check that failed
+makes every text of the call
+`not-checked`, as do texts so many or so long that the call's lookups of the fakes as they were
+given pass their bounds; and so is every text right after the upgrade to 0.18.0, until the server
+has made the vault's new keys ([upgrading a server](#upgrading-a-server)).
+
+**`shown`.** A list as long as `texts`: for each text, the masked text the model was given, its
+prompt, or `null` where there is none. Leave the key out when no text has one: `"shown": null` is
+refused (400). An empty string is an entry like any other. `shown` counts toward the call's body
+limit. Latet reads an entry only for the fakes it holds as they were given and the words it holds in
+clear: nothing of it is restored, answered, kept or logged. It adds restores and checks for the fakes
+it holds: every text is still restored from the whole vault and checked whether `shown` is given or
+not. Without it, a phone number in another layout is listed rather than restored, and in a vault of
+many people most common first names are a part of some fake, so a reply that names anyone, a support
+agent signing with a first name say, gets a `name-part` place. With it, the words `shown` holds in
+clear, such as that name in the model's instructions, are not listed.
+
+**An entry from the same text.** Each entry must be the masked text the model was given for that very
+text. A wrong entry is caught, as `shown_mismatch` (below), only where the answer holds a whole fake
+of the key that the entry does not. An answer that holds none, one that names the customer by the
+first name alone say, is read as if the model had been given the wrong entry: a first name, or a
+number in another layout, of another customer's fake can come back in it as that customer's real
+value, and a word the wrong entry holds in clear is not listed.
+
+**`shown_mismatch`.** A result says `"shown_mismatch": true` when its text holds a whole fake of the
+key that its `shown` entry does not: the entry is not the masked text this answer came from
+(another item's, the text in clear, an empty one). Where it is flagged, the text is restored and
+checked as without `shown`, so the parts of another text's names never land in it. A text with no
+fake and an entry with none match: a ticket with no personal data is not flagged. The field is absent
+otherwise.
+
+**`restored_parts`.** A checked result also counts the places where a part of a person's fake came
+back alone (a first name, a surname, an initial with its surname): `Dear Luca` and `thanks, Luca` in
+one text are two, where `restored` counts that person once. A part comes back alone only for the
+persons of `shown`, from the entry's fakes: an application that wants a person to read such an answer
+first sends it to review when the count is above 0, as the n8n node's *A Name Used Alone* does.
+
+**Ask the model to keep values as they are.** Latet adds nothing to a model's prompt. A line such as
+this one, in your own prompt, leaves fewer fakes to restore or to list:
+
+```text
+Copy names, numbers, e-mail addresses and IBANs exactly as written; do not reformat or translate them.
+```
+
+`latet-client` 0.2.0 asks for the check in every unmask, sends `shown` and reads these fields
+([RAG](rag/)), and the n8n nodes of version 2 do the same and send an item that may hold a fake to a
+Needs Review output ([n8n](n8n/)). A server before Latet 0.18.0 answers none of `unrestored`,
+`restored_parts` and `shown_mismatch`.
+
+### Every unmask of a key, checked
+
+An application written for Latet 0.17, such as an n8n node of version 1 or `latet-client` 0.1.0,
+sends neither `check` nor `shown`: its unmask is not checked, so a fake the model rewrote stays in
+the text, and nothing says so. An administrator can have every unmask of its key checked, with no
+change to the application:
+
+```sh
+latet server --server https://latet.acme.lan keys check-every-unmask "Shop" on
+```
+
+Each unmask of the key then restores as `"check": true` does, and answers `unrestored`; an older
+client reads the text and `restored`, and leaves the other fields unread, so a place where a fake may
+be left goes on unseen. Prefer a client that reads them, and use this for the time it takes to move
+to one. `off` turns it back. `keys list` marks such a key `checks every unmask`, every instance
+applies the change within seconds, and the administration log records it (`key.updated`, with
+`check_every_unmask`).
+
 ## Who can learn what
 
 **Unmask** gives the real values of the key's own fakes, whatever call or conversation of the key
 made them, last year's too. It reaches no other key's fakes and no person's: text that is not one of
-the key's fakes is left as it is. A person's name comes back whole only: one of its parts alone (a
-first name) may be an ordinary word, or another person's, and stays as it is. Every unmask is written
-in the administration log before its answer is sent (`apps.unmasked`, with the token, how many texts
-and how many values; never a text or a value), and a log that cannot take it refuses the call (503).
+the key's fakes is left as it is. A person's name comes back whole only, or by a part where the
+call's `shown` holds that person's fake: one of its parts alone (a first name) may be an ordinary
+word, or another person's. Every unmask is written in the administration log before its answer is
+sent (`apps.unmasked`, with the token and counts: the texts and the values restored, and for a
+checked unmask the texts sent with `shown`, the values restored from another layout, the parts of
+names restored alone, the places listed in `unrestored`, the texts `not-checked` and those with
+`shown_mismatch`; never a text or a value), and a log that cannot take it refuses the call (503).
 The key's first token, which may scan, mask and unmask, also serves agents through the gateway: their
 answers are restored as any agent's are, with no administration log entry for each restore. A token
 made with `keys add-token` never does, so each of its restores is an `apps.unmasked` entry. Give
 `unmask` to the tools of the people who may see the real data, and read the log with
 `latet server log --action apps.unmasked`.
+
+**What `unrestored` tells.** A token that may only unmask learns from it which words of a text are a
+part of some person's fake of the key (`name-part`), and that a number may be one of its fakes in
+another layout (`ambiguous`): never which fake, nor why it was not restored, as each place has one
+reason and no more. That is little next to what the same token can already do: unmask a list of
+guessed fakes and see which come back. `shown` gives it nothing more: the parts of a name it brings
+back, the token gets by unmasking the whole name.
 
 **Mask reveals something too.** With a token that may mask and access to the masked logs, someone can
 confirm a guess: mask `mario.rossi@acme.it` and search the logs for its fake. If it is there, Mario
@@ -206,7 +398,10 @@ secret key, about 15 MB for a million values. A call's words are looked up among
 word with no print is no value's and no fake's, and PostgreSQL is not asked for it. The values and
 fakes whose words have one are read from PostgreSQL, all of the call's at once, and each is decrypted
 and compared with the text before it masks or restores anything, since two words can share a print.
-Neither the prints nor PostgreSQL's index of the words hold a word in clear. Before each call the
+Neither the prints nor PostgreSQL's index of the words hold a word in clear. Since Latet 0.18.0 the
+prints also hold the vault's loose keys, by which a checked unmask finds a fake in another layout
+([a model's answer](#a-models-answer)): a run with no print is no entry's, and PostgreSQL is asked
+only for the others. Before each call the
 instance reads the key's change counter in PostgreSQL and takes in what the other instances kept or
 forgot since, so a value kept on one instance before a call starts is found by that call on any other,
 even when the message that told of it was lost. A key with few values works the same way: only a
@@ -270,9 +465,13 @@ gateway meanwhile has already sent that value's fake, which no unmask restores l
   call's new values each before the next value is refused. An index of a vault's prints is built up to
   16,777,216 prints, about eight million values of the kind [how fast it is](#how-fast-it-is)
   measures: past that, no index is built while the key's space lasts, and its calls look their words
-  up in PostgreSQL alone, more slowly.
+  up in PostgreSQL alone, more slowly. Since Latet 0.18.0 the loose keys count in it too: a phone
+  number adds up to four prints, an IBAN or a card number two, a person one for each word of 3
+  letters or more of its fake (two or three). A vault whose words fit and whose words and loose keys
+  do not gets an index of its words alone, and its loose keys are looked up in PostgreSQL.
 - **A call** takes at most 1,000 texts and the server's `apps_request_mb` (8 MiB unless its settings
-  say otherwise, never more than its `max_request_mb`): a call waits in memory for the key's thread,
+  say otherwise, never more than its `max_request_mb`; an unmask's `shown` counts in it): a call waits
+  in memory for the key's thread,
   and `latet-client` splits a longer list into calls of 8 MiB at most. Texts whose words name more
   than 100,000 values or fakes of the vault are refused whole with 422, in fixed words that name no
   value: nothing of the call is masked or restored, so send fewer texts in a call. A 503 is another
@@ -320,11 +519,23 @@ opens: in 1.5 seconds at 1,000,000 values (the median of three openings, 1.42 to
 the key's calls look their words up in PostgreSQL alone: in an earlier run of this measurement on Latet 0.11,
 with the prints turned off, the key of 200,000 values masked 494 lines a second and unmasked 1,382. Each call
 first reads the key's change counter, 0.51 ms at the median, and takes in what changed since: 1.87 ms for one
-new value and 2.11 ms for 100, at the median too.
+new value and 2.11 ms for 100, at the median too. Since Latet 0.18.0 the index also holds the prints of the
+vault's loose keys ([limits](#limits)), which a vault of addresses like this one does not have: a vault of phone
+numbers or IBANs takes more.
 
 In a call of texts masked before, only the new ones are read again, but each of the others is still
 looked up and checked against what the key masked: 500 texts masked before and one new took 168 ms,
 the new one alone 6.1 ms (medians of three runs).
+
+A checked unmask ([a model's answer](#a-models-answer)) reads more than the fakes as they were given.
+Measured with Latet 0.18.0 on the same computer, a key of 200,000 values, the lines and documents
+above, against the release before it, in three rounds (medians of three): an unmask that is not
+checked gave 2,775 lines a second, a call of 500 lines in 178 ms and a document in 32 ms (the release
+before: 2,970, 166 and 32); checked, 1,278 lines a second, 376 ms and 47 ms. A call of 100 replies of
+about 115 words, each with its prompt as `shown`, took 362 ms, where the release before unmasked the
+same replies in 69 ms. A mask call that keeps 100 new IBANs took 900 ms, against 672: each new fake
+of a phone number, an IBAN, a card number, a VAT number or an ID is checked in PostgreSQL as it is
+drawn, so that it never takes another entry's loose key.
 
 On one Linux machine, workers add up. Measured in Docker on the same computer (a Linux virtual
 machine of 20 processors and 16 GB, PostgreSQL 18.6 and Valkey 9.1.2 in containers beside it), with
@@ -388,3 +599,14 @@ While instances of two versions run side by side, which a release that keeps the
 value an older instance writes is found by the newer ones while they hold it in memory, but not in
 PostgreSQL until the key's space is built again. When the applications API is in use, stop every
 older instance before the new ones start, even when the tables stay the same.
+
+Latet 0.18.0 changes the tables too: migration 020 adds a table for the vaults' loose keys (those by
+which [a model's answer](#a-models-answer) finds a fake in another layout) and an index of each
+vault's entries by type, which it builds as it runs: about 5 s for 2 million entries, 10 to 25 s for
+10 million, 1 to 2 minutes on slow disks; migration 021 adds each API key's setting
+`check_every_unmask`, off. Stop every instance, run `latet server migrate` once with 0.18.0, and
+start them all with it ([upgrading](../concepts/server-operations/#upgrading-and-adding-instances)).
+The first instance that builds a key's space then makes its vault's loose keys in the background,
+once. Until they are made, every text an unmask of that key checks is answered `not-checked`, with no
+fake restored from another layout, and an unmask that is not checked works as before: meanwhile an
+n8n workflow with Unmask in node version 2 sends its items to Needs Review.

@@ -5,181 +5,71 @@ A fake person, user name, street or town is drawn from the lists of its original
 English one, and an address keeps the shape of its country.
 """
 
+import unicodedata
 from dataclasses import dataclass
 
-ITALIAN_FIRST_NAMES = (
-    "Luca",
-    "Marco",
-    "Giulia",
-    "Francesca",
-    "Alessandro",
-    "Chiara",
-    "Matteo",
-    "Sara",
-    "Andrea",
-    "Elena",
-    "Davide",
-    "Valentina",
-    "Simone",
-    "Martina",
-    "Federico",
-    "Laura",
-    "Stefano",
-    "Silvia",
-    "Paolo",
-    "Anna",
-    "Giorgio",
-    "Elisa",
-    "Roberto",
-    "Marta",
-    "Fabio",
-    "Alessia",
-    "Riccardo",
-    "Ilaria",
-    "Daniele",
-    "Serena",
-    "Lorenzo",
-    "Beatrice",
-    "Tommaso",
-    "Camilla",
-    "Nicola",
-    "Federica",
-    "Emanuele",
-    "Roberta",
-    "Pietro",
-    "Monica",
-    "Mario",
-    "Giuseppe",
-    "Antonio",
-    "Maria",
-    "Lucia",
-)
-
-ENGLISH_FIRST_NAMES = (
-    "James",
-    "Olivia",
-    "William",
-    "Emma",
-    "Oliver",
-    "Sophia",
-    "Henry",
-    "Amelia",
-    "Lucas",
-    "Isabella",
-    "Benjamin",
-    "Mia",
-    "Samuel",
-    "Charlotte",
-    "Daniel",
-    "Harper",
-    "Jack",
-    "Evelyn",
-    "Thomas",
-    "Abigail",
-    "Michael",
-    "Emily",
-    "David",
-    "Grace",
-    "Joseph",
-    "Chloe",
-    "Ethan",
-    "Lily",
-    "Noah",
-    "Hannah",
-    "Laura",
-    "Sarah",
-    "John",
-    "Mary",
-    "Paul",
+from latet.engine.surrogates.data.name_lists import (
+    ENGLISH_FIRST_NAMES,
+    ENGLISH_LAST_NAMES,
+    ITALIAN_FIRST_NAMES,
+    ITALIAN_LAST_NAMES,
 )
 
 FIRST_NAMES = ITALIAN_FIRST_NAMES + ENGLISH_FIRST_NAMES
-
-ITALIAN_LAST_NAMES = (
-    "Bianchi",
-    "Romano",
-    "Colombo",
-    "Ricci",
-    "Marino",
-    "Greco",
-    "Bruno",
-    "Gallo",
-    "Conti",
-    "DeLuca",
-    "Mancini",
-    "Costa",
-    "Giordano",
-    "Rizzo",
-    "Lombardi",
-    "Moretti",
-    "Barbieri",
-    "Fontana",
-    "Santoro",
-    "Mariani",
-    "Rinaldi",
-    "Caruso",
-    "Ferrara",
-    "Galli",
-    "Martini",
-    "Leone",
-    "Longo",
-    "Gentile",
-    "Martinelli",
-    "Vitale",
-    "Serra",
-    "Coppola",
-    "DeSantis",
-    "Marchetti",
-    "Parisi",
-    "Villa",
-    "Conte",
-    "Ferri",
-    "Fabbri",
-    "Bianco",
-    "Rossi",
-    "Russo",
-    "Esposito",
-    "Ferrari",
-)
-
-ENGLISH_LAST_NAMES = (
-    "Smith",
-    "Johnson",
-    "Williams",
-    "Brown",
-    "Jones",
-    "Miller",
-    "Davis",
-    "Wilson",
-    "Anderson",
-    "Taylor",
-    "Thomas",
-    "Moore",
-    "Martin",
-    "Jackson",
-    "Thompson",
-    "White",
-    "Harris",
-    "Clark",
-    "Lewis",
-    "Walker",
-    "Hall",
-    "Young",
-    "Allen",
-    "King",
-    "Wright",
-    "Scott",
-    "Green",
-    "Baker",
-    "Adams",
-    "Nelson",
-    "Bennett",
-    "Carter",
-    "Mitchell",
-    "Turner",
-)
-
 LAST_NAMES = ITALIAN_LAST_NAMES + ENGLISH_LAST_NAMES
+
+# Ordinary words of the five languages (English, Italian, German, French, Spanish) that are, or may be, a part of a
+# person's name, casefolded: such a part of a fake is restored only inside the whole fake, never alone ("Gentile
+# cliente" is a greeting, not Luca Gentile's surname), and a guard reports it alone only for a person in scope
+# (``rehydrate.restores_for``, ``guard.leftovers``). An explicit list, no dictionary behind it. The lists drawn from
+# since 0.18.0 (``name_lists``) need none of it: no name of theirs is one of these words, and no surname of theirs is a
+# noun or an adjective of the five languages (the build leaves them out by Wikidata's lexemes and review:
+# scripts/name_lists/dictionary_surnames.csv). The names below are those of the lists before 0.18.0, which the fakes
+# kept in a vault since then still hold.
+ORDINARY_WORDS = frozenset(
+    {
+        # The surnames of the lists before 0.18.0 that are a common noun or adjective of a dictionary of one of the five
+        # languages, singular and plural alike. Italian ("vini rossi", "la costa", "effetto serra", "il conte", "carne
+        # ai ferri", a drink: "martini"):
+        *("barbieri", "bianchi", "bianco", "bruno", "caruso", "colombo", "conte", "conti", "coppola", "costa"),
+        *("fabbri", "ferri", "fontana", "galli", "gallo", "gentile", "greco", "leone", "lombardi", "mancini"),
+        *("marino", "martini", "moretti", "ricci", "romano", "rossi", "russo", "serra", "villa", "vitale"),
+        # English ("the Green button", "a baker", the bird "martin", a wrestling hold "nelson"), German ("mit allen",
+        # "die Moore", "der Turner") and French ("le carter"):
+        *("allen", "baker", "brown", "carter", "green", "hall", "king", "lewis", "martin", "miller", "moore"),
+        *("nelson", "smith", "turner", "walker", "white", "wright", "young"),
+        # Their first names whose ordinary sense is common: Italian ("una risposta chiara", "la mia"), Spanish
+        # ("en el marco de", "la camilla") and English ("grace", "a lily", "a jack").
+        *("camilla", "chiara", "marco", "mia", "serena", "grace", "jack", "lily"),
+        # Salutations and forms of address that a name may hold. English:
+        *("dear", "dearest", "hello", "hey", "greetings", "sir", "madam", "miss", "mister", "lord", "lady", "dame"),
+        *("doctor", "professor"),
+        # Italian:
+        *("caro", "cara", "cari", "care", "carissimo", "carissima", "carissimi", "carissime", "gentili"),
+        *("gentilissimo", "gentilissima", "gentilissimi", "gentilissime", "egregio", "egregia", "egregi"),
+        *("spettabile", "ciao", "salve", "buongiorno", "buonasera", "signore", "signora", "signori", "signorina"),
+        *("illustre", "pregiatissimo", "pregiatissima", "pregiatissimi", "pregiatissime"),
+        *("signor", "dottore", "dottoressa", "dottor", "professore", "professoressa", "don", "donna"),
+        # German:
+        *("lieber", "liebe", "liebes", "lieben", "sehr", "geehrter", "geehrte", "geehrten", "hallo", "herr", "herrn"),
+        *("frau", "fräulein", "doktor", "guten"),
+        # French:
+        *("cher", "chère", "chers", "chères", "madame", "mademoiselle", "monsieur", "messieurs", "mesdames"),
+        *("bonjour", "bonsoir", "salut", "docteur", "professeur"),
+        # Spanish:
+        *("querido", "querida", "queridos", "queridas", "estimado", "estimada", "estimados", "estimadas", "hola"),
+        *("señor", "señora", "señores", "señorita", "doña", "doctora", "apreciado", "apreciada", "apreciados"),
+        *("apreciadas", "distinguido", "distinguida", "distinguidos", "distinguidas", "buenos", "buenas"),
+    }
+)
+
+
+def ordinary(word: str) -> bool:
+    """Whether ``word``, whatever its case, is one of ``ORDINARY_WORDS``: read as a list's word is written (NFC: `è`,
+    not `e` and U+0300), casefolded (ASCII: lowered, the same)."""
+    read = word.lower() if word.isascii() else unicodedata.normalize("NFC", word).casefold()
+    return read in ORDINARY_WORDS
+
 
 COMPANIES = (
     "Contoso",

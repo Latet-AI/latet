@@ -23,6 +23,7 @@ Ordinary events contain counts, type codes, IDs and project names, never protect
 | `sync` | The server synced a source of terms, or someone removed terms no longer in their source: its `outcome` (`ok`, `failed`, `removed`) and, for a sync that failed, why as `reason`; the source as `rule` (`term-sync:<name>`, or `term-sync` alone for a removal that names no source: every removal but `latet server terms remove --source`; a filter on the prefix `term-sync` catches them all); the terms by type in `masked`, never a term; the person who asked for the sync or removed the terms as `by` ([Term sync](../term-sync/)) |
 | `license` | Installation, removal, invalidity or a changed license state and its reason codes |
 | `admin` | An administration-log entry forwarded to the SIEM, with its chain position |
+| `leftover` | A tool call's input that the Claude Code plugin restored with a place where a replacement value may be left, or that it could not check: `outcome` `tool-input`, and the places by reason in `leftovers` ([SIEM](../siem/#event-fields)). Not a request: Reports do not count it |
 
 Applications API unmask and forget operations are administration actions (`apps.unmasked`, `apps.forgotten`), not additional `apps` events. Decisions on approvals are counted as `approval` and `change`, by who decided where the people setting names them; each sync and each removal of synced terms is a `sync` event.
 
@@ -40,6 +41,7 @@ The recorder's `uncounted` fallback retains the request count without value coun
 | `live-reviewer` | The Live Reviewer refused, abandoned or timed out |
 | `local-reviewer` | The local reviewer stopped the request or could not review it |
 | `settings-changed` | The settings changed while the request was prepared, for example by a term sync; its agent is told to send it again |
+| `leftover` | The rule `leftovers: hold` stopped the answer at a tool call: a fake may be left in the call's input, or its check failed; or it stopped an answer, or the rest of one, that Latet could not read, so could not check (`not-checked`). Its agent is told the tool, or that the answer could not be read, and the reason. A tool call the Claude Code plugin denied for the same cause counts here too |
 | `unread` | Unread content, such as an image or document, under settings that stop it |
 | `unreadable` | An unreadable request body, including one that gives a JSON key twice |
 | `unread-request` | A request body, header, query parameter or route Latet does not read: a shape or content it does not support, or a part no request profile names |

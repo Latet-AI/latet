@@ -58,6 +58,10 @@ un réglage à la valeur par défaut de Latet, écrivez-le dans le fichier.
   valeurs](../../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)). `unknown_members: check`
   ne verrouille rien, puisque chacun peut demander ou refuser. Avec les approbations centralisées, l'équipe de sécurité
   décide de ce qui attend, pour tout le monde ([Nouveau dans les requêtes](../approvals/#nouveau-dans-les-requêtes)).
+- **Appels d'outils où une valeur factice a pu rester :** `leftovers: hold` les arrête avant qu'ils s'exécutent, pour
+  chaque personne et chaque clé d'API et dans chaque projet, et les réglages propres de personne ne les ramènent à
+  `report` ([Bloquer un appel d'outil](../../concepts/restoring-answers/#bloquer-un-appel-doutil)).
+  `leftovers: report` ne verrouille rien.
 
 `latet policy check policy.yaml` lit un fichier avant qu'il soit mis en place : ce qu'il verrouille, ce qu'il laisse à
 chaque personne, de qui les exceptions comptent, et ce qui n'a pas pu y être lu. Un réglage qui contient une erreur, ou

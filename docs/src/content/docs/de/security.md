@@ -271,12 +271,15 @@ Siehe [Projekte](../concepts/projects/#vertrauenswürdig-und-behauptet).
   den Worten an den Agenten die Orte, an denen Latet einen Namen oder Wert aufbewahrt, den der Client
   gewählt hat. Alle drei sind mit dem Schlüssel des Tresors versiegelt (auf einem Server mit dem
   Schlüssel der Identität, bei denen des Unternehmens mit dem Hauptschlüssel des Servers) und begrenzt.
-  Eine Karte wird gelöscht, sobald über sie entschieden oder sie verworfen ist, der Eintrag eines
-  abgelehnten Teils nach seinen 30 Tagen; eine Freigabe bleibt, solange sie gilt (höchstens 90 Tage),
-  dann weitere 30 Tage als abgelaufen, widerrufen oder *Latet jetzt bekannt* aufgeführt. **Geschützte
-  Agenten** zeigt den Wert einer Freigabe nur dort, wo Ihre eigenen Anfragen ihn enthielten, unter den
-  ersten 64 Personen, deren Anfragen ihn enthielten, und nur, solange Ihr Verlauf nicht `off` ist. Nie
-  in den Logs, im Verlauf oder im Administrationsprotokoll.
+  Eine Karte wird gelöscht, sobald über sie entschieden oder sie verworfen ist, was mit einer Karte,
+  über die niemand entscheidet, 30 Tage nach ihrer Öffnung geschieht (von da an zeigt keine Liste sie,
+  und ihre versiegelten Daten werden mit der nächsten Änderung der Karten gelöscht, mit denen sie
+  aufbewahrt wird), der Eintrag eines abgelehnten Teils nach seinen 30 Tagen; eine Freigabe bleibt,
+  solange sie gilt (höchstens 90 Tage), dann weitere 30 Tage als abgelaufen, widerrufen oder *Latet
+  jetzt bekannt* aufgeführt. **Geschützte Agenten** zeigt den Wert einer Freigabe nur dort, wo Ihre
+  eigenen Anfragen ihn enthielten, unter den ersten 64 Personen, deren Anfragen ihn enthielten, und
+  nur, solange Ihr Verlauf nicht `off` ist. Nie in den Logs, im Verlauf oder im
+  Administrationsprotokoll.
 
 **Sicherungen**
 

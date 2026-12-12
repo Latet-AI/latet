@@ -5,6 +5,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from latet.cli import server as cli_server
 from latet.cli.agent import MARKERS
 from latet.ee import server_cli
 from latet.ee.roles import Role
@@ -48,7 +49,7 @@ def cli(cluster, monkeypatch, you):
             raise ServerError(r.status_code, found.get("error", r.text), details)
         return r.json() if r.content else None
 
-    monkeypatch.setattr(server_cli, "admin_call", admin_call)
+    monkeypatch.setattr(cli_server, "admin_call", admin_call)
     return _run
 
 
@@ -129,6 +130,73 @@ def test_two_groups_whose_names_fold_alike_are_named_by_their_id(cli, cluster):
         assert refused.exit_code != 0 and "by its id" in refused.output and "Traceback" not in refused.output
     assert sorted(group.name for group in cluster.people.groups()) == ["Grosskunden", "Großkunden"]
     assert cluster.people.groups_of(priya.id) == []
+
+
+def test_a_scim_group_named_like_a_person_takes_no_role(cli, cluster):
+    """The residual N1 of R2: a SCIM token names its groups as it likes, so a group it calls Emily Carter would take a
+    role or a key meant for her when no person answers to that name. In `roles` and `controllers`, which take a person
+    or a group, a group SCIM pushed is named by its id alone, and the refusal names no id; by its id it is given both."""
+    key, _secret = cluster.server.identities.add_key("Billing CI")
+    caught = cluster.people.add_group("Emily Carter", source="scim", actor="scim:s_tests")
+    for words in (
+        ("roles", "grant", "Emily Carter", "admin"),
+        ("controllers", "add", key.id, "emily carter"),
+        ("roles", "revoke", "Emily Carter", "admin"),
+        ("controllers", "remove", "Billing CI", "Emily Carter"),
+    ):
+        refused = cli(*words)
+        assert refused.exit_code == 2 and "by its id" in refused.output, refused.output
+        assert "g_" not in refused.output and "Traceback" not in refused.output
+    assert cluster.people.given(caught.id) == frozenset() and cluster.people.controllers(key.id) == []
+    granted = cli("roles", "grant", caught.id, "auditor")
+    assert granted.exit_code == 0 and f"Emily Carter (group, {caught.id}) has: auditor." in granted.output
+    added = cli("controllers", "add", "Billing CI", caught.id)
+    assert added.exit_code == 0 and cluster.people.controllers(key.id) == [caught.id]
+
+
+def test_a_persons_id_names_that_person_though_a_group_has_it_as_its_name(cli, cluster, monkeypatch):
+    """The branch security review's Low 3 on the command line: a SCIM token pushed a group named as Alice's id, which an
+    older version kept (made here with the name rule taken out). `roles grant` and `controllers add` send her id as it
+    is, and the server takes it for her alone: the role and the key are hers, the group gets neither."""
+    alice, _code = cluster.server.identities.add_person("Alice Rossi", "alice.rossi@acme.com", source="scim")
+    key, _secret = cluster.server.identities.add_key("Billing CI")
+    with monkeypatch.context() as older:
+        older.setattr("latet.ee.people.group_name", lambda name: name.strip())  # as an older version kept a name
+        caught = cluster.people.add_group(alice.id, source="scim", actor="scim:s_tests")
+    granted = cli("roles", "grant", alice.id, "auditor")
+    assert granted.exit_code == 0, granted.output
+    assert f"Alice Rossi (person, {alice.id}) has: auditor." in granted.output
+    added = cli("controllers", "add", "Billing CI", alice.id)
+    assert added.exit_code == 0, added.output
+    assert cluster.people.controllers(key.id) == [alice.id] and cluster.people.given(caught.id) == frozenset()
+
+
+@pytest.mark.parametrize("source", [None, "ldap", 7, "local"])
+def test_a_group_of_no_known_source_is_named_by_its_id_on_the_command_line(you, monkeypatch, source):
+    """Task 4's fail-closed branch: where a person could be meant, the command finds by its name only a group whose
+    source the server's list says is by hand or the sign-in settings' mapping; a group the list gives no source, or a
+    source it does not know, is named by its id, and nothing is sent. A group made by hand is the control."""
+    group = {"id": "g_abcdefghij", "name": "Payments"} | ({} if source is None else {"source": source})
+    lists = {"ee/groups": {"groups": [group]}, "ee/people": {"people": []}}
+    lists["ee/keys"] = {"keys": [{"id": "u_abcdefghij", "name": "Billing CI"}]}
+    sent = []
+
+    def admin_call(method, path, body=None):
+        if method == "GET":
+            return lists[path]
+        sent.append((method, path))
+        return {}
+
+    monkeypatch.setattr(cli_server, "admin_call", admin_call)
+    for words in (("roles", "grant", "payments", "admin"), ("controllers", "add", "Billing CI", "Payments")):
+        result = _run(*words)
+        if source == "local":
+            assert result.exit_code == 0, result.output
+        else:
+            assert result.exit_code == 2 and "by its id" in result.output, result.output
+            assert "g_" not in result.output and "Traceback" not in result.output
+    expected = [("POST", "ee/roles"), ("POST", "ee/keys/u_abcdefghij/controllers")]
+    assert sent == (expected if source == "local" else [])
 
 
 def test_a_group_is_made_given_a_role_and_people(cli, cluster):
@@ -456,7 +524,7 @@ def test_sign_in_set_with_options_alone_never_overwrites_a_change_made_meanwhile
     file = tmp_path / "sso.yaml"
     file.write_text(yaml.safe_dump(SSO), "utf-8")
     assert cli("sign-in", "set", str(file)).exit_code == 0
-    forward, meanwhile = server_cli.admin_call, [{**SSO, "client_id": "latet-other"}]
+    forward, meanwhile = cli_server.admin_call, [{**SSO, "client_id": "latet-other"}]
 
     def call(method, path, body=None):
         if method == "PUT" and meanwhile:  # someone else's change, after this command read the settings
@@ -464,7 +532,7 @@ def test_sign_in_set_with_options_alone_never_overwrites_a_change_made_meanwhile
             other.set_section("sso", meanwhile.pop(), actor=BY_HAND)
         return forward(method, path, body)
 
-    monkeypatch.setattr(server_cli, "admin_call", call)
+    monkeypatch.setattr(cli_server, "admin_call", call)
     refused = cli("sign-in", "set", "--accounts", "scim")
     assert refused.exit_code == 2, refused.output
     assert "the sign-in settings were changed since they were read here" in refused.output
@@ -493,7 +561,7 @@ def test_what_the_server_said_is_printed_escaped_and_every_refusal_exits_2(monke
     def call(method, path, body=None):
         return answers[path]
 
-    monkeypatch.setattr(server_cli, "admin_call", call)
+    monkeypatch.setattr(cli_server, "admin_call", call)
     for args in (("groups", "list"), ("controllers", "list"), ("roles", "list"), ("sign-in", "show")):
         result = _run(*args)
         assert result.exit_code == 0 and ESC not in result.output and "\\x1b" in result.output, args
@@ -508,7 +576,7 @@ def test_what_the_server_said_is_printed_escaped_and_every_refusal_exits_2(monke
         def refused(method, path, body=None, failure=failure):
             raise failure
 
-        monkeypatch.setattr(server_cli, "admin_call", refused)
+        monkeypatch.setattr(cli_server, "admin_call", refused)
         for args in (("roles", "list"), ("sign-in", "off")):
             result = _run(*args)
             assert result.exit_code == 2 and ESC not in result.output and BIDI not in result.output, (failure, args)
@@ -531,7 +599,7 @@ def test_a_sign_in_settings_file_is_read_with_no_alias_no_link_and_only_values_j
             return {"sso": body["sso"], "redirect_uri": f"{URL}/_latet/sso/callback"}
         return {"sso": None}
 
-    monkeypatch.setattr(server_cli, "admin_call", call)
+    monkeypatch.setattr(cli_server, "admin_call", call)
     levels = ["a0: &a0 [x]", *(f"a{i}: &a{i} [" + ", ".join([f"*a{i - 1}"] * 10) + "]" for i in range(1, 6))]
     head = f"issuer: {ISSUER}\nclient_id: latet\naccounts: scim\n"
     for name, text, said in (

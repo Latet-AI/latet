@@ -43,7 +43,7 @@ textos viajan en claro.
 | --- | --- | --- | --- |
 | Análisis | `POST /_latet/apps/v1/scan` | `scan` | `{"texts": [...], "kind": "prose"}` |
 | Enmascaramiento | `POST /_latet/apps/v1/mask` | `mask` | `{"texts": [...], "kind": "prose"}` |
-| Restauración | `POST /_latet/apps/v1/unmask` | `unmask` | `{"texts": [...]}` |
+| Restauración | `POST /_latet/apps/v1/unmask` | `unmask` | `{"texts": [...], "shown": [...], "check": true}` |
 | Olvido | `POST /_latet/apps/v1/forget` | `forget` | `{"values": [...]}` |
 
 - `texts` es una lista de 1 a 1000 cadenas, que se responden en el mismo orden. Un texto vacío vuelve
@@ -53,8 +53,18 @@ textos viajan en claro.
 - `kind` es `prose` (texto escrito por personas, el predeterminado) o `data` (registros, fichas, la
   salida de un programa); consulta [prosa y datos](../../applications/#prosa-y-datos). `null` u otra
   palabra se rechaza. La restauración no lleva `kind`.
+- `shown`, que solo admite la restauración y que puede omitirse, es una lista tan larga como `texts`:
+  para cada texto, el texto enmascarado que recibió el modelo (una cadena), o `null` donde no lo hay.
+  Omite la clave cuando ningún texto tiene uno: `"shown": null` se rechaza. Una cadena vacía es una
+  entrada como cualquier otra. El servidor lee una entrada solo para los valores ficticios y las
+  palabras en claro que contiene, y nunca la devuelve, la guarda ni la registra
+  ([la respuesta de un modelo](../../applications/#la-respuesta-de-un-modelo)).
+- `check`, que solo admite la restauración y que puede omitirse, es `true` o `false`: `true` comprueba
+  cada texto (abajo), como hace `shown`. Omitido o `false`, una restauración sin `shown` solo se
+  comprueba cuando un administrador hizo comprobar cada restauración de la clave
+  (`latet server keys check-every-unmask`).
 - El cuerpo es un objeto JSON que ocupa como mucho el `apps_request_mb` del servidor (8 MiB si sus ajustes no
-  dicen otra cosa, nunca más que su `max_request_mb`).
+  dicen otra cosa, nunca más que su `max_request_mb`), `shown` incluido.
 
 El análisis y la restauración con curl, con el token pasado por la entrada estándar como en
 [la primera llamada](../../applications/#una-primera-llamada), que enmascara; sus respuestas están más
@@ -101,12 +111,37 @@ devuelto:
   un detector que no pudo leer un texto (como `ner`) o `llm-review`.
 
 **La restauración** da cada texto con cada valor ficticio de la caja fuerte de la clave sustituido
-por su valor, y cuántos valores distintos restauró:
+por su valor, y cuántos valores distintos restauró. Una restauración sin comprobar solo responde eso,
+como Latet 0.17:
 
 ```json
 {"results": [{"text": "Reembolsa el pedido de mario.rossi@acme.it a IT60X0542811101000000123456, por favor.",
               "restored": 2}]}
 ```
+
+Una restauración comprobada (`"check": true`, `shown`, o una clave que comprueba cada restauración)
+devuelve también a su sitio los valores ficticios que el modelo escribió en otro formato donde es
+seguro, y dice dónde aún puede haber un valor ficticio de la clave:
+
+```json
+{"results": [{"text": "Reembolsa el pedido de mario.rossi@acme.it a IT60X0542811101000000123456, por favor.",
+              "restored": 2, "restored_parts": 0, "unrestored": []}]}
+```
+
+- `restored_parts` cuenta los lugares donde una parte del valor ficticio de una persona volvió sola
+  (un nombre de pila, un apellido, una inicial con el apellido), contando cada lugar; `restored` cuenta
+  a esa persona una vez.
+- `unrestored` enumera los lugares del texto devuelto donde aún puede haber un valor ficticio de la
+  clave, ordenados por su inicio, cada uno `{"type", "class", "start", "end", "reason"}`: el tipo y la
+  clase del valor que el valor ficticio puede representar, y un motivo entre `ambiguous`, `name-part`,
+  `digits`, `number`, `accents`, `translated` y `not-checked`
+  ([qué significa cada uno](../../applications/#la-respuesta-de-un-modelo)). Un lugar `not-checked`
+  abarca todo el texto, con `type` y `class` vacíos. Una lista vacía significa que se comprobó todo el
+  texto y no se encontró nada.
+- `shown_mismatch`, presente solo cuando es `true`: el texto contiene un valor ficticio de la clave que
+  su entrada de `shown` no contiene, y se restauró y comprobó como sin `shown`.
+- Un servidor anterior a Latet 0.18.0 no lee ni `check` ni `shown`, y no devuelve ninguno de estos
+  campos.
 
 **El olvido** dice cuántos de los valores guardaba la caja fuerte de la clave, que ya se han borrado junto con
 sus valores ficticios, y cuántos no guardaba, contando cada valor una vez:
@@ -139,7 +174,7 @@ Decide según el código de estado.
 
 | Estado | Cuándo | Qué hacer |
 | --- | --- | --- |
-| 400 | El cuerpo no es un objeto JSON con `texts` una lista de 1 a 1000 cadenas y, para análisis y enmascaramiento, un `kind` que sea `prose` o `data`; para el olvido, con `values` una lista de 1 a 1000 cadenas. | Corregir la llamada. |
+| 400 | El cuerpo no es un objeto JSON con `texts` una lista de 1 a 1000 cadenas y, para análisis y enmascaramiento, un `kind` que sea `prose` o `data`, y para la restauración ningún `shown` o una lista tan larga como `texts` de cadenas y null, y ningún `check` o `true` o `false`; para el olvido, con `values` una lista de 1 a 1000 cadenas. | Corregir la llamada. |
 | 401 | Ningún token, dos cabeceras `Authorization`, otro esquema, o un token que el servidor no conoce. | Comprobar el token; pedir uno nuevo. |
 | 403 | Al token le falta el permiso (`this token lacks the mask permission`), es el token de una persona, o una página web hizo la petición. | Usar un token con el permiso. |
 | 404 | Otra ruta bajo `/_latet/apps/v1/`. | |
@@ -180,8 +215,14 @@ recibe otra vez uno. Un olvido también se puede repetir: un valor que ya no est
 
 - **El registro de administración** recibe una entrada `apps.unmasked` por cada llamada de
   restauración a la que se responde, antes de enviar la respuesta: el ID del token, cuántos textos y
-  cuántos valores se restauraron (`{"token": "t_...", "texts": 3, "restored": 5}`), y la dirección
-  del cliente. Nunca un texto ni un valor. El análisis y el enmascaramiento no aparecen en él. Lee
+  cuántos valores se restauraron (`{"token": "t_...", "texts": 3, "restored": 5}`), y la dirección del
+  cliente. La entrada de una restauración comprobada dice además cuántos textos llegaron con una
+  entrada de `shown`, cuántos valores se restauraron desde otro formato (`loose`), cuántas veces una
+  parte de un nombre volvió sola (`restored_parts`), cuántos lugares enumeró `unrestored`, cuántos
+  textos fueron `not-checked` y cuántos tuvieron `shown_mismatch` (`{"token": "t_...", "texts": 3,
+  "restored": 5, "shown": 3, "loose": 1, "restored_parts": 1, "unrestored": 2, "not_checked": 0,
+  "shown_mismatch": 0}`). Nunca un texto ni un valor. El análisis y el enmascaramiento no aparecen en
+  él. Lee
   esas entradas con `latet server log --action apps.unmasked`. Cada llamada de olvido es una entrada
   `apps.forgotten`, escrita en la misma transacción que el olvido: el ID del token, cuántos valores
   se pidieron, se olvidaron y no estaban

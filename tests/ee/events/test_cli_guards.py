@@ -83,10 +83,8 @@ def test_unreadable_copy_has_fixed_failure(monkeypatch, tmp_path, payload):
 
 
 def test_export_keeps_bytes_and_ignores_server_filename(monkeypatch, tmp_path):
-    from latet.ee.events import cli
-
     content = chr(0xFEFF) + "name,count\r\n'=formula caf\N{LATIN SMALL LETTER E WITH ACUTE},2\r\n"
-    monkeypatch.setattr(cli, "admin_call", lambda *a, **k: {"file": content, "name": "../escape.csv"})
+    monkeypatch.setattr("latet.cli.server.admin_call", lambda *a, **k: {"file": content, "name": "../escape.csv"})
     path = tmp_path / "chosen.csv"
     done = _run("reports", "export", "-o", str(path))
     assert done.exit_code == 0, done.output
@@ -96,9 +94,7 @@ def test_export_keeps_bytes_and_ignores_server_filename(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("content", [None, 2, {}, ["secret-canary"]])
 def test_export_requires_string_before_creating_file(monkeypatch, tmp_path, content):
-    from latet.ee.events import cli
-
-    monkeypatch.setattr(cli, "admin_call", lambda *a, **k: {"file": content})
+    monkeypatch.setattr("latet.cli.server.admin_call", lambda *a, **k: {"file": content})
     path = tmp_path / "chosen.csv"
     done = _run("reports", "export", "-o", str(path))
     assert done.exit_code == 2 and not path.exists()
@@ -107,9 +103,7 @@ def test_export_requires_string_before_creating_file(monkeypatch, tmp_path, cont
 
 @pytest.mark.parametrize("kind", ["file", "directory"])
 def test_export_never_overwrites_existing_destination(monkeypatch, tmp_path, kind):
-    from latet.ee.events import cli
-
-    monkeypatch.setattr(cli, "admin_call", lambda *a, **k: {"file": "new"})
+    monkeypatch.setattr("latet.cli.server.admin_call", lambda *a, **k: {"file": "new"})
     path = tmp_path / "chosen"
     if kind == "file":
         path.write_bytes(b"original")
@@ -122,8 +116,6 @@ def test_export_never_overwrites_existing_destination(monkeypatch, tmp_path, kin
 
 
 def test_show_escapes_the_complete_changed_destination_hint(monkeypatch):
-    from latet.ee.events import cli
-
     name = "collector" + chr(27) + "[31m" + chr(0x202E)
     row = {
         "name": name,
@@ -135,7 +127,7 @@ def test_show_escapes_the_complete_changed_destination_hint(monkeypatch):
         "queued": 2,
         "dropped": 0,
     }
-    monkeypatch.setattr(cli, "admin_call", lambda *a, **k: {"outputs": [row]})
+    monkeypatch.setattr("latet.cli.server.admin_call", lambda *a, **k: {"outputs": [row]})
     done = _run("siem", "show")
     assert done.exit_code == 0, done.output
     assert chr(27) not in done.output and chr(0x202E) not in done.output
@@ -146,10 +138,8 @@ def test_show_escapes_the_complete_changed_destination_hint(monkeypatch):
     ("first", "last", "count", "dropped"), [(7, 7, 1, 0), (1, 3, 3, 0), (None, None, 0, 4), (1, 3, 3, 4)]
 )
 def test_skip_reports_protected_range_and_dropped_events(monkeypatch, first, last, count, dropped):
-    from latet.ee.events import cli
-
     monkeypatch.setattr(
-        cli, "admin_call", lambda *a, **k: {"from": first, "to": last, "count": count, "dropped": dropped}
+        "latet.cli.server.admin_call", lambda *a, **k: {"from": first, "to": last, "count": count, "dropped": dropped}
     )
     done = _run("siem", "skip", "collector")
     assert done.exit_code == 0, done.output
@@ -277,9 +267,7 @@ def test_bad_gap_elements_fail_without_raw_payload(monkeypatch, gaps):
 def test_export_write_error_is_fixed(monkeypatch, tmp_path):
     from pathlib import Path
 
-    from latet.ee.events import cli
-
-    monkeypatch.setattr(cli, "admin_call", lambda *a, **k: {"file": "counts"})
+    monkeypatch.setattr("latet.cli.server.admin_call", lambda *a, **k: {"file": "counts"})
 
     def denied(*args, **kwargs):
         raise OSError("secret-canary")
@@ -291,9 +279,7 @@ def test_export_write_error_is_fixed(monkeypatch, tmp_path):
 
 
 def test_export_refuses_a_symbolic_link(monkeypatch, tmp_path):
-    from latet.ee.events import cli
-
-    monkeypatch.setattr(cli, "admin_call", lambda *a, **k: {"file": "new"})
+    monkeypatch.setattr("latet.cli.server.admin_call", lambda *a, **k: {"file": "new"})
     target, path = tmp_path / "target", tmp_path / "link"
     target.write_bytes(b"original")
     try:
@@ -309,9 +295,7 @@ def test_exclusive_export_handles_link_refusal_without_platform_privileges(monke
     import errno
     from pathlib import Path
 
-    from latet.ee.events import cli
-
-    monkeypatch.setattr(cli, "admin_call", lambda *a, **k: {"file": "new"})
+    monkeypatch.setattr("latet.cli.server.admin_call", lambda *a, **k: {"file": "new"})
     target = tmp_path / "target"
     target.write_bytes(b"original")
     link = tmp_path / "link"
@@ -333,9 +317,7 @@ def test_exclusive_export_handles_link_refusal_without_platform_privileges(monke
 def test_export_refuses_a_special_destination(monkeypatch, tmp_path):
     import os
 
-    from latet.ee.events import cli
-
-    monkeypatch.setattr(cli, "admin_call", lambda *a, **k: {"file": "new"})
+    monkeypatch.setattr("latet.cli.server.admin_call", lambda *a, **k: {"file": "new"})
     path = tmp_path / "NUL" if os.name == "nt" else tmp_path / "pipe"
     if os.name != "nt":
         os.mkfifo(path)

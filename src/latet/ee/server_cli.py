@@ -4,11 +4,11 @@ computer with the server's administration token, through its administration API 
 A path names a person, a group or an API key by its id alone (the request log keeps every path): a command given a name
 or an e-mail finds the id first, in the lists an administrator reads, as the server finds one a body names (H1: an
 e-mail only when one enabled person has it and it was given by hand or by SCIM, never one an ID token brought; a user
-name at the provider; a group's name; a key's name), and says whom the server took it for ("Emily Carter
-(u_…)"). What the server answered is printed with what a terminal would act on escaped (E1's ``_said``); every refusal
-of the server, and a server that cannot be reached or named, exits 2. A change is refused to an agent (``admin_call``:
-you run it yourself), the setting of whether the dashboard's changes that apply to everyone take the company sign-in
-among them (the user's decision (c))."""
+name at the provider; a group's name, except, where a person could be meant, the name of a group SCIM pushed; a
+key's name), and says whom the server took it for ("Emily Carter (u_…)"). What the server answered is printed with
+what a terminal would act on escaped (E1's ``_said``); every refusal of the server, and a server that cannot be reached
+or named, exits 2. A change is refused to an agent (``admin_call``: you run it yourself), the setting of whether the
+dashboard's changes that apply to everyone take the company sign-in among them (the user's decision (c))."""
 
 from __future__ import annotations
 
@@ -23,7 +23,8 @@ from urllib.parse import quote
 import typer
 import yaml
 
-from latet.cli.server import _confirm, _not_secret, admin_call, people_cli, server_app
+from latet.cli import server as cli_server
+from latet.cli.server import _confirm, not_secret, people_cli, server_app
 from latet.fileio import FileReadError, read_regular_bytes
 from latet.server.client import ServerError, printable
 from latet.server.connection import USER_ID, NotConnected
@@ -46,8 +47,19 @@ server_app.add_typer(controllers_cli, name="controllers")
 server_app.add_typer(sign_in_cli, name="sign-in")
 
 GroupArg = Annotated[str, typer.Argument(help="The group: its id (g_…) or its name.")]
-PersonArg = Annotated[str, typer.Argument(help="The person: their id (u_…), e-mail or user name at the provider.")]
-SubjectArg = Annotated[str, typer.Argument(help="A person (id, e-mail or user name) or a group (id or name).")]
+PersonArg = Annotated[
+    str,
+    typer.Argument(
+        help="The person: their id (u_…), or their e-mail or user name at the provider unless SCIM manages them."
+    ),
+]
+SubjectArg = Annotated[
+    str,
+    typer.Argument(
+        help="A person (id, or e-mail or user name unless SCIM manages them) or a group (id, or name unless SCIM "
+        "pushed it)."
+    ),
+]
 RoleArg = Annotated[str, typer.Argument(help="group-lead, security, auditor or admin.")]
 KeyArg = Annotated[
     str, typer.Argument(help="The API key: its id (u_…) or its name, as `latet server keys list` shows.")
@@ -60,24 +72,27 @@ MAX_FILE = 64 * 1024  # bytes of a sign-in settings file: a few hundred, as the 
 ACCOUNTS = ("scim", "group", "open")
 COMPANY_CHANGES = ("sso", "any-session")
 _ENTERED = ("local", "scim")  # where an e-mail that names a person comes from: by hand, or SCIM (H1)
+# The groups found by their name where a person could be meant (roles, controllers): those an administrator named, made
+# by hand or for the sign-in settings' mapping; any other, a group SCIM pushed or one of no known source, by its id.
+_GROUPS_BY_NAME = ("local", "oidc")
 
 
 class _Unnamed(Exception):
     """What a name given to a command does not name, in words to say: never sent anywhere."""
 
 
-def _said(text: str) -> str:
+def escaped(text: str) -> str:
     """What the server said, as a terminal may show it: what a terminal would act on escaped, as E1's ``_said`` in
     latet.ee.cli does (not imported from there: latet.ee.cli imports this module to register its commands)."""
     return printable(text, max(1, len(text) * 10 + 1))
 
 
 def _out(text: str) -> None:
-    typer.echo(_said(text))
+    typer.echo(escaped(text))
 
 
 def _stop(words: str) -> NoReturn:
-    typer.secho(f"latet: {_said(words)}", fg="red", err=True)
+    typer.secho(f"latet: {escaped(words)}", fg="red", err=True)
     raise typer.Exit(2)
 
 
@@ -85,14 +100,14 @@ def _call(method: str, path: str, body: dict[str, Any] | None = None) -> Any:
     """The server's answer to ``path`` under its administration API's ee/; its refusal printed (escaped, with what is
     wrong where it says), and exit 2, as is a server that cannot be named or reached (E1's ``_admin``)."""
     try:
-        return admin_call(method, f"ee/{path}", body)
+        return cli_server.admin_call(method, f"ee/{path}", body)
     except ServerError as exc:
-        typer.secho(f"latet: {_said(str(exc.message))}", fg="red", err=True)
+        typer.secho(f"latet: {escaped(str(exc.message))}", fg="red", err=True)
         for detail in exc.details:
-            typer.secho(f"  {_said(str(detail))}", fg="red", err=True)
+            typer.secho(f"  {escaped(str(detail))}", fg="red", err=True)
         raise typer.Exit(2) from None
     except NotConnected as exc:
-        typer.secho(f"latet: {_said(str(exc.message))}", fg="red", err=True)
+        typer.secho(f"latet: {escaped(str(exc.message))}", fg="red", err=True)
         raise typer.Exit(2) from None
 
 
@@ -225,7 +240,7 @@ def _groups() -> list[dict[str, Any]]:
 def _person(key: str) -> dict[str, Any]:
     """The person ``key`` names: an id as it is (the server says whom it names, and refuses one it has not), a user
     name or an e-mail found in the list first."""
-    _not_secret(key)
+    not_secret(key)
     if USER_ID.fullmatch(key):
         return {"id": key}
     try:
@@ -249,8 +264,11 @@ def _group(key: str) -> dict[str, Any]:
 
 def _subject(key: str) -> str:
     """The id of the person or the group ``key`` names (an id as it is: the server says whom it names); a name that is
-    both is given by its id."""
-    _not_secret(key)
+    both is given by its id. A group SCIM pushed is named by its id alone, as the server's ``subject_of`` names it
+    (R2's N1): a SCIM token names it as it likes, a person's e-mail or name included, so that a role or a key meant for
+    a person who does not answer to that name would reach the token's group; the refusal names no id. A group made by
+    hand or for the sign-in settings' mapping is found by its name."""
+    not_secret(key)
     if USER_ID.fullmatch(key) or GROUP_ID.fullmatch(key):
         return key
     try:
@@ -260,6 +278,11 @@ def _subject(key: str) -> str:
         _stop(str(exc))
     if group is not None and person is not None:
         _stop(f"{key} names a person and a group: name it by its id")
+    if group is not None and group.get("source") not in _GROUPS_BY_NAME:
+        _stop(
+            f"{key} names a group SCIM manages, whose name a SCIM token can change: name it by its id "
+            "(`latet server groups list`)"
+        )
     found = group or person
     if found is None:
         _stop(f"no person or group on this server is {key}")
@@ -267,7 +290,7 @@ def _subject(key: str) -> str:
 
 
 def _key(key: str) -> dict[str, Any]:
-    _not_secret(key)
+    not_secret(key)
     keys = _rows(_call("GET", "keys"), "keys")
     if USER_ID.fullmatch(key):
         found = [k for k in keys if k["id"] == key]
@@ -409,7 +432,10 @@ def controllers_remove(key: KeyArg, subject: SubjectArg) -> None:
 @people_cli.command("link")
 def people_link(
     person: Annotated[
-        str | None, typer.Argument(help="The person: their id (u_…), e-mail or user name at the provider.")
+        str | None,
+        typer.Argument(
+            help="The person: their id (u_…), or their e-mail or user name at the provider unless SCIM manages them."
+        ),
     ] = None,
     user_name: Annotated[
         str | None, typer.Option("--user-name", help="Their user name at the identity provider.")
@@ -444,7 +470,7 @@ def people_link(
         return
     if person is None or user_name is None:
         _stop("name the person and their user name at the provider: link PERSON --user-name NAME")
-    _not_secret(user_name)
+    not_secret(user_name)
     found = _person(person)
     answer = _call("POST", f"people/{_q(found['id'])}/link", {"user_name": user_name, "scim": scim})
     handed = ", and handed to SCIM" if scim else ""
@@ -528,7 +554,10 @@ def _link_every(scim: bool, yes: bool) -> None:
 
 @people_cli.command("unlink")
 def people_unlink(
-    person: Annotated[str | None, typer.Argument(help="The person: their id (u_…), e-mail or user name.")] = None,
+    person: Annotated[
+        str | None,
+        typer.Argument(help="The person: their id (u_…), or their e-mail or user name unless SCIM manages them."),
+    ] = None,
     every: Annotated[
         bool, typer.Option("--all", help="Everyone whose account names a sign-in: the provider's issuer changed.")
     ] = False,
@@ -755,7 +784,7 @@ def sign_in_test() -> None:
     result = _call("POST", "sign-in/test", {})
     if result.get("ok") is not True:
         typer.secho(
-            f"The provider does not answer as single sign-on needs: {_said(_text(result.get('error')))}",
+            f"The provider does not answer as single sign-on needs: {escaped(_text(result.get('error')))}",
             fg="red",
             err=True,
         )

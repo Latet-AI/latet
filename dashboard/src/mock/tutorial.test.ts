@@ -35,9 +35,9 @@ const WRITTEN = 'daniel dot okafor at stmarys-health dot org'
 const ACCOUNT = 'GB82 WEST 1234 5698 7654 23'
 const GUIDANCE = "Ward names are confidential: in this hospital, a ward's name says who is where."
 /** What the sandbox's fixed key makes of each (the chapter's e2e test pins the same). */
-const PATIENT_FAKE = 'Thomas Adams'
+const PATIENT_FAKE = 'Thomas Reed'
 const CONDITION_FAKE = 'etzx 6 mslookdz'
-const WRITTEN_FAKE = 'laura dot turner at southridge-ebf9 dot example'
+const WRITTEN_FAKE = 'thomas dot reed at southridge-ebf9 dot example'
 const ACCOUNT_FAKE = 'GT61 MRIP 5646 5638 4242 65'
 
 /** The screenshots' chapter: the three values drawn in the picture (an e-mail address, an IBAN, a phone number). */
@@ -48,7 +48,7 @@ const SHOT_PHONE = '+44 20 7946 0321'
  * What the sandbox's fixed key makes of each: tests/e2e/test_tutorial_chapters.py pins the same in the text read in the
  * screenshot as it was sent (test_images_sends_the_text_read_in_the_screenshot_with_the_three_fakes).
  */
-const SHOT_EMAIL_FAKE = 'jack.jones@proseware-4795.example'
+const SHOT_EMAIL_FAKE = 'claire.dawson@proseware-4795.example'
 const SHOT_IBAN_FAKE = 'GB83 CDIA 1362 6967 9217 64'
 const SHOT_PHONE_FAKE = '+44 21 8430 8193'
 /** The picture's six lines (scripts/tutorial_screenshot.py), which the text read in it joins; and the sent text. */
@@ -600,7 +600,7 @@ describe('the mock tutorial: every chapter, played as the page would play it', (
     const note = sent.request.slots.find((s) => s.original?.includes('draft a reply'))!
     expect(note.original).toContain(CUSTOMER)
     expect(note.masked).not.toContain(CUSTOMER)
-    expect(note.masked).toContain('David Green') // the sandbox's fake for her, as a person
+    expect(note.masked).toContain('Laura Bennett') // the sandbox's fake for her, as a person
     expect(note.replacements.map((r) => [r.type, r.class, r.rule])).toEqual([
       ['PERSON', 'CUSTOM', 'human:person'],
       ['EMAIL', 'PII', 'pii:email'],

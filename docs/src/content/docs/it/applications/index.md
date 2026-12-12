@@ -63,7 +63,8 @@ printf 'Authorization: Bearer %s' "$(cat shop.key)" | curl -sS -H @- \
 così il token non compare nella riga di comando di curl, dove altri utenti del computer potrebbero
 leggerlo. I valori fittizi sono quelli della chiave: un'altra chiave, o un altro server, ne dà altri.
 Con un token che può ripristinare, lo stesso testo inviato a `/_latet/apps/v1/unmask` torna com'era,
-con `"restored": 2`.
+con `"restored": 2`; inviato con `"check": true`, la risposta dice anche, con un `unrestored` vuoto,
+che non vi resta alcun valore fittizio ([la risposta di un modello](#la-risposta-di-un-modello)).
 
 ## Chiavi API e token
 
@@ -177,20 +178,227 @@ nuovo lì, e la risposta del modello torna con i valori fittizi dell'API. Per qu
 RAG invia il testo mascherato direttamente al modello e ripristina la risposta con l'API
 ([RAG](rag/)).
 
+## La risposta di un modello
+
+Il ripristino rimette a posto un valore fittizio dove il testo lo contiene così come era stato dato,
+anche in maiuscole o minuscole, o codificato in un link. Un modello non sempre lo riscrive così: può
+raggruppare un IBAN a quattro a quattro, togliere il prefisso internazionale da un numero di telefono,
+chiamare una persona solo per nome, o scrivere il nome di una città nella propria lingua. Un valore
+fittizio così non è una fuga di dati, perché il valore reale non ha mai raggiunto il modello, ma se
+resta nella risposta dà a una persona o a un file un valore sbagliato: un cliente salutato con il nome
+fittizio, un IBAN fittizio nelle istruzioni di pagamento.
+
+Da Latet 0.18.0 un ripristino può essere **controllato**: allora rimette a posto un valore fittizio così
+dove è sicuro farlo, nel formato scelto dal modello, ed elenca i punti dove un valore fittizio può
+essere rimasto. Un ripristino è controllato quando invia `"check": true` o `shown` (qui sotto), oppure
+quando un amministratore ha fatto controllare ogni ripristino della sua chiave
+([più sotto](#ogni-ripristino-di-una-chiave-controllato)); ogni altro viene ripristinato come lo
+ripristinava Latet 0.17, ogni risultato con il suo testo e `restored` soltanto, alla stessa velocità.
+Un ripristino controllato richiede più tempo: per le righe di log, circa il doppio
+([quanto è veloce](#quanto-è-veloce)).
+[Ripristinare le risposte](../concepts/restoring-answers/#che-cosa-torna-che-cosa-viene-segnalato-che-cosa-non-si-vede)
+ha la tabella di che cosa torna, che cosa viene elencato e che cosa non si vede, qui e nelle
+conversazioni degli agenti.
+
+Invia accanto ai testi, in `shown`, il testo mascherato che il modello ha ricevuto per ciascuno:
+
+```sh
+printf 'Authorization: Bearer %s' "$(cat support.token)" | curl -sS -H @- \
+  -H "Content-Type: application/json" \
+  -d '{"texts": ["Fatto: il rimborso di tommaso.gallo@margie-6e5a.example va su IT17 F394 5471 0873 2035 6678 487.",
+                 "Vi richiameremo al 351 555 0123."],
+       "shown": ["Rimborsa la fattura di tommaso.gallo@margie-6e5a.example su IT17F3945471087320356678487, per favore.",
+                 null]}' \
+  https://latet.acme.lan/_latet/apps/v1/unmask
+```
+
+```json
+{"results": [{"text": "Fatto: il rimborso di mario.rossi@acme.it va su IT60 X054 2811 1010 0000 0123 456.",
+              "restored": 2, "restored_parts": 0, "unrestored": []},
+             {"text": "Vi richiameremo al 351 555 0123.", "restored": 0, "restored_parts": 0,
+              "unrestored": [{"type": "PHONE", "class": "pii", "start": 19, "end": 31, "reason": "ambiguous"}]}]}
+```
+
+L'IBAN torna nei gruppi di quattro del modello. Il numero di telefono del secondo testo, scritto senza
+prefisso internazionale e inviato senza testo mascherato, può essere un valore fittizio della chiave
+come qualunque altro numero: resta com'è scritto, e il suo punto viene elencato.
+
+**Che cosa torna da un altro formato.** I valori fittizi di numeri di telefono, IBAN, numeri di carta,
+partite IVA e documenti d'identità nazionali, scritti con le loro lettere e cifre in ordine (la chiave
+compatta del valore fittizio) ma con maiuscole diverse o con altri separatori (spazi, trattini, punti,
+barre e parentesi, uno o due tra due caratteri, mai un a capo), e un numero di telefono anche senza
+prefisso internazionale. Il valore torna nel formato e nelle maiuscole del modello. Un valore fittizio
+torna così solo quando valgono tutte queste condizioni, e altrimenti viene elencato come `ambiguous`:
+
+- `shown` lo contiene, e almeno 8 delle sue lettere e cifre sono state estratte a caso (quelle che
+  Latet conserva dal valore, come il prefisso internazionale e la prima cifra di un numero di
+  telefono, o che calcola, come le cifre di controllo, non contano); oppure, dove `shown` non lo
+  contiene, è un IBAN o un numero di carta con almeno 12 caratteri estratti, scritto con tutte le
+  sue lettere e cifre: la
+  maggior parte degli IBAN e dei numeri di carta, non un IBAN di 15 caratteri o una carta di 13 cifre,
+  e mai un numero di telefono, una partita IVA o un documento. Una sequenza di cifre che non è di
+  nessuno (un numero d'ordine, una data) può coincidere per caso con le cifre di un valore fittizio
+  corto, e altrimenti tornerebbe come il numero reale di un altro cliente;
+- la sua chiave compatta è quella dei valori fittizi di un solo valore della cassaforte della chiave
+  (uno stesso numero incontrato in due formati conta come uno), e non quella di un valore che la
+  cassaforte conosce o di un valore fittizio che ha ritirato;
+- la sequenza non contiene alcun valore che la cassaforte conosce, di nessun tipo, e ha tante lettere
+  e cifre quante il valore;
+- nessuna lettera o cifra le è attaccata, e nessun numero la prosegue dopo un separatore
+  (`347 555 1234 99` è un numero più lungo).
+
+Con `shown`, una persona di cui contiene il valore fittizio torna anche per una parte del nome di
+almeno 3 lettere scritta da sola (`Gentile Luca,` per il valore fittizio `Luca Ferri` dà il nome
+reale), con il genitivo inglese `'s`, come `Ferri, Luca`, o dopo un'iniziale (`L. Ferri` dà l'iniziale
+e il cognome reali). Una parte che è una parola comune non torna mai da sola: con il valore fittizio
+`Luca Gentile`, `Gentile cliente` resta com'è scritto e, con `shown`, viene elencato `name-part`.
+Senza `shown`, un nome torna solo intero, perché una parte da sola può essere una parola comune o il
+nome di un'altra persona. Una parte che due persone di `shown` hanno in comune, o un numero che due
+valori rivendicano, non viene ripristinata. Un titolo davanti a un nome (`Sig.`, `Dott.`, `Egregio`)
+non viene mai elencato.
+
+**Modalità dati rigorosa.** Su una chiave le cui regole mascherano ogni valore dei documenti JSON,
+delle tabelle e dei testi `data` ([modalità dati rigorosa](../concepts/production-data/#modalità-dati-rigorosa)),
+un codice di almeno 8 lettere e cifre che `shown` contiene torna anche raggruppato in altro modo, come
+un IBAN, e un importo di almeno 4 cifre che `shown` contiene torna per il suo valore quando il modello
+lo ha scritto con altri separatori (`9.974,76` per `9974.76`), nel formato del modello. Lo stesso
+importo arrotondato o troncato (`9,975` o `9974`) viene elencato `number`; un importo di 3 cifre o
+meno non viene né ripristinato né elencato.
+
+Un valore fittizio senza cifre non ha chiave compatta: un valore senza cifre in un campo a cui dai uno
+di questi tipi (una colonna `iban` che dice `PAGAMENTO DIFFERITO`, con `{name: iban, type: IBAN}`)
+riceve un valore fittizio di sole lettere, che torna solo com'era stato dato, e in un altro formato
+resta come scritto e non viene elencato.
+
+**Che cosa può restare: `unrestored`.** Ogni risultato elenca i punti del testo restituito dove può
+esserci ancora un valore fittizio della chiave, in ordine di inizio: `{"type", "class", "start", "end",
+"reason"}`, in code point di quel testo. `type` e `class` sono quelli del valore che il valore fittizio
+può rappresentare, vuoti dove non si conosce. Il testo in quel punto non viene mai dato, e ogni punto
+ha un solo motivo:
+
+| Motivo | Che cos'è | Senza `shown` |
+| --- | --- | --- |
+| `ambiguous` | Un valore fittizio in un altro formato non ripristinato, perché può essere quello di un altro valore o non essere un valore fittizio (un numero di telefono senza `shown`, un numero che due valori hanno in comune), oppure una parte di nome che due persone di `shown` hanno in comune. | Elencato |
+| `name-part` | Una parola di almeno 3 lettere che è parte del valore fittizio di una persona, non ripristinata. Con `shown`, una parola che `shown` contiene in chiaro non viene elencata. | Elencato per le parole dei valori fittizi delle persone, tranne una parola in minuscolo e una parola comune |
+| `digits` | Le ultime 4 cifre o più di un valore fittizio che `shown` contiene, senza il resto (`carta che termina con 4821`). | Non controllato |
+| `number` | Un importo della modalità dati rigorosa che `shown` contiene, di almeno 4 cifre, scritto arrotondato o troncato (`9,975` o `9974` per `9974.76`). | Non controllato |
+| `accents` | Una parola di un valore fittizio che `shown` contiene, scritta con altri accenti o senza (`Nicolo` per `Nicolò`). | Non controllato |
+| `translated` | Una città di `shown` scritta con il suo nome in un'altra lingua (`Lucques` per `Lucca`). | Non controllato |
+| `not-checked` | Il testo, o la sua voce di `shown`, non si è potuto leggere per intero: il punto copre tutto il testo restituito, con `type` e `class` vuoti. | Elencato |
+
+Un `unrestored` vuoto significa che tutto il testo è stato controllato e non si è trovato nulla. Ogni
+punto resta come l'ha scritto il modello: un testo con dei punti va fatto leggere a una persona prima
+che raggiunga un cliente o un file.
+
+**`not-checked`.** Una chiamata consulta la cassaforte della chiave solo fino a un certo limite, e un
+testo letto in parte non viene mai dato per controllato. I suoi testi sono letti nel loro ordine,
+ciascuno con la sua voce di `shown` subito dopo, e delle loro lettere e cifre si cercano solo i tratti
+che contengono una cifra, perché ogni chiave compatta ne contiene una. Un testo e la sua voce di
+`shown` contano insieme. Una chiamata di 1.000 risposte ordinarie (circa 115 parole, ciascuna con un
+importo, una data, un riferimento e un IBAN) viene controllata per intero, inviate da sole o ciascuna
+con il suo prompt come `shown` (istruzioni, uguali per ogni testo o proprie di ciascuno, poi il
+messaggio di un cliente lungo quanto la risposta). Testi e prompt più lunghi o più vari ne danno meno.
+Oltre il limite della chiamata, un testo e tutti quelli che lo seguono sono `not-checked`, ripristinati
+senza alcun valore fittizio rimesso a posto da un altro formato; i testi letti prima restano
+controllati. Invia un testo molto lungo in una chiamata a sé, e manda meno testi per chiamata quando
+tornano punti `not-checked`. Un controllo non riuscito rende `not-checked` ogni testo della chiamata,
+come fanno testi così tanti o così lunghi che
+le ricerche della chiamata sui valori fittizi così come sono stati dati superano i loro limiti; e così
+è ogni testo subito dopo l'aggiornamento alla 0.18.0, finché il server non ha creato le nuove chiavi
+della cassaforte ([aggiornare un server](#aggiornare-un-server)).
+
+**`shown`.** Una lista lunga quanto `texts`: per ogni testo, il testo mascherato che il modello ha
+ricevuto, il suo prompt, oppure `null` dove non c'è. Ometti la chiave quando nessun testo ne ha uno:
+`"shown": null` viene rifiutato (400). Una stringa vuota è una voce come le altre. `shown` conta nel
+limite del corpo della chiamata. Latet legge una voce solo per i valori fittizi che contiene così come
+erano stati dati e per le parole che contiene in chiaro: nulla di essa viene ripristinato, restituito,
+conservato o scritto in un log. Aggiunge ripristini e controlli per i valori fittizi che contiene: ogni
+testo viene comunque ripristinato dall'intera cassaforte e controllato che `shown` ci sia o no. Senza,
+un numero di telefono in un altro formato viene elencato invece che ripristinato, e in una
+cassaforte di molte persone quasi tutti i nomi
+di battesimo comuni sono parte di qualche valore fittizio, quindi una risposta che nomina qualcuno, per
+esempio un operatore dell'assistenza che firma con il proprio nome, riceve un punto `name-part`. Con
+`shown`, le parole che contiene in chiaro, come quel nome nelle istruzioni del modello, non vengono
+elencate.
+
+**Una voce dello stesso testo.** Ogni voce deve essere il testo mascherato che il modello ha ricevuto
+proprio per quel testo. Una voce sbagliata viene scoperta, come `shown_mismatch` (qui sotto), solo dove
+la risposta contiene un valore fittizio intero della chiave che la voce non contiene. Una risposta che
+non ne contiene nessuno, per esempio una che chiama il cliente solo per nome, viene letta come se il
+modello avesse ricevuto la voce sbagliata: un nome di battesimo, o un numero in un altro formato, del
+valore fittizio di un altro cliente può tornarvi come il valore reale di quel cliente, e una parola che
+la voce sbagliata contiene in chiaro non viene elencata.
+
+**`shown_mismatch`.** Un risultato dice `"shown_mismatch": true` quando il suo testo contiene un valore
+fittizio intero della chiave che la sua voce di `shown` non contiene: la voce non è il testo mascherato
+da cui viene questa risposta (quello di un altro item, il testo in chiaro, una voce vuota). Dove viene
+segnalato, il testo viene ripristinato e controllato come senza `shown`, così le parti dei nomi di un
+altro testo non vi finiscono mai. Un testo senza valori fittizi e una voce che non ne ha corrispondono: un ticket senza
+dati personali non viene segnalato. Altrimenti il campo manca.
+
+**`restored_parts`.** Un risultato controllato conta anche i punti dove una parte del valore fittizio
+di una persona è tornata da sola (un nome, un cognome, un'iniziale con il cognome): `Gentile Luca` e
+`grazie, Luca` in uno stesso testo sono due, mentre `restored` conta quella persona una volta. Una
+parte torna da sola solo per le persone di `shown`: un'applicazione che vuole far leggere a una persona
+una risposta così la manda in revisione quando il conteggio supera 0, come fa l'opzione
+*A Name Used Alone* del nodo n8n.
+
+**Chiedi al modello di lasciare i valori come sono.** Latet non aggiunge nulla al prompt di un modello.
+Una riga come questa, nel tuo prompt, lascia meno valori fittizi da ripristinare o da elencare:
+
+```text
+Copia nomi, numeri, indirizzi e-mail e IBAN esattamente come sono scritti; non riformattarli e non tradurli.
+```
+
+`latet-client` 0.2.0 chiede il controllo in ogni ripristino, invia `shown` e legge questi campi
+([RAG](rag/)), e i nodi n8n della versione 2 fanno lo stesso e mandano un item che può contenere un
+valore fittizio a un'uscita Needs Review ([n8n](n8n/)). Un server precedente a Latet 0.18.0 non
+restituisce né `unrestored`, né `restored_parts`, né `shown_mismatch`.
+
+### Ogni ripristino di una chiave, controllato
+
+Un'applicazione scritta per Latet 0.17, come un nodo n8n della versione 1 o `latet-client` 0.1.0, non
+invia né `check` né `shown`: il suo ripristino non è controllato, quindi un valore fittizio che il
+modello ha riscritto resta nel testo, e nulla lo dice. Un amministratore può far controllare ogni
+ripristino della sua chiave, senza cambiare l'applicazione:
+
+```sh
+latet server --server https://latet.acme.lan keys check-every-unmask "Shop" on
+```
+
+Ogni ripristino della chiave ripristina allora come fa `"check": true`, e restituisce `unrestored`; un
+client più vecchio legge il testo e `restored`, e lascia da parte gli altri campi, quindi un punto dove
+può essere rimasto un valore fittizio passa senza che nessuno lo veda. Meglio un client che li legge:
+usa questa impostazione per il tempo di passare a uno. `off` la toglie. `keys list` segna una chiave
+così con `checks every unmask`, ogni istanza applica la modifica entro pochi secondi, e il registro
+amministrativo la registra (`key.updated`, con `check_every_unmask`).
+
 ## Chi può sapere che cosa
 
 **Il ripristino** dà i valori reali dei valori fittizi della chiave, qualunque chiamata o conversazione
 della chiave li abbia creati, anche quelli dell'anno scorso. Non raggiunge i valori fittizi di altre
 chiavi né quelli di una persona: il testo che non è un valore fittizio della chiave resta com'è. Il nome
-di una persona torna solo intero: una sua parte da sola (il nome senza il cognome) può essere una parola
-comune, o il nome di un'altra persona, e resta com'è. Ogni ripristino viene scritto nel registro
-amministrativo prima che parta la risposta (`apps.unmasked`, con il token, quanti testi e quanti valori;
-mai un testo o un valore), e se il registro non può accogliere la voce la chiamata viene rifiutata (503).
+di una persona torna solo intero, o per una parte dove lo `shown` della chiamata contiene il valore
+fittizio di quella persona: una sua parte da sola (il nome senza il cognome) può essere una parola
+comune, o il nome di un'altra persona. Ogni ripristino viene scritto nel registro amministrativo prima
+che parta la risposta (`apps.unmasked`, con il token e dei conteggi: i testi e i valori ripristinati,
+e per un ripristino controllato i testi inviati con `shown`, i valori ripristinati da un altro formato,
+le parti di nomi ripristinate da sole, i punti elencati in `unrestored`, i testi `not-checked` e quelli
+con `shown_mismatch`; mai un testo o un valore), e se il registro non può accogliere la voce la
+chiamata viene rifiutata (503).
 Il primo token della chiave, che può analizzare, mascherare e ripristinare, serve anche agli agenti
 attraverso il gateway: le loro risposte vengono ripristinate come quelle di ogni agente, senza una voce del registro
 amministrativo per ogni ripristino. Un token creato con `keys add-token` non lo fa mai, quindi ogni suo
 ripristino è una voce `apps.unmasked`. Dai `unmask` agli strumenti delle persone che possono vedere i dati
 reali, e leggi il registro con `latet server log --action apps.unmasked`.
+
+**Che cosa rivela `unrestored`.** Un token che può solo ripristinare vi impara quali parole di un testo
+sono parte del valore fittizio di qualche persona della chiave (`name-part`), e che un numero può essere
+uno dei suoi valori fittizi in un altro formato (`ambiguous`): mai quale valore fittizio, né perché non
+è stato ripristinato, perché ogni punto ha un solo motivo e nulla di più. È poco rispetto a ciò che lo
+stesso token può già fare: ripristinare una lista di valori fittizi tirati a indovinare e vedere quali
+tornano. `shown` non gli dà nulla in più: le parti di un nome che fa tornare, il token le ottiene
+ripristinando il nome intero.
 
 **Anche il mascheramento rivela qualcosa.** Con un token che può mascherare e l'accesso ai log
 mascherati, qualcuno può confermare un'ipotesi: maschera `mario.rossi@acme.it` e cerca nei log il suo
@@ -230,7 +438,10 @@ tra le impronte: una parola senza impronta non appartiene a nessun valore né a 
 e a PostgreSQL non viene chiesta. I valori e i valori fittizi le cui parole ne hanno una vengono letti da
 PostgreSQL, tutti quelli della chiamata in una volta, e ognuno viene decifrato e confrontato con il
 testo prima di mascherare o ripristinare qualcosa, perché due parole possono avere la stessa
-impronta. Né le impronte né l'indice delle parole in PostgreSQL contengono una parola in chiaro.
+impronta. Né le impronte né l'indice delle parole in PostgreSQL contengono una parola in chiaro. Da
+Latet 0.18.0 le impronte contengono anche le chiavi compatte della cassaforte, con cui un ripristino
+controllato trova un valore fittizio in un altro formato ([la risposta di un modello](#la-risposta-di-un-modello)):
+una sequenza senza impronta non è di nessuna voce, e a PostgreSQL vengono chieste solo le altre.
 Prima di ogni chiamata l'istanza legge in PostgreSQL il contatore delle modifiche della chiave e
 recepisce ciò che le altre istanze hanno conservato o dimenticato nel frattempo, così un valore
 conservato su un'istanza prima che una chiamata cominci viene trovato da quella chiamata su
@@ -245,7 +456,8 @@ contiene, e su entrambi i lati (`xhunter2y`), dentro quella sequenza, che una ch
 volta. Una chiamata legge al massimo un milione di queste posizioni: oltre questo limite, le sue sequenze
 successive vengono lette solo in base alle parole e ai bordi. Un segreto di sei caratteri o meno, o la cui parola
 a un bordo attaccato ha sei caratteri o meno, quando è attaccato non viene trovato tramite nessuna parola del
-testo. Per questo un'istanza tiene in memoria in modo permanente i segreti brevi di una chiave, quelli di un'unica sequenza di 16 caratteri o meno o
+testo. Per questo un'istanza tiene in memoria in modo permanente i segreti brevi di una chiave,
+quelli di un'unica sequenza di 16 caratteri o meno o
 con una parola così breve a un bordo: i `key_held_secrets` più recenti (1.000, se le impostazioni del server non
 dicono altro), trovati comunque siano attaccati, anche oltre il milione di posizioni di una chiamata. Uno più
 vecchio, o uno più lungo, viene trovato dove niente gli è attaccato, attaccato su un lato quando la parola a
@@ -303,13 +515,20 @@ che nessun ripristino rimetterà a posto.
   loro limite, e la metrica `latet_vault_near_limit` le conta, quindi alza un limite prima che venga
   raggiunto. Ogni istanza conta i valori nuovi di una chiamata prima di confermarli: due istanze, o
   una chiamata e un agente della stessa chiave, possono superare il limite, ciascuna di tanti valori
-  quanti sono i valori nuovi di una chiamata, prima che il valore successivo venga rifiutato. Un indice delle impronte di una
+  quanti sono i valori nuovi di una chiamata, prima che il valore successivo venga rifiutato. Un
+  indice delle impronte di una
   cassaforte viene costruito fino a 16.777.216 impronte, circa otto milioni di valori del tipo che
   [quanto è veloce](#quanto-è-veloce) misura: oltre, nessun indice viene costruito finché lo spazio
-  della chiave dura, e le sue chiamate cercano le loro parole solo in PostgreSQL, più lentamente.
+  della chiave dura, e le sue chiamate cercano le loro parole solo in PostgreSQL, più lentamente. Da
+  Latet 0.18.0 vi contano anche le chiavi compatte: un numero di telefono aggiunge fino a quattro
+  impronte, un IBAN o un numero di carta due, una persona una per ogni parola di almeno 3 lettere del
+  suo valore fittizio (due o tre). Una cassaforte le cui parole ci stanno, ma non le parole insieme
+  alle chiavi compatte, riceve un indice delle sole parole, e le sue chiavi compatte vengono cercate
+  in PostgreSQL.
 - **Una chiamata** accetta al massimo 1.000 testi e l'`apps_request_mb` del server (8 MiB se le sue
-  impostazioni non dicono altro, mai più del suo `max_request_mb`): una chiamata attende in memoria il
-  thread della chiave, e `latet-client` divide una lista più lunga in chiamate di 8 MiB al massimo. I
+  impostazioni non dicono altro, mai più del suo `max_request_mb`; lo `shown` di un ripristino vi
+  conta): una chiamata attende in memoria il thread della chiave, e `latet-client` divide una lista
+  più lunga in chiamate di 8 MiB al massimo. I
   testi le cui parole nominano più di 100.000 valori o valori fittizi della cassaforte vengono
   rifiutati per intero con 422, con un messaggio fisso che non nomina alcun valore: della chiamata non
   viene mascherato né ripristinato nulla, quindi invia meno testi per chiamata. Un 503 è un'altra
@@ -360,12 +579,26 @@ di valori (la mediana di tre aperture, da 1,42 a 1,62 s). Finché non sono pront
 cercano le loro parole solo in PostgreSQL: in una misurazione precedente con Latet 0.11, con le impronte
 disattivate, la chiave da 200.000 valori ha mascherato 494 righe al secondo e ne ha ripristinate 1.382. Ogni
 chiamata legge prima il contatore delle modifiche della chiave, 0,51 ms come mediana, e recepisce ciò che è
-cambiato nel frattempo: 1,87 ms per un valore nuovo e 2,11 ms per 100, anche questi come mediana.
+cambiato nel frattempo: 1,87 ms per un valore nuovo e 2,11 ms per 100, anche questi come mediana. Da Latet
+0.18.0 l'indice contiene anche le impronte delle chiavi compatte della cassaforte ([limiti](#limiti)), che una
+cassaforte di indirizzi come questa non ha: una cassaforte di numeri di telefono o di IBAN occupa di più.
 
 In una chiamata di testi già mascherati, solo quelli nuovi vengono letti di nuovo, ma ognuno degli
 altri viene comunque cercato e confrontato con ciò che la chiave ha mascherato: 500 testi già
 mascherati e uno nuovo hanno richiesto 168 ms, quello nuovo da solo 6,1 ms (mediane di tre
 esecuzioni).
+
+Un ripristino controllato ([la risposta di un modello](#la-risposta-di-un-modello)) legge più dei
+valori fittizi così come erano stati dati. Misurato con Latet 0.18.0 sullo stesso computer, con una
+chiave da 200.000 valori, le righe e i documenti descritti sopra, contro la release precedente, in tre
+giri (mediane di tre): un ripristino non controllato ha dato 2.775 righe al secondo, una chiamata di
+500 righe in 178 ms e un documento in 32 ms (la release precedente: 2.970, 166 e 32); controllato,
+1.278 righe al secondo, 376 ms e 47 ms. Una chiamata di 100 risposte di circa 115 parole, ciascuna con
+il suo prompt come `shown`, ha richiesto 362 ms, dove la release precedente ripristinava le stesse
+risposte in 69 ms. Una chiamata `mask` che conserva 100 IBAN nuovi ha richiesto 900 ms, contro 672:
+ogni nuovo valore fittizio di un numero di telefono, un IBAN, un numero di carta, una partita IVA o un
+documento viene controllato in PostgreSQL mentre viene estratto, perché non prenda mai la chiave
+compatta di un'altra voce.
 
 Su una macchina Linux, le prestazioni dei worker si sommano. Misurato in Docker sullo stesso computer (una macchina
 virtuale Linux con 20 processori e 16 GB, PostgreSQL 18.6 e Valkey 9.1.2 in container accanto), con
@@ -436,3 +669,16 @@ consente, un valore scritto da un'istanza più vecchia viene trovato dalle più 
 in memoria, ma non in PostgreSQL finché lo spazio della chiave non viene ricostruito. Quando l'API per
 le applicazioni è in uso, ferma ogni istanza più vecchia prima che partano quelle nuove, anche quando
 le tabelle restano le stesse.
+
+Anche Latet 0.18.0 cambia le tabelle: la migrazione 020 aggiunge una tabella per le chiavi compatte
+delle casseforti (quelle con cui [la risposta di un modello](#la-risposta-di-un-modello) trova un valore
+fittizio in un altro formato) e un indice delle voci di ogni cassaforte per tipo, che costruisce mentre
+gira: circa 5 s per 2 milioni di voci, da 10 a 25 s per 10 milioni, da 1 a 2 minuti su dischi lenti;
+la migrazione 021 aggiunge a ogni chiave API l'impostazione `check_every_unmask`, spenta. Ferma ogni
+istanza, esegui `latet server migrate` una volta con la 0.18.0 e avviale tutte con essa
+([aggiornare](../concepts/server-operations/#aggiornare-e-aggiungere-istanze)). La prima istanza che
+costruisce lo spazio di una chiave crea poi le chiavi compatte della sua cassaforte in background, una
+volta. Finché non sono create, ogni testo che un ripristino di quella chiave controlla riceve
+`not-checked`, senza alcun valore fittizio rimesso a posto da un altro formato, e un ripristino non
+controllato funziona come prima: nel frattempo un workflow n8n con Unmask nella versione 2 del nodo
+manda i suoi item a Needs Review.

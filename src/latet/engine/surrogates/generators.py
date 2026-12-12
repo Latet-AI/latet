@@ -24,6 +24,7 @@ first form (``wide`` 0) is the one Latet always drew: a value that finds a free 
 
 from __future__ import annotations
 
+import bisect
 import datetime
 import hashlib
 import hmac
@@ -34,6 +35,7 @@ import string
 import unicodedata
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from typing import overload
 
 from latet.engine.detectors import ids
 from latet.engine.detectors.pii import IBAN_LENGTHS
@@ -311,28 +313,140 @@ _ENGLISH_KNOWN = ENGLISH.known()
 _PART_FROM = 3
 
 
-def _unlike(pool: Sequence[str], original: str) -> tuple[str, ...]:
-    """The words of ``pool`` a fake of ``original`` may show: none that is one of its words, holds one or is a part of
-    one (``_PART_FROM`` letters or more), nor holds the whole original, whatever the case.
+def _unlike(pool: Sequence[str], original: str) -> Sequence[str]:
+    """The words of ``pool`` a fake of ``original`` may show, in their order: none that is one of its words, holds one
+    or is a part of one (``_PART_FROM`` letters or more), nor holds the whole original, whatever the case.
 
     So ``emily`` never gets ``emily`` and two digits, ``Annabella Rossi`` neither ``Anna`` nor ``Rossi``,
     ``a@gmail.com`` no name holding an ``a``, and ``acme.com`` no ``acme`` as the word of its domain. When every word of
-    ``pool`` is out, the empty tuple: the caller's ``rng.choice`` raises ``IndexError``, and the vault makes a fake of
+    ``pool`` is out, an empty sequence: the caller's ``rng.choice`` raises ``IndexError``, and the vault makes a fake of
     the original's shape instead (``Vault._generate``).
 
     A list of the module's own (a tuple) keeps its last answer: the vault draws one value's fake many times over, from
-    the same lists, as their wider forms come in turn (``Vault._draws``). One value per list, the last one asked."""
+    the same lists, as their wider forms come in turn (``Vault._draws``). One value per list, the last one asked. One of
+    ``_INDEXED_FROM`` words or more (the name lists: thousands) is read by its index (``_Index``): the answer is the
+    list without the words found, the same words in the same places as read word by word (``_unlike_now``), found in a
+    time that grows with the original, not with the list."""
     if isinstance(pool, tuple):
         last = _UNLIKE_LAST.get(id(pool))
         if last is not None and last[0] == original:
             return last[1]
-        found = _unlike_now(pool, original)
+        found: Sequence[str]
+        if len(pool) >= _INDEXED_FROM:
+            index = _INDEXES.get(id(pool))
+            if index is None or index.pool is not pool:
+                index = _INDEXES[id(pool)] = _Index(pool)
+            found = index.unlike(original)
+        else:
+            found = _unlike_now(pool, original)
         _UNLIKE_LAST[id(pool)] = (original, found)
         return found
     return _unlike_now(pool, original)
 
 
-_UNLIKE_LAST: dict[int, tuple[str, tuple[str, ...]]] = {}  # each list's last answer (``_unlike``), by the list
+_UNLIKE_LAST: dict[int, tuple[str, Sequence[str]]] = {}  # each list's last answer (``_unlike``), by the list
+_INDEXED_FROM = 200  # a list of the module's this long or longer is read by its index (``_Index``)
+_INDEXES: dict[int, _Index] = {}  # each such list's index, by the list, made when first read
+_APART = "\x00"  # what parts the words of a list read by its index (``_Index.joined``): in no word of a list
+
+
+class _Index:
+    """A long list of words as ``_unlike`` reads it: its words casefolded (``folded``), the places of each (``at``) and
+    of the words holding each run of ``_PART_FROM`` letters (``runs``), so that the words that show an original are
+    found by a look-up of each part of each of its words (a word of the list that is one, or a part of one) and of the
+    words holding the rarest run of each of its words (a word of the list that holds it, checked), not by reading every
+    word of the list. A shorter original, which a word holds without a run, is searched in the words one after the
+    other with ``_APART`` between them (``joined``, ``starts``)."""
+
+    __slots__ = ("at", "folded", "joined", "longest", "pool", "runs", "starts")
+
+    def __init__(self, pool: tuple[str, ...]) -> None:
+        folded = [word.casefold() for word in pool]
+        if any(_APART in word for word in folded):  # read word by word (``unlike``)
+            folded = []
+        self.pool = pool
+        self.folded = folded
+        self.joined = _APART.join(folded)
+        self.starts: list[int] = []
+        self.at: dict[str, list[int]] = {}
+        self.runs: dict[str, list[int]] = {}
+        offset = 0
+        for place, word in enumerate(folded):
+            self.starts.append(offset)
+            offset += len(word) + len(_APART)
+            self.at.setdefault(word, []).append(place)
+            for run in {word[i : i + _PART_FROM] for i in range(len(word) - _PART_FROM + 1)}:
+                self.runs.setdefault(run, []).append(place)
+        self.longest = max(map(len, folded), default=0)
+
+    def _holding(self, needle: str) -> Iterator[int]:
+        """The places of the words that hold ``needle``."""
+        if len(needle) < _PART_FROM:
+            found = self.joined.find(needle)
+            while found != -1:
+                yield bisect.bisect_right(self.starts, found) - 1
+                found = self.joined.find(needle, found + 1)
+            return
+        rarest = min(
+            (self.runs.get(needle[i : i + _PART_FROM], ()) for i in range(len(needle) - _PART_FROM + 1)), key=len
+        )
+        yield from (place for place in rarest if needle in self.folded[place])
+
+    def unlike(self, original: str) -> Sequence[str]:
+        """``_unlike_now(self.pool, original)``: the list without the words that show ``original``."""
+        whole = original.casefold()
+        if not self.starts:  # a word of the list holds the character that parts them: read word by word
+            return _unlike_now(self.pool, original)
+        if not whole:  # every word holds the empty original
+            return ()
+        words = {word.casefold() for word in _WORD.findall(original)}
+        out: set[int] = set()
+        needles = {word for word in words if len(word) >= _PART_FROM}  # a drawn word that holds a word of it
+        if _APART not in whole:  # one that holds the whole original (with the character, none can)
+            needles.add(whole)
+        for needle in needles:
+            out.update(self._holding(needle))
+        for word in words:
+            out.update(self.at.get(word, ()))  # one of its words, of any length
+            for length in range(_PART_FROM, min(len(word), self.longest) + 1):  # a part of one
+                for start in range(len(word) - length + 1):
+                    out.update(self.at.get(word[start : start + length], ()))
+        return _Without(self.pool, sorted(out)) if out else self.pool
+
+
+class _Without(Sequence[str]):
+    """``pool`` without the words at the places ``out`` (sorted), in their order: the ``k``-th word left is found from
+    the places taken out before it, not by copying the list."""
+
+    __slots__ = ("_out", "_pool")
+
+    def __init__(self, pool: tuple[str, ...], out: list[int]) -> None:
+        self._pool = pool
+        self._out = out
+
+    def __len__(self) -> int:
+        return len(self._pool) - len(self._out)
+
+    @overload
+    def __getitem__(self, index: int) -> str: ...
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[str]: ...
+    def __getitem__(self, index: int | slice) -> str | Sequence[str]:
+        if isinstance(index, slice):
+            return tuple(self)[index]
+        size = len(self)
+        if index < 0:
+            index += size
+        if not 0 <= index < size:
+            raise IndexError("index out of range")
+        place = index  # the least place with `index` words left before it: the places out up to it, added in turn
+        while (moved := index + bisect.bisect_right(self._out, place)) != place:
+            place = moved
+        return self._pool[place]
+
+    def __iter__(self) -> Iterator[str]:
+        out = set(self._out)
+        return (word for place, word in enumerate(self._pool) if place not in out)
 
 
 def _unlike_now(pool: Sequence[str], original: str) -> tuple[str, ...]:

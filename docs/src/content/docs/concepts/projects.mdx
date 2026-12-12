@@ -141,6 +141,7 @@ policies: {EMAIL: redact}
 - `ner`: only `auto`;
 - `data`: only `strict`; `images`: only fewer, `mask` then `block`; `ocr`: only `auto`;
   `dump_guard`: only lower (see [Production data](../production-data/));
+- `leftovers`: only `hold` (see [Hold a tool call](../restoring-answers/#hold-a-tool-call));
 - `llm_review`: off, then background, then inline, when the reviewer is on (see
   [Local reviewer](../llm-review/#in-a-project)).
 
@@ -203,7 +204,9 @@ They apply after the project file, and may also loosen it, in a session whose pr
 - secret rules turned off;
 - a profile or a policy weaker than the global one;
 - fields kept in clear in strict data mode, strict data mode off (`data: normal`), images sent,
-  the dump guard raised or off.
+  the dump guard raised or off;
+- tool calls where a fake may be left reported where the global rule holds them
+  (`leftovers: report`, see [Hold a tool call](../restoring-answers/#hold-a-tool-call)).
 
 The text in images not read there (`ocr: off`) stops every request with an image in the project.
 

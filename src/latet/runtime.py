@@ -112,6 +112,7 @@ _UNSTRANDED = "settings are applied whole again: requests are sent again"
 # (``_InForce``) and put back so if the apply raises before its settings are whole.
 _MEDIATOR_SETTINGS = (
     "images", "ocr", "vision", "dump_guard", "review", "live_review", "llm_review", "on_review", "unknown_members",
+    "leftovers",
 )  # fmt: skip
 _GATEWAY_SETTINGS = ("personal_names", "destinations", "request_resources", "request_exceptions")
 
@@ -772,6 +773,7 @@ class Runtime:
                 )
                 self.mediator.vision = installed  # the models may have been installed since
                 self.mediator.dump_guard = effective.dump_guard
+                self.mediator.leftovers = effective.leftovers
                 self.mediator.review = review_policy(effective)
                 self.mediator.live_review = effective.live_review
                 self.use_reviewer(effective)
@@ -1668,13 +1670,17 @@ def _key_vault(
 ) -> StoredVault:
     """An API key's vault: its newest ``working`` values in memory, every other one found in its store as a text needs
     it (``StoredVault``, R7). The values kept by a Latet before the store kept their anchor words (or kept them by an
-    older version of the anchors) get them first, said once in the log when there were any; and the store counts the
-    vault's values itself, for its limit, as the space no longer loads them all, and the generation its new fakes are
-    drawn in (Task 11b: moved by each forget of values by themselves). ``detectors_most``: what its detectors may take
-    past the ordinary RE2 budget at most (``StoredVault.detectors_extra_most``)."""
+    older version of the anchors) get them first, said once in the log when there were any. Whether its loose keys
+    (kept since 0.18.0) are all made is judged by a count alone (``loose_complete``, Ruling R22): those of a vault kept
+    before are made in the background once its space is open (``spaces._make_loose``), never here, as they read the
+    vault's entries of those kinds once. And the store counts the vault's values itself, for its limit, as the space no
+    longer loads them all, and the generation its new fakes are drawn in (Task 11b: moved by each forget of values by
+    themselves). ``detectors_most``: what its detectors may take past the ordinary RE2 budget at most
+    (``StoredVault.detectors_extra_most``)."""
     filled = store.backfill_words()
     if filled:
         log.info("the words of %d values of an API key's vault were made, so that they are found in its texts", filled)
+    store.loose_complete()
     store.count = store.count_entities()
     store.load_generation()
     return StoredVault(
@@ -1695,7 +1701,9 @@ def _person_vault(
     detectors get an API key's RE2 budget with the same ceiling (``detectors_most``, Task 8's fix round 9): what they
     take past the ordinary budget is weighed in the space's size, never in its share, and never refuses a value. A vault
     of ``stored.WHOLE_VALUES`` values or fewer (as it is at this build) is held whole, every value in memory and none
-    asked of the store for a text (``StoredVault.holds_all``), until it holds more."""
+    asked of the store for a text (``StoredVault.holds_all``), until it holds more. Whether its loose keys are all made
+    is judged as an API key's are (``loose_complete``), and made likewise in the background (Ruling R21)."""
+    store.loose_complete()
     store.count = store.count_entities()
     store.load_generation()
     return StoredVault(
@@ -1952,6 +1960,7 @@ def _started(
         data, store, space=space, reading=reading, ocr_unread=ocr_unread
     )
     gateway.mediator.dump_guard = effective.dump_guard  # type: ignore[union-attr]
+    gateway.mediator.leftovers = effective.leftovers  # type: ignore[union-attr]
     gateway.mediator.review = review_policy(effective)  # type: ignore[union-attr]
     gateway.mediator.live_review = effective.live_review  # type: ignore[union-attr]
     runtime = Runtime(

@@ -9,8 +9,10 @@ identity value. A body names a person by their id, their user name at the identi
 e-mail only when one enabled person has it and it was given by hand or by SCIM, never one an ID token brought (H1: the
 provider may let its users set it), and never when it reads as another person's user name: such a name is refused, and
 the person is named by their id. A person SCIM manages is named by their id alone (R2): a SCIM token sets their user
-name and e-mail, so a leaked one could move them to an impostor account. Every answer that names someone says whom it
-was taken for; no refusal quotes what the request said.
+name and e-mail, so a leaked one could move them to an impostor account. A body that gives a role or the control of a
+key names a group by its id or its name, and a group SCIM pushed by its id alone (R2's N1): a token names it, a person's
+e-mail or name included. Every answer that names someone says whom it was taken for; no refusal quotes what the request
+said.
 
 A code to connect a computer is made for a person who is not disabled, and from the dashboard only for someone who has
 never connected one (M4): another code would connect a computer they never see; `latet server people code` makes it.
@@ -69,6 +71,7 @@ _BY_ID = (
 _SCIM_BY_ID = (
     "this names a person SCIM manages, whose user name and e-mail a SCIM token can change: name them by their id"
 )
+_SCIM_GROUP_BY_ID = "this names a group SCIM manages, whose name a SCIM token can change: name it by its id"
 _BOTH = "this names a person and a group: name it by its id"
 _A_PERSON = "person is a person's id, user name or e-mail"
 _A_SUBJECT = "subject is a person's id, user name or e-mail, or a group's id or name"
@@ -77,6 +80,9 @@ _CONNECTED = (
     "`latet server people code` makes it"
 )
 _ENTERED = ("local", "scim")  # where an e-mail that names a person comes from: by hand, or SCIM (H1)
+# The groups a body names by their name: those an administrator named, made by hand or for the sign-in settings'
+# mapping; any other, a group SCIM pushed, by its id alone (``subject_of``).
+_GROUPS_BY_NAME = ("local", "oidc")
 
 
 @dataclass(frozen=True)
@@ -162,10 +168,23 @@ def _not_scims(people: People, person: Identity) -> Identity:
 
 
 def subject_of(server: Server, people: People, key: Any) -> Subject:
-    """The person (id, user name or e-mail) or group (id or name) a body names; a name that is both is given by its
-    id. 400 for anything but text."""
+    """The person (id, user name or e-mail) or group (id or name) a body names, to give a role or the control of a key
+    to; a name that is both is given by its id. A key shaped like an identity's id names a person alone, never a group
+    by its name (the branch security review's Low 3): the id is the one way to name a person SCIM manages, and a SCIM
+    token that read it could otherwise push a group of that name and make every grant to it refused (no group takes
+    such a name now, ``group_name``; one an older version kept is named by its own id). A group SCIM pushed is named by
+    its id alone (R2's N1): a SCIM token names it as it likes, a person's e-mail or name included, so that a grant meant
+    for a person who does not answer to that name would reach the token's group (409, naming no id); a group made by
+    hand or for the sign-in settings' mapping is named by an administrator, and found by its name. 400 for anything but
+    text."""
     if not isinstance(key, str) or not key:
         raise Refused(400, _A_SUBJECT)
+    if IDENTITY_ID.fullmatch(key):
+        try:
+            person = person_by_id(server, key)
+        except Refused:
+            raise Refused(404, _NO_SUBJECT) from None
+        return Subject("person", person.id, person.name)
     group = people.group(key)
     try:
         person: Identity | None = person_of(server, people, key)
@@ -176,6 +195,8 @@ def subject_of(server: Server, people: People, key: Any) -> Subject:
     if group is not None and person is not None:
         raise Refused(409, _BOTH)
     if group is not None:
+        if group.source not in _GROUPS_BY_NAME and not GROUP_ID.fullmatch(key):
+            raise Refused(409, _SCIM_GROUP_BY_ID)
         return Subject("group", group.id, group.name)
     if person is not None:
         return Subject("person", person.id, person.name)

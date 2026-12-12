@@ -3,20 +3,37 @@ name: Agent drift
 # Daily and by hand (Run workflow): the latest Claude Code (and its next tag, when that names another version) and the
 # latest Codex, each run once against a stand-in of its provider on this runner (scripts/agent_drift/stand_in.py),
 # which streams a scripted turn: a call of a harmless shell command, then a final text. Every request they send is
-# recorded and read by Latet's inspection as the gateway reads it (scripts/agent_drift/report.py), twice: under
-# `unknown_members: check` for its members, as before 0.16.0, and under `ask`, the default, for its new parts, so that
-# a part `ask` refuses hides no member. The run's summary names what no profile declares: each member by its JSON path,
-# each new value of a known member, new ID form and new cache key form at its JSON path (a form by its shape, never an
-# ID or a key), each new model by its name. The canary's own traffic, never a person's. The run fails when it finds
-# any of them, when the inspection refuses a body, and when an agent crashed, hung, sent no request or left its turn
-# unfinished; GitHub tells the owner of a failed scheduled run by e-mail. No provider is reached: the agents' base URLs
-# point at the stand-in, their keys are fake, their telemetry is off, and the providers' hosts resolve to this runner.
-# No secret is used. The records stay on the runner: none is uploaded, since they hold the agents' own prompts and
-# tools (a member's values can be seen by running the stand-in and the agent on a computer of one's own).
+# recorded and read by Latet's own code as the gateway reads it (scripts/agent_drift/report.py): its method, path, query
+# and headers by the envelope's admission (each credential a placeholder of its form: the stand-in records none), and
+# its body twice, under `unknown_members: check` for its members, as before 0.16.0, and under `ask`, the default, for
+# its new parts, so that a part `ask` refuses hides no member. The summary sorts what each run found in three classes.
+# What stops a person: a refusal, by the reading that gave it; an agent that crashed, hung, sent no request or left its
+# turn unfinished; and, on a released version (the latest tag), each part a card can hold, since each person on the
+# default meets that card once before it passes. What the check could not see: no record, a record cut short, an agent
+# that never started, a request the report could not read. And news: on the next tag, each part a card can hold, which
+# a release can declare first. A part is each member no profile declares by its JSON path, each new value of a known
+# member, new ID form and new cache key form at its JSON path (a form by its shape, never an ID or a key), each new
+# model by its name. The canary's own traffic, never a person's. The last step fails the run on the report's verdict
+# when anything stops a person or the check could not see, an empty verdict included; news alone leaves it green.
+# GitHub e-mails a failed scheduled run to whoever last changed its schedule. No provider is reached: the agents' base
+# URLs point at the stand-in, their keys are fake, their telemetry is off, and the providers' hosts resolve to this
+# runner. No secret is used. The records stay on the runner: none is uploaded, since they hold the agents' own prompts
+# and tools (a member's values can be seen by running the stand-in and the agent on a computer of one's own).
+# A second job, which runs none of the agents' code, files the canary's issues from the report's findings alone
+# (scripts/agent_drift/issues.py), labelled agent-drift: one issue an agent family for what stops a person, commented
+# when that changes and closed when the family is whole and green again; one an agent family and run for the news, each
+# name told once. What the check could not see opens none: the red run's e-mail tells it. New issues are assigned to
+# the login the repository variable AGENT_DRIFT_ASSIGNEE names, to nobody while it is empty. A manual run only lists
+# what it would do in its summary, unless file_issues is set.
 on:
   schedule:
     - cron: "37 5 * * *"
   workflow_dispatch:
+    inputs:
+      file_issues:
+        description: File and update the canary's issues (otherwise only list what would be done)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,6 +46,9 @@ jobs:
   agent-drift:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # The findings, one line of ASCII JSON (64,000 characters at most), for the issues job.
+    outputs:
+      findings: ${{ steps.report.outputs.findings }}
     env:
       # Nothing of the agents' own beyond their model calls: no telemetry, error reports, updates or surveys.
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
@@ -41,17 +61,19 @@ jobs:
       AGENT_DRIFT_OPENAI_KEY: sk-agent-drift-not-a-key
       PROMPT: Run the shell command echo latet-canary, then say done.
     steps:
-      - uses: actions/checkout@v4
+      # Each action at the major whose action.yml runs on Node 24.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       # No cache: this job runs the agents' newest code from npm on the default branch, and a cache it saved would be
       # restored in other workflows' runs.
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
           enable-cache: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
+          package-manager-cache: false
       - run: uv sync --locked
       - name: The agents, from npm
         id: agents
@@ -65,7 +87,7 @@ jobs:
             echo "Claude Code has no next tag: latest ($latest) alone is run."
           elif [ "$next" = "$latest" ]; then
             echo "Claude Code's next tag is latest's version ($latest): it is run once."
-          elif printf '%s' "$next" | grep -Eq '^[0-9A-Za-z.+-]+$'; then
+          elif [[ "$next" =~ ^[0-9A-Za-z.+-]{1,64}$ ]]; then
             npm install --no-audit --no-fund --prefix "$agents/claude-next" "@anthropic-ai/claude-code@$next"
             echo "next=$next" >> "$GITHUB_OUTPUT"
           else
@@ -75,6 +97,21 @@ jobs:
           for agent in "$agents"/*/node_modules/.bin/claude "$agents"/*/node_modules/.bin/codex; do
             echo "$agent: $("$agent" --version)"
           done
+          # The version each run installed, as its package.json gives it, for the report (never the agent's user
+          # agent): an output only when it has a version's form, matched whole.
+          installed() {
+            file="$agents/$1/node_modules/$2/package.json"
+            if [ ! -f "$file" ]; then return 0; fi
+            version="$(node -p 'require(process.argv[1]).version' "$file")" || version=""
+            if [[ "$version" =~ ^[0-9A-Za-z.+-]{1,64}$ ]]; then
+              echo "$3=$version" >> "$GITHUB_OUTPUT"
+            else
+              echo "$1: its package.json names no version."
+            fi
+          }
+          installed claude-latest @anthropic-ai/claude-code claude_latest
+          installed claude-next @anthropic-ai/claude-code claude_next
+          installed codex-latest @openai/codex codex_latest
       - name: No provider reachable from this runner
         # From here on the providers' API and sign-in hosts resolve to this runner, where nothing answers them: an
         # agent that went past its stand-in reaches no provider.
@@ -100,6 +137,9 @@ jobs:
           cat > "$RUNNER_TEMP/codex-home/config.toml" <<'EOF'
           model_provider = "agent-drift"
           check_for_update_on_startup = false
+          # Never ask a person: codex exec rejects an approval request at once, and the rejection would come back as
+          # the shell tool's result, a turn that seems finished with the command never run.
+          approval_policy = "never"
 
           [model_providers.agent-drift]
           name = "Agent drift stand-in"
@@ -115,6 +155,7 @@ jobs:
           EOF
       - name: Claude Code (latest), against its stand-in
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        continue-on-error: true
         timeout-minutes: 8
         working-directory: ${{ runner.temp }}/work
         env:
@@ -127,6 +168,7 @@ jobs:
             --allowedTools "Bash(echo:*)" --max-turns 4
       - name: Claude Code (next), against its stand-in
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && steps.agents.outputs.next != '' }}
+        continue-on-error: true
         timeout-minutes: 8
         working-directory: ${{ runner.temp }}/work
         env:
@@ -139,6 +181,7 @@ jobs:
             --allowedTools "Bash(echo:*)" --max-turns 4
       - name: Codex (latest), against its stand-in
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        continue-on-error: true
         timeout-minutes: 8
         working-directory: ${{ runner.temp }}/work
         env:
@@ -147,11 +190,52 @@ jobs:
           "$GITHUB_WORKSPACE/.venv/bin/python" "$GITHUB_WORKSPACE/scripts/agent_drift/stand_in.py" --port 18603 \
             --record "$RUNNER_TEMP/drift/codex-latest.jsonl" --timeout 300 -- \
             "$RUNNER_TEMP/agents/codex-latest/node_modules/.bin/codex" exec --sandbox read-only --color never "$PROMPT"
-      - name: What no profile declares
+      - name: What stops a person, what the check could not see, and what is new
+        id: report
         if: ${{ !cancelled() }}
         env:
           NEXT: ${{ steps.agents.outputs.next }}
+          CLAUDE_LATEST: ${{ steps.agents.outputs.claude_latest }}
+          CLAUDE_NEXT: ${{ steps.agents.outputs.claude_next }}
+          CODEX_LATEST: ${{ steps.agents.outputs.codex_latest }}
+        # Its findings and verdict go to this step's outputs (findings=<json>, verdict=<word>); it exits 0 unless it
+        # failed itself.
         run: |
           records="$RUNNER_TEMP/drift/claude-latest.jsonl $RUNNER_TEMP/drift/codex-latest.jsonl"
           if [ -n "$NEXT" ]; then records="$records $RUNNER_TEMP/drift/claude-next.jsonl"; fi
-          uv run python scripts/agent_drift/report.py $records
+          uv run python scripts/agent_drift/report.py --github-output findings \
+            --agent-version "claude-latest=$CLAUDE_LATEST" --agent-version "claude-next=$CLAUDE_NEXT" \
+            --agent-version "codex-latest=$CODEX_LATEST" $records
+      # Red when anything stops a person or the check could not see; an empty verdict (the report did not run, or
+      # failed) fails too. News alone leaves the run green.
+      - name: What stops a person, or what the check could not see, fails the run
+        if: ${{ !cancelled() && steps.report.outputs.verdict != 'news' && steps.report.outputs.verdict != 'clean' }}
+        run: exit 1
+
+  # A job of its own: a process an agent left behind in the drift job could read the environment of any later step
+  # there, and this one holds a token that writes issues. Never in a fork and never from another branch; after the
+  # drift job whatever its result. Untrusted values reach the script through env alone; it uses the standard library
+  # and gh, each body on gh's standard input.
+  issues:
+    needs: agent-drift
+    if: ${{ !cancelled() && github.repository == 'Latet-AI/latet' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: The canary's issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FINDINGS: ${{ needs['agent-drift'].outputs.findings }}
+          DRIFT_RESULT: ${{ needs['agent-drift'].result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LATET_COMMIT: ${{ github.sha }}
+          FILE_ISSUES: ${{ github.event_name == 'schedule' || inputs.file_issues }}
+          ASSIGNEE: ${{ vars.AGENT_DRIFT_ASSIGNEE }}
+        run: python3 scripts/agent_drift/issues.py

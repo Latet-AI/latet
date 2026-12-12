@@ -1,13 +1,15 @@
 """The applications API, in an identity's space on a Latet server: ``POST /_latet/apps/v1/scan``, ``mask`` and
-``unmask``, each taking a list of texts (``{"texts": [...], "kind": "prose" | "data"}``) and answering a list in the
-same order; and ``forget`` (Task 11b), taking a list of values (``{"values": [...]}``) and answering how many the vault
-forgot and how many it did not hold. Mounted beside the plugin's bridge in an API key's space on a server alone
-(``create_app``): a computer has none of it, nor a person's space.
+``unmask``, each taking a list of texts (``{"texts": [...], "kind": "prose" | "data"}``; an unmask's
+``{"texts": [...], "shown": [...], "check": true}``) and answering a list in the same order; and ``forget`` (Task
+11b), taking a list of values (``{"values": [...]}``) and answering how many the vault forgot and how many it did not
+hold. Mounted beside the plugin's bridge in an API key's space on a server alone (``create_app``): a computer has none
+of it, nor a person's space.
 
 The server's gate checks the call's token (``Authorization: Bearer``, an API key's: a person's is refused) and hands the
-call on with what the token may do (``scope["latet.grant"]``, which no client can set): a call without it, or for
-another identity, is refused here too. Each operation needs its own permission: ``scan``, ``mask``, ``unmask`` or
-``forget``, which no other brings and a token without permissions of its own does not hold.
+call on with what the token may do and its key's ``check_every_unmask`` (``scope["latet.grant"]``, which no client can
+set): a call without it, or for another identity, is refused here too. Each operation needs its own permission:
+``scan``, ``mask``, ``unmask`` or ``forget``, which no other brings and a token without permissions of its own does not
+hold.
 
 Every call runs on the space's bridge thread, as the plugin's do (an unmask's entry in the administration log apart,
 written in the server's log threads), with a session of its own that keeps nothing (``Session.kept``): an
@@ -16,16 +18,21 @@ learns nothing, and the local reviewer, which would teach it, does not read it (
 text with the space's fakes, the space's own fakes taken as values like any other (``keep_surrogates=False``), then lets
 the local reviewer read it within its time (R8), every text whatever the gateway's requests wait for; a text it stops
 answers ``blocked`` and no text, and the Live Reviewer never holds one: an application cannot wait for a person.
-``unmask`` restores every fake of the space's vault, whatever call made it, and is written in the administration log
-before its answer is made: a log that cannot be written refuses it. ``forget`` takes each value, found exactly as it is
-given, out of the space's vault with everything that names it (``PgVaultStore.forget_values``), its entry in the
-administration log written in the same transaction (``apps.forgotten``: a log that cannot be written forgets nothing),
-then out of the space's memory, its engine's masked texts dropped; the other instances drop it as they hear of it. A
-value forgotten is masked with a new fake the next time it is met, and its old fake restores nothing. Each answered
+``unmask`` restores every fake of the space's vault, whatever call made it; checked, where the call asks for it
+(``shown``, or ``"check": true``) or its key's administrator turned ``check_every_unmask`` on, those a model wrote in
+another layout too where it is safe, and it answers where a fake may still be, by type, class, place and reason, never
+by its text (``Engine.unmask_checked``; ``shown``, the masked text the model was given for each text, puts its fakes in
+scope: notes/leftover-fakes-design.md, section 3); otherwise as 0.17 restored, at its speed (``Engine.unmask``). It is
+written in the administration log before its answer is made, by counts alone: a log that cannot be written refuses it.
+``forget`` takes each value, found exactly as it is given, out of the space's vault with everything that names it
+(``PgVaultStore.forget_values``), its entry in the administration log written in the same transaction
+(``apps.forgotten``: a log that cannot be written forgets nothing), then out of the space's memory, its engine's masked
+texts dropped; the other instances drop it as they hear of it. A value forgotten is masked with a new fake the next
+time it is met, and its old fake restores nothing. Each answered
 ``scan`` and ``mask`` is recorded as an ``apps`` event of counts for the server's edition (E4: the key, its token's id,
 the values a mask masked by type, each once a call, and the texts it did not answer; never a text, a value or a fake);
 ``unmask`` and ``forget`` are in the administration log, which reaches the SIEM from there. Positions are Unicode code
-points: in the text sent for ``scan``, in the text answered for ``mask``.
+points: in the text sent for ``scan``, in the text answered for ``mask`` and ``unmask``.
 
 An error is ``{"error": words}``, and its words never quote a text: 400 a body that is not one, 403 a permission the
 token lacks, 404 another path under the prefix, 405 another method, 422 texts whose words name more of the vault's
@@ -45,7 +52,6 @@ asks is refused (503): the gate fails closed."""
 
 from __future__ import annotations
 
-import functools
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -60,6 +66,7 @@ from latet import observe
 from latet.bridge.api import STORE_UNAVAILABLE, a_store_not_answering
 from latet.bridge.review import MASKED, inline_review
 from latet.engine import wellformed
+from latet.engine.guard import Unmasked
 from latet.engine.lookup import LookupLimitExceeded
 from latet.engine.masker import MaskReport
 from latet.engine.pipeline import WITHHELD_DUMP, Session
@@ -97,6 +104,8 @@ NO_FORGET_LOG = "the forget could not be written in the administration log, so n
 FAILED = "the applications API could not answer this call: try again"
 # A scan, mask or unmask refused because the space's settings were being applied as it came or as it was answered.
 SETTINGS_CHANGED = "the settings of this space changed while the call was answered: send it again"
+# An unmask whose ``check`` is neither true nor false (400).
+CHECK = "check is true or false: true checks each text and answers unrestored, as shown does"
 # The operations that read texts by the space's settings, gated by the mark of an apply under way (forget is not).
 _UNDER_THE_SETTINGS = frozenset({"scan", "mask", "unmask"})
 _WITHHELD = "[withheld by Latet: "
@@ -106,15 +115,17 @@ def _error(status: int, words: str, headers: dict[str, str] | None = None) -> JS
     return JSONResponse({"error": words}, status_code=status, headers=headers)
 
 
-def _texts(raw: bytes, kinds: bool) -> tuple[list[str], SlotKind] | str:
-    """In the bridge's thread: the texts of a call's body, and their kind (``kinds``: the call takes one, ``prose`` when
-    it says none); or the words of its refusal (400), which quote nothing of it."""
+def _object(raw: bytes) -> dict[str, Any] | None:
+    """A call's body as a JSON object; None where it is not one (not JSON, nested too deep, another value)."""
     try:
         data = wellformed.loads(raw)
     except (ValueError, RecursionError):
-        data = None
-    if not isinstance(data, dict):
-        return 'the body is a JSON object: {"texts": [text, ...], "kind": "prose" or "data"}'
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _listed(data: dict[str, Any]) -> list[str] | str:
+    """The texts of a call's body (``texts``), or the words of its refusal (400), which quote nothing of it."""
     texts = data.get("texts")
     if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
         return "texts is a list of texts"
@@ -122,10 +133,46 @@ def _texts(raw: bytes, kinds: bool) -> tuple[list[str], SlotKind] | str:
         return "texts holds one text at least"
     if len(texts) > MOST_TEXTS:
         return f"texts holds {MOST_TEXTS} texts at most: send the others in another call"
-    kind = data.get("kind", "prose") if kinds else "prose"
+    return texts
+
+
+def _texts(raw: bytes) -> tuple[list[str], SlotKind] | str:
+    """In the bridge's thread: the texts of a scan's or a mask's body, and their kind (``prose`` when it says none); or
+    the words of its refusal (400), which quote nothing of it."""
+    data = _object(raw)
+    if data is None:
+        return 'the body is a JSON object: {"texts": [text, ...], "kind": "prose" or "data"}'
+    texts = _listed(data)
+    if isinstance(texts, str):
+        return texts
+    kind = data.get("kind", "prose")
     if not isinstance(kind, str) or kind not in KINDS:
         return "kind is prose (text people wrote) or data (logs, records, a program's output)"
     return texts, KINDS[kind]
+
+
+def _unmask_body(raw: bytes) -> tuple[list[str], list[str | None] | None, bool] | str:
+    """In the bridge's thread: the texts of an unmask's body, for each the masked text the model was given (``shown``:
+    a list as long as ``texts``, each a text or null; None where the body has none), and whether it asks for the checks
+    (``check``: true or false, false where the body has none); or the words of its refusal (400), which quote nothing
+    of it. A ``kind`` is read by no unmask, and left as it is."""
+    data = _object(raw)
+    if data is None:
+        return 'the body is a JSON object: {"texts": [text, ...], "shown": [masked text or null, ...], "check": true}'
+    texts = _listed(data)
+    if isinstance(texts, str):
+        return texts
+    shown = data.get("shown")
+    if "shown" in data and (
+        not isinstance(shown, list)
+        or len(shown) != len(texts)
+        or not all(entry is None or isinstance(entry, str) for entry in shown)
+    ):
+        return "shown is a list as long as texts, each the masked text the model was given or null"
+    check = data.get("check", False)
+    if not isinstance(check, bool):
+        return CHECK
+    return texts, shown, check
 
 
 def values_asked(raw: bytes) -> tuple[list[str]] | str:
@@ -156,6 +203,41 @@ def _place(etype: str, eclass: EntityClass | str, start: int, end: int) -> dict[
     """A value found or replaced, as an application reads it: its type, its class, where it is."""
     name = eclass.name if isinstance(eclass, EntityClass) else eclass
     return {"type": etype, "class": name.lower(), "start": start, "end": end}
+
+
+def _unmasked(done: Unmasked) -> dict[str, Any]:
+    """In the bridge's thread: a checked unmask's result, as an application reads it: the text restored, how many
+    values, how many times a part of a person's fake was put back alone (``restored_parts``: each place counted, so
+    not a count of values as ``restored`` is), the places where a fake may still be (``unrestored``, as ``_place``
+    gives a value's place, and why: one reason of ``guard.Reason``; type and class "" where none is known, as over a
+    text not checked), and ``shown_mismatch`` only where the text holds a fake its entry of ``shown`` does not."""
+    places = [{**_place(p.type, p.eclass, p.start, p.end), "reason": p.reason} for p in done.unrestored]
+    result: dict[str, Any] = {
+        "text": done.text,
+        "restored": done.restored,
+        "restored_parts": done.restored_parts,
+        "unrestored": places,
+    }
+    if done.shown_mismatch:
+        result["shown_mismatch"] = True
+    return result
+
+
+def _counted(done: list[Unmasked], shown: int) -> dict[str, int]:
+    """The counts of a checked unmask's entry in the administration log (``apps.unmasked``), never a text: the values
+    restored (``restored``), the texts that came with an entry of ``shown`` (``shown``), the values restored by a loose
+    match (``loose``), the parts of persons' fakes put back alone (``restored_parts``, each place counted), the places
+    answered where a fake may still be (``unrestored``), the texts not read whole (``not_checked``: a `not-checked`
+    place among theirs), and those that hold a fake their entry does not (``shown_mismatch``)."""
+    return {
+        "restored": sum(each.restored for each in done),
+        "shown": shown,
+        "loose": sum(each.loose for each in done),
+        "restored_parts": sum(each.restored_parts for each in done),
+        "unrestored": sum(len(each.unrestored) for each in done),
+        "not_checked": sum(any(p.reason == "not-checked" for p in each.unrestored) for each in done),
+        "shown_mismatch": sum(each.shown_mismatch for each in done),
+    }
 
 
 def _rendered(answer: dict[str, Any]) -> JSONResponse:
@@ -234,7 +316,7 @@ class Apps:
         return [
             Route(f"{APPS_API}/scan", self._call("scan", self.scan), methods=_METHODS),
             Route(f"{APPS_API}/mask", self._call("mask", self.mask), methods=_METHODS),
-            Route(f"{APPS_API}/unmask", self._call("unmask", self.unmask), methods=_METHODS),
+            Route(f"{APPS_API}/unmask", self._call("unmask", self.unmask, _unmask_body), methods=_METHODS),
             Route(f"{APPS_API}/forget", self._call("forget", self.forget, values_asked), methods=_METHODS),
             Route(APPS_API, self.nowhere, methods=_METHODS),
             Route(f"{APPS_API}/{{rest:path}}", self.nowhere, methods=_METHODS),
@@ -262,7 +344,7 @@ class Apps:
         answered: a full vault 507, another masking failure 500, a store that does not answer 503, anything else 500,
         each said in the log by its words when they name no value (a masking failure's), else by the error's type. A
         scan's or a mask's ``apps`` event is recorded once its answer is given, never for one refused."""
-        reader = read if read is not None else functools.partial(_texts, kinds=operation != "unmask")
+        reader = read if read is not None else _texts
         gated = operation in _UNDER_THE_SETTINGS
 
         async def endpoint(request: Request) -> Response:
@@ -403,7 +485,7 @@ class Apps:
                         findings = [_place(s.etype, s.eclass, s.start, s.end) for s in spans]
                         results.append({"findings": findings, "counts": _counts(s.etype for s in spans)})
                 refresh = getattr(vault, "refresh", None)
-                if attempt or refresh is None or not refresh():
+                if attempt or refresh is None or not refresh(anew=True):
                     break  # one final counter boundary; continuous writers cannot make an unbounded retry
         return _rendered({"results": results}), found
 
@@ -496,11 +578,20 @@ class Apps:
         grant: dict[str, Any],
         overtaken: Callable[[], bool],
         texts: list[str],
-        kind: SlotKind,
+        shown: list[str | None] | None,
+        check: bool,
     ) -> Response:
-        """``{texts}`` → ``{results: [{text, restored}]}``: every fake of the space's vault in each text restored, and
-        how many values; written in the administration log before the answer is made (``apps.unmasked``: the token, how
-        many texts and values, the client's address; never a text or a value). A log that does not take it refuses the
+        """``{texts, shown?, check?}`` → ``{results: [{text, restored, restored_parts?, unrestored?,
+        shown_mismatch?}]}``: every fake of the space's vault in each text restored, and how many values. Checked where
+        the call asks for it (``shown``, or ``check`` true) or its key's administrator turned ``check_every_unmask`` on
+        (the grant says so, ``Identity``'s): the fakes a model wrote in another layout restored too where it is safe,
+        how many times a part of a person's fake came back alone (``restored_parts``, each place counted), where a fake
+        may still be answered (``unrestored``: type, class, where, and why; never a text) and, where the text holds a
+        fake its entry of ``shown`` does not, ``shown_mismatch`` (``Engine.unmask_checked``). Otherwise today's exact
+        restore at its speed (``Engine.unmask``), each result its text and how many values, as 0.17 answered
+        (notes/leftover-fakes-design.md, "Revision of 2026-12-09", items 4 and 19). Written in the administration log
+        before the answer is made (``apps.unmasked``: the token, how many texts and values, the counts of ``_counted``
+        where it was checked, the client's address; never a text or a value). A log that does not take it refuses the
         call (503), nothing restored in it.
 
         The texts are restored in the bridge's thread, the entry written in the server's log threads (``audit``),
@@ -513,10 +604,11 @@ class Apps:
         settings whole, before that apply began."""
         client = request.scope.get("client")
         address = str(client[0]) if client else None
-        results, restored = await self.mediator.run_bridge(self._unmask, texts)
+        checked = shown is not None or check or grant.get("check_every_unmask") is True
+        results, counts = await self.mediator.run_bridge(self._unmask, texts, shown, checked)
         if overtaken():  # restored as the settings were changing: not given, nor written in the log
             return self._settings_changed()
-        details = {"token": str(grant.get("token")), "texts": len(texts), "restored": restored}
+        details = {"token": str(grant.get("token")), "texts": len(texts), **counts}
         try:
             if self.on_server.audit is None:
                 raise RuntimeError("this space has no administration log")
@@ -529,12 +621,26 @@ class Apps:
                 )
             return _error(503, NO_LOG)
         answer = await self.mediator.run_bridge(_rendered, {"results": results})
-        observe.apps("unmask", len(texts), restored)
+        observe.apps("unmask", len(texts), counts["restored"])
         return answer
 
-    def _unmask(self, texts: list[str]) -> tuple[list[dict[str, Any]], int]:
-        """In the bridge's thread: the texts restored (``Engine.unmask``), and how many values. The fakes the texts may
-        hold are asked for first, in one call to the vault's store for all of them (``Vault.prefetch_fakes``)."""
+    def _unmask(
+        self, texts: list[str], shown: list[str | None] | None, checked: bool
+    ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        """In the bridge's thread: the texts restored, checked where the call asks for the checks (``checked``,
+        ``_checked``) and otherwise as 0.17 restored them (``_restored``), as an application reads them, and the counts
+        of the call's entry in the administration log."""
+        if checked:
+            return self._checked(texts, shown)
+        return self._restored(texts)
+
+    def _restored(self, texts: list[str]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        """In the bridge's thread: the texts restored (``Engine.unmask``), each with how many values, and the counts of
+        the call's entry (``restored``), what 0.17 answered and wrote: nothing restored from another layout, nothing
+        checked. The fakes the texts may hold are asked for first, in one call to the vault's store for all of them
+        (``Vault.prefetch_fakes``), and nothing of a check (``_loose_read``) or of the values the texts' words name;
+        where the store changed during the call, all of it is read again once, with a budget of its own
+        (``refresh(anew=True)``, Ruling R31)."""
         results: list[dict[str, Any]] = []
         restored = 0
         vault = self.engine.vault
@@ -547,9 +653,38 @@ class Apps:
                     restored += count
                     results.append({"text": found, "restored": count})
                 refresh = getattr(vault, "refresh", None)
-                if attempt or refresh is None or not refresh():
+                if attempt or refresh is None or not refresh(anew=True):
                     break
-        return results, restored
+        return results, {"restored": restored}
+
+    def _checked(self, texts: list[str], shown: list[str | None] | None) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        """In the bridge's thread: the texts restored and checked (``Engine.unmask_checked``), each with its entry of
+        ``shown`` (the masked text the model was given, or None), as an application reads them (``_unmasked``), and the
+        counts of the call's entry in the administration log (``_counted``). Asked of the vault's store first, once for
+        all the texts: the fakes the texts and the entries given may hold (``Vault.prefetch_fakes``), with what a check
+        of them reads, the values the runs a fake's loose key claims hold among it (``Masker.known_in``, never the
+        values of every word of the texts: plan 2's Task 1); a text, or an entry (an empty one has nothing to read),
+        the store was not asked about is never read whole (``Vault.covered``), and answered not checked. Each text is
+        handed on with its own entry right after it: what a check reads is read in that order, so that where the
+        call's share of it runs out (``LookupBudget.loose_cut``) the texts before, each with its entry, are read whole
+        and checked (Ruling R30). Where the store changed during the call (another call of the key kept a value), all
+        of it is read again once, with a budget of its own (``refresh(anew=True)``, Ruling R31): the answers are the
+        second attempt's."""
+        entries = shown if shown is not None else [None] * len(texts)
+        given = [entry for entry in entries if entry is not None]
+        paired = [
+            each for text, entry in zip(texts, entries, strict=True) for each in (text, entry) if each is not None
+        ]
+        done: list[Unmasked] = []
+        vault = self.engine.vault
+        with vault.holding():
+            for attempt in range(2):
+                vault.prefetch_fakes(paired)
+                done = [self.engine.unmask_checked(text, entry) for text, entry in zip(texts, entries, strict=True)]
+                refresh = getattr(vault, "refresh", None)
+                if attempt or refresh is None or not refresh(anew=True):
+                    break
+        return [_unmasked(each) for each in done], _counted(done, len(given))
 
     async def forget(
         self, request: Request, grant: dict[str, Any], overtaken: Callable[[], bool], values: list[str]

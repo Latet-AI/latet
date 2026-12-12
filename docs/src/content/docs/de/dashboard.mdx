@@ -65,6 +65,7 @@ Anfrage, die eine frühere Version mit ungelesenen Teilen gesendet hat), *Projek
 *Bild: maskiert*, *Zurückgehalten* (der
 [Dump-Schutz](../concepts/production-data/#der-dump-schutz)), *Aus dem Verlauf* (eine Unterhaltung,
 die begann, bevor Latet aktiv war: siehe [Fehlerbehebung](../troubleshooting/#jede-anfrage-einer-unterhaltung-wird-blockiert)),
+*Ersatzwert möglicherweise übrig* (siehe [Antworten wiederherstellen](../concepts/restoring-answers/)),
 *Auto-Modus-Prüfung* oder *Unbekannte Route*.
 
 ### Details einer Anfrage
@@ -93,6 +94,12 @@ Standard) oder *Überall*. Darunter die Antwort des Modells, so wie es sie gesch
 Ihr Agent sie erhalten hat, einschließlich der Tool-Aufrufe. Zugangsdaten in Headern werden nie
 aufgezeichnet.
 
+Wo das Modell etwas geschrieben hat, das ein Ersatzwert in anderer Form sein kann, und Latet es so
+gelassen hat, statt den echten Wert zu raten, sagt ein Hinweis über der Antwort, an wie vielen Stellen
+und aus welchen Gründen, und jede Stelle ist in beiden Bereichen der Antwort mit ihrem Grund markiert:
+Klicken Sie auf eine, um zu lesen, was sie bedeutet
+([Antworten wiederherstellen](../concepts/restoring-answers/#im-dashboard)).
+
 Im Client-Modus (Claude Code) maskiert das Plugin den Text, bevor der Daemon ihn sieht: Der Daemon
 zeichnet die Anfrage genau so auf, wie sie den Rechner verlassen hat, und rekonstruiert die Originale
 aus dem Tresor, damit Sie vergleichen können.
@@ -100,6 +107,8 @@ aus dem Tresor, damit Sie vergleichen können.
 <Screenshot name="exchange" alt="Ein Austausch: jeder Block der Anfrage so, wie er auf diesem Rechner aussieht, neben dem, was an das Modell gesendet wurde, jeder maskierte Wert hervorgehoben" caption="Ein Austausch: links das Original, rechts, was das Modell erhalten hat." />
 
 <Screenshot name="inspector" alt="Ein angeklickter maskierter Wert: sein Typ, die Regel, die ihn gefunden hat, der echte Wert und Immer maskieren oder Nicht sensibel für dieses Projekt oder überall" caption="Klicken Sie auf einen maskierten Wert: was er ist, welche Regel ihn gefunden hat und was Sie damit tun können." />
+
+<Screenshot name="leftover" alt="Die Antwort eines Austauschs mit einem Hinweis, dass an einer Stelle ein Ersatzwert übrig sein kann, aus dem Grund Letzte Ziffern, und diese Stelle in der Antwort markiert, wie das Modell sie geschrieben und wie der Agent sie bekommen hat" caption="Ein Ersatzwert möglicherweise übrig: der Hinweis über der Antwort und die mit ihrem Grund markierte Stelle." />
 
 ### Nach dem Senden
 
@@ -351,7 +360,9 @@ und die Länder, deren Identifikationsnummern erkannt werden, Ihre eigenen Begri
 [Erkenner](../concepts/custom-recognizers/) (mit einem Bereich *Ausprobieren*), Zulassungslisten und
 Richtlinien, [Produktionsdaten](../concepts/production-data/) (strikter Datenmodus, Feldregeln, der
 Dump-Schutz, [Bilder](../concepts/images/) und Texterkennung, dazu, wie
-[neue Elemente in Anfragen](../getting-started/upgrading-to-0-11/#neue-elemente-und-werte) gelesen werden), der
+[neue Elemente in Anfragen](../getting-started/upgrading-to-0-11/#neue-elemente-und-werte) gelesen werden
+und ob ein [Tool-Aufruf, in dem ein Ersatzwert übrig sein kann](../concepts/restoring-answers/#einen-tool-aufruf-anhalten),
+angehalten wird), der
 [lokale Prüfer](../concepts/llm-review/) (mit Ihren Hinweisen, seinen eigenen Anweisungen,
 schreibgeschützt so angezeigt, wie sie gesendet werden, *Ausprobieren* an einem Beispiel oder an
 einem Text von Ihnen und *Entwurf aus einer Beschreibung* für Erkenner), die lokale

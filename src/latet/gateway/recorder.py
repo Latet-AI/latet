@@ -18,19 +18,22 @@ import threading
 import time
 import urllib.parse
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from latet import observe
 from latet.engine import wellformed
+from latet.engine.guard import Place
+from latet.engine.loose import loose_key
 from latet.engine.modules import kept, module_of, origin
 from latet.engine.pipeline import LRU, Engine
 from latet.engine.rehydrate import Annotator, Restore, restores_for
 from latet.engine.response_guard import safe_text, safe_tree
+from latet.engine.surrogates.layout import fill_like
 from latet.engine.types import Replacement, SlotKind
-from latet.engine.vault import Vault
+from latet.engine.vault import Entity, Vault, data_number, data_number_like, loose_patterns
 from latet.gateway.cloud import shape_of
 from latet.gateway.headers import redacted
 from latet.gateway.launch_authority import LAUNCH_CATEGORIES
@@ -48,6 +51,7 @@ from latet.logline import Paced
 from latet.protocols import codec
 from latet.protocols.base import tool_source
 from latet.protocols.eventstream import EventStreamDecoder
+from latet.protocols.rewrite import Checked, RestoreContext, in_string, json_strings, leftover_counts, tool_restored
 from latet.protocols.sse import MAX_EVENTS, SSEParser, StreamDecoder
 from latet.state.local import LocalJobLock, LocalSentBlocks
 from latet.storage.exchanges import (
@@ -215,6 +219,8 @@ def reconstruct(masked: str, replacements: list[dict[str, Any]], vault: Vault) -
             r = r | origin(r.get("rule"), entity.rule if entity else None, r.get("type"))
         if entity is None:
             original = piece
+        elif r.get("loose") or r.get("number"):
+            original = _laid_out(piece, entity, bool(r.get("number")), vault)
         else:
             key = (entity.id, bool(r.get("json")))
             if key not in forms:
@@ -226,6 +232,25 @@ def reconstruct(masked: str, replacements: list[dict[str, Any]], vault: Vault) -
         pos = end
     out.append(masked[pos:])
     return "".join(out), spans
+
+
+def _laid_out(piece: str, entity: Entity, number: bool, vault: Vault) -> str:
+    """The value of ``entity`` laid out as ``piece``, its fake as the model wrote it, as the answer put it back (design
+    revision item 18): a loose match's (its letters and digits regrouped) by its loose key (``vault.loose_patterns``,
+    ``fill_like``), a `DATA` number written otherwise by its value (``vault.data_number_like``). Where the vault reads
+    it no longer so (its phones' regions changed since), the value as it is kept."""
+    try:
+        if number:
+            if data_number(entity) is not None:
+                return data_number_like(piece, entity)
+        else:
+            key = loose_key(piece)
+            for pattern, value, _ in loose_patterns(entity, vault.phone_regions):
+                if pattern == key and len(value) == len(key):
+                    return fill_like(piece, value)
+    except ValueError:  # no number as it reads now
+        pass
+    return entity.original
 
 
 def kept_source(source: str) -> str | None:
@@ -274,6 +299,67 @@ def original_range(spans: list[dict[str, Any]], start: int, end: int) -> tuple[i
         return offset + shift
 
     return moved(start, "start"), moved(end, "end")
+
+
+class _Checked(NamedTuple):
+    """A block of an answer as the guard read it (``rewrite.Checked``), frozen as its exchange ended: a tool call's
+    arguments or not, the block as the model wrote it (what it is found by in the texts the history keeps), and its
+    places in that text (``Checked.as_written``)."""
+
+    tool: bool
+    written: str
+    places: tuple[Place, ...]
+
+
+def _frozen_checked(blocks: Iterable[Checked]) -> tuple[_Checked, ...]:
+    return tuple(_Checked(block.tool, block.written, tuple(block.as_written())) for block in blocks)
+
+
+def placed(
+    checked: Iterable[tuple[bool, str, tuple[Place, ...]]], text: str, tools: list[str]
+) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
+    """Where the guard's places are in the texts the history keeps of an answer (plan 2's Task 10b): those of its text
+    (``text``, every block of text the model wrote for the reader, one after the other) and those of each tool call's
+    arguments (``tools``), each a place's type, class and reason and its offsets in that text as the model wrote it
+    (``masked_start``, ``masked_end``, which ``restore_detail`` maps onto the text restored; a forget since moves
+    nothing). A block of text is found in ``text`` after the one before it (anywhere, where the protocol finished
+    blocks in another order), a tool call's arguments in the first call not taken whose arguments they are, written
+    alike. A block found in no text the history keeps (a Gemini argument streamed alone, a Responses shell call's
+    action, an item no delta carried, a text the history keeps with lines between its blocks) places nothing: its
+    places are counted on the exchange all the same (``leftover_counts``). A place never reaches past its block."""
+    in_text: list[dict[str, Any]] = []
+    in_tools: list[list[dict[str, Any]]] = [[] for _ in tools]
+    used = [False] * len(tools)
+    after = 0  # where the block of text before ended in ``text``
+    for tool, written, places in checked:
+        if not written:
+            continue
+        found: list[dict[str, Any]] | None = None
+        at = 0
+        if tool:  # the first call not taken yet whose arguments these are: calls and blocks come in the same order
+            k = next((k for k, args in enumerate(tools) if not used[k] and args == written), None)
+            if k is not None:
+                used[k], found = True, in_tools[k]
+        else:
+            at = text.find(written, after)
+            if at < 0:
+                at = text.find(written)
+            if at >= 0:
+                after, found = at + len(written), in_text
+        if found is None:
+            continue
+        size = len(written)
+        found.extend(
+            {
+                "type": place.type,
+                "class": place.eclass,
+                "masked_start": at + min(max(place.start, 0), size),
+                "masked_end": at + min(max(place.end, 0), size),
+                "reason": place.reason,
+            }
+            for place in places
+        )
+    return in_text, in_tools
 
 
 class Broadcaster:
@@ -986,13 +1072,16 @@ class Outcome:
 @dataclass(frozen=True, slots=True)
 class _Snapshot:
     """Taken where the exchange ends (the event loop, where sessions change): its conversation's key, what its fakes
-    restore to (one ``Engine.restores`` pair a record), the state they were read in, and its project."""
+    restore to (the pair its answer was restored with, ``Prepared.restored_by``, else one ``Engine.restores`` pair, a
+    copy of each), its project, and what a tool call's arguments put back a `DATA` number by (``RestoreContext.current``
+    and ``number_scope``)."""
 
     session: str
     text: tuple[Restore, ...]
     json: tuple[Restore, ...]
-    version: tuple[int, int] = (0, 0)  # (entities in the session, vault version): same restores
     project: tuple[tuple[str, str], ...] | None = None  # (("id", ...), ("name", ...)) of the session's project
+    current: frozenset[str] = frozenset()
+    number_scope: tuple[Entity, ...] = ()
 
 
 class _Block(NamedTuple):
@@ -1108,6 +1197,16 @@ class _RequestSnapshot:
     # whatever the history keeps).
     recorded: str = "full"
     events: bool = False
+    # What the guard found in its answer (plan 2's Task 10b): the places by reason (``leftover_counts``, `not-checked`
+    # for a block that could not be checked), whatever the history keeps; with a history that keeps texts, each block
+    # (``_Checked``) to place them in the texts it keeps of the answer, and, for a tool call's input the plugin's bridge
+    # restored (``Observation.checked``), that input as the model wrote it: its answer, recorded as the model's call.
+    leftovers: tuple[tuple[str, int], ...] = ()
+    checked: tuple[_Checked, ...] = ()
+    answered: tuple[str, ...] = ()
+    # The plugin's bridge's observation of a tool input with a place (``outcome.TOOL_INPUT_PATH``): no request, so no
+    # verified exchange, and its event a `leftover` one (``events.exchange_event``), never an `exchange`.
+    tool_input: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1258,6 +1357,8 @@ def flags_of(exchange: _RequestSnapshot, error: str | None = None) -> list[str]:
     flags += [f"outbound:{tool}" for tool in sorted(set(exchange.outbound))]
     if exchange.bypass:
         flags.append("route-bypass")  # the plugin found the session's requests going around Latet
+    if exchange.leftovers:
+        flags.append("leftover")  # a fake may be left in its answer, or a block of it could not be checked
     if error:
         flags.append("error")
     return flags
@@ -1281,7 +1382,8 @@ class Recorder:
         self.jobs: JobLock = jobs if jobs is not None else LocalJobLock()  # the history's pruning, once at a time
         # block id → values masked in it, as (type, class, module, count)
         self._types: LRU[str, tuple[tuple[str, str, str, int], ...]] = LRU(200_000)
-        self._annotators: LRU[tuple[str, tuple[int, int], bool], Annotator] = LRU(64)
+        # (conversation, mode) → the restores an annotator was made of, and the annotator
+        self._annotators: LRU[tuple[str, bool], tuple[tuple[Restore, ...], Annotator]] = LRU(64)
         # A history is one whatever it says of its length (a store may count its rows elsewhere, and answer 0).
         self._executor = ThreadPoolExecutor(1, thread_name_prefix="latet-recorder") if store is not None else None
         self._last_prune = time.time()
@@ -1464,6 +1566,22 @@ class Recorder:
         self.prune_now()  # restarts the interval
         return _PRUNE_EVERY
 
+    @staticmethod
+    def rechecked(request: _RequestSnapshot | None, outcome: Outcome) -> _RequestSnapshot | None:
+        """``request``, frozen as its turn was sealed, with what the guard found in its answer read again: the blocks
+        its last frame's own check added since (a Responses item given only in `response.completed`, re-review P2-44).
+        Only those fields: nothing else of the exchange is read again, no restore made twice. Never raises."""
+        if request is None:
+            return None
+        try:
+            read = outcome.prepared if outcome.prepared is not None else outcome.observed
+            guarded: tuple[Checked, ...] = tuple(getattr(read, "checked", None) or ())
+            checked = _frozen_checked(guarded) if request.recorded == "full" and guarded else request.checked
+            return replace(request, leftovers=tuple(sorted(leftover_counts(guarded).items())), checked=checked)
+        except Exception as exc:  # the dashboard must never break the traffic it observes
+            log.error("could not read an exchange's checks again: %s", type(exc).__name__)
+            return request
+
     def _request_snapshot(
         self, outcome: Outcome, recorded: str = "full", events: bool = False, *, texts: bool = True
     ) -> _RequestSnapshot | None:
@@ -1515,6 +1633,15 @@ class Recorder:
                 said["counted"] = logical is None and (
                     read.shape == "bedrock-count" or shape_of("POST", outcome.path) == "bedrock-count"
                 )
+        # What the guard found in its answer (``Prepared.checked``, a block once each, as its stream or body ended), or
+        # in the tool call's input the plugin's bridge restored: counted whatever is kept, placed where texts are.
+        guarded: tuple[Checked, ...] = tuple(getattr(read, "checked", None) or ())
+        said["leftovers"] = tuple(sorted(leftover_counts(guarded).items()))
+        said["tool_input"] = isinstance(read, Observation) and read.source == "tool-input"
+        if texts and recorded == "full" and guarded:
+            said["checked"] = _frozen_checked(guarded)
+            if isinstance(read, Observation):
+                said["answered"] = tuple(block.written for block in guarded if block.tool)
         # Stopped, by its decision's code (a refusal its arena has no words for included: a proof that leaves a part
         # unaccounted for, evidence its rules do not admit, the coverage limit); words with no code are the generic one.
         code = outcome.block_code
@@ -1566,13 +1693,14 @@ class Recorder:
         project = self._project(read, session)
         if session is None or self.engine is None or not session.entity_ids:
             return _Snapshot(getattr(session, "key", None) or "unscoped", (), (), project=project)
-        return _Snapshot(
-            session.key,
-            tuple(self.engine.restores(session, json_mode=False)),
-            tuple(self.engine.restores(session, json_mode=True)),
-            (len(session.entity_ids), self.engine.vault.version),
-            project,
-        )
+        # Asked as before whatever is read: ``Engine.restores`` renews what the vault holds for the conversation
+        # (Task 9's I1), which the record's reading of its values needs.
+        text, json_ = self.engine.restores(session, json_mode=False), self.engine.restores(session, json_mode=True)
+        ctx = getattr(read, "restored_by", None)
+        if isinstance(ctx, RestoreContext):  # what its answer was restored with: the client got that
+            current, scope = ctx.current, ctx.number_scope
+            return _Snapshot(session.key, tuple(ctx.text_restores), tuple(ctx.json_restores), project, current, scope)
+        return _Snapshot(session.key, tuple(text), tuple(json_), project)
 
     def _project(self, read: object, session: Any) -> tuple[tuple[str, str], ...] | None:
         """The project whose rules the exchange was decided by, and how it came (D7): a request's own (``trusted``
@@ -1592,11 +1720,13 @@ class Recorder:
         restores = snap.json if json_mode else snap.text
         if not restores:
             return None
-        key = (snap.session, snap.version, json_mode)
-        annotator = self._annotators.get(key)
-        if annotator is None:
-            annotator = Annotator(restores)  # a trie of every surrogate form: built once per session state
-            self._annotators.put(key, annotator)
+        key = (snap.session, json_mode)
+        kept = self._annotators.get(key)
+        # The same restores (an equal copy of the same list compares its items by identity first): not moved since.
+        if kept is not None and kept[0] == restores:
+            return kept[1]
+        annotator = Annotator(restores)  # a trie of every surrogate form: built once per session state
+        self._annotators.put(key, (restores, annotator))
         return annotator
 
     def _left(self) -> None:
@@ -1686,9 +1816,9 @@ class Recorder:
         self, exchange: _RequestSnapshot, new_by_type: dict[str, int], error: str | None = None
     ) -> dict[str, Any]:
         """The summary an exchange's event is made from (``events.exchange_event``), never kept nor published: its
-        time, agent, path, signing, flags and project, the values new to its conversation by type, and the words its
-        refusal was told in, its code and the error it was recorded with (read there for the event's code, never
-        copied: the history keeps its code alone)."""
+        time, agent, path, signing, flags and project, the values new to its conversation by type, the places in its
+        answer where a fake may be left by reason, and the words its refusal was told in, its code and the error it was
+        recorded with (read there for the event's code, never copied: the history keeps its code alone)."""
         return {
             "ts": exchange.started,
             "agent": agent_of(dict(exchange.headers), exchange.path)[0],
@@ -1699,8 +1829,9 @@ class Recorder:
             "block_code": exchange.block_code,
             "error": error,
             "new_by_type": new_by_type,
+            "leftovers": dict(exchange.leftovers),
             "project": dict(exchange.restores.project) if exchange.restores.project is not None else None,
-        }
+        } | ({"tool_input": True} if exchange.tool_input else {})
 
     def _uncounted(self, exchange: _RequestSnapshot | None) -> None:
         """An exchange the recorder could not count (far behind, or failing): its event all the same, with no counts,
@@ -1775,21 +1906,51 @@ class Recorder:
             annotator = self._annotator(snap, json_mode) if text else None
             if annotator is None:
                 return []
+            return spans_of([(f.start, f.end, f.restore) for f in annotator.annotate(text)[1]], json_mode, rules, rule)
+
+        def spans_of(
+            matches: list[tuple[int, int, Restore]],
+            json_mode: bool,
+            rules: dict[str, str] | None = None,
+            rule: str = "vault",
+            numbers: Collection[str] = (),
+        ) -> list[dict[str, Any]]:
             spans = []
-            for f in annotator.annotate(text)[1]:
-                entity = self.engine.vault.get(f.restore.entity_id) if self.engine else None
+            for start, end, restore in matches:
+                entity = self.engine.vault.get(restore.entity_id) if self.engine else None
                 etype = entity.etype if entity else "?"
                 span = {
-                    "masked_start": f.start,
-                    "masked_end": f.end,
+                    "masked_start": start,
+                    "masked_end": end,
                     "type": etype,
                     "class": entity.eclass.name if entity else "?",
-                    "entity": f.restore.entity_id,
-                } | origin((rules or {}).get(f.restore.entity_id, rule), entity.rule if entity else None, etype)
+                    "entity": restore.entity_id,
+                } | origin((rules or {}).get(restore.entity_id, rule), entity.rule if entity else None, etype)
                 if json_mode:
                     span["json"] = True  # found in its JSON-escaped form
+                if restore.loose:
+                    span["loose"] = (
+                        True  # the fake regrouped: its value laid out as the model wrote it (``reconstruct``)
+                    )
+                elif restore.pattern in numbers:
+                    span["number"] = True  # a `DATA` number written otherwise: put back by its value, likewise
                 spans.append(span)
             return spans
+
+        def tool_found(args: str) -> list[dict[str, Any]]:
+            """A tool call's arguments read as its answer restored them (``rewrite.tool_restored``), whatever shape it
+            came in (a text of JSON, or an object captured as one): its strings alone, with the loose patterns and the
+            `DATA` numbers put back by value; nothing outside them, a JSON number, as the client got none."""
+            annotator = self._annotator(snap, True) if args else None
+            if annotator is None:
+                return []
+            if not snap.number_scope and not annotator.loose:  # exact patterns alone: the trie kept finds the same
+                strings = json_strings(args)
+                spans = found(args, True, rule="restore")
+                return [span for span in spans if in_string(strings, span["masked_start"])]
+            done, matched, numbers = tool_restored(args, snap.json, snap.number_scope, snap.current, document=True)
+            matches = [(start, end, r) for (start, end), r in zip(done.sources, matched, strict=True)]
+            return spans_of(matches, True, rule="restore", numbers=numbers)
 
         # Request blocks.
         blocks: list[BlockRecord] = []
@@ -1887,24 +2048,30 @@ class Recorder:
                 self._types.put(record.id, types)
                 count(types, record.new)
 
-        # The response, as the model wrote it.
+        # The response, as the model wrote it: a tool call's input the plugin's bridge restored is the model's call.
         capture = exchange.capture
+        if capture is None and exchange.answered:
+            capture = _ScreenedResponse((), tuple(("", given) for given in exchange.answered), (), None, ())
         response = None
         restored = 0
         if capture is not None:
             text = capture.history_text()
             text_spans = found(text, False, rule="restore") if text else []
+            # Where the guard found a fake may be left: in the text, in each call's arguments, as the model wrote them.
+            text_left, tools_left = placed(exchange.checked, text, [args for _, args in capture.tools])
             tool_calls = []
-            for name, args in capture.tools:
-                spans = found(args, True, rule="restore")
+            for (name, args), left in zip(capture.tools, tools_left, strict=True):
+                spans = tool_found(args)
                 restored += len(spans)
-                tool_calls.append({"name": name, "args": args, "spans": spans})
+                tool_calls.append({"name": name, "args": args, "spans": spans, **({"leftovers": left} if left else {})})
             restored += len(text_spans)
             response = {
                 "headers": redacted(exchange.response_headers),
                 "text": text,
                 "text_spans": text_spans,
                 "tool_calls": tool_calls,
+                # Kept where there is one, as ``omitted`` is: a record with none reads as before (``restore_detail``).
+                **({"leftovers": text_left} if text_left else {}),
                 **({"omitted": capture.omission} if capture.omission else {}),
             }
 
@@ -1944,6 +2111,7 @@ class Recorder:
             "by_class": dict(by_class),
             "by_module": dict(by_module),
             "restored": restored,
+            "leftovers": dict(exchange.leftovers),  # the places where a fake may be left, by reason (Task 10b)
             "flags": flags,
             "block_reason": exchange.block_code,  # its category code: the words stay in the private view below
             "launch": exchange.launch,  # what its launch was decided as, by its fixed category (P2-6a, root's I-5)
@@ -1952,7 +2120,12 @@ class Recorder:
             "unknown_members": exchange.unknown_members,
             "profile": exchange.profile,  # its envelope's request profile, by its id
             "removed": {"headers": exchange.removed_headers, "members": exchange.removed_members},
-            "verified": mode != "passthrough" and not leaks and "blocked" not in flags and "project-off" not in flags,
+            # A tool input the plugin's bridge observed is no request: nothing was checked on its way out.
+            "verified": mode != "passthrough"
+            and not leaks
+            and "blocked" not in flags
+            and "project-off" not in flags
+            and not exchange.tool_input,
             "project": dict(snap.project) if snap.project is not None else None,
         }
         # Its event's summary (E4), never kept nor published: the words of its refusal, its code and the error it was

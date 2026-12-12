@@ -43,7 +43,7 @@ chiaro.
 | --- | --- | --- | --- |
 | Analisi | `POST /_latet/apps/v1/scan` | `scan` | `{"texts": [...], "kind": "prose"}` |
 | Mascheramento | `POST /_latet/apps/v1/mask` | `mask` | `{"texts": [...], "kind": "prose"}` |
-| Ripristino | `POST /_latet/apps/v1/unmask` | `unmask` | `{"texts": [...]}` |
+| Ripristino | `POST /_latet/apps/v1/unmask` | `unmask` | `{"texts": [...], "shown": [...], "check": true}` |
 | Oblio | `POST /_latet/apps/v1/forget` | `forget` | `{"values": [...]}` |
 
 - `texts` è una lista da 1 a 1.000 stringhe, a cui si risponde nello stesso ordine. Un testo vuoto
@@ -53,8 +53,18 @@ chiaro.
 - `kind` è `prose` (testo scritto da persone, il valore predefinito) o `data` (log, record, l'output di un
   programma); vedi [prosa e dati](../../applications/#prosa-e-dati). `null` o un'altra parola vengono
   rifiutati. Il ripristino non accetta alcun kind.
+- `shown`, che solo il ripristino accetta e che si può omettere, è una lista lunga quanto `texts`: per
+  ogni testo, il testo mascherato che il modello ha ricevuto (una stringa), oppure `null` dove non c'è.
+  Ometti la chiave quando nessun testo ne ha uno: `"shown": null` viene rifiutato. Una stringa vuota è
+  una voce come le altre. Il server legge una voce solo per i valori fittizi e le parole in chiaro che
+  contiene, e non la restituisce, non la conserva e non la scrive mai in un log
+  ([la risposta di un modello](../../applications/#la-risposta-di-un-modello)).
+- `check`, che solo il ripristino accetta e che si può omettere, è `true` o `false`: `true` controlla
+  ogni testo (più sotto), come fa `shown`. Omesso o `false`, un ripristino senza `shown` viene
+  controllato solo quando un amministratore ha fatto controllare ogni ripristino della chiave
+  (`latet server keys check-every-unmask`).
 - Il corpo è un oggetto JSON di al massimo `apps_request_mb` del server (8 MiB se le sue impostazioni
-  non dicono altro, mai più del suo `max_request_mb`).
+  non dicono altro, mai più del suo `max_request_mb`), `shown` compreso.
 
 Analisi e ripristino con curl, con il token passato sullo standard input come nella
 [prima chiamata](../../applications/#una-prima-chiamata), che maschera; le risposte sono più sotto:
@@ -100,12 +110,37 @@ restituito:
   ciò che lo ha fatto: un rilevatore che non ha potuto leggere un testo (come `ner`) o `llm-review`.
 
 **Il ripristino** dà ogni testo con ogni valore fittizio della cassaforte della chiave sostituito dal
-suo valore, e quanti valori diversi ha ripristinato:
+suo valore, e quanti valori diversi ha ripristinato. Un ripristino non controllato risponde solo questo,
+come faceva Latet 0.17:
 
 ```json
 {"results": [{"text": "Rimborsa la fattura di mario.rossi@acme.it su IT60X0542811101000000123456, per favore.",
               "restored": 2}]}
 ```
+
+Un ripristino controllato (`"check": true`, `shown`, o una chiave che controlla ogni ripristino) rimette
+a posto anche i valori fittizi che il modello ha scritto in un altro formato dove è sicuro farlo, e dice
+dove può esserci ancora un valore fittizio della chiave:
+
+```json
+{"results": [{"text": "Rimborsa la fattura di mario.rossi@acme.it su IT60X0542811101000000123456, per favore.",
+              "restored": 2, "restored_parts": 0, "unrestored": []}]}
+```
+
+- `restored_parts` conta i punti dove una parte del valore fittizio di una persona è tornata da sola
+  (un nome, un cognome, un'iniziale con il cognome), contando ogni punto; `restored` conta quella
+  persona una volta.
+- `unrestored` elenca i punti del testo restituito dove può esserci ancora un valore fittizio della
+  chiave, in ordine di inizio, ciascuno `{"type", "class", "start", "end", "reason"}`: il tipo e la
+  classe del valore che il valore fittizio può rappresentare, e un motivo tra `ambiguous`,
+  `name-part`, `digits`, `number`, `accents`, `translated` e `not-checked`
+  ([che cosa significa ciascuno](../../applications/#la-risposta-di-un-modello)). Un punto
+  `not-checked` copre tutto il testo, con `type` e `class` vuoti. Una lista vuota significa che tutto il
+  testo è stato controllato e non si è trovato nulla.
+- `shown_mismatch`, presente solo quando è `true`: il testo contiene un valore fittizio della chiave
+  che la sua voce di `shown` non contiene, ed è stato ripristinato e controllato come senza `shown`.
+- Un server precedente a Latet 0.18.0 non legge né `check` né `shown`, e non restituisce nessuno di
+  questi campi.
 
 **L'oblio** dice quanti dei valori la cassaforte della chiave conteneva, ora spariti con i loro valori
 fittizi, e quanti non conteneva, contando ogni valore una volta sola:
@@ -138,7 +173,7 @@ Decidi in base allo stato.
 
 | Stato | Quando | Che cosa fare |
 | --- | --- | --- |
-| 400 | Il corpo non è un oggetto JSON con `texts` una lista da 1 a 1.000 stringhe e, per analisi e mascheramento, un `kind` che sia `prose` o `data`; per l'oblio, con `values` una lista da 1 a 1.000 stringhe. | Correggi la chiamata. |
+| 400 | Il corpo non è un oggetto JSON con `texts` una lista da 1 a 1.000 stringhe e, per analisi e mascheramento, un `kind` che sia `prose` o `data`, e per il ripristino nessuno `shown` o una lista lunga quanto `texts` di stringhe e null, e nessun `check` o `true` o `false`; per l'oblio, con `values` una lista da 1 a 1.000 stringhe. | Correggi la chiamata. |
 | 401 | Nessun token, due header `Authorization`, un altro schema, o un token che il server non conosce. | Controlla il token; chiedine uno nuovo. |
 | 403 | Al token manca il permesso (`this token lacks the mask permission`), è il token di una persona, o la richiesta l'ha fatta una pagina web. | Usa un token con il permesso. |
 | 404 | Un altro percorso sotto `/_latet/apps/v1/`. | |
@@ -180,8 +215,13 @@ quando).
 
 - **Il registro amministrativo** riceve una voce `apps.unmasked` per ogni chiamata di ripristino a
   cui Latet risponde, prima che parta la risposta: l'id del token, quanti testi e quanti valori sono
-  stati ripristinati (`{"token": "t_...", "texts": 3, "restored": 5}`), e l'indirizzo del client.
-  Mai un testo o un valore. Analisi e mascheramento non ci finiscono. Leggi queste voci con
+  stati ripristinati (`{"token": "t_...", "texts": 3, "restored": 5}`), e l'indirizzo del client. La
+  voce di un ripristino controllato dice anche quanti testi sono arrivati con una voce di `shown`,
+  quanti valori sono stati ripristinati da un altro formato (`loose`), quante volte una parte di un nome
+  è tornata da sola (`restored_parts`), quanti punti ha elencato `unrestored`, quanti testi erano
+  `not-checked` e quanti avevano `shown_mismatch` (`{"token": "t_...", "texts": 3, "restored": 5,
+  "shown": 3, "loose": 1, "restored_parts": 1, "unrestored": 2, "not_checked": 0,
+  "shown_mismatch": 0}`). Mai un testo o un valore. Analisi e mascheramento non ci finiscono. Leggi queste voci con
   `latet server log --action apps.unmasked`. Ogni chiamata di oblio è una voce `apps.forgotten`,
   scritta nella stessa transazione dell'oblio: l'id del token, quanti valori sono stati chiesti,
   dimenticati e non trovati (`{"token": "t_...", "values": 2, "forgotten": 1, "unknown": 1}`), e

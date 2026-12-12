@@ -4,6 +4,7 @@ import type {
   DataMode,
   FieldRule,
   ImagesMode,
+  Leftovers,
   NerMode,
   OcrMode,
   PersonalSettings,
@@ -36,6 +37,7 @@ export const REPO_KEYS = [
   'images',
   'ocr',
   'unknown_members',
+  'leftovers',
   'llm_review',
 ] as const
 
@@ -65,6 +67,9 @@ export interface SettingsDraft {
   /** Neither: how new request members are read there, `ask` or `refuse`, kept as the file or your config.yaml says it,
    * so that a save never takes it away (a project may only tighten it, never set `check`). */
   unknown_members: 'ask' | 'refuse' | null
+  /** Neither: what a tool call where a fake may be left gets there, kept as the file or your config.yaml says it, so
+   * that a save never takes a hold away. */
+  leftovers: Leftovers | null
   llm_review: ReviewMode | null
 }
 
@@ -103,6 +108,7 @@ export function draftOf(settings: ProjectSettings | null | undefined): SettingsD
     images: s.images ?? null,
     ocr: s.ocr ?? null,
     unknown_members: s.unknown_members === 'ask' || s.unknown_members === 'refuse' ? s.unknown_members : null,
+    leftovers: s.leftovers === 'report' || s.leftovers === 'hold' ? s.leftovers : null,
     llm_review: s.llm_review ?? null,
   }
 }
@@ -138,6 +144,7 @@ export function settingsOf(draft: SettingsDraft, repo: boolean): ProjectSettings
   if (draft.images) out.images = draft.images
   if (draft.ocr) out.ocr = draft.ocr
   if (draft.unknown_members === 'ask' || draft.unknown_members === 'refuse') out.unknown_members = draft.unknown_members
+  if (draft.leftovers === 'report' || draft.leftovers === 'hold') out.leftovers = draft.leftovers
   if (draft.llm_review) out.llm_review = draft.llm_review
   if (repo) {
     for (const key of Object.keys(out)) {

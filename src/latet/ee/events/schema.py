@@ -102,6 +102,15 @@ def checked(event: Mapping[str, Any]) -> dict[str, Any]:
     for etype, n in masked.items():
         if not isinstance(etype, str) or not _TYPE.fullmatch(etype) or not _count(n):
             raise NotAnEvent("masked counts values by type")
+    # An exchange's places where a fake may be left, by reason code (plan 2's Task 10b): the SIEM carries them, the
+    # hourly log does not (``store.rows_of`` reads them not).
+    leftovers = event.get("leftovers")
+    leftovers = {} if leftovers is None else leftovers
+    if not isinstance(leftovers, Mapping) or len(leftovers) > MAX_KINDS:
+        raise NotAnEvent("leftovers counts places by reason")
+    for reason, n in leftovers.items():
+        if not isinstance(reason, str) or not _CODE.fullmatch(reason) or not _count(n):
+            raise NotAnEvent("leftovers counts places by reason")
     stopped = event.get("stopped")
     stopped = 0 if stopped is None else stopped
     if not _count(stopped):
@@ -133,5 +142,6 @@ def checked(event: Mapping[str, Any]) -> dict[str, Any]:
         "by": code("by", _IDENTITY),  # who decided (E5's decisions): a person's id, or their pseudonym
         "rule": code("rule", _CODE),
         "chain": chain,  # an admin event's place in the administration log's chain (R6); null for the others
+        "leftovers": {reason: n for reason, n in leftovers.items() if n},
     }
     return {name: out[name] for name in FIELDS}

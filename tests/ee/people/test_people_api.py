@@ -198,6 +198,72 @@ def test_a_person_scim_manages_is_named_by_their_id_alone(cluster, emily):
     assert handed.status_code == 409 and Role.SECURITY not in cluster.people.roles_of(daniel.id)
 
 
+def test_a_scim_group_is_named_by_its_id_when_given_a_role(cluster, emily):
+    """The residual N1 of R2: a SCIM token names its groups as it likes, so one that moved Alice's e-mail away (or that
+    knows her name) makes a group of that name with Mallory in it, which a role meant for Alice would reach once no
+    person answers to the name. A group SCIM pushed is given a role by its id alone, and no refusal says its id; a group
+    made by hand, or for the sign-in settings' mapping, is still named by its name."""
+    mallory, _code = cluster.server.identities.add_person("Mallory Evans", "mallory.evans@acme.com", source="scim")
+    cluster.people.link(mallory.id, source="scim", user_name="mallory.evans", scim_managed=True, actor=BY_HAND)
+    caught = [
+        cluster.people.add_group(name, source="scim", actor="scim:s_tests")
+        for name in ("alice.rossi@acme.com", "Alice Rossi")
+    ]
+    for group in caught:
+        cluster.people.add_member(group.id, mallory.id, source="scim", actor="scim:s_tests")
+    for subject in ("alice.rossi@acme.com", "ALICE ROSSI"):
+        grant = {"subject": subject, "role": "admin"}
+        for refused in (
+            cluster.a.post(f"{API}/ee/roles", headers=UI, json=grant),
+            cluster.a.post(f"{ADMIN_EE}/roles", headers=as_admin(cluster), json=grant),
+        ):
+            assert refused.status_code == 409 and "by its id" in refused.json()["error"]
+            assert "SCIM" in refused.json()["error"] and all(group.id not in refused.text for group in caught)
+    assert all(cluster.people.given(group.id) == frozenset() for group in caught)
+    assert Role.ADMIN not in cluster.people.roles_of(mallory.id)
+    by_id = cluster.a.post(f"{API}/ee/roles", headers=UI, json={"subject": caught[0].id, "role": "auditor"})
+    assert by_id.status_code == 200, by_id.text
+    assert by_id.json()["subject"] == {"kind": "group", "id": caught[0].id, "name": "alice.rossi@acme.com"}
+    team = cluster.people.add_group("Security team", actor=BY_HAND)
+    mapped = cluster.people.add_group("Payments", source="oidc", actor=BY_HAND)
+    for group, subject in ((team, "security TEAM"), (mapped, "payments")):
+        named = cluster.a.post(
+            f"{ADMIN_EE}/roles", headers=as_admin(cluster), json={"subject": subject, "role": "security"}
+        )
+        assert named.status_code == 200 and named.json()["subject"]["id"] == group.id
+
+
+def test_a_subject_shaped_like_a_persons_id_names_that_person_alone(cluster, emily, monkeypatch):
+    """The branch security review's Low 3: a SCIM token reads Alice's id (SCIM's `id`) and pushes a group of that name,
+    which an older version kept (made here with the name rule taken out). A role given to her id, from the page or by
+    `latet server roles grant`, reaches her: a subject shaped like an identity's id names a person alone, never a group
+    by its name, so that a token cannot close the one way to name a person SCIM manages. One that names nobody, though a
+    group made by hand has that name, names nobody (404). Such a group is kept, with its members, and is named by its
+    own id."""
+    alice, _code = cluster.server.identities.add_person("Alice Rossi", "alice.rossi@acme.com", source="scim")
+    cluster.people.link(alice.id, source="scim", user_name="alice.rossi", scim_managed=True, actor=BY_HAND)
+    mallory, _code = cluster.server.identities.add_person("Mallory Evans", "mallory.evans@acme.com", source="scim")
+    cluster.people.link(mallory.id, source="scim", user_name="mallory.evans", scim_managed=True, actor=BY_HAND)
+    nobody = "u_abcdefghij"
+    with monkeypatch.context() as older:
+        older.setattr("latet.ee.people.group_name", lambda name: name.strip())  # as an older version kept a name
+        pushed = cluster.people.add_group(alice.id, source="scim", actor="scim:s_tests")
+        by_hand = cluster.people.add_group(nobody, actor=BY_HAND)
+    cluster.people.add_member(pushed.id, mallory.id, source="scim", actor="scim:s_tests")
+    for route, headers, role in ((f"{API}/ee/roles", UI, "auditor"), (f"{ADMIN_EE}/roles", as_admin(cluster), "admin")):
+        given = cluster.a.post(route, headers=headers, json={"subject": alice.id, "role": role})
+        assert given.status_code == 200, given.text
+        assert given.json()["subject"] == {"kind": "person", "id": alice.id, "name": "Alice Rossi"}
+        none = cluster.a.post(route, headers=headers, json={"subject": nobody, "role": role})
+        assert none.status_code == 404 and none.json()["error"] == "there is no such person or group on this server"
+    assert {Role.AUDITOR, Role.ADMIN} <= cluster.people.roles_of(alice.id)
+    assert Role.ADMIN not in cluster.people.roles_of(mallory.id)
+    assert cluster.people.given(pushed.id) == frozenset() and cluster.people.given(by_hand.id) == frozenset()
+    by_id = cluster.a.post(f"{API}/ee/roles", headers=UI, json={"subject": pushed.id, "role": "auditor"})
+    assert by_id.json()["subject"] == {"kind": "group", "id": pushed.id, "name": alice.id}
+    assert cluster.people.members(pushed.id) == [mallory.ref()]
+
+
 @pytest.mark.parametrize(
     "look_alike", ["\N{KELVIN SIGN}ate.king@acme.com", "kate.k\N{LATIN CAPITAL LETTER I WITH DOT ABOVE}ng@acme.com"]
 )

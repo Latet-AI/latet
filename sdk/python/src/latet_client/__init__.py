@@ -28,7 +28,7 @@ from .errors import (
     Unavailable,
     VaultFull,
 )
-from .results import Finding, ForgetResult, MaskResult, ScanResult, UnmaskResult
+from .results import Finding, ForgetResult, MaskResult, ScanResult, UnmaskResult, Unrestored
 
 try:
     __version__ = version("latet-client")
@@ -53,6 +53,7 @@ __all__ = [
     "Unauthorized",
     "Unavailable",
     "UnmaskResult",
+    "Unrestored",
     "VaultFull",
     "__version__",
 ]

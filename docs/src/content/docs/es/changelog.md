@@ -16,6 +16,253 @@ Lo que viene después está en la [hoja de ruta](../roadmap/): un rechazo claro 
 las herramientas MCP enmascaradas antes de que Claude Code las lea, un instalador firmado para
 Windows, tus propios modelos de nombres, más agentes, y la documentación en más idiomas.
 
+## 0.18.0 (2026-12-12)
+
+Latet 0.18.0 devuelve a su sitio los valores ficticios que un modelo reescribió, en cada camino, e
+informa de dónde puede quedar uno. Una aplicación escrita para la 0.17 (un nodo de n8n de la versión 1,
+`latet-client` 0.1.0) recibe la restauración de la 0.17, los valores ficticios tal como se dieron y
+nada más, hasta que su clave compruebe cada restauración (`latet server keys check-every-unmask`) o
+pase a un cliente que pida la comprobación.
+
+- **Los valores ficticios que un modelo reescribió vuelven, o se informa de ellos.** Un modelo que recibió
+  valores ficticios no siempre los escribe como los recibió: agrupa un IBAN de otra forma, quita el
+  prefijo internacional de un número de teléfono, llama a una persona solo por su nombre de pila. Latet
+  solo devolvía un valor ficticio a su sitio donde la respuesta lo contenía tal como se dio, así que los
+  demás se quedaban en la respuesta, donde un cliente o un archivo podía recibirlos: un valor
+  equivocado, nunca una fuga, porque el valor real nunca llegó al modelo. Latet devuelve ahora un valor
+  ficticio así a su sitio donde es seguro, en el formato que eligió el modelo, en la conversación de un
+  agente (a través de la puerta de enlace y del plugin de Claude Code) y en una restauración comprobada
+  de la API para aplicaciones, e informa de cada punto donde aún puede quedar un valor ficticio, con un solo
+  motivo (`ambiguous`, `name-part`, `digits`, `number`, `accents`, `translated` o `not-checked`), nunca
+  con el texto que hay en él. También vuelven un nombre de pila o un apellido solo, una inicial con el
+  apellido, y los códigos e importes del modo de datos estricto, donde la conversación, o el `shown` de
+  la restauración, contiene ese valor ficticio. Lo que no se detecta: una paráfrasis, un apodo, un
+  número escrito en letras, un nombre en otro alfabeto, una ciudad nombrada en otro idioma fuera de una
+  tabla de tres ciudades, y un número que el modelo calculó a partir de valores ficticios. Consulta
+  [Restaurar las respuestas](../concepts/restoring-answers/), que tiene la tabla de cada caso en cada
+  camino.
+- **La API para aplicaciones: una restauración comprobada, pedida o ajustada para una clave.** Una
+  restauración se comprueba cuando envía `"check": true` o `shown` (el texto enmascarado que el modelo
+  recibió para cada texto), o cuando su clave comprueba cada restauración; cualquier otra se restaura
+  exactamente como lo hacía la 0.17, a la misma velocidad, y devuelve solo su texto y `restored`. Una
+  restauración comprobada devuelve `unrestored` (los puntos donde puede quedar un valor ficticio),
+  `restored_parts` (cada punto donde una parte del nombre de una persona volvió sola) y, con `shown`,
+  `shown_mismatch` (un texto que contiene un valor ficticio entero que su entrada no contiene, la única
+  forma en que se ve una entrada equivocada: cada entrada debe ser el texto enmascarado de su propio
+  texto, o una respuesta que llama a un cliente solo por su nombre de pila puede recibir el nombre de
+  otro cliente). Sin `shown`, la mayoría de los IBAN y números de tarjeta vuelven desde otro formato, un
+  número de teléfono, un número de IVA o un documento de identidad nunca, y un nombre solo entero. Una
+  restauración comprobada tarda más: con una clave de 200.000 valores, 1278 líneas de registro por
+  segundo frente a 2775 sin comprobar, y una llamada de 100 respuestas con sus prompts como `shown` en
+  362 ms. Una llamada de 1.000 respuestas corrientes se comprueba entera, enviadas solas o con sus
+  prompts; más allá de lo que consulta una llamada, los textos que quedan son `not-checked`, nunca los
+  leídos antes. `latet server keys check-every-unmask KEY on` comprueba cada restauración de una clave
+  sin cambiar la aplicación, que sigue leyendo solo el texto y `restored`; `keys list` marca una clave
+  así, y `key.updated` anota el cambio. `apps.unmasked` en el registro de administración añade, para una
+  restauración comprobada, los textos enviados con `shown`, los valores restaurados desde otro formato
+  (`loose`), las partes de nombres restauradas solas, los puntos enumerados, los textos `not-checked` y
+  los que tienen `shown_mismatch`. Consulta
+  [La respuesta de un modelo](../applications/#la-respuesta-de-un-modelo).
+- **Los agentes: se informa, y se retiene si lo eliges.** En la conversación de un agente, un punto
+  donde puede quedar un valor ficticio da al intercambio la marca *Puede quedar un valor ficticio*, por
+  la que **En directo** filtra, y el intercambio marca cada punto en la respuesta con su motivo; el SIEM
+  de Latet Enterprise recibe los puntos contados por motivo (`leftovers`) y un evento `leftover` para
+  una entrada de herramienta del plugin de Claude Code. Las reglas están pensadas para lo que escriben
+  los agentes: de las últimas cifras de un valor ficticio se informa a partir de seis, o de cuatro para un
+  número de tarjeta, un IBAN o un número de teléfono de la misma petición tras una máscara (`**** 4821`)
+  o palabras como `terminada en`, en los cinco idiomas. Una respuesta que Latet no pudo leer, en una
+  conversación que contiene un valor ficticio, se informa como `not-checked`, nunca se deja pasar como
+  limpia. La nueva regla `leftovers: hold` (el valor predeterminado es `report`) detiene además, antes de
+  que se ejecute, una llamada a una herramienta con un punto o cuya comprobación no pudo hacerse, y una
+  respuesta, o el resto de una, que Latet no pudo leer: Claude Code con el plugin deniega la llamada con
+  las palabras de Latet, y el modelo las lee; Codex muestra el turno como fallido y no vuelve a
+  intentarlo; los demás protocolos terminan la respuesta con un error que lleva las palabras. Las
+  llamadas de la misma respuesta que terminaron antes de la retenida ya llegaron al agente. La prosa
+  nunca se retiene. Se ajusta en la página **Reglas** del panel o en `config.yaml`, para un proyecto (el
+  `latet.yaml` de un repositorio solo puede retener), en un archivo de reglas, y con Latet Enterprise en
+  una directriz de la empresa que la bloquea. Consulta
+  [Retener una llamada a una herramienta](../concepts/restoring-answers/#retener-una-llamada-a-una-herramienta).
+- **Un número en el JSON de una llamada se queda como el valor ficticio, y se informa de él.** Un valor
+  ficticio que el modelo escribió como número JSON en los argumentos de una llamada a una herramienta
+  volvía como su valor a través de la puerta de enlace, que después mandaba ese valor en claro al
+  proveedor con la petición siguiente, porque Latet solo reconoce una llamada que vuelve por sus
+  cadenas. Un número así se queda ahora como el valor ficticio y se informa de él (se retiene con `hold`), en
+  la puerta de enlace y en una entrada de herramienta de Claude Code, donde el plugin lo pasaba a la
+  herramienta sin comprobarlo. Una herramienta que recibe importes o números de teléfono como números
+  JSON recibe el valor ficticio; un importe del modo de datos estricto sigue volviendo por su valor
+  dentro de una cadena.
+- **Una palabra corriente ya no se restaura como un nombre.** Una parte del valor ficticio de una
+  persona volvía dondequiera que apareciera como palabra: con `Marco Rossi` enmascarado como
+  `Luca Gentile`, una respuesta que empezaba por `Gentile cliente` volvía como `Rossi cliente`, y en una
+  conversación `the Green button` podía recibir un apellido real. Una parte que es una palabra corriente
+  de los cinco idiomas vuelve ahora solo dentro del valor ficticio entero; sola, se queda como está
+  escrita, informada como `name-part` donde esa persona está en el alcance.
+- **Un nombre de pila que comparten dos personas se queda como el valor ficticio.** Donde dos personas
+  que se mostraron a la conversación de un agente tienen valores ficticios que comparten una parte del
+  nombre (dos valores ficticios llamados Marco), esa parte, usada sola en la respuesta del modelo,
+  volvía como una de las dos, la que venía primero. Ahora se queda como la escribió el modelo, y se
+  informa como `ambiguous`; cada nombre completo sigue volviendo.
+- **El dominio de una dirección ficticia, escrito solo, vuelve en una conversación.** La conversación
+  de un agente a la que se mostró `marco.rossi@acme.it` dejaba el dominio de su valor ficticio, escrito
+  solo (`consulta margie-6e5a.example`), como valor ficticio, sin decir nada, donde la API para
+  aplicaciones devolvía `acme.it`. Ahora vuelve, a través de la puerta de enlace y en el plugin; donde el
+  almacén de un servidor aún no sabe decir qué dominio enseñó una dirección a la caja fuerte, las
+  respuestas de esa conversación se informan como `not-checked` hasta que lo sepa.
+- **Listas de nombres ficticios más grandes.** El valor ficticio de una persona se saca de 753 nombres
+  de pila y 8.135 apellidos italianos (de Wikidata), y de 10.000 nombres de pila y 10.000 apellidos
+  ingleses (de la Social Security Administration de Estados Unidos y del censo estadounidense de 2010),
+  donde una caja fuerte de muchas personas sacaba una y otra vez los mismos pocos nombres. Un nombre que
+  es una palabra frecuente, un mes o un día de la semana de los cinco idiomas, una palabra técnica común,
+  o un sustantivo o un adjetivo de los cinco idiomas se deja fuera, así que ninguna parte de un valor
+  ficticio nuevo es una palabra corriente. Los valores ficticios que guarda una caja fuerte se quedan.
+  Las fuentes se citan en `THIRD_PARTY_NOTICES.md`.
+- **Las personas del tutorial tienen nombres sencillos**, los mismos en cada ejecución y en cada
+  Empezar de nuevo (Laura Bennett, `laura.bennett@...`).
+- **`latet-client` 0.2.0 y los nodos de n8n 1.1.0.** `latet.unmask(texts, shown=...)` pide al servidor
+  que compruebe cada texto, envía los textos enmascarados (`shown` siempre con nombre), y
+  `UnmaskResult` gana `unrestored`, una lista de `Unrestored(type, entity_class, start, end, reason)`
+  (`None` de un servidor anterior a la 0.18.0, que no comprueba nada), `restored_parts` y
+  `shown_mismatch`. `unmask_runnable` acepta `{"text": respuesta, "shown": prompt}`, el prompt una
+  cadena, el valor de una plantilla de prompt o un mensaje, y con `result=True` devuelve el
+  `UnmaskResult` entero ([RAG](../applications/rag/)). Un diccionario o un conjunto dados como textos se
+  rechazan (`TypeError`), porque su orden no es el de los resultados; `forget` sigue aceptando un
+  conjunto, o las claves de un diccionario, como la 0.1.0. Los nodos de n8n
+  añaden la versión 2 del nodo, que recibe cada nodo nuevo: Unmask pide la comprobación, acepta un Masked
+  Text y manda un elemento que puede contener un valor ficticio a una segunda salida, Needs Review, o lo
+  marca, o detiene el flujo (If a Fake May Be Left); rechaza un Masked Text que lee otro elemento
+  (`.first()`, `.last()`, cualquier `.all(` de otro nodo) salvo que One Masked Text for All Items esté activada, manda a Needs Review los
+  elementos con textos distintos que comparten un mismo Masked Text (`sharedMaskedText`), cuenta las
+  partes de nombres restauradas solas (`restoredParts`, y A Name Used Alone para que se revisen), y
+  envía 100 elementos por llamada si Batch Size no está definido. Unmask en la versión 2 del nodo
+  necesita Latet 0.18.0 o posterior; los nodos de la versión 1 funcionan como antes, salvo la
+  corrección de Continue On Fail, que da un elemento que falló solo con `error` en cada operación
+  ([n8n](../applications/n8n/), que también dice dónde se guardan los valores ficticios).
+- **Un servidor: las tablas cambian.** La migración 020 añade una tabla para las claves compactas de
+  las cajas fuertes, los hashes con clave de las letras y cifras de un valor ficticio y de su valor, del
+  número nacional de un teléfono y de las palabras de los valores ficticios de personas, cada uno con
+  su huella ([qué guarda el servidor](../concepts/server/#qué-guarda-el-servidor)), y construye
+  mientras se ejecuta un índice de las entradas de cada caja fuerte por tipo: unos 5 s para 2 millones
+  de entradas, de 10 a 25 s para 10 millones, de 1 a 2 minutos en discos lentos. La migración 021 añade
+  a cada clave de API el ajuste `check_every_unmask`, desactivado. La migración 704 añade una
+  columna donde cada aprobación de la empresa guarda, sellado y aparte de la aprobación, lo que su
+  decisión examinó: lo lee una renovación, nunca una lectura de las aprobaciones. Todo servidor la
+  aplica, con o sin licencia. Haz una copia de la base de datos con
+  `pg_dump`, detén cada instancia, ejecuta `latet server migrate` una vez con la 0.18.0 y arráncalas
+  todas con ella
+  ([Operación del servidor](../concepts/server-operations/#actualizar-y-añadir-instancias)): una
+  instancia de una versión anterior no escribe claves compactas para los valores que guarda, ni retira
+  ninguna para los valores ficticios que olvida o vuelve a dar. Tras el arranque, las claves compactas
+  de cada caja fuerte se crean una vez, en segundo plano; hasta que estén creadas las de una clave,
+  cada texto que su restauración comprueba recibe `not-checked`; y hasta que estén creadas las de una
+  caja fuerte, de cada respuesta de una conversación de un agente de ese espacio que contenga un valor
+  ficticio de un número de teléfono, un IBAN, una tarjeta, un número de IVA o un documento de identidad
+  se informa como `not-checked`, y se detiene con `leftovers: hold`. Una instancia las crea una caja
+  fuerte cada vez, la de una persona en espera antes que la de una clave de API
+  en espera (una ya en marcha termina antes): fija un `hold` bloqueado cuando
+  las primeras estén creadas, o cuenta con esas detenciones mientras tanto. Las huellas de las claves
+  compactas
+  cuentan en las 16.777.216 huellas de un índice (un número de teléfono hasta cuatro, un IBAN o un
+  número de tarjeta dos, una persona dos o tres); una caja fuerte cuyas palabras caben y cuyas claves
+  compactas no, mantiene un índice de sus palabras y busca sus claves compactas en PostgreSQL. Una base
+  de datos que ejecutó la migración 020 de una compilación del repositorio hecha antes de esta versión
+  debe crearse de nuevo: esa migración cambió. Un valor ficticio retirado antes de la 0.18.0 (su valor
+  olvidado, o el valor ficticio vuelto a dar) no tiene claves compactas, así que un valor ficticio
+  sacado después puede tener sus mismas letras y cifras. Escrito como era, el valor ficticio antiguo
+  nunca se restaura; agrupado de otra forma, en un texto antiguo, podría volver como el valor del valor
+  ficticio más reciente. Para ello hace falta un IBAN o un número de tarjeta con al menos 12 caracteres
+  sacados al azar cuyo valor ficticio más reciente los comparta, con una probabilidad cercana a una
+  entre 10<sup>12</sup>, o un valor ficticio más reciente contenido en el `shown` de la llamada: ese es
+  el riesgo que queda.
+- **Lo que le cuesta a un agente.** Restaurar una respuesta en streaming tarda lo mismo que con la 0.17
+  (1,01 veces, una conversación de 1.000 valores, 300 de ellos números de teléfono, IBAN, números de
+  tarjeta y documentos de identidad). Más lento: la primera vez que se juzgan los valores ficticios de
+  esos tipos de una conversación, unos 15 ms para 300 nuevos, de los que unos 6 ms son para leer cada
+  número de teléfono una vez en cada proceso; cuando la caja fuerte cambió entre una petición y su
+  respuesta, las restauraciones se rehacen, así que el streaming de esa respuesta tarda 1,1 veces lo
+  que tardaba, la restauración del plugin 1,45 veces, y el paso de la petición que las prepara unos 30
+  ms más con 1.000 valores. Una conversación de 1.000 valores guarda unos 3,9 MB de restauraciones en
+  memoria, como mucho para 16 conversaciones fuera de un servidor. Comprobar cada respuesta en busca de
+  lugares donde puede quedar un valor ficticio, algo que se hace por defecto, añade unos 2,4 ms por
+  cada 10 KB de respuesta: con la comprobación, una respuesta en streaming tarda 1,26 veces lo que
+  tardaba con la 0.17, y la restauración del plugin 2,25 veces.
+- **El equipo de seguridad renueva las aprobaciones de la empresa, con Latet Enterprise.** Una
+  aprobación de algo nuevo dura 90 días, y nadie podía renovarla: en su último día, cada parte muy
+  usada detenía a todos a la vez hasta que se decidía una tarjeta nueva. *Renovar*, en *Aprobado por
+  el equipo de seguridad*, ahora concede de nuevo una aprobación en vigor durante 90 días a partir
+  de ese momento, como se concede una aprobación: lo hace una persona del rol Seguridad, mientras
+  las aprobaciones centrales están activadas, y según la regla de quienes lo enviaron. Una
+  renovación se examina dos veces según esa regla y debe superar ambos exámenes: según lo que la
+  aprobación guardó de su decisión (quién había enviado la parte y quién controlaba entonces cada
+  clave de API entre ellos), y como están las cosas ahora. Una aprobación concedida por la 0.17.0 o
+  una versión anterior no guardó nada de ello, ni tampoco una cuya parte enviaron unas mil personas
+  o más: nadie la renueva (`not-renewable`), y cuando termina, la siguiente petición que lleve lo
+  que dejaba pasar abre una tarjeta nueva. La lista marca cada aprobación que termina en los
+  próximos 7 días e indica cuántas son. Una renovación queda en el registro de administración como
+  `approval.new_part`, con la decisión `renew`. La renovación que una persona hace de su propia
+  aprobación de algo nuevo ahora se rechaza si la aprobación se revocó entretanto, como la del
+  equipo de seguridad: antes prolongaba la aprobación revocada. Consulta [Aprobaciones
+  centrales](../enterprise/approvals/#nuevo-en-las-peticiones).
+- **Las claves que nadie controla cuentan juntas como una sola persona, con Latet Enterprise.** Con
+  las aprobaciones centrales, una persona del equipo de seguridad que envió una parte nueva la
+  aprueba para todos solo si también la enviaron otras dos personas. La administración podía crear
+  claves de API que nadie controla y repartir sus tokens: una persona del equipo de seguridad con
+  los tokens de dos de esas claves contaba como tres personas, y aprobaba sola lo que había enviado.
+  Las claves de API que nadie controla ahora ni controlaba cuando enviaron la parte, y las personas
+  eliminadas desde entonces, ahora cuentan todas juntas como una sola persona más, sean cuantas sean
+  las que la enviaron. Consulta [Quién puede decidir](../enterprise/approvals/#quién-puede-decidir).
+- **Una tarjeta que nadie decide termina a los 30 días.** Una tarjeta de algo nuevo esperaba hasta
+  que alguien la decidía o una más reciente la sacaba: una tarjeta de la empresa sin decidir
+  guardaba el texto de quien la envió, y uno de los 512 puestos de la empresa, mucho después de la
+  última petición que la llevaba, y en un equipo `latet doctor` seguía avisando. Ahora una tarjeta
+  termina sola 30 días después de abrirse, sea de una persona, de una clave de API o de la empresa,
+  y no aprueba nada: la siguiente petición que lleve lo que contenía abre una tarjeta nueva, una de
+  las 12 de la hora. Una tarjeta más antigua termina con la actualización. Los 30 días de una
+  tarjeta, los de una parte rechazada y los del registro de quién envió cada cosa nueva se cuentan
+  en tiempo transcurrido, de modo que ninguno termina una hora antes o después con el cambio de
+  hora. Consulta [Aprobar lo nuevo](../getting-started/upgrading-to-0-11/#aprobar-lo-nuevo).
+- **12 tarjetas nuevas por hora en todas las instancias de un servidor juntas.** Una persona o una
+  clave de API abre como máximo 12 tarjetas nuevas por hora, pero cada instancia de un servidor
+  contaba las suyas: tarjetas rechazadas en una instancia, un reinicio o un espacio cerrado por
+  inactividad dejaban abrir 12 más en la misma hora. Ahora el recuento es uno solo para todo el
+  servidor, guardado en Valkey bajo un hash con clave que no nombra a nadie. Cuando Valkey no
+  responde en medio segundo, cada instancia cuenta por su cuenta durante los 30 segundos siguientes,
+  como hacen los límites de intentos de inicio de sesión.
+- **La aprobación de una clave de API desactivada se revoca sin activar la clave.** `latet server
+  new-parts revoke` rechazaba la aprobación de una clave desactivada hasta que la clave se activaba
+  de nuevo, y desde ese momento la aprobación dejaba pasar sus peticiones hasta que se revocaba.
+  Ahora la revoca mientras la clave sigue desactivada. Desactivar una clave sigue dejando sus
+  aprobaciones como están. Consulta [Administración del
+  servidor](../reference/server-administration/#lo-nuevo-de-una-clave-de-api).
+- **Un grupo que envía SCIM se nombra por su ID, con Latet Enterprise.** Un token SCIM nombra sus
+  grupos como quiere, también con el correo electrónico o el nombre de una persona. Uno que hubiera
+  movido a otra cuenta el correo electrónico de Alice podía dar ese nombre a un grupo suyo, y `latet
+  server roles grant alice.rossi@acme.com admin` daba entonces el rol a ese grupo. `latet server
+  roles` y `latet server controllers` ahora aceptan un grupo enviado por SCIM solo por su ID (`latet
+  server groups list` lo muestra), y rechazan su nombre; un grupo creado a mano o para los ajustes
+  de inicio de sesión se sigue nombrando por su nombre. Un nombre con la forma del ID de una persona
+  (`u_…`) nombra solo a esa persona, y ningún grupo puede tomarlo: se rechaza el cambio de SCIM, y
+  también el siguiente guardado de unos ajustes de inicio de sesión que asocian un grupo del
+  proveedor a un grupo así. Todo `latet` anterior a la 0.18.0 encuentra un grupo así por su nombre
+  en el equipo del administrador, donde el servidor no puede rechazarlo: actualiza `latet` en los
+  equipos desde los que lo usan los administradores. Consulta [Inicio de sesión, grupos y
+  roles](../enterprise/sign-in/#el-primer-administrador).
+- **La comprobación diaria de las nuevas versiones de los agentes abre issues.** La comprobación que
+  pasa cada día por Latet las últimas versiones de Claude Code y Codex fallaba igual ante cualquier
+  novedad, y solo el correo de una ejecución fallida avisaba a alguien. Ahora clasifica lo que
+  encuentra en tres: lo que detiene a una persona (un rechazo, un agente que falló o se colgó y, en
+  una versión publicada, algo nuevo que espera una aprobación), lo que la comprobación no pudo ver,
+  y las novedades de una versión aún no publicada; las dos primeras hacen fallar la ejecución, las
+  novedades no. Además del cuerpo de cada petición, lee su método, su ruta, los parámetros de la URL
+  y las cabeceras, como hace la pasarela. Un segundo job, que no ejecuta código de los agentes, abre
+  una issue de GitHub con la etiqueta `agent-drift` para cada familia de agentes que se rompe, la
+  comenta cuando eso cambia y la cierra cuando la familia vuelve a funcionar, y otra para las
+  novedades, cada nombre nuevo contado una vez; las issues nuevas se asignan a la cuenta que nombra
+  la variable del repositorio `AGENT_DRIFT_ASSIGNEE`.
+- **Las versiones se construyen sin caché.** La publicación de una versión y el sitio de la
+  documentación no restauran ninguna caché, y cada acción de la publicación y de la comprobación
+  diaria se ejecuta por su commit, para que nada de lo que ejecuta la comprobación diaria pueda
+  alcanzar lo que construye una versión.
+
 ## 0.17.0 (2026-12-06)
 
 - **Quién envió cada cosa nueva se recuerda durante 30 días, con Latet Enterprise.** Con las

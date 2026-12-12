@@ -60,6 +60,7 @@ from latet.gateway.request_policy import (
 if TYPE_CHECKING:
     from latet.engine.pipeline import Session
     from latet.gateway.mediate import Prepared
+    from latet.protocols.rewrite import Checked
 
 _REWRITE = "rewrite"  # mediate.REWRITE: a request Latet rewrote, whose answer it restores
 
@@ -73,6 +74,10 @@ BLOCK_CODES: frozenset[str] = frozenset(ENVELOPE_STATUSES) | frozenset(
         # Its settings changed after it was prepared (its route or rules moved), and it was not prepared again: never a
         # fault of coverage, though ``finalize`` finds its route authority stale (minors after 0.11, Q-M1).
         "settings-changed",
+        # Sent, and its answer stopped at a tool call by the rule "hold" (``leftovers: hold``): a place where a fake may
+        # be left in the call's input, or a check of it that failed (plan 2's Task 12a). The Claude Code plugin's denial
+        # of such a call is recorded under it too.
+        "leftover-held",
         "proof-foreign",  # a proof of another request than its own
         "evidence",  # evidence its rules do not admit
         # Refused before its content was read (404 or 400, as 0.10 answers), and nothing of it read: no route for its
@@ -116,8 +121,12 @@ PARTS_WAITING = "body-new-parts-waiting"
 _NEW_MODEL = "envelope-new-model"
 _NOT_ADMITTED = "Latet's rules do not let this request leave, so it does not send it"
 _OFF = "Latet is off in this project, so it does not send its requests"
-# What reads a request without deciding whether it leaves: the plugin's bridge (P1-5).
-OBSERVERS: frozenset[str] = frozenset({"route-check", "outbound", "final-check"})
+# What reads a request without deciding whether it leaves: the plugin's bridge (P1-5); and a tool call's input it
+# restored with a place where a fake may be left (``tool-input``, plan 2's Task 10b), which it never stops.
+OBSERVERS: frozenset[str] = frozenset({"route-check", "outbound", "final-check", "tool-input"})
+# Where a tool input's observation is recorded: no request (nothing was sent nor stopped), so neither an `exchange`
+# event (its event is a `leftover` one) nor an exchange the dashboard counts or calls verified (Task 10b's review, I1).
+TOOL_INPUT_PATH = "/plugin/tool-input"
 
 
 class AlreadyFinal(RuntimeError):
@@ -225,9 +234,11 @@ class ObservedText:
 class Observation:
     """What the plugin's bridge read of a request it never sends (a route check, a tool call stopped, its final check):
     a record, never a decision nor an arena one is made of; ``finalize`` and ``decide`` refuse it, ``sendable`` too. Its
-    texts (``blocks``), whether its values in clear came from history Latet never masked (``history``), and the
+    texts (``blocks``), whether its values in clear came from history Latet never masked (``history``), the
     conversation it is recorded in (``session``, the engine's: what its fakes restore to is read from it as it is
-    recorded). Printed without its texts, its tools or its conversation."""
+    recorded), and a tool call's input it restored as the guard read it (``checked``: ``rewrite.Checked``, the input as
+    the model wrote it and its places, recorded as the model's call). Printed without its texts, its tools or its
+    conversation."""
 
     source: str
     protocol: str | None
@@ -239,6 +250,7 @@ class Observation:
     blocks: tuple[ObservedText, ...] = field(default=(), repr=False)
     history: bool = False
     session: Session | None = field(default=None, repr=False, compare=False)
+    checked: tuple[Checked, ...] = field(default=(), repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -699,10 +711,12 @@ def observed(
     outbound: Iterable[str] = (),
     bypass: bool = False,
     history: bool = False,
+    checked: Iterable[Checked] = (),
 ) -> Observation:
     """What the plugin's bridge read of a request it never sends (``source``: a route check, a tool call stopped, its
-    final check), in the conversation ``session``, and why it stopped it (``reason``): each list a tuple of its own. The
-    plugin's are Claude Code's requests, Anthropic's protocol."""
+    final check, a tool call's input it restored with a place, ``checked``), in the conversation ``session``, and why it
+    stopped it (``reason``): each list a tuple of its own. The plugin's are Claude Code's requests, Anthropic's
+    protocol."""
     if source not in OBSERVERS:
         raise ValueError("not an observer Latet knows")
     texts = tuple(blocks)
@@ -719,6 +733,7 @@ def observed(
         texts,
         history,
         session,
+        tuple(checked),
     )
 
 

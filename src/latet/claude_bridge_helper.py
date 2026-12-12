@@ -140,7 +140,7 @@ def _body(operation: str, body: Any) -> None:
             "anthropic_base_url",
         },
         "mask": {"items"},
-        "rehydrate": {"items", "json", "model"},
+        "rehydrate": {"items", "json", "model", "numbers", "exact"},
         "scope": {"items"},
         "verify": {"slots", "images", "history"},
         "instructions": set(),
@@ -180,6 +180,23 @@ def _body(operation: str, body: Any) -> None:
                 ):
                     raise ValueError
     if operation == "rehydrate" and any(key in body and type(body[key]) is not bool for key in ("json", "model")):
+        raise ValueError
+    # A tool input's numbers, each as the hook wrote its JSON number, and whether those are the model's digits.
+    if (
+        operation == "rehydrate"
+        and "numbers" in body
+        and (not isinstance(body["numbers"], list) or any(not isinstance(number, str) for number in body["numbers"]))
+    ):
+        raise ValueError
+    if (
+        operation == "rehydrate"
+        and "exact" in body
+        and (
+            not isinstance(body["exact"], list)
+            or len(body["exact"]) != len(body.get("numbers") or [])
+            or any(type(flag) is not bool for flag in body["exact"])
+        )
+    ):
         raise ValueError
     if operation == "verify":
         for field, fields in (("slots", {"text", "kind", "from_model"}), ("images", {"data", "media_type", "kind"})):
@@ -261,6 +278,17 @@ def _response(operation: str, value: Any, body: Any) -> None:
         or any(not isinstance(item, str) for item in value["items"])
     ):
         raise ValueError
+    # Under the rule "hold" (``leftovers: hold``): the reasons a tool call's input is held for, each a code.
+    if operation == "rehydrate" and "held" in value and not _held(value["held"]):
+        raise ValueError
+
+
+def _held(held: object) -> bool:
+    return (
+        isinstance(held, list)
+        and 0 < len(held) <= 16
+        and all(isinstance(reason, str) and re.fullmatch(r"[a-z][a-z-]{0,39}", reason) for reason in held)
+    )
 
 
 def _run(end: float) -> int:

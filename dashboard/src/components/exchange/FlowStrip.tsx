@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import type { ExchangeDetail } from '../../api/types'
+import { isHeld } from '../../lib/blocks'
 import { isBlocked } from '../../lib/flags'
 import { useDeploymentKey } from '../../lib/me'
 
@@ -12,13 +13,15 @@ interface Step {
 
 /**
  * The path of one exchange, left to right: what you had, what was sent, what the model wrote, what
- * your agent got. Each step links to its section; a blocked request stops at the second step.
+ * your agent got. Each step links to its section; a blocked request stops at the second step, and one the rule hold
+ * stopped (`isHeld`) at the last: it was sent, and its answer stopped before the agent got the rest.
  */
 export function FlowStrip({ detail }: { detail: ExchangeDetail }) {
   const { t } = useTranslation()
   const key = useDeploymentKey()
   const { summary, response } = detail
-  const blocked = isBlocked(summary.flags)
+  const held = isHeld(summary)
+  const blocked = isBlocked(summary.flags) && !held
   const plugin = summary.transport === 'plugin'
   const passthrough = summary.mode === 'passthrough'
   const steps: Step[] = [
@@ -49,8 +52,12 @@ export function FlowStrip({ detail }: { detail: ExchangeDetail }) {
     {
       id: 'response',
       label: t('exchange.flow.agent'),
-      detail: response ? t('exchange.flow.restored', { count: summary.restored }) : t('exchange.flow.noResponse'),
-      state: response && !blocked ? 'normal' : 'off',
+      detail: held
+        ? t('exchange.flow.heldDetail')
+        : response
+          ? t('exchange.flow.restored', { count: summary.restored })
+          : t('exchange.flow.noResponse'),
+      state: held ? 'stopped' : response && !blocked ? 'normal' : 'off',
     },
   ]
   return (

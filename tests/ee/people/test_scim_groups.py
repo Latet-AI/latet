@@ -196,9 +196,21 @@ def test_a_person_scim_removed_never_joins_again_and_one_it_does_not_manage_is_n
     assert _members(cluster, group) == [priya.id]
 
 
-@pytest.mark.parametrize("name", [f"Payments{ESCAPE}[31m", f"{RIGHT_TO_LEFT}Payments", "g_abcdefghij", "x" * 81, " "])
+@pytest.mark.parametrize(
+    "name",
+    [
+        f"Payments{ESCAPE}[31m",
+        f"{RIGHT_TO_LEFT}Payments",
+        "g_abcdefghij",
+        "u_abcdefghij",
+        "U_ABCDEFGHIJ",
+        "x" * 81,
+        " ",
+    ],
+)
 def test_a_group_name_with_a_control_character_or_shaped_like_an_id_is_refused(cluster, scim, name):
-    """L4: a name People would keep otherwise than it was sent, or that would stand for another group's id."""
+    """L4: a name People would keep otherwise than it was sent, or that would stand for another group's id; and the
+    branch security review's Low 3, one that would stand for a person's id, which a token reads in SCIM's `id`."""
     made = cluster.a.post(f"{SCIM}/Groups", json={"schemas": [GROUP], "displayName": name}, headers=scim)
     assert made.status_code == 400 and made.json()["scimType"] == "invalidValue"
     assert "displayName" in made.json()["detail"]  # said for what it is, quoting nothing of it

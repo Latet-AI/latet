@@ -127,8 +127,13 @@ print(support.unmask(line).text)
 
 Um alle Zeilen eines Kunden zu finden, maskieren Sie seine Adresse mit einem Token, das maskieren
 darf, und suchen im Log-Dienst nach dem Ersatzwert. Jede Wiederherstellung wird im
-Administrationsprotokoll des Servers festgehalten, mit dem Token und der Zahl der wiederhergestellten
-Werte; `latet server log --action apps.unmasked` listet sie auf.
+Administrationsprotokoll des Servers festgehalten, mit dem Token, der Zahl der wiederhergestellten
+Werte und der Zahl der aufgelisteten Stellen, an denen ein Ersatzwert geblieben sein kann;
+`latet server log --action apps.unmasked` listet sie auf. Eine aus dem Log-Dienst kopierte Zeile
+enthält ihre Ersatzwerte so, wie sie maskiert wurden, ihr `unrestored` ist also meist leer; eine dort
+aufgelistete Stelle (ein Wort, das Teil des Ersatzwerts einer Person ist, eine Nummer, die ein
+Ersatzwert in anderer Schreibweise sein kann) sagt, wo man hinsehen muss
+([die Antwort eines Modells](../#die-antwort-eines-modells)).
 
 ## Wie schnell, und wie viele Instanzen
 

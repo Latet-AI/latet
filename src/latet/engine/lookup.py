@@ -44,7 +44,10 @@ class TooMany(MaskingError):
 
 @dataclass(slots=True)
 class LookupBudget:
-    """One outer call's work, shared by masking and restoring and by all nested calls.
+    """One outer call's work, shared by masking and restoring and by all nested calls. A retry of the call after a
+    refresh found the store changed (the applications API's second and last attempt, ``StoredVault.refresh(anew=True)``,
+    Ruling R31) gets one of its own, of the same bounds and with every flag below cleared, ``loose_cut`` with the texts
+    read: a call does at most twice the bounded work.
 
     Windows include duplicates; words count each requested role; candidates count repeated reads and unreadable
     rows too, and each per-text candidate selection. Characters count all candidate string fields; bytes count
@@ -55,6 +58,19 @@ class LookupBudget:
     then on. ``past``: past a bound of words, candidates, characters or bytes, the call reads as the release before
     (``engine.stored``) and no bound raises. ``plain``: the words of the call's texts as 0.10.x read them (not their
     windows), which are asked whatever happens.
+
+    The loose keys of its texts (``loose.windows``, the windows a regrouped fake may be in, a digit in each), their
+    words for the parts of persons' fakes, and the runs asked as written (``StoredVault.loose_claims``, ``fake_part``,
+    ``retired_as_written``) count as words do, each key by the hashes it is asked by; ``loose_windows``: the windows
+    made, at most ``INTERIOR_WINDOWS`` too. What the loose share leaves unread is told apart by its reach (Task 11b,
+    Ruling R27):
+
+    - ``loose_cut``, by text: the call's share ran out at a text (its windows, keys or words past what the budget
+      leaves, or the lookup of the texts read with it past a bound): that text and every one after it in the call are
+      left unread, never ``covered``; the texts read whole before it stay covered, and the call's other lookups go on.
+    - ``loose_off``, by call: a lookup of loose keys, words or runs unanswered by the store, or a run asked as written
+      past the budget or unanswered (``retired_as_written``, inside a restore: Ruling R18's re-check): no text of the
+      call is ``covered`` from then on (``covered``).
     """
 
     windows: int = 0
@@ -66,6 +82,9 @@ class LookupBudget:
     windows_off: bool = False
     past: bool = False
     plain: set[str] = field(default_factory=set)
+    loose_windows: int = 0
+    loose_cut: bool = False
+    loose_off: bool = False
 
     def admit_windows(self, count: int) -> bool:
         """Whether a run's ``count`` interior positions get their windows: counted before they are made, and none from
@@ -99,6 +118,14 @@ class LookupBudget:
     def relax(self) -> None:
         """Past a bound: the call reads as the release before read, and no bound raises from now on."""
         self.past, self.failed = True, False
+
+    def covered(self) -> bool:
+        """Whether what the call read answers for its texts, the parts that hold for the whole call: not once it reads
+        past a bound (``past``), dropped windows (``windows_off``: a fake glued inside a word may be unread) or dropped
+        a lookup of loose keys, words or runs (``loose_off``): every text checked then is said not checked
+        (``Vault.covered``, ``guard``'s `not-checked`). A text past the call's loose share (``loose_cut``) is a text's
+        own: the vault tells which texts it read whole (``StoredVault.covered``)."""
+        return not (self.past or self.windows_off or self.loose_off)
 
     @property
     def row_room(self) -> int:

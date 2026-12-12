@@ -60,6 +60,7 @@ const project: ProjectDetail = {
     dump_guard: null,
     images: 'allow',
     unknown_members: 'check',
+    leftovers: 'report',
     llm_review: 'off',
   },
   recognizer_status: [],
@@ -142,6 +143,28 @@ describe("a project's rules", () => {
         expect(text(section(render('overview', { of: refusing }), 'effective'))).toContain(i18n.t('projects.effective.newMembersRefused'))
         expect(text(section(render('overview', { of: asking }), 'effective'))).toContain(i18n.t('projects.effective.newMembersAsked'))
         for (const key of ['projects.effective.newMembers', 'projects.effective.newMembersAsked']) {
+          if (lang !== 'en') expect(i18n.t(key)).not.toBe(i18n.getFixedT('en')(key))
+        }
+      }
+    } finally {
+      await i18n.changeLanguage('en')
+    }
+  })
+
+  it('say what a tool call where a fake may be left gets there, every layer together, in every language', async () => {
+    const holding: ProjectDetail = { ...project, effective: { ...project.effective, leftovers: 'hold' } }
+    const older: ProjectDetail = { ...project, effective: { ...project.effective, leftovers: undefined } }
+    try {
+      for (const lang of ['en', 'it', 'de', 'fr', 'es']) {
+        await i18n.changeLanguage(lang)
+        const reported = text(section(render('overview'), 'effective'))
+        expect(reported).toContain(i18n.t('projects.effective.leftovers'))
+        expect(reported).toContain(i18n.t('projects.effective.leftoversReported'))
+        expect(reported).not.toContain(i18n.t('projects.effective.leftoversHeld'))
+        expect(text(section(render('overview', { of: holding }), 'effective'))).toContain(i18n.t('projects.effective.leftoversHeld'))
+        // An older daemon says nothing of it: nothing is said.
+        expect(text(section(render('overview', { of: older }), 'effective'))).not.toContain(i18n.t('projects.effective.leftovers'))
+        for (const key of ['projects.effective.leftovers', 'projects.effective.leftoversReported', 'projects.effective.leftoversHeld']) {
           if (lang !== 'en') expect(i18n.t(key)).not.toBe(i18n.getFixedT('en')(key))
         }
       }

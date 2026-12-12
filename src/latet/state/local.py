@@ -45,7 +45,7 @@ from latet.waiting import shielded
 
 if TYPE_CHECKING:
     from latet.gateway.approvals import Batch, Change, Decision
-    from latet.gateway.approved_parts import ApprovedPart, PartState
+    from latet.gateway.approved_parts import ApprovedPart, PartState, Weighed
     from latet.gateway.cards import CardsChange, CardsKept
     from latet.gateway.declared_parts import Declared
     from latet.gateway.sigv4 import AwsCredentials
@@ -749,8 +749,10 @@ class LocalParts:
     async def refuse_for(self, id: str, person: str) -> int | None:
         return await asyncio.to_thread(self._change, id, lambda row: replace(row, refused_by=row.refused_by | {person}))
 
-    async def renew(self, id: str, ends: datetime, *, actor: str | None = None) -> int | None:
-        from latet.gateway.approved_parts import APPROVAL_DAYS
+    async def renew(
+        self, id: str, ends: datetime, *, actor: str | None = None, active: bool = False, weighed: bool = False
+    ) -> int | None:
+        from latet.gateway.approved_parts import APPROVAL_DAYS, NotRenewable, NotWeighed, approval_state, renewable
 
         del actor  # a computer keeps no administration log
         if ends.utcoffset() is None:
@@ -760,7 +762,20 @@ class LocalParts:
         granted = self._clock()
         if ends > granted + timedelta(days=APPROVAL_DAYS):
             raise ValueError("an approval is renewed for 90 days at most from now")
-        return await asyncio.to_thread(self._change, id, lambda row: replace(row, granted=granted, ends=ends))
+
+        def renewed(row: ApprovedPart) -> ApprovedPart:
+            if row.state in ("revoked", "declared") or (active and approval_state(row, "", granted) != "active"):
+                raise NotRenewable()
+            if weighed and not renewable(row):
+                raise NotWeighed()
+            return replace(row, granted=granted, ends=ends)
+
+        return await asyncio.to_thread(self._change, id, renewed)
+
+    async def weighed(self, row: ApprovedPart) -> Weighed:
+        from latet.gateway.approved_parts import weighed_held
+
+        return weighed_held(row)  # a computer's records hold them, never apart
 
     @staticmethod
     def _read(opened: Mapping[str, str]) -> dict[str, ApprovedPart]:

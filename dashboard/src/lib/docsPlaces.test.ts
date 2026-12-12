@@ -14,8 +14,10 @@ describe('the documentation of each place', () => {
 
   it('explains every way a request is stopped, the Live Reviewer’s four included', () => {
     expect(Object.keys(BLOCK_DOCS).sort()).toEqual(
-      ['history', 'imagesMask', 'imagesSetting', 'leak', 'localReviewer', 'newParts', 'other', 'outbound', 'plugin', 'review', 'toolInput', 'uninspected'],
+      ['held', 'history', 'imagesMask', 'imagesSetting', 'leak', 'localReviewer', 'newParts', 'other', 'outbound', 'plugin', 'review', 'toolInput', 'uninspected'],
     )
+    // An answer the rule hold stopped at a tool call: the section that says what hold does.
+    expect(links[BLOCK_DOCS.held]).toEqual({ page: 'concepts/restoring-answers/', anchor: 'hold-a-tool-call' })
     // `changed`: approved by your company's security team, withheld as it left (Latet Enterprise), which the page of
     // central approvals explains.
     expect(Object.keys(LIVE_DOCS).sort()).toEqual(['abandoned', 'changed', 'expired', 'rejected'])

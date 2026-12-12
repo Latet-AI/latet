@@ -110,6 +110,57 @@ def test_the_control_of_a_key_is_given_to_people_and_groups_and_shown_to_adminis
     assert sorted(actions) == ["key.controller.added", "key.controller.added", "key.controller.removed"]
 
 
+def _scim_managed(cluster, name, email, user_name):
+    """A person SCIM manages: a SCIM token sets their user name and e-mail."""
+    person, _code = cluster.server.identities.add_person(name, email, source="scim")
+    cluster.people.link(person.id, source="scim", user_name=user_name, scim_managed=True, actor=BY_HAND)
+    return person
+
+
+def test_a_person_scim_manages_is_named_by_their_id_when_given_a_key(cluster, emily):
+    """The re-review's R2, for the control of a key: the person a body names by e-mail or user name is refused when SCIM
+    manages them (a token could have moved either to an impostor account), and the refusal names no id."""
+    key, _secret = cluster.server.identities.add_key("Billing CI")
+    laura = _scim_managed(cluster, "Laura Bianchi", "laura.bianchi@acme.com", "laura.bianchi")
+    for subject in ("laura.bianchi@acme.com", "LAURA.BIANCHI"):
+        for refused in (
+            cluster.a.post(f"{API}/ee/keys/{key.id}/controllers", headers=UI, json={"subject": subject}),
+            cluster.a.post(
+                f"{ADMIN_EE}/keys/{key.id}/controllers", headers=as_admin(cluster), json={"subject": subject}
+            ),
+        ):
+            assert refused.status_code == 409 and "by their id" in refused.json()["error"]
+            assert "SCIM" in refused.json()["error"] and laura.id not in refused.text
+    assert cluster.people.controllers(key.id) == []
+    by_id = cluster.a.post(f"{API}/ee/keys/{key.id}/controllers", headers=UI, json={"subject": laura.id})
+    assert by_id.status_code == 200 and cluster.people.controllers(key.id) == [laura.id]
+
+
+def test_a_scim_group_is_named_by_its_id_when_given_a_key(cluster, emily):
+    """The residual N1 of R2, for the control of a key: a group SCIM pushed, named like a person who has no such name
+    on the server, is refused by its name, the refusal naming no id; by its id it is given the key, and a group made by
+    hand still by its name."""
+    key, _secret = cluster.server.identities.add_key("Billing CI")
+    mallory = _scim_managed(cluster, "Mallory Evans", "mallory.evans@acme.com", "mallory.evans")
+    caught = cluster.people.add_group("alice.rossi@acme.com", source="scim", actor="scim:s_tests")
+    cluster.people.add_member(caught.id, mallory.id, source="scim", actor="scim:s_tests")
+    for refused in (
+        cluster.a.post(f"{API}/ee/keys/{key.id}/controllers", headers=UI, json={"subject": "Alice.Rossi@acme.com"}),
+        cluster.a.post(
+            f"{ADMIN_EE}/keys/{key.id}/controllers", headers=as_admin(cluster), json={"subject": "alice.rossi@acme.com"}
+        ),
+    ):
+        assert refused.status_code == 409 and "by its id" in refused.json()["error"]
+        assert "SCIM" in refused.json()["error"] and caught.id not in refused.text
+    assert cluster.people.controllers(key.id) == []
+    by_id = cluster.a.post(f"{API}/ee/keys/{key.id}/controllers", headers=UI, json={"subject": caught.id})
+    assert by_id.status_code == 200 and by_id.json()["subject"]["id"] == caught.id
+    platform = cluster.people.add_group("Platform", actor=BY_HAND)
+    by_name = cluster.a.post(f"{API}/ee/keys/{key.id}/controllers", headers=UI, json={"subject": "platform"})
+    assert by_name.status_code == 200 and by_name.json()["subject"]["id"] == platform.id
+    assert sorted(cluster.people.controllers(key.id)) == sorted([caught.id, platform.id])
+
+
 def test_a_controller_works_in_the_keys_space_as_the_key_and_a_change_there_is_in_the_log(cluster):
     key, daniel, _platform = _controlled_by_platform(cluster)
     space = f"{API}/ee/keys/{key.id}/space"

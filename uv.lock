@@ -1050,7 +1050,7 @@ wheels = [
 
 [[package]]
 name = "latet"
-version = "0.17.0"
+version = "0.18.0"
 source = { editable = "." }
 dependencies = [
     { name = "brotli" },
@@ -1166,7 +1166,7 @@ dev = [
 
 [[package]]
 name = "latet-client"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "sdk/python" }
 dependencies = [
     { name = "httpx" },

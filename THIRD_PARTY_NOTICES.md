@@ -176,6 +176,34 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
+## Data sources
+
+Public data the fake-name lists are built from (`scripts/build_name_lists.py`).
+
+### Wikidata
+
+- Source: <https://www.wikidata.org/wiki/Wikidata:Licensing>
+- License: CC0-1.0
+- Usage: Italian first names, with their sex, and surnames, counted from the people of Italian citizenship born from 1930 (the queries and their results in `scripts/name_lists/`); and the nouns and adjectives of its lexemes in five languages, which leave the surnames that are dictionary words out of the lists (`scripts/name_lists/dictionary_surnames.csv`).
+
+### U.S. Social Security Administration, baby names
+
+- Source: <https://www.ssa.gov/oact/babynames/limits.html>
+- License: CC0-1.0 (as published on data.gov); a work of the U.S. government
+- Usage: English first names, with their sex, from the national data of the births of 1950 to 2005.
+
+### U.S. Census Bureau, 2010 Census surnames
+
+- Source: <https://www.census.gov/topics/population/genealogy/data/2010_surnames.html>
+- License: Public domain (a work of the U.S. government, 17 U.S.C. 105)
+- Usage: English surnames, as the Census Bureau gives them.
+
+### wordfreq
+
+- Source: <https://github.com/rspeer/wordfreq>
+- License: Apache-2.0 (code), CC-BY-SA-4.0 (data)
+- Usage: Read at build time only, never shipped: the names among the 30,000 most frequent words of English, Italian, German, French and Spanish are left out of the lists. wordfreq (Robyn Speer, 2022, https://doi.org/10.5281/zenodo.7199437) credits Google Books Ngrams, the Leeds Internet Corpus, Wikipedia, ParaCrawl, OPUS OpenSubtitles 2018 (OpenSubtitles) and the SUBTLEX lists of Marc Brysbaert et al., which are freely available data.
+
 ## Runtime-image license supplements
 
 Original license texts retained independently of the generator host's installed wheels and OS markers.
