@@ -22,7 +22,8 @@ and the model can tell that two documents speak of the same person.
 3. **Retrieve** with the masked question, and **ask the model** with the masked question and the
    masked documents. Call the model directly, with your own provider key: not through Latet's
    gateway, which would mask the fakes again.
-4. **Unmask** the model's answer with a token that may unmask, and show it to the person.
+4. **Unmask** the model's answer with a token that may unmask, with the prompt the model was given as
+   `shown`, and show it to the person.
 
 ```sh
 latet server --server https://latet.acme.lan keys add "Support assistant" --out assistant-admin.key
@@ -65,13 +66,15 @@ def joined(found: list[Document]) -> str:
     return "\n\n".join(document.page_content for document in found)
 
 
-# Mask the question, retrieve with it, ask the model directly, unmask its answer.
+# Mask the question, retrieve with it, ask the model directly, unmask its answer with the prompt it was given.
 chain = (
     mask_runnable(latet)
     | {"context": store.as_retriever() | joined, "question": RunnablePassthrough()}
     | prompt
-    | ChatOpenAI(model="gpt-4.1-mini")
-    | StrOutputParser()
+    | {
+        "text": ChatOpenAI(model="gpt-4.1-mini") | StrOutputParser(),
+        "shown": lambda given: given.to_string(),  # the prompt, as the model was given it
+    }
     | unmask_runnable(latet)
 )
 
@@ -84,8 +87,20 @@ What each one sees, for example:
 | --- | --- |
 | The store | `Ticket 4411: tommaso.gallo@margie-6e5a.example asks for a refund to IT17F3945471087320356678487.` |
 | The model, asked | `Where should the refund for tommaso.gallo@margie-6e5a.example go?` |
-| The model, answering | `The refund goes to IT17F3945471087320356678487.` |
-| The person | `The refund goes to IT60X0542811101000000123456.` |
+| The model, answering | `The refund goes to IT17 F394 5471 0873 2035 6678 487.` |
+| The person | `The refund goes to IT60 X054 2811 1010 0000 0123 456.` |
+
+`unmask_runnable` takes the model's answer alone, or a mapping `{"text": answer, "shown": prompt}`,
+`shown` the prompt the model was given, question and retrieved documents as they were formatted: a
+string, a prompt template's value or a message. The fakes it holds are then known as those the model
+saw, so a fake the model rewrote comes back where that is safe (the IBAN above, regrouped in fours; a
+person's first name alone; a phone number without its country code) and the others are checked ([a
+model's answer](../#a-models-answer)). Pass the whole prompt, not the question alone: the documents
+hold fakes that the masked question does not. The runnable gives the restored text alone;
+`unmask_runnable(latet, result=True)` gives the whole result, with `unrestored`, `shown_mismatch` and
+`restored_parts`, for a chain that looks where a fake may still be before the answer goes on. Every
+unmask of `latet-client` 0.2.0 asks the server to check it, which takes longer than a plain restore
+([how fast it is](../#how-fast-it-is)).
 
 `LatetMasker` returns copies of the documents with the masked text and, in their metadata,
 `latet_counts`: how many values of each type were masked. Only the text is masked, not the metadata:
@@ -97,9 +112,10 @@ With an `AsyncLatet` client, `atransform_documents` and `ainvoke` do the same wi
 
 ## With LangGraph
 
-`mask_runnable` takes a string and gives a string; `unmask_runnable` takes a string or a chat model's
-message (`AIMessage`) and gives a string. In a graph whose state holds
-more than a string, call the client in the nodes:
+`mask_runnable` takes a string and gives a string; `unmask_runnable` takes a string, a chat model's
+message (`AIMessage`) or the mapping above, and gives a string. In a graph whose state holds
+more than a string, call the client in the nodes, and keep in the state the prompt the model was
+given:
 
 ```python
 def take_question(state: State) -> dict:
@@ -107,11 +123,21 @@ def take_question(state: State) -> dict:
 
 
 def give_answer(state: State) -> dict:
-    return {"answer": latet.unmask(state["answer"]).text}
+    found = latet.unmask(state["answer"], shown=state["prompt"])
+    # unrestored is None from a server before Latet 0.18.0, which checks nothing
+    checked = found.unrestored is not None and not found.unrestored and not found.shown_mismatch
+    return {"answer": found.text, "checked": checked}
 ```
 
 A masked text is `None` when the server stopped it (`blocked` says why): decide in the node what the
-person sees then.
+person sees then. An answer that is not `checked` (a place in `unrestored`, a `shown_mismatch`, or a
+server that checked nothing) may still hold a fake: send it to a person to read first, with its
+places, which say where to look. `shown` is always named (`shown=`), so that an answer and its prompt
+are never swapped. For a list of answers, it is one prompt for all of them when they all answer it,
+or a list as long as theirs (`None` where there is none), each the prompt of its own answer: another
+answer's prompt is flagged as `shown_mismatch` only where the answer holds a whole fake, and an answer
+that names someone by the first name alone could get another person's first name back
+([an entry from the same text](../#a-models-answer)).
 
 ## Things to know
 
@@ -122,16 +148,24 @@ person sees then.
   in documents sent as `prose`, the default. Without it, the server's local reviewer, when the key's
   rules set one, finds them best effort; the key's terms catch the names you know.
 - **What unmask restores.** The fakes the model writes as they were given, in capitals, or encoded in
-  a link; not one it rewrites in another shape, such as an IBAN regrouped in fours. A person's name
-  comes back whole only: a first name alone stays as the model wrote it. Ask the model, in the prompt,
-  to quote names, addresses and numbers exactly as the documents write them.
+  a link; since Latet 0.18.0, also an IBAN regrouped in fours and, with the prompt as `shown`, a phone
+  number without its country code or a person's first name alone. What it cannot restore safely it
+  lists in `unrestored`, as the model wrote it; what it cannot see at all (a paraphrase, a nickname, a
+  number spelled in words) is in the table of
+  [restoring answers](../../concepts/restoring-answers/#what-comes-back-what-is-reported-what-is-not-detected). Ask the model, in the prompt, to quote names,
+  addresses and numbers exactly as the documents write them
+  ([a line for it](../#a-models-answer)).
+- **A long prompt.** The prompt passed as `shown` is read in the same call as the answer, and one call
+  looks up only so much of the key's vault: an answer whose prompt holds many long documents may come
+  back `not-checked`, with none of its fakes restored from another layout. Retrieve fewer or shorter
+  pieces if it does.
 - **Index from the originals.** To index a document again, mask its original: the same values get the
   same fakes. Masking a masked copy gives fakes of fakes, which one unmask takes back one step only.
 - **Long lists.** A call takes up to 1,000 texts and the server's `apps_request_mb`; the client
   splits a longer list into calls, one after the other. A value that only a later call teaches the
   vault (a name the reviewer finds in one document, say) is not masked in the documents of the calls
   before it: keep the documents that must be masked together in one call. A document of about 20 KB
-  takes about 80 to 95 ms to mask and 30 ms to unmask on one instance
-  ([the measurements](../#how-fast-it-is)).
+  takes about 120 ms to mask when its values are new, 32 ms to unmask and 47 ms to unmask checked, on
+  one instance ([the measurements](../#how-fast-it-is)).
 - **Who unmasks.** Every unmask is in the server's administration log. A tool that answers many
   people writes one entry for each call; who asked is for the application to log.

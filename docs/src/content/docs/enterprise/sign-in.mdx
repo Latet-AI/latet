@@ -469,8 +469,11 @@ Instead of the first command, the person can link their own account from their d
 above). A person is named by their ID (`u_…`, shown by `latet server people list`), or, if SCIM does not manage them,
 by their user name at your provider or their e-mail when it was given by hand: an e-mail an ID token brought, or one
 that more than one person or a disabled person has, is refused, and the person is named by their ID. A group is named
-by its ID (`g_…`) or its name: `latet server roles grant "Security team" security`. Each answer says whom the name was
-taken for. Administrators then give roles on the **People and groups** page.
+by its ID (`g_…`) or its name: `latet server roles grant "Security team" security`. A group from SCIM is named by its
+ID alone in `latet server roles` and `latet server controllers`, which take a person or a group: a SCIM token names
+such a group as it likes, a person's e-mail or name included, and a role meant for that person would go to the group
+(`latet server groups list` shows each group's ID). Each answer says whom the name was taken for. Administrators then
+give roles on the **People and groups** page.
 
 The dashboard does not let the server lose its last enabled administrator (by a role taken back, a group left or
 removed, or a person disabled); `latet server` always can, and can always give the role while the license can manage the

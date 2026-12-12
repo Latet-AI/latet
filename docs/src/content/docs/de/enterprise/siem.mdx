@@ -115,7 +115,7 @@ Aufbewahrte Attestationen werden vor dem Alter geprüft. Nur alte Bereiche ohne 
 | `v` | Schemaversion, 1 |
 | `id` | Ereigniskennung, 32 Hexziffern; Deduplizierungsschlüssel |
 | `ts` | Ereigniszeit in UTC |
-| `type` | Aktuelle Erzeuger: `exchange`, `stopped`, `apps`, `policy`, `approval`, `change`, `sign-in`, `sync`, `license`, `admin`; `test` nur durch Tests |
+| `type` | Aktuelle Erzeuger: `exchange`, `stopped`, `apps`, `policy`, `approval`, `change`, `sign-in`, `sync`, `license`, `admin`, `leftover`; `test` nur durch Tests |
 | `identity` | Person gemäß Personeneinstellung oder API-Schlüssel-ID; admin-Akteur folgt der [Regel für Administrationsidentitäten](../reports/#administrationsidentitäten-im-siem) |
 | `kind` | `person`, `key` oder null, auch bei System-/Markerereignissen |
 | `group` | Erste Personengruppe zum Aufzeichnungszeitpunkt oder null |
@@ -128,6 +128,7 @@ Aufbewahrte Attestationen werden vor dem Alter geprüft. Nur alte Bereiche ohne 
 | `by` | Wer über ein `approval` oder einen `change` entschieden hat, wenn es nicht die Person war ([zentrale Freigaben](../approvals/)), oder die Person, die einen `sync` angefordert oder synchronisierte Begriffe entfernt hat ([Begriffssynchronisierung](../term-sync/)), so aufbewahrt, wie die Personeneinstellung eine Person aufbewahrt; sonst null |
 | `rule` | Regel-/Einstellungs-ID, `t_…`-Token-ID des `apps`-Aufrufers (nie der Wert), die Quelle eines `sync` als `term-sync:<name>` (nur `term-sync` bei einem Entfernen, das keine Quelle nennt) oder admin-Ziel gemäß Datenschutzregel; sonst null |
 | `chain` | admin-`prev`/`hash`, jeweils 64 Hexziffern (`prev` am Kettenanfang leer); Markerendpunkte wie oben; sonst null |
+| `leftovers` | Bei einem `exchange`-Ereignis und bei einem `stopped`-Ereignis einer Antwort, die die Regel `leftovers: hold` angehalten hat, die Stellen der Antwort, bei einem `leftover`-Ereignis die der Tool-Eingabe, an denen ein Ersatzwert stehen geblieben sein kann, gezählt nach Grund (`ambiguous`, `name-part`, `digits`, `number`, `accents`, `translated` oder `not-checked` für einen Teil, den Latet nicht prüfen konnte); sonst `{}`. Geht nur an das SIEM: Die stündlichen Zählwerte der Berichte speichern es nicht |
 
 ## Metriken und Prüfungen
 

@@ -70,9 +70,10 @@ import secrets
 import sys
 import threading
 import time
+import unicodedata
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence, Set
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING, ClassVar
 
@@ -81,16 +82,28 @@ from latet.engine.anchors import address_word, anchor, dotted, edges, glued_unfo
 from latet.engine.detectors.base import DetectContext
 from latet.engine.detectors.terms import SCALED_PER_BYTE, KnownValuesDetector, forms, long_enough
 from latet.engine.escapes import blanked, decoded, escapes, read_escaped
+from latet.engine.guard import clear_words, words_after
 from latet.engine.known import Matched, Matchers, ValueMatchers, text_detectors
 from latet.engine.lookup import LOOKUP_BATCH, LookupBudget, LookupLimitExceeded, TooMany
-from latet.engine.rehydrate import restores_for
+from latet.engine.loose import (
+    LOOSE_TYPES,
+    NO_CLAIMS,
+    KeyKind,
+    LooseClaims,
+    Window,
+    iter_windows,
+    loose_key,
+    windows_after,
+)
+from latet.engine.rehydrate import Restored, restores_for
 from latet.engine.response_guard import safe_text
 from latet.engine.types import EntityClass
-from latet.engine.vault import Entity, MaskingError, Vault, _kept, fake_reading, restored_whole
+from latet.engine.vault import Entity, MaskingError, Vault, _kept, fake_reading, loose_keys, restored_whole
 
 if TYPE_CHECKING:
     from latet.engine.known import TextValues
     from latet.engine.surrogates.generators import Drbg
+    from latet.server.vault import LooseRow
     from latet.state.protocols import KeyVaultStore, Role, Together
 
 
@@ -152,6 +165,18 @@ _WHOLE_READS = threading.BoundedSemaphore(WHOLE_READS_AT_ONCE)
 # store, its working set alone (about 17 MB whatever its size). An API key's vault is never held whole (0): its
 # detectors would hold every secret no word finds glued, where on its store they hold those of its working set.
 WHOLE_VALUES = 35_000
+# The hashes a loose key is asked of the store by (``KeyVaultStore.loose_rows``: a fake's full key and its national
+# number, a value's two), each counted in a call's budget as a word's role is (``LookupBudget.querying``): only for a
+# key the store asks PostgreSQL for (``loose_present``: a server's index holds one of its prints, plan 2's Task 2).
+LOOSE_ROLES = 4
+# The runs a text's check asks of the store as written (``retired_strings``: its windows whose key a fake has, about
+# one a fake in it), room for which is left in the budget for each text as its keys and words are counted
+# (``_loose_read``): they are known only once the rows are. A text with more is cut where its runs pass the budget, the
+# texts before it read whole (``_loose_asked``); with no room left, a call of 300 ordinary replies had its keys fill
+# the budget and runs for 39 of them.
+RUNS_A_TEXT = 4
+# The kind of loose key a fake's row of the store names (``LooseRow.kind``).
+_FAKE_KINDS: dict[str, KeyKind] = {"fake-full": "full", "fake-national": "national"}
 
 
 class _Base:
@@ -423,6 +448,39 @@ def _charged(budget: LookupBudget, entity: Entity) -> None:
         budget.relax()
 
 
+def _claims(rows: Sequence[LooseRow], entities: Mapping[str, Entity]) -> LooseClaims:
+    """A loose key's claims from its rows in a store (``KeyVaultStore.loose_rows``): the fakes whose key it is, each
+    with its entity (from ``entities``, by id) and its kind of key; whether it is a value's, or a fake's that left its
+    entry. A fake's row whose entity is not there (forgotten since it was read, or one that does not open) makes it a
+    retired fake's too: whose value it is cannot be told, so it is never restored (it fails closed)."""
+    fakes: list[tuple[Entity, KeyKind]] = []
+    taken = retired = False
+    for row in rows:
+        kind = _FAKE_KINDS.get(row.kind)
+        entity = entities.get(row.entity_id) if kind is not None and row.entity_id is not None else None
+        if kind is not None and entity is not None:
+            fakes.append((entity, kind))
+        elif row.kind.startswith("value-"):
+            taken = True
+        else:  # ``retired-full``, ``retired-national``, or a fake's whose entity is gone
+            retired = True
+    if not fakes and not taken and not retired:
+        return NO_CLAIMS
+    return LooseClaims(tuple(fakes), taken, retired)
+
+
+def _joined(store: LooseClaims, memory: LooseClaims) -> LooseClaims:
+    """A loose key's claims as its store's rows give them (``_claims``) and as memory's do (``Vault.loose_claims``),
+    together: every fake of either, each once, a value's or a retired fake's where either says so."""
+    fakes: dict[tuple[str, KeyKind], tuple[Entity, KeyKind]] = {
+        (e.id, kind): (e, kind) for e, kind in (*store.fakes, *memory.fakes)
+    }
+    taken, retired = store.value_taken or memory.value_taken, store.retired or memory.retired
+    if not fakes and not taken and not retired:
+        return NO_CLAIMS
+    return LooseClaims(tuple(fakes.values()), taken, retired)
+
+
 def on_a_loop() -> bool:
     """Whether an event loop runs in this thread: there, nothing waits on the store."""
     try:
@@ -444,7 +502,22 @@ class _Call:
     words they were asked for by. Whether it is an applications call (``scoped``), whether its texts' readings ask the
     store for a word it never asked for (``asks``: not the final check of texts a call masked), whether it asked for
     texts' words first (``prefetched``), and the changes it keeps together in the store (``together``) with the ids of
-    the entities they are of (``kept``)."""
+    the entities they are of (``kept``).
+
+    And what a check of its texts reads (``StoredVault.loose_claims``, ``fake_part``, ``retired_as_written``,
+    ``covered``): the texts it asked fakes for (``loose_wanted``, in the order they were handed on), those whose loose
+    keys are not asked yet (``loose_pending``: asked at once by the first such reading, ``_loose_read``) and those read
+    whole (``loose_read``: each covered by itself, Ruling R27); each text's windows as they were made (``windows_of``,
+    cut where the budget ran out); each key
+    asked (``loose_asked``) and the claims of those the store has rows of (``loose``); each word asked for the parts of
+    persons' fakes (``parts_asked``) and those that are (``parts``); each run asked as written, with whether it is a
+    fake the store retired (``runs``); and whether the store's loose keys were all made each time it was asked them
+    (``loose_ready``, read before its rows: rows read while one was missing cover no text, Task 7's review 1). Each
+    text's words as the guard reads them (``text_words``, ``guard.name_words``), read once a call: by its loose read,
+    then by the guard on the text restored where nothing in it was (plan 2's Task 1); like ``words``, a property of the
+    texts, kept across a refresh. Whether a refresh gave it a budget of its own already (``renewed``: a retry,
+    ``StoredVault.refresh(anew=True)``, Ruling R31), which it does once a call, so that a call does at most twice the
+    bounded work whoever asks it to read again."""
 
     depth: int = 0
     since: int = 0
@@ -472,6 +545,22 @@ class _Call:
     # Whether memory held every value of the store as it began (``StoredVault.holds_all``): its texts are read from
     # memory alone to its end, and nothing leaves memory while it is open (``StoredVault._alone``).
     alone: bool = False
+    loose_wanted: dict[str, None] = field(default_factory=dict)
+    loose_pending: list[str] = field(default_factory=list)
+    loose_read: set[str] = field(default_factory=set)
+    windows_of: dict[str, list[Window]] = field(default_factory=dict)
+    windows_whole: set[str] = field(default_factory=set)  # the texts of ``windows_of`` whose windows are all there
+    # Each text restored in the call (``restored_from``): the text it was made of, and where its replacements are in
+    # each, so that its words and windows are read again only around them (``text_words``, ``loose_windows``).
+    restored: dict[str, tuple[str, list[tuple[int, int]], list[tuple[int, int]]]] = field(default_factory=dict)
+    loose_asked: set[str] = field(default_factory=set)
+    loose: dict[str, LooseClaims] = field(default_factory=dict)
+    parts_asked: set[str] = field(default_factory=set)
+    parts: set[str] = field(default_factory=set)
+    runs: dict[str, bool] = field(default_factory=dict)
+    loose_ready: bool = True
+    text_words: dict[str, tuple[tuple[int, int, str], ...]] = field(default_factory=dict)
+    renewed: bool = False
 
 
 class _Weighing:
@@ -768,6 +857,7 @@ class StoredVault(Vault):
         self._resyncing = threading.Lock()  # one resync at a time (``resync``)
         self._sessions: dict[str, _Hold] = {}  # what conversations hold for their answers (``hold``)
         self._sessions_lock = threading.Lock()  # held for no store call: the event loop releases
+        self._retired_order: OrderedDict[str, None] = OrderedDict()  # the loose keys retired in memory (``_retired``)
         held = {e.id: e for e in store.load_unanchored()}
         if glued_all:
             for e in store.load_glued():  # the oldest first
@@ -990,13 +1080,22 @@ class StoredVault(Vault):
         """This thread's call under way, if any."""
         return self._calls.get(threading.get_ident())
 
-    def refresh(self, *, budget: LookupBudget | None = None) -> bool:
+    def refresh(self, *, budget: LookupBudget | None = None, anew: bool = False) -> bool:
         """Observe commits before this check, even inside an open call and after background catch-up.
 
         Revoke both positive and negative answers. A call retains its original cumulative LookupBudget and
         generated words; only lookup/matching answers become stale. Commits after this check belong to the next
         check, rather than an unbounded retry loop under continuous writers.
-        """
+
+        ``anew`` (Ruling R31): the caller reads its texts again from the start once the answers are revoked, a retry
+        (the applications API's second and last attempt, ``bridge.apps``): that attempt reads as a call of its own, with
+        a ``LookupBudget`` of the same bounds, every flag of the first one cleared (``past``, ``windows_off``,
+        ``loose_off``, and ``loose_cut`` with the texts read, ``loose_read``), what the catch-up read charged to the
+        first; kept, the call's texts' words as 0.10.x read them (``plain``, a property of the texts) and a refusal the
+        first left pending (``failed``). Once a call (``_Call.renewed``): a second renewal revokes the answers as any
+        refresh does and keeps the second attempt's budget, counted on, so that a call does at most twice the bounded
+        work whatever its caller does. Without it (the final check of a masking, the gateway's settling of a request),
+        the budget is the call's, counted on."""
         current = getattr(self._store, "current", None)
         if current is None or on_a_loop():
             return False
@@ -1018,6 +1117,21 @@ class StoredVault(Vault):
             call.read.clear()
             call.fakes.clear()
             call.fakes_asked.clear()
+            # What a check of its texts reads, asked again of the store as it is now (``_loose_read``).
+            call.loose_pending = list(call.loose_wanted)
+            call.loose_read.clear()
+            call.windows_of.clear()
+            call.windows_whole.clear()
+            call.loose_asked.clear()
+            call.loose.clear()
+            call.parts_asked.clear()
+            call.parts.clear()
+            call.runs.clear()
+            call.loose_ready = True  # read again with the rows
+            if anew and not call.renewed:  # a retry, a call of its own (Ruling R31), once a call
+                spent = call.lookup
+                call.lookup = LookupBudget(plain=set(spent.plain), failed=spent.failed)
+                call.renewed = True
             call.asks = True
             call.since = self._forgets
             call.observed = observed
@@ -1711,6 +1825,7 @@ class StoredVault(Vault):
                 self._forget_words([entity_id])
                 entity = self._by_id.get(entity_id)
                 if entity is not None:
+                    self._retire_loose(entity)  # its fake left its entry (Ruling R11), as ``forget`` retires it
                     self._unindex(entity)
                     held += 1
             while len(self._gone) > _GONE_KEPT:
@@ -1725,10 +1840,16 @@ class StoredVault(Vault):
         """The fakes ``texts`` may hold, asked for in bounded store batches (those whose anchor is one of their words)
         and kept with this thread's call, open (``holding``), for ``candidates_in`` to give each text its own: an
         unmask shares those batches across all its texts. Not brought into memory. Raises VaultUnread when the store
-        does not answer, and MaskingError on the event loop."""
+        does not answer, and MaskingError on the event loop. The texts are kept with the call for what a check of them
+        reads too (``loose_claims``, ``fake_part``, ``retired_as_written``, ``covered``), asked of the store at once
+        for all of them by the first such reading (``_loose_read``): an unmask that checks nothing asks none of it."""
         call = self._call()
         if call is None:
             return  # nothing to keep them with: each text asks for its own
+        for text in texts:
+            if text and text not in call.loose_wanted:
+                call.loose_wanted[text] = None
+                call.loose_pending.append(text)
         words: set[str] = set()
         for text in texts:
             if text:
@@ -1837,6 +1958,406 @@ class StoredVault(Vault):
                 found.setdefault(entity.id, _kept(entity))
         return list(found.values())
 
+    # --- the loose keys: what a check of a text reads (Task 7, notes/leftover-fakes-design.md section 1) -------------
+
+    def loose_windows(self, text: str) -> list[Window]:
+        """``Vault.loose_windows``'s: those its call made for ``text`` (``_loose_read``), cut where its budget ran out;
+        for a text its call never asked fakes for (outside a call, one that holds a live launch key, one past the
+        budget's end), the first ``LOOKUP_WORD_ROLES`` / ``LOOSE_ROLES`` of them, which its store is never asked about:
+        a text of millions of windows (a table of numbers, Review Focus 3) is read no further, and is not covered."""
+        call = self._call()
+        most = lookup.LOOKUP_WORD_ROLES // LOOSE_ROLES
+        if call is not None:
+            self._loose_read(call)
+            made = call.windows_of.get(text)
+            if made is not None:
+                return made
+            restored = call.restored.get(text)
+            if restored is not None and restored[0] in call.windows_whole:
+                before, spans, sources = restored
+                return windows_after(before, call.windows_of[before], text, spans, sources)[:most]
+        return list(itertools.islice(iter_windows(text), most))
+
+    def loose_claims(self, key: str) -> LooseClaims:
+        """``Vault.loose_claims``'s, within a call from what its store answered for the windows of the texts it asked
+        fakes for (``_loose_read``: the rows of the key, ``KeyVaultStore.loose_rows``, the entities of its fakes by
+        their ids), retired too where a fake of it was forgotten here since or its key retired in memory meanwhile;
+        for a key the call never asked (outside a call, a text that holds a live launch key, one past the budget),
+        memory's, which holds a working set alone (such a text is not ``covered``). Memory's answers follow what it
+        holds, whose values join and leave it without its version moving (``_loose_index``, kept current in place as
+        each does: ``Vault._keyed``)."""
+        call = self._call()
+        if call is None:
+            return super().loose_claims(key)
+        self._loose_read(call)
+        if key not in call.loose_asked:
+            return super().loose_claims(key)
+        claims = call.loose.get(key, NO_CLAIMS)
+        gone = self._gone
+        if not claims.retired and (
+            key in self._retired_loose or any(gone.get(e.id, 0) > call.since for e, _ in claims.fakes)
+        ):
+            claims = replace(claims, retired=True)
+        return claims
+
+    def loose_judged(
+        self, keys: Collection[str], fakes: Collection[str], judged: Collection[str] = ()
+    ) -> tuple[dict[str, LooseClaims], frozenset[str]] | None:
+        """``Vault.loose_judged``'s, from its store, whose rows name every value and fake of the vault, those memory
+        does not hold too (plan 2's Task 9a): the keys not judged before asked of it (``loose_rows``, its index's prints
+        leaving out those of no row), with the entities of their fakes (``_loose_entities``), and ``fakes`` as written
+        (``retired_strings``); those of ``judged`` asked again only where its index holds the print of a value's key of
+        theirs (``loose_values_present``: a value kept since may have taken one; the design's "through the prints"),
+        each where it cannot say. Each key's claims asked joined with memory's (what another thread keeps in its call's
+        open transaction, the loose keys retired here); one not asked again, memory's alone, which holds the
+        conversation's fakes (``Engine.hold``). None on the event loop (nothing waits on the store there), while the
+        store's loose keys are not all made (``loose_ready``: a key of a value kept before may have no row yet, Ruling
+        R22), and where the store does not answer or a read passes its bounds: no loose form is safe then."""
+        if on_a_loop() or not getattr(self._store, "loose_ready", False):
+            return None
+        keys = set(keys)
+        again = keys & set(judged)
+        asked = keys - again
+        try:
+            present = getattr(self._store, "loose_values_present", None)
+            held = self._asked(partial(present, sorted(again))) if again and present is not None else None
+            asked |= again if held is None else again & held
+            rows = self._asked(partial(self._store.loose_rows, sorted(asked))) if asked else {}
+            ids = {row.entity_id for found in rows.values() for row in found if row.kind in _FAKE_KINDS}
+            entities = self._loose_entities(ids, LookupBudget())
+            retired = self._asked(partial(self._store.retired_strings, sorted(set(fakes)))) if fakes else set()
+        except (VaultUnread, LookupLimitExceeded, TooMany):
+            return None
+        claims: dict[str, LooseClaims] = {}
+        for key in keys:
+            mine = Vault.loose_claims(self, key)
+            claims[key] = _joined(_claims(rows.get(key, ()), entities), mine) if key in asked else mine
+        return claims, frozenset(retired)
+
+    def fake_part(self, word: str) -> bool:
+        """``Vault.fake_part``'s, within a call from what its store answered for the words of the texts it asked fakes
+        for (``KeyVaultStore.part_words``, read as ``guard.leftovers`` reads a word: NFC, casefolded); for a word it
+        never asked (outside a call, a text that holds a live launch key, one past the budget, a word a restore made
+        of two), memory's."""
+        call = self._call()
+        if call is not None:
+            self._loose_read(call)
+            read = unicodedata.normalize("NFC", word).casefold()
+            if read in call.parts_asked:
+                return read in call.parts
+        return super().fake_part(word)
+
+    def text_words(self, text: str) -> tuple[tuple[int, int, str], ...]:
+        """``Vault.text_words``'s, kept with this thread's call: each text's words read once a call, by its loose read
+        (``_loose_read``, which asks the store which of them are parts of persons' fakes) and by the guard on the text
+        answered, the very text where nothing in it was restored; outside a call, read at each ask."""
+        call = self._call()
+        if call is None:
+            return super().text_words(text)
+        kept = call.text_words.get(text)
+        if kept is None:
+            restored = call.restored.get(text)
+            read = call.text_words.get(restored[0]) if restored is not None else None
+            if restored is not None and read is not None:
+                before, spans, sources = restored
+                kept = call.text_words[text] = words_after(before, read, text, spans, sources)
+            else:
+                kept = call.text_words[text] = super().text_words(text)
+        return kept
+
+    def restored_from(self, text: str, restored: Restored) -> None:
+        """``Vault.restored_from``'s: kept with this thread's call, so that the words and the windows of the text
+        restored are read again only around its replacements, from those its loose read read of ``text``
+        (``text_words``, ``loose_windows``: ``guard.words_after``, ``loose.windows_after``). Only a restore that says
+        where each of its replacements came from (``Restored.sources``, one for each of ``spans``: ``restore_checked``
+        gives them): any other is read whole, as a text of its own."""
+        call = self._call()
+        sources, spans = list(restored.sources), list(restored.spans)
+        if call is None or restored.text == text or not sources or len(sources) != len(spans):
+            return
+        call.restored.setdefault(restored.text, (text, spans, sources))
+
+    def covered(self, text: str) -> bool:
+        """``Vault.covered``'s: whether this thread's call read ``text``'s loose keys, words and runs whole, by the text
+        itself (``loose_read``: only texts ``prefetch_fakes`` was handed, which holds none with a live launch key, each
+        ``safe_text``, and of them those read before the call's loose share ran out, ``LookupBudget.loose_cut``), and
+        by the whole call: its budget never past a bound nor a lookup dropped (``LookupBudget.covered``: ``past``,
+        ``windows_off``, ``loose_off``, the lookups made since included), and its store's loose keys all made
+        (``loose_ready``: until then a key it does not answer may still be a value's or a fake's, Ruling R22), both
+        when the call read its rows (``_Call.loose_ready``: rows read while one was missing may lack an old fake's,
+        whatever the background fill made since) and now. Outside a call, no: memory's answers are a working set's. A
+        retry (``refresh(anew=True)``, Ruling R31) is a call of its own here: what it read again, within its own
+        budget."""
+        call = self._call()
+        if call is None:
+            return False
+        self._loose_read(call)
+        return (
+            text in call.loose_read
+            and call.lookup.covered()
+            and call.loose_ready
+            and bool(getattr(self._store, "loose_ready", False))
+        )
+
+    def retired_as_written(self, run: str) -> bool:
+        """``Vault.retired_as_written``'s: whether its store retired ``run``, as written, as a fake
+        (``KeyVaultStore.retired_strings``): from what its call asked of the runs of the texts it asked fakes for (each
+        window whose key a fake has, ``_loose_read``), else asked now, counted in the call's budget. True where it
+        cannot tell (Ruling R19): outside a call, on the event loop, for a run that holds a live launch key, past the
+        budget or when the store does not answer (both of which say no text of the call ``covered`` from then on,
+        ``LookupBudget.loose_off``: Ruling R18's re-check inside a restore)."""
+        call = self._call()
+        if call is None or on_a_loop():
+            return True
+        self._loose_read(call)
+        known = call.runs.get(run)
+        if known is not None:
+            return known
+        if not safe_text(run):
+            return True
+        budget = call.lookup
+        if budget.past or budget.loose_off or budget.words + 1 > lookup.LOOKUP_WORD_ROLES:
+            budget.loose_off = True
+            return True
+        budget.words += 1
+        try:
+            retired = run in self._asked(partial(self._store.retired_strings, [run]))
+        except VaultUnread:
+            budget.loose_off = True
+            return True
+        call.runs[run] = retired
+        return retired
+
+    def _loose_read(self, call: _Call) -> None:
+        """The loose keys, the words and the runs of the texts ``call`` asked fakes for and has not read for them yet
+        (``loose_pending``, in the order they were handed on), asked of the store at once (``_loose_asked``): for each
+        text in turn, its windows (``loose.iter_windows``: those that may be a key, a digit in each) made no further
+        than what its budget leaves (each key asked by ``LOOSE_ROLES`` hashes within ``LOOKUP_WORD_ROLES``, room left
+        for ``RUNS_A_TEXT`` runs a text, every window made within ``INTERIOR_WINDOWS``), and its words as
+        ``guard.leftovers`` reads them (``guard.clear_words``, read once a call: ``text_words``). Only the keys and
+        words the store asks PostgreSQL for are counted (``KeyVaultStore.loose_present``: a server's, those one of
+        whose prints its index holds; plan 2's Task 2): the others have no row, and are answered none without a
+        question, what the store would answer for them. The first text past them is cut there
+        (``LookupBudget.loose_cut``) and, with every one after it in the call, read for its windows alone, its store
+        asked nothing: none of them is ``covered``, but the texts read whole before it are (Ruling R27). Nothing on the
+        event loop, which never waits on the store."""
+        if not call.loose_pending or on_a_loop():
+            return
+        pending, call.loose_pending = call.loose_pending, []
+        budget = call.lookup
+        keys: set[str] = set()
+        words: set[str] = set()
+        # Those of the texts read whose prints the store's index does not hold: no row, nothing asked for them.
+        unheld_keys: set[str] = set()
+        unheld_words: set[str] = set()
+        made: list[str] = []
+        for text in pending:
+            if budget.past or budget.loose_off or budget.loose_cut:
+                break  # past a bound (read as the release before, which read no loose key), or its share spent
+            # What the budget leaves, beside the keys and words of the texts before and room for their runs and its own.
+            room = (
+                lookup.LOOKUP_WORD_ROLES
+                - budget.words
+                - LOOSE_ROLES * len(keys)
+                - len(words)
+                - RUNS_A_TEXT * (len(made) + 1)
+            )
+            most = max(0, min(room // LOOSE_ROLES, lookup.INTERIOR_WINDOWS - budget.loose_windows))
+            found = list(itertools.islice(iter_windows(text), most + 1))
+            budget.loose_windows += len(found)
+            if len(found) > most:
+                budget.loose_cut = True
+                call.windows_of[text] = found[:most]
+                break
+            call.windows_of[text] = found
+            call.windows_whole.add(text)
+            new_keys = {window.key for window in found} - call.loose_asked - keys - unheld_keys
+            new_words = clear_words(text, (), self.text_words(text)) - call.parts_asked - words - unheld_words
+            held = self._loose_present(new_keys, new_words)
+            gone_keys: Set[str] = frozenset()
+            gone_words: Set[str] = frozenset()
+            if held is not None:
+                gone_keys, gone_words = new_keys - held[0], new_words - held[1]
+                new_keys, new_words = new_keys - gone_keys, new_words - gone_words
+            if LOOSE_ROLES * len(new_keys) + len(new_words) > room:
+                budget.loose_cut = True
+                break
+            keys |= new_keys
+            words |= new_words
+            unheld_keys |= gone_keys
+            unheld_words |= gone_words
+            made.append(text)
+        if made:
+            self._loose_asked(call, made, keys, words, unheld_keys, unheld_words)
+
+    def _loose_present(self, keys: Set[str], words: Set[str]) -> tuple[set[str], set[str]] | None:
+        """Those of ``keys`` and ``words`` the store would ask PostgreSQL for (``KeyVaultStore.loose_present``: one of
+        whose prints its index holds), the others having no row; None where it cannot say (a store without prints, an
+        index that cannot answer, or one that did not answer): every one is asked, and counted."""
+        present = getattr(self._store, "loose_present", None)
+        if present is None or not (keys or words):
+            return None
+        try:
+            return self._asked(partial(present, keys, words))
+        except VaultUnread:
+            return None
+
+    def _loose_asked(
+        self,
+        call: _Call,
+        made: list[str],
+        keys: set[str],
+        words: set[str],
+        unheld_keys: Set[str] = frozenset(),
+        unheld_words: Set[str] = frozenset(),
+    ) -> None:
+        """``keys`` and ``words`` (those of the texts ``made``) asked of the store, one statement each
+        (``loose_rows``, ``part_words``), the entities of the keys' fakes read by their ids (``_loose_entities``), then
+        the runs of those texts a fake's key may be restored on (``retired_strings``: each window whose key a fake
+        has, as written) and the values those runs' words name (``Masker.known_in``: a run that holds a value the vault
+        knows is never restored, and the values of the texts' other words are asked of no checked unmask, plan 2's Task
+        1), and kept with ``call``: ``made`` read whole. Whether the store's loose keys were all made is
+        read first, before the rows, and kept with the call (``_Call.loose_ready``): the background fill may make the
+        missing ones while the rows are read, and rows read before then may lack an old fake's (Task 7's review 1).
+        Counted in a copy of its budget, which takes it only once all of it fits. The runs, known once the rows are,
+        are taken text by text, in order, with their words, while the budget leaves room for them: a text past it is cut
+        there
+        (``loose_cut``), with every one after it, the texts before it read whole (taken all at once, the runs of a call
+        of 300 ordinary replies passed the budget by a few hundred, and every text of it was left unread). Past a bound
+        of the rows, their entities or the words and keys, none of it is kept, and ``loose_cut`` leaves ``made`` (and
+        the texts after them) unread, those read before staying covered; a store that does not answer, none of it is
+        kept either, and ``loose_off`` says no text of the call covered (a check that failed is said not checked,
+        design section 2). The call's other lookups go on as before. ``unheld_keys`` and ``unheld_words``: those of the
+        texts ``made`` the store would not ask PostgreSQL for (``_loose_present``: no print of theirs in its index, no
+        row), answered none with the rest, uncounted."""
+        budget = call.lookup
+        trial = copy.copy(budget)
+        ready = bool(getattr(self._store, "loose_ready", False))
+        try:
+            trial.querying(LOOSE_ROLES * len(keys) + len(words))
+            rows = self._asked(partial(self._store.loose_rows, sorted(keys))) if keys else {}
+            for found in rows.values():
+                for _ in found:
+                    trial.row()
+            entities = self._loose_entities(
+                {row.entity_id for found in rows.values() for row in found if row.kind in _FAKE_KINDS}, trial
+            )
+            parts = self._asked(partial(self._store.part_words, sorted(words))) if words else set()
+            faked = {key for key, found in rows.items() if any(row.kind in _FAKE_KINDS for row in found)}
+            roles = self._roles(call)
+            count = 1 if isinstance(roles, str) else len(roles)
+            alone = self._alone(call)  # memory holds every value: ``known_in`` finds them there
+            runs: set[str] = set()
+            named: set[str] = set()  # the words of those runs, for the values they hold (``Masker.known_in``)
+            whole = 0  # the texts of ``made`` whose runs fit, in order
+            for text in made:
+                more = {text[w.start : w.end] for w in call.windows_of[text] if w.key in faked} - runs
+                # As ``known_in`` reads each run (``read_for``): its words, kept with the call, those not asked yet.
+                said = set() if alone else set().union(*(self._words(run, call, budget) for run in more))
+                said -= call.asked
+                said -= named
+                if trial.words + len(runs) + len(more) + count * (len(named) + len(said)) > lookup.LOOKUP_WORD_ROLES:
+                    break
+                runs |= more
+                named |= said
+                whole += 1
+            trial.querying(len(runs) + count * len(named))
+            retired = self._asked(partial(self._store.retired_strings, sorted(runs))) if runs else set()
+            values = self._asked_bounded(roles, named, trial) if named else []
+        except (LookupLimitExceeded, TooMany):
+            budget.loose_cut = True  # these texts past the share: unread, and those after them
+            return
+        except VaultUnread:
+            budget.loose_off = True  # unanswered: no text of the call is read whole
+            return
+        budget.words, budget.candidates = trial.words, trial.candidates
+        budget.characters, budget.bytes = trial.characters, trial.bytes
+        call.loose_ready = call.loose_ready and ready
+        call.loose_asked |= keys | unheld_keys
+        for key, found in rows.items():
+            call.loose[key] = _claims(found, entities)
+        call.parts_asked |= words | unheld_words
+        call.parts |= parts
+        call.runs.update((run, run in retired) for run in runs)
+        call.asked |= named
+        if values:
+            self._candidates(call, values)
+        call.loose_read.update(made[:whole])
+        if whole < len(made):
+            budget.loose_cut = True  # the runs of the next text past the budget: it and the texts after it unread
+
+    def _loose_entities(self, ids: Iterable[str | None], budget: LookupBudget) -> dict[str, Entity]:
+        """The entities of ``ids`` (the fakes of the keys a call asked), memory's where it holds them, else read by
+        their ids (``bounded_ids``, bounded by ``budget``; ``by_ids``), not brought into memory; each charged to
+        ``budget``. One the store no longer holds, or that does not open, is left out."""
+        found: dict[str, Entity] = {}
+        missing: list[str] = []
+        for entity_id in sorted(i for i in ids if i is not None):
+            entity = self._by_id.get(entity_id)
+            if entity is None:
+                missing.append(entity_id)
+            else:
+                budget.entity(entity)
+                found[entity_id] = entity
+        if missing:
+            bounded = getattr(self._store, "bounded_ids", None)
+            if bounded is not None:
+                read = self._asked(partial(bounded, missing, budget))
+            else:
+                read = self._asked(partial(self._store.by_ids, missing))
+                for entity in read:
+                    budget.entity(entity)
+            found.update((entity.id, _kept(entity)) for entity in read)
+        return found
+
+    def _loose_taken(self, etype: str, original: str, candidate: str) -> bool:
+        """``Vault._loose_taken``'s, asked of memory first, then of the store (``loose_rows`` of the candidate's keys,
+        one statement, ``fresh``: as PostgreSQL has them at the draw, never as of the index's last catch-up, review 1's
+        I1), whose rows name every value and fake of the vault, those memory does not hold too, and every fake a forget
+        retired: a candidate is taken when one of its keys is its own value's, a retired fake's (memory's too), a
+        value's, or a fake's whose value's key is not its value's (``value_hash``: another value; the same value in
+        another layout has the same digits by construction, and is no other's). Memory is asked first because it holds
+        what another thread of this vault keeps in its call's open transaction (``together``), which PostgreSQL shows no
+        other connection (review 1's minor 7): it can only add "taken". On the event loop, memory's alone (nothing waits
+        on the store there). While the store's loose keys are not all made (``loose_ready``), a key of a value or a fake
+        kept before may have no row yet, and the candidate is not taken for it: once made, that key names two values and
+        is never restored, and until then no text is ``covered``, so that it fails safe (Ruling R22)."""
+        if etype not in LOOSE_TYPES:
+            return False
+        if super()._loose_taken(etype, original, candidate):  # its own keys, retired ones, what memory holds
+            return True
+        if on_a_loop():
+            return False
+        keys = sorted({key for key, _ in loose_keys(etype, candidate, self.phone_regions)})
+        if not keys:
+            return False
+        rows = self._asked(partial(self._store.loose_rows, keys, fresh=True))
+        value = loose_key(original)
+        mine = self._store.loose_hash(value, "value-full") if value else None
+        return any(
+            row.kind not in _FAKE_KINDS or mine is None or row.value_hash != mine
+            for found in rows.values()
+            for row in found
+        )
+
+    def _retired(self, keys: set[str]) -> None:
+        """``Vault._retired``'s, the newest ``_GONE_KEPT`` alone: its store keeps every one (``vault_loose``), and what
+        it answers reads the store's (``loose_claims``, ``_loose_taken``); memory's only bridge a call that read the
+        store before the fake left its entry."""
+        order = self._retired_order
+        for key in keys:
+            order[key] = None
+            order.move_to_end(key)
+        self._retired_loose.update(keys)
+        while len(order) > _GONE_KEPT:
+            older, _ = order.popitem(last=False)
+            self._retired_loose.discard(older)
+
+    def start_afresh(self) -> None:
+        """Refused: its store keeps the loose keys of the fakes that left their entry for every instance of the server
+        (``vault_loose``), and they stay retired there (``Vault.start_afresh``)."""
+        raise MaskingError("an API key's vault keeps its retired fakes' keys in its store")
+
     # --- lookups -----------------------------------------------------------------------------------
 
     def by_surrogate(self, surrogate: str, as_read: bool = True, memory_only: bool = False) -> Entity | None:
@@ -1878,6 +2399,23 @@ class StoredVault(Vault):
         if found is not None or on_a_loop():
             return found
         return self._fetched(lambda: next(iter(self._store.by_ids([entity_id])), None))
+
+    def get_many(self, ids: Iterable[str]) -> dict[str, Entity]:
+        """The entities of ``ids``, memory's where it holds them, those out of it read from the store in one call and
+        brought into memory, as ``get`` brings one (on the event loop, memory's alone). Raises VaultUnread when the
+        store does not answer."""
+        wanted = list(dict.fromkeys(ids))
+        found = {i: e for i in wanted if (e := self._held(self._by_id.get(i))) is not None}
+        missing = [i for i in wanted if i not in found]
+        if not missing or on_a_loop():
+            return found
+        since = self._forgets
+        read = self._asked(lambda: self._store.by_ids(missing))
+        with self._lock:
+            self._join(read, since)
+            self._trim()
+            found.update((e.id, kept) for e in read if (kept := self._by_id.get(e.id)) is not None)
+        return found
 
     # --- the vault as its store holds it (a page, a value revealed: the dashboard's, Latet Enterprise) ----------------
 
@@ -2211,6 +2749,9 @@ class StoredVault(Vault):
                 if fresh is not None and (entity.id in self._for_good or alone):
                     self._replaced(entity, fresh)  # in place: never out of memory meanwhile (I2)
                 else:
+                    # Forgotten there, or given another fake: its fake left its entry (Ruling R11), but the keys of the
+                    # one it has now.
+                    self._retire_loose(entity, fresh)
                     self._unindex(entity)
             while len(self._gone) > _GONE_KEPT:
                 self._gone.popitem(last=False)
@@ -2271,6 +2812,9 @@ class StoredVault(Vault):
                     continue
                 others = self.displaced_by(entity)
                 for other in others:
+                    # Its value or its fake is another entry's in the store now: forgotten there, or its fake given
+                    # anew, so its fake left its entry (Ruling R11), but the keys ``entity``'s shares.
+                    self._retire_loose(other, entity)
                     self._unindex(other)
                 unheard = not self._heard_of(entity)
                 self._place(entity)
@@ -2348,7 +2892,9 @@ class StoredVault(Vault):
         """``new``, the store's version of an entry memory holds as ``old`` (the same id), in its place in every index
         (under the lock): each index goes from the old to the new in one step (``Vault._swapped``, its words in place,
         ``_index_words``), so that a reading that takes no lock never finds it missing (the review of 2026-11-01, I2: a
-        call begun whole reads memory alone)."""
+        call begun whole reads memory alone). The old one's fake, when the new one has another, left its entry: its
+        loose keys are retired (Ruling R11)."""
+        self._retire_loose(old, new)
         self._swapped(old, new)
         self._index_words(new)
         self._noted(new)
@@ -2366,6 +2912,9 @@ class StoredVault(Vault):
         self._left_at = next(self._clock)
 
     def _unindex(self, entity: Entity) -> None:
+        """``Vault._unindex``'s, and what it keeps of ``entity`` beside (under the lock). No loose key is retired here:
+        a value let go of with the working set keeps its fake, and the paths that drop a fake that left its entry retire
+        its keys themselves (``forget``, ``forgotten``, a resync, ``_join``: Ruling R11)."""
         super()._unindex(entity)
         self._unindex_words(entity.id)
         self._used.pop(entity.id, None)

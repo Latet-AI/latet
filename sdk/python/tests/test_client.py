@@ -42,7 +42,9 @@ def test_one_text_in_one_result_out(fake):
         counts={"EMAIL": 1},
         blocked=None,
     )
-    assert restored == UnmaskResult(text=f"write to {MAIL}", restored=1)
+    assert restored == UnmaskResult(
+        text=f"write to {MAIL}", restored=1, unrestored=[], shown_mismatch=False, restored_parts=0
+    )
     assert [call.operation for call in fake.calls] == ["scan", "mask", "unmask"]
 
 
@@ -54,7 +56,7 @@ def test_the_call_is_the_servers(fake):
     first, second, third = fake.calls
     assert first.body == {"texts": ["hello"], "kind": "prose"}
     assert second.body == {"texts": ["again"], "kind": "data"}
-    assert third.body == {"texts": ["hello"]}  # an unmask takes no kind
+    assert third.body == {"texts": ["hello"], "check": True}  # an unmask takes no kind, and asks for the checks
     for call in fake.calls:
         assert call.headers["authorization"] == f"Bearer {TOKEN}"
         assert call.headers["content-type"] == "application/json"
@@ -360,6 +362,26 @@ def test_texts_are_texts(fake):
             with pytest.raises(TypeError):
                 client.mask(bad)  # type: ignore[arg-type]
     assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "given",
+    [{"one": "a", "two": "b"}, {"one", "two"}, frozenset({"one"}), {"one": "a"}.keys()],
+    ids=["mapping", "set", "frozenset", "keys"],
+)
+def test_a_mapping_or_a_set_is_not_a_list_of_texts(fake, given):
+    """A mapping would send its keys, and a set its texts in an order of its own, whose results then stand in another
+    order than the caller's: both are refused as texts, before anything is sent. A forget answers one sum, whatever
+    the order: its values may be a set, or a mapping's keys, as in 0.1.0 (final review, server M1)."""
+    with fake.client() as client:
+        for call in (client.scan, client.mask, client.unmask):
+            with pytest.raises(TypeError, match=r"^texts is a str, or a sequence of str"):
+                call(given)
+    assert fake.calls == []
+    with fake.client() as client:
+        client.forget(given)
+    [call] = fake.calls
+    assert sorted(json.loads(call.content)["values"]) == sorted(given)
 
 
 def test_a_sequence_that_is_not_a_list(fake):

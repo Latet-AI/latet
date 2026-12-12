@@ -2,7 +2,7 @@
 
 import { useId, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { DataMode, FieldRule, ImagesMode, Term, UnknownMembers } from '../api/types'
+import type { DataMode, FieldRule, ImagesMode, Leftovers, Term, UnknownMembers } from '../api/types'
 import type { DocsTarget } from '../lib/docsLinks'
 import { useDeploymentKey } from '../lib/me'
 import { detailReason, detailValues } from '../lib/refused'
@@ -252,6 +252,9 @@ export interface DataDraft {
   /** How a request member no request profile names yet is read: your settings' alone (a project, or its repository's
    * file, may only ask or refuse, in config.yaml or latet.yaml). */
   unknown_members?: UnknownMembers | null
+  /** What an agent's tool call where a fake may be left gets: your settings' alone here (a project sets it in
+   * config.yaml, its repository's latet.yaml may only hold). */
+  leftovers?: Leftovers | null
 }
 
 /** Where the editor saves: the repository file can only add protection; yours can also take it away. */
@@ -266,7 +269,8 @@ type Inherit<V extends string> = V | 'unset'
 /**
  * Production data: strict data mode (every value of a tool output's tables, JSON and key=value pairs
  * masked), the files, the web addresses and the tools it covers, field rules, the dump guard and images; in your
- * settings, how a request member no request profile names yet is read.
+ * settings, how a request member no request profile names yet is read, and what a tool call where a fake may be left
+ * gets.
  */
 export function DataEditor({
   value,
@@ -274,6 +278,7 @@ export function DataEditor({
   layer,
   imagesAtLeast = null,
   newMembersAtLeast = null,
+  leftoversHeld = false,
 }: {
   value: DataDraft
   set: <K extends keyof DataDraft>(key: K, value: DataDraft[K]) => void
@@ -283,6 +288,8 @@ export function DataEditor({
   /** The company's policy locks new request members at this or stricter (Latet Enterprise): the looser ways are not
    * offered. */
   newMembersAtLeast?: 'ask' | 'refuse' | null
+  /** The company's policy holds tool calls where a fake may be left (Latet Enterprise): `report` is not offered. */
+  leftoversHeld?: boolean
 }) {
   const { t } = useTranslation()
   const key = useDeploymentKey()
@@ -293,6 +300,8 @@ export function DataEditor({
   // Your own value is what a save sends back; while the company's policy locks a stricter one, that is what applies.
   const ownMembers = value.unknown_members ?? 'ask' // the default since 0.16.0
   const membersInUse = membersOffered(ownMembers) ? ownMembers : (newMembersAtLeast ?? ownMembers)
+  // The same of tool calls where a fake may be left: held in use while the company's policy holds them.
+  const leftoversInUse: Leftovers = leftoversHeld ? 'hold' : (value.leftovers ?? 'report')
   return (
     <div className="space-y-5">
       <div>
@@ -428,6 +437,23 @@ export function DataEditor({
               { value: 'ask' as const, label: t('data.newMembers.ask') },
               { value: 'refuse' as const, label: t('data.newMembers.refuse') },
             ].filter((option) => membersOffered(option.value))}
+          />
+        </div>
+      )}
+      {layer === 'global' && (
+        <div>
+          <TitleWithDocs title={t('data.leftovers.title')} docs="section.leftovers" />
+          <p className="mb-2 max-w-[80ch] text-meta text-ink-3">
+            <InlineCodeText text={t('data.leftovers.help')} />
+          </p>
+          <Segmented<Leftovers>
+            label={t('data.leftovers.title')}
+            value={leftoversInUse}
+            onChange={(v) => set('leftovers', v)}
+            options={[
+              { value: 'report' as const, label: t('data.leftovers.report') },
+              { value: 'hold' as const, label: t('data.leftovers.hold') },
+            ].filter((option) => !leftoversHeld || option.value === 'hold')}
           />
         </div>
       )}

@@ -66,6 +66,7 @@ version précédente a envoyée avec des parties non lues), *Projet déclaré*, 
 [garde-fou anti-extraction](../concepts/production-data/#le-garde-fou-anti-extraction)), *Dans l'historique*
 (une conversation commencée avant que Latet soit activé : voir
 [Dépannage](../troubleshooting/#chaque-requête-dune-conversation-est-bloquée)),
+*Valeur factice peut-être restée* (voir [Restaurer les réponses](../concepts/restoring-answers/)),
 *Relecture du mode auto* ou *Route inconnue*.
 
 ### Détail d'une requête
@@ -94,6 +95,12 @@ listé : ce qu'il a masqué, et ce qu'il a seulement suggéré, avec *Toujours m
 et telle que votre agent l'a reçue, appels d'outils compris. Les identifiants présents dans les
 en-têtes ne sont jamais enregistrés.
 
+Là où le modèle a écrit quelque chose qui peut être une valeur factice sous une autre forme, que Latet
+a laissé tel quel plutôt que de deviner la vraie valeur, une note au-dessus de la réponse dit à combien
+d'endroits et pour quels motifs, et chaque endroit est marqué dans les deux volets de la réponse,
+avec son motif : cliquez sur l'un d'eux pour lire ce qu'il signifie
+([restaurer les réponses](../concepts/restoring-answers/#dans-le-tableau-de-bord)).
+
 En mode client (Claude Code), le plugin masque le texte avant que le daemon ne le voie : le daemon
 enregistre la requête exactement telle qu'elle est partie, et reconstitue les originaux à partir du
 coffre-fort pour que vous puissiez comparer.
@@ -101,6 +108,8 @@ coffre-fort pour que vous puissiez comparer.
 <Screenshot name="exchange" alt="Un échange : chaque bloc de la requête tel qu'il est sur cette machine, à côté de ce qui a été envoyé au modèle, chaque valeur masquée étant mise en évidence" caption="Un échange : l'original à gauche, ce que le modèle a reçu à droite." />
 
 <Screenshot name="inspector" alt="Une valeur masquée sur laquelle on a cliqué : son type, la règle qui l'a trouvée, la vraie valeur, et Toujours masquer ou Non sensible pour ce projet ou partout" caption="Cliquez sur une valeur masquée : ce qu'elle est, quelle règle l'a trouvée, et que faire." />
+
+<Screenshot name="leftover" alt="La réponse d'un échange avec une note qui dit qu'une valeur factice a pu rester à un endroit, pour le motif Derniers chiffres, et cet endroit marqué dans la réponse telle que le modèle l'a écrite et telle que l'agent l'a reçue" caption="Une valeur factice peut-être restée : la note au-dessus de la réponse, et l'endroit marqué avec son motif." />
 
 ### Après l'envoi
 
@@ -354,7 +363,8 @@ d'autorisation et les politiques, les [données de production](../concepts/produ
 données strict, règles de champ, garde-fou anti-extraction, [images](../concepts/images/) et
 reconnaissance de texte, et la façon dont les
 [nouveaux membres des requêtes](../getting-started/upgrading-to-0-11/#nouveaux-membres-et-nouvelles-valeurs)
-sont lus), le [relecteur local](../concepts/llm-review/) (avec vos consignes, ses
+sont lus, et si un [appel d'outil où une valeur factice a pu rester](../concepts/restoring-answers/#bloquer-un-appel-doutil)
+est bloqué), le [relecteur local](../concepts/llm-review/) (avec vos consignes, ses
 propres instructions affichées en lecture seule telles qu'elles sont envoyées, *Essayer* sur un
 échantillon ou sur un texte à vous, et *Brouillon à partir d'une description* pour les
 reconnaisseurs), la détection locale des noms, ce que le

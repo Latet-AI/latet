@@ -209,7 +209,9 @@ restauración queda en el registro de administración. En
 cuanto una clave tiene varios tokens, `keys rotate` necesita `--token` con el ID que muestra
 `keys tokens`, y `keys tokens "Billing CI" --revoke TOKEN_ID` detiene uno. `keys limit "Billing CI" 1000000`
 da a la caja fuerte de la clave un límite propio, por encima o por debajo del `vault_limit` del
-servidor.
+servidor, y `keys check-every-unmask "Billing CI" on` hace comprobar cada restauración de la clave,
+para una aplicación escrita para Latet 0.17
+([cada restauración de una clave, comprobada](../../applications/#cada-restauración-de-una-clave-comprobada)).
 
 ## Establecer los ajustes compartidos y las reglas de las claves de API
 

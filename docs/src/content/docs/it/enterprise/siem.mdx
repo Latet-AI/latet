@@ -115,7 +115,7 @@ Le attestazioni conservate sono controllate prima dell'età. Solo intervalli vec
 | `v` | Versione dello schema, 1 |
 | `id` | Identificatore dell'evento, 32 cifre esadecimali; chiave di deduplicazione |
 | `ts` | Ora dell'evento in UTC |
-| `type` | Produttori attuali: `exchange`, `stopped`, `apps`, `policy`, `approval`, `change`, `sign-in`, `sync`, `license`, `admin`; `test` è inviato solo dalle prove |
+| `type` | Produttori attuali: `exchange`, `stopped`, `apps`, `policy`, `approval`, `change`, `sign-in`, `sync`, `license`, `admin`, `leftover`; `test` è inviato solo dalle prove |
 | `identity` | Persona come la conserva l'impostazione delle persone, o ID di chiave API; l'autore admin segue le [regole amministrative](../reports/#identità-amministrative-inviate-al-siem) |
 | `kind` | `person`, `key` o null, anche per eventi di sistema/marcatori |
 | `group` | Primo gruppo della persona al momento della registrazione, o null |
@@ -128,6 +128,7 @@ Le attestazioni conservate sono controllate prima dell'età. Solo intervalli vec
 | `by` | Chi ha deciso un `approval` o un `change` quando non è stata la persona ([approvazioni centrali](../approvals/)), o la persona che ha chiesto un `sync` o rimosso termini sincronizzati ([sincronizzazione dei termini](../term-sync/)), conservato come l'impostazione delle persone conserva una persona; altrimenti null |
 | `rule` | ID di regola/impostazione, ID del token `t_…` chiamante per `apps` (mai il valore), la fonte di un `sync` come `term-sync:<name>` (soltanto `term-sync` per una rimozione che non nomina una fonte), o oggetto admin secondo le regole di riservatezza; altrimenti null |
 | `chain` | `prev`/`hash` admin, 64 cifre esadecimali ciascuno (`prev` vuoto all'inizio); estremi del marcatore come sopra; altrimenti null |
+| `leftovers` | In un evento `exchange`, e in un evento `stopped` di una risposta fermata dalla regola `leftovers: hold`, i punti della risposta, in un evento `leftover` quelli dell'input di strumento, in cui può essere rimasto un valore fittizio, contati per motivo (`ambiguous`, `name-part`, `digits`, `number`, `accents`, `translated`, oppure `not-checked` per una parte che Latet non ha potuto controllare); altrimenti `{}`. Va solo al SIEM: i conteggi orari dei Report non lo conservano |
 
 ## Metriche e controlli
 

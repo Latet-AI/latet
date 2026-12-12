@@ -227,6 +227,26 @@ export function partsAnswer(error: unknown): CompanyAnswer | null {
   return error instanceof ApiError && error.status === 404 ? (PART_ANSWERS.stale ?? null) : null
 }
 
+// A renewal's refusals that say more than `partsAnswer` would of an approval (ee/new_parts_api.py: renew): 403
+// requesters (a part you met yourself, which another person of the security team renews); 403 not-routed (central
+// approvals turned off since the list was read: nothing changed of the approval, but nobody renews one now); and what
+// changed of it since (409 stale: it ended, was revoked or is suspended; 409 not-renewable: an older instance of the
+// server rewrote it without how it was decided, which only a row listed as renewable can meet; 404: gone), said as
+// the person's own list says it, the list read again showing what it is now.
+const RENEW_REQUESTERS: CompanyAnswer = { key: tk('ee.companyApprovals.parts.answer.renewRequesters'), ended: false, tone: 'fail' }
+const RENEW_NOT_ROUTED: CompanyAnswer = { key: tk('ee.companyApprovals.parts.answer.renewNotRouted'), ended: true, tone: 'info' }
+const RENEW_CHANGED: CompanyAnswer = { key: tk('approvedParts.stale'), ended: true, tone: 'info' }
+
+/** How the security team's list words a renewal's refusal: by its code, as above, else as `partsAnswer` does; null for
+ * one it leaves to other words (the company sign-in, an error with no code it knows). */
+export function renewAnswer(error: unknown): CompanyAnswer | null {
+  const code = bodyOf(error).code
+  if (code === 'requesters') return RENEW_REQUESTERS
+  if (code === 'not-routed') return RENEW_NOT_ROUTED
+  if (code === 'stale' || code === 'not-renewable' || (error instanceof ApiError && error.status === 404)) return RENEW_CHANGED
+  return partsAnswer(error)
+}
+
 /** What a card says of the requesters' rule: nobody of the security team may approve one of its parts (its code). */
 export const NOBODY_MAY = tk('ee.companyApprovals.parts.nobodyMay')
 

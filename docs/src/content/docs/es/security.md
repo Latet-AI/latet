@@ -260,8 +260,10 @@ Consulta [Proyectos](../concepts/projects/#de-confianza-y-declarados).
   junto con las palabras que recibe el agente, donde Latet guarda un nombre o un valor que eligió el
   cliente. Los tres están sellados con la clave de la caja fuerte (en un servidor, con la clave de la
   identidad, o con la clave maestra del servidor para los de la empresa) y tienen límites. Una tarjeta
-  se borra una vez decidida o descartada, y el registro de una parte rechazada después de sus 30 días;
-  una aprobación se guarda mientras dura (90 días como máximo), y después 30 días más, listada como
+  se borra una vez decidida o descartada, como lo es la que nadie decide 30 días después de abrirse
+  (desde entonces ninguna lista la muestra, y sus datos sellados se van con el siguiente cambio de las
+  tarjetas guardadas con ella), y el registro de una parte rechazada después de sus 30 días; una
+  aprobación se guarda mientras dura (90 días como máximo), y después 30 días más, listada como
   caducada, revocada o *Latet ya lo conoce*. **Agentes protegidos** muestra el valor de una aprobación
   solo donde lo llevaron tus propias peticiones, entre las primeras 64 personas cuyas peticiones lo
   llevaron, y solo mientras tu historial no esté en `off`. Nunca en los registros, el historial ni el

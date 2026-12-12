@@ -115,7 +115,7 @@ Retained attestations are checked before age. Only old ranges without a retained
 | `v` | Schema version, 1 |
 | `id` | Event identifier, 32 hexadecimal digits; deduplication key |
 | `ts` | Event time in UTC |
-| `type` | Current producers: `exchange`, `stopped`, `apps`, `policy`, `approval`, `change`, `sign-in`, `sync`, `license`, `admin`; `test` is sent only by tests |
+| `type` | Current producers: `exchange`, `stopped`, `apps`, `policy`, `approval`, `change`, `sign-in`, `sync`, `license`, `admin`, `leftover`; `test` is sent only by tests |
 | `identity` | Person as the people setting keeps them, or API-key ID; admin actor follows the [administration policy](../reports/#administration-identities-sent-to-the-siem) |
 | `kind` | `person`, `key`, or null, including system/marker events |
 | `group` | First person group at recording time, or null |
@@ -128,6 +128,7 @@ Retained attestations are checked before age. Only old ranges without a retained
 | `by` | Who decided an `approval` or a `change` when it was not the person ([central approvals](../approvals/)), or the person who asked for a `sync` or removed synced terms ([term sync](../term-sync/)), kept as the people setting keeps a person; otherwise null |
 | `rule` | Rule/setting ID, `apps` caller's `t_…` token ID (never its value), a `sync`'s source as `term-sync:<name>` (`term-sync` alone for a removal that names no source), or admin target under the privacy policy; otherwise null |
 | `chain` | Admin `prev`/`hash`, 64 hex digits each (`prev` empty at the chain's start); marker endpoints as above; otherwise null |
+| `leftovers` | On an `exchange` event, and on a `stopped` event of an answer the rule `leftovers: hold` stopped, the places in its answer, and on a `leftover` event in the tool input, where a replacement value may be left, counted by reason (`ambiguous`, `name-part`, `digits`, `number`, `accents`, `translated`, or `not-checked` for a part Latet could not check); otherwise `{}`. Sent to the SIEM only: the hourly counts behind Reports do not keep it |
 
 ## Metrics and checks
 

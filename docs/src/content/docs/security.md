@@ -232,11 +232,12 @@ See [Projects](../concepts/projects/#trusted-and-claimed).
   an ID's form): they are the places, besides the agent's error, where Latet keeps a name or a value
   the client chose. All three are sealed with the vault's key (on a server, with the identity's key,
   or the server's master key for the company's) and bounded. A card is deleted once decided or
-  dropped, and a refused part's record after its 30 days; an approval is kept while it lasts (90 days
-  at most), then 30 more days listed as ended, revoked or *Now known to Latet*. **Protected agents**
-  shows an approval's value only where your own requests carried it, among the first 64 people whose
-  requests did, and only while your history is not `off`. Never in the logs, the history or the
-  administration log.
+  dropped, as one nobody decides is 30 days after it opened (no list shows it from then on, and its
+  sealed data goes with the next change to the cards kept with it), and a refused part's record after
+  its 30 days; an approval is kept while it lasts (90 days at most), then 30 more days listed as
+  ended, revoked or *Now known to Latet*. **Protected agents** shows an approval's value only where
+  your own requests carried it, among the first 64 people whose requests did, and only while your
+  history is not `off`. Never in the logs, the history or the administration log.
 
 **Backups**
 

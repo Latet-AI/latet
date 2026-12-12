@@ -28,11 +28,12 @@ if TYPE_CHECKING:
     from latet.engine.types import Replacement
     from latet.engine.vault import Entity
     from latet.gateway.approvals import Batch, Change, Decision
-    from latet.gateway.approved_parts import ApprovedPart, Destination, PartsScope, PartState
+    from latet.gateway.approved_parts import ApprovedPart, Destination, PartsScope, PartState, Weighed
     from latet.gateway.cards import CardsChange, CardsKept
     from latet.gateway.declared_parts import Declared
     from latet.gateway.new_parts import NewPart
     from latet.gateway.sigv4 import AwsCredentials
+    from latet.server.vault import LooseRow
     from latet.storage.exchanges import ExchangeRecord
 
 
@@ -146,6 +147,9 @@ class KeyVaultStore(VaultStore, Protocol):
     # by each forget of values by themselves (Task 11b). ``save_entity`` refuses a value drawn in an older one
     # (``server.vault.OlderGeneration``, a ``FakeTaken``), reading the new one, so that the vault draws it again.
     generation: int
+    # Whether the store's loose keys were all made when last judged (``loose_complete``): until then a key it does not
+    # answer may still be one of its values' or fakes' (``backfill_loose`` makes them in the background).
+    loose_ready: bool
 
     def load_generation(self) -> int:
         """The generation as the store has it now, kept as ``generation`` and answered."""
@@ -235,6 +239,46 @@ class KeyVaultStore(VaultStore, Protocol):
         older version of the anchors (``anchors.ANCHORS_VERSION``), and the NULL ones (an entry that did not open when
         its words were made); how many values got a word. Safe to call again, and on two instances at once: a word of
         the current version is left as it is, and a NULL one with no word to give stays NULL."""
+        ...
+
+    def loose_hash(self, key: str, kind: str) -> bytes:
+        """The keyed hash the store keeps of a loose key ``key`` (``engine.loose.loose_key``, a phone's
+        ``loose.national_key``, a word of a person's fake) as one of ``kind``: ``fake-full``, ``fake-national``,
+        ``value-full``, ``value-national`` or ``fake-part``, each under a label of its own. What a fake key's row's
+        ``value_hash`` is compared with: ``loose_hash(loose_key(value), "value-full")``."""
+        ...
+
+    def loose_rows(self, keys: Iterable[str], *, fresh: bool = False) -> dict[str, list[LooseRow]]:
+        """The rows of the store's loose keys each of ``keys`` finds, by the key (a key no row has is not answered):
+        a fake's whose key it is (its entry, ``fake-full`` or ``fake-national``, its value's key's hash), a value's
+        (``value-full``, ``value-national``), a fake's that left its entry (no entry, ``retired-full`` or
+        ``retired-national``). Asked of the store at once, whatever the number of keys; ``fresh``, as the store has
+        them now (a fake being drawn), never through what it holds in memory. A store may also say, in memory,
+        which keys and words it would ask its database for (``loose_present(keys, words)``, a server's: those one of
+        whose prints its index holds, None where it cannot say), so that a call counts those alone
+        (``engine.stored.StoredVault``); one without it has every one counted."""
+        ...
+
+    def part_words(self, words: Iterable[str]) -> set[str]:
+        """Those of ``words`` that are, casefolded, a word of 3 letters or more of a person's fake the vault keeps
+        (``engine.vault.fake_parts``), as given."""
+        ...
+
+    def retired_strings(self, runs: Iterable[str]) -> set[str]:
+        """Those of ``runs`` that are, as written, a fake the vault retired (forgotten, or given anew): what a fake
+        retired before its loose keys were kept is known by (``engine.vault.Vault.retired_as_written``)."""
+        ...
+
+    def backfill_loose(self) -> int:
+        """Make the loose keys of the values kept before the store kept them (or kept them by an older version of the
+        keys, ``engine.loose.LOOSE_VERSION``), a part of the vault at a time; how many values got a key. Safe to call
+        again, and on two instances at once: a key there is left as it is. Never at a space's build: it reads every
+        value of those kinds that lacks them (``loose_complete`` says whether one does)."""
+        ...
+
+    def loose_complete(self) -> bool:
+        """Whether every value of a kind of loose key, and every person, has its loose keys in the store, judged by
+        counts alone (no value read): kept as ``loose_ready`` and answered."""
         ...
 
 
@@ -866,11 +910,25 @@ class PartsBackend(Protocol):
         None where no approval of that id is kept."""
         ...
 
-    async def renew(self, id: str, ends: datetime, *, actor: str | None = None) -> int | None:
+    async def renew(
+        self, id: str, ends: datetime, *, actor: str | None = None, active: bool = False, weighed: bool = False
+    ) -> int | None:
         """One approval renewed until ``ends``, granted anew at the store's own time, never at one the caller gives: a
         computer's clock (``LocalParts``), a server's database clock (its space's and the company's stores). An
-        ``ends`` more than 90 days past that time raises ``ValueError``, nothing written. The counter after it; None
-        where no approval of that id is kept. ``actor``: who renewed it, as ``set_state``'s."""
+        ``ends`` more than 90 days (of elapsed time) past that time raises ``ValueError``, nothing written. One
+        revoked or declared, as the write finds it, raises ``NotRenewable`` (``gateway.approved_parts``), nothing
+        written; with ``active`` (the security team's renewal), so does one not in use at that time (ended, or
+        suspended); with ``weighed`` (the security team's too), one that keeps nothing of what its decision weighed
+        raises ``NotWeighed``. The counter after it; None where no approval of that id is kept. ``actor``: who renewed
+        it, as ``set_state``'s."""
+        ...
+
+    async def weighed(self, row: ApprovedPart) -> Weighed:
+        """What the decision of ``row`` (an approval this backend gave) weighed, whole (``ApprovedPart.weighed``), for
+        the security team's renewal alone: as ``row`` holds it (``approved_parts.weighed_held``), or, where the store
+        keeps it apart from the approvals' records (``WeighedApart``, the company's on a server), read then for that
+        approval alone, and given only where it opens under its id and has the digest its record names. Raises
+        ``NotWeighed`` where it keeps none, they overflowed, or they cannot be read so: nobody renews it then."""
         ...
 
 

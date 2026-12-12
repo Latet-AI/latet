@@ -7,7 +7,7 @@ import json
 import pytest
 import typer
 
-from latet.cli.server import _not_secret
+from latet.cli.server import not_secret
 from latet.engine.detectors.latet import holds_a_secret_start, starts_a_secret
 from latet.server.admin import _key_token_asked, _token_asked
 
@@ -34,13 +34,13 @@ def test_a_word_that_only_begins_like_a_secret_is_not_one(word):
 @pytest.mark.parametrize("secret", SECRETS)
 def test_a_cli_argument_that_is_a_secret_is_refused_in_words_that_never_repeat_it(secret, capsys):
     with pytest.raises(typer.Exit):
-        _not_secret(secret)
+        not_secret(secret)
     assert secret not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("word", WORDS)
 def test_a_cli_argument_that_is_a_word_is_let_through(word):
-    _not_secret(word)
+    not_secret(word)
 
 
 @pytest.mark.parametrize("secret", SECRETS)

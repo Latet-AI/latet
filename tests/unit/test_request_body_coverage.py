@@ -1012,9 +1012,9 @@ def test_generated_output_is_bounded_before_serialization(mediator, monkeypatch)
     real_mask = mediator._mask_slots
 
     def expanded(*args, **kwargs):
-        count, done, lease = real_mask(*args, **kwargs)
+        count, done, lease, current = real_mask(*args, **kwargs)
         args[0][0].put("x" * (mediator.body_limit + 1))
-        return count, done, lease
+        return count, done, lease, current
 
     monkeypatch.setattr(mediator, "_mask_slots", expanded)
     with pytest.raises(codec.DecodedTooLarge):

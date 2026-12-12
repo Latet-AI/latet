@@ -693,6 +693,12 @@ class ProjectSettings(BaseModel):
         "alone on Claude Code, Bedrock and Vertex included). The stricter of this and your settings' value applies: a "
         "project cannot loosen it, and never sets `check`.",
     )
+    leftovers: Literal["report", "hold"] | None = Field(
+        default=None,
+        description="`report` or `hold`, as in your settings: an agent's tool call where a fake may be left is "
+        "reported (`report`), or also stopped before it runs (`hold`). In your own settings for a project, `report` "
+        "under a global `hold` is a loosening that waits for your approval; a repository file can only set `hold`.",
+    )
     llm_review: ReviewMode | None = Field(
         default=None,
         description="How much the local reviewer reads here, when it is on: `off`, `background` or `inline`.",
@@ -1160,6 +1166,13 @@ class Config(BaseModel):
         ge=0,
         description="Withhold a tool output that holds more personal values (e-mails, phone numbers, names, ID "
         "numbers...) than this: the model is told why instead. Not set or 0: never.",
+    )
+    leftovers: Literal["report", "hold"] = Field(
+        default="report",
+        description="An agent's answer where a fake may be left (a value the model wrote otherwise, which Latet could "
+        "not restore for sure): `report` passes it on and marks it in the dashboard; `hold` also stops, before it "
+        "runs, a tool call with one or whose check could not run, and an answer, or the rest of one, that Latet could "
+        "not read to check; the agent shows why. Text that Latet could read and that is no tool call always goes on.",
     )
     images: ImagesSetting = Field(
         default="allow",

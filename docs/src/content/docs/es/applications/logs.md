@@ -124,8 +124,12 @@ print(support.unmask(line).text)
 
 Para encontrar todas las líneas de un cliente, enmascara su dirección con un token que puede
 enmascarar y busca el valor ficticio en el servicio de registros. Cada restauración se escribe en el
-registro de administración del servidor, con el token y cuántos valores restauró;
-`latet server log --action apps.unmasked` las enumera.
+registro de administración del servidor, con el token, cuántos valores restauró y cuántos lugares
+enumeró donde puede haber quedado un valor ficticio; `latet server log --action apps.unmasked` las
+enumera. Una línea copiada del servicio de registros contiene sus valores ficticios tal como se
+enmascararon, así que su `unrestored` suele estar vacío; un lugar enumerado ahí (una palabra que es
+parte del valor ficticio de una persona, un número que puede ser un valor ficticio en otro formato)
+dice dónde mirar ([la respuesta de un modelo](../#la-respuesta-de-un-modelo)).
 
 ## Qué velocidad, y cuántas instancias
 

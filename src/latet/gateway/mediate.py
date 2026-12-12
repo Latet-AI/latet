@@ -115,7 +115,10 @@ from latet.protocols.base import (
 from latet.protocols.rewrite import (
     AnthropicStream,
     ChatStream,
+    Checked,
     GeminiStream,
+    Guard,
+    LeftoverHeld,
     ResponsesStream,
     RestoreContext,
     _json_bound,
@@ -430,6 +433,13 @@ class Call:
     new: dict[bytes, tuple[Callable[[], Masked], list[Masked]]] = field(default_factory=dict)
     kept: dict[bytes, tuple[Session, Callable[[], Masked], list[tuple[Left, Masked]]]] = field(default_factory=dict)
 
+    def current(self) -> frozenset[str]:
+        """The ids of the entities its texts new to their conversation hold, as they leave (``settle`` masks them again
+        in place): the entities masked for the first time in the request (``Prepared.current``)."""
+        return frozenset(
+            r.entity_id for _, dones in self.new.values() for done in dones for r in done.replacements if r.entity_id
+        )
+
 
 @dataclass(slots=True)
 class ReviewItem:
@@ -652,6 +662,19 @@ class Prepared:
     # masked, through the lease that owns the handle it returns): released once, by whoever ends the exchange, and only
     # for a request that held (RC-REC-11).
     lease: ExchangeLease | None = None
+    # The ids of the entities masked for the first time in it: those of its texts new to its conversation (``Call.new``,
+    # and the values the Live Reviewer had masked in it), never those of the history it sends again as it left (design
+    # revision item 15). What its answer restores a `DATA` number by value for, in a tool call's arguments.
+    current: frozenset[str] = frozenset()
+    # What its answer was restored with (``Mediator.restore_context``): the recorder reads its answer by the same, and
+    # finds what the client got whatever the conversation learnt or judged meanwhile.
+    restored_by: RestoreContext | None = field(default=None, repr=False)
+    # Whether its answer is of a content type Latet does not read, passed on as it came under the rule "report": its
+    # first byte flags it `not-checked` (``Forwarder``, ``RestoreContext.unread``); an empty answer is not flagged.
+    unread_answer: bool = False
+    # Each block of its answer as the guard read it once restored (``rewrite.Checked``, plan 2's Task 10a), in order:
+    # the places where a fake of its conversation may still be, which the report on the exchange reads (Task 10b).
+    checked: list[Checked] = field(default_factory=list, repr=False)
     # The local reviewer or you changed it after it was masked (a text masked again, an image withheld or covered): it
     # leaves written anew from ``document``, a WebSocket turn as a body is.
     amended: bool = False
@@ -773,6 +796,14 @@ class Prepared:
     # (``_mark_outbound``, ``mask_ws_frame``, ``discard_unadmitted_content``): not refreshed as it is built too (P2-8).
     recorded_later: InitVar[bool] = False
 
+    def passed_unread(self) -> None:
+        """A byte of its answer passed on as it came (``Forwarder``): where Latet does not read its content type
+        (``unread_answer``), the answer is `not-checked`, once (``RestoreContext.unread``); an empty one never is."""
+        if self.unread_answer:
+            self.unread_answer = False
+            if self.restored_by is not None:
+                self.restored_by.unread()
+
     def carry(
         self, parts: Sequence[NewPart], examples: Mapping[tuple[str, str, str, str, str], str] | None = None
     ) -> None:
@@ -824,6 +855,8 @@ class Prepared:
     def __post_init__(self, recorded_later: bool) -> None:
         if self.envelope_parts and not self.new_parts:  # a new model in its path waits even if nothing carries more
             self.new_parts = self.envelope_parts
+        if any(part.kind == "model" for part in self.new_parts):  # recorded by its category alone, as ``carry`` does
+            self.model = None
         if not recorded_later:
             self.refresh_recording(logical=bool(self.block_reason and any(w.state == WITHHELD for w in self.images)))
 
@@ -1212,6 +1245,10 @@ class Mediator:
         self.vision: ImageMasking | None = None  # reads and paints images, once the models are installed
         # At most this many personal values in one tool output (the global setting; projects have theirs).
         self.dump_guard: int | None = None
+        # What an agent's answer with a place where a fake may be left gets (``Config.leftovers``, plan 2's Task 12a):
+        # `report` (it goes on, reported on the exchange) or `hold` (a tool call with one is never passed on). The
+        # global setting; projects have theirs (``holds``).
+        self.leftovers: str = "report"
         # The local reviewer, when it is on, and its global settings (projects may read more or less).
         self.reviewer: Reviewer | None = None
         self.llm_review: LlmReview | None = None
@@ -1355,6 +1392,13 @@ class Mediator:
         self._unknown_members = mode
         if tightened:
             self._content_epoch.token = object()
+
+    def holds(self, session: Session) -> bool:
+        """Whether the rule "hold" applies to the answers of ``session`` (``leftovers: hold``): its project's value,
+        your settings for it and its repository's latet.yaml laid over the global one (``Scope.leftovers``), else the
+        global setting."""
+        scope = self.engine.scope(session)
+        return (scope.leftovers if scope is not None else self.leftovers) == "hold"
 
     def _reads_new_members(self, settings: UnknownMembers, scope: Scope | None) -> UnknownMembers:
         """How one request reads a member no request profile declares: the stricter (``protection.stricter``) of
@@ -1944,7 +1988,7 @@ class Mediator:
         report = MaskReport()
         lease = None
         try:
-            masked, done_slots, lease = self._mask_slots(scan.slots, session, report, scan.keyed)
+            masked, done_slots, lease, current = self._mask_slots(scan.slots, session, report, scan.keyed)
             # its conversation's vault holds for its answer, whatever stops it from here
             withheld = sum(done.withheld and done.fresh for done in done_slots)
             pending = [(slot, done.replacements, done.exact) for slot, done in zip(scan.slots, done_slots, strict=True)]
@@ -1956,7 +2000,7 @@ class Mediator:
             prepared = Prepared(
                 REWRITE, protocol, out, session, [], unread, masked, report.degraded, stream=stream,
                 model=model, document=body, pending=pending, withheld=withheld, masked=done_slots,
-                encoding=encoding, images=works, lease=lease,
+                encoding=encoding, images=works, lease=lease, current=current,
                 body_semantic=tuple(inspected.semantic), body_metadata=body_metadata,
                 body_input=raw, body_ledger=ledger, body_shape=inspected.shape,
                 body_upstream=upstream, body_scan=scan, body_epoch=self._content_epoch, body_grants=grants,
@@ -2375,12 +2419,15 @@ class Mediator:
         session: Session,
         report: MaskReport,
         keyed: Sequence[tuple[Any, SlotKind, bool]] = (),
-    ) -> tuple[int, list[Masked], ExchangeLease]:
+    ) -> tuple[int, list[Masked], ExchangeLease, frozenset[str]]:
         """Mask the slots of a request in place: (values masked, what was done to each, the lease of what its
-        conversation's vault holds for its answer: ``Engine.hold``'s handle, registered as it is taken). And the keys
-        of the ``keyed`` objects (a tool call's input), each masked as a text and written back in its place, the slots
-        of its object's values told its new name: a key the model wrote with a fake in it is restored in the answer, and
-        so leaves masked again when the agent sends it back. Two keys of an object that would be one stop the request
+        conversation's vault holds for its answer: ``Engine.hold``'s handle, registered as it is taken, the entities
+        masked for the first time in it: ``Call.current``). Once its values are held, the loose form of its
+        conversation's fakes is judged (``Engine.judge_loose``: here, off the event loop, before its answer's restores
+        are made). And the keys of the ``keyed`` objects (a tool call's input), each masked as a text and written back
+        in its place, the slots of its object's values told its new name: a key the model wrote with a fake in it is
+        restored in the answer, and so leaves masked again when the agent sends it back. Two keys of an object that
+        would be one stop the request
         (``KeysCollide``)."""
         texts = [s.get() for s in slots]
         named = [(obj, kind, from_model) for root, kind, from_model in keyed for obj in objects(root)]
@@ -2426,7 +2473,14 @@ class Mediator:
             masked += len(given)
         lease = ExchangeLease(self.engine, session)  # what its answer restores, in memory (``Engine.hold``)
         lease.acquire()
-        return masked, done_slots, lease
+        try:
+            self.engine.judge_loose(session)
+            self.engine.ready_guard(session)  # the guard's tables made here, off the loop, for its answer
+            self.engine.ready_restores(session)  # and its restores, with their tries: its answer finds them made
+        except BaseException:
+            lease.release()  # no request will own the hold: it goes now
+            raise
+        return masked, done_slots, lease, call.current()
 
     def call(self) -> Call:
         """What ``mask_value`` notes of a request's texts, for ``settle`` once they are all masked."""
@@ -3645,6 +3699,8 @@ class Mediator:
                 slot.put(masked.text, masked.replacements)
                 prepared.masked_count += max(len(masked.replacements) - len(before), 1)
                 changed = True
+                # What you had masked in it is masked for the first time in this request too.
+                prepared.current |= {r.entity_id for r in masked.replacements if r.entity_id}
             prepared.pending[item.index] = (slot, masked.replacements, masked.exact)
         if changed:
             prepared.amended = True
@@ -3658,6 +3714,9 @@ class Mediator:
         # was given up meanwhile: RC-REC-11 (b)).
         if prepared.lease is not None:
             prepared.lease.reacquire()
+            self.engine.judge_loose(session)  # what you had masked judged too, before its answer's restores are made
+            self.engine.ready_guard(session)
+            self.engine.ready_restores(session)
         return taken
 
     def read_image(self, ref: ImageRef, session: Session, modify: bool) -> ImageWork | None:
@@ -4016,7 +4075,9 @@ class Mediator:
             return text, prepared
         report = MaskReport()
         try:
-            masked_count, done_slots, prepared.lease = self._mask_slots(scan.slots, session, report, scan.keyed)
+            masked_count, done_slots, prepared.lease, prepared.current = self._mask_slots(
+                scan.slots, session, report, scan.keyed
+            )
             prepared.masked_count = masked_count
             prepared.withheld = sum(done.withheld and done.fresh for done in done_slots)
             prepared.pending = [
@@ -4058,12 +4119,38 @@ class Mediator:
 
     # --- responses -------------------------------------------------------------------------------
 
-    def restore_context(self, session: Session) -> RestoreContext:
-        return RestoreContext(
-            text_restores=self.engine.restores(session, json_mode=False),
-            json_restores=self.engine.restores(session, json_mode=True),
+    def restore_context(
+        self, session: Session, current: frozenset[str] = frozenset(), prepared: Prepared | None = None
+    ) -> RestoreContext:
+        """What an answer of ``session`` is restored with: its conversation's restores, loose patterns of the fakes
+        judged safe among them (``Engine.restores``: made of what its request's judgment decided, on the event loop
+        reading nothing; made where its request was prepared, with their tries, ``Engine.ready_restores``, unless
+        something moved since: made again here then, their tries with the answer's first restore), and the `DATA`
+        numbers of ``current`` (``Prepared.current``) a tool call's arguments put back by value
+        (``Engine.number_scope``). Kept on ``prepared``, its request, for the recorder (``restored_by``). And what
+        checks each block of the answer once restored (``rewrite.Guard``), on the conversation's entities, its blocks
+        put on ``prepared`` (``Prepared.checked``)."""
+        text = self.engine.restores(session, json_mode=False)
+        json_ = self.engine.restores(session, json_mode=True)
+        ctx = RestoreContext(
+            text_restores=text,
+            json_restores=json_,
+            text_tries=self.engine.tries(session, False, text),
+            json_tries=self.engine.tries(session, True, json_),
             remember=self.engine.remember_model_output,
+            current=current,
+            number_scope=self.engine.number_scope(session, current),
+            guard=Guard(
+                self.engine.guard_scope(session),
+                self.engine.vault,
+                undecided=session.leftovers_unchecked,
+                blocks=prepared.checked if prepared is not None else [],
+                hold=self.holds(session),
+            ),
         )
+        if prepared is not None:
+            prepared.restored_by = ctx
+        return ctx
 
     def response_transform(
         self, prepared: Prepared, content_type: str, content_encoding: str | None
@@ -4072,7 +4159,7 @@ class Mediator:
             return None
         if not prepared.session.entity_ids:
             return None  # nothing was masked in this conversation: nothing to restore
-        ctx = self.restore_context(prepared.session)
+        ctx = self.restore_context(prepared.session, prepared.current, prepared)
         protocol = prepared.protocol or ""
         if "text/event-stream" in content_type:
             named = self._on_response_id(prepared.session)
@@ -4081,7 +4168,20 @@ class Mediator:
             )
         if "json" in content_type:
             return JSONTransform(protocol, ctx, content_encoding, mediator=self, opaque=self.opaque_capture(prepared))
+        # A content type Latet does not read: the answer goes on as it came, never reported clean, flagged as its first
+        # byte goes (``unread_answer``); an empty one holds nothing to check (final review, agent M4). Under the rule
+        # "hold" it is refused at its first byte instead, before any of it goes on (Ruling P2-29).
+        if ctx.holds:
+            return _RefusedUnread(ctx)
+        prepared.unread_answer = True
         return None
+
+    async def checked_off_loop(self, ctx: RestoreContext) -> None:
+        """The blocks of ``ctx``'s answer too long for the event loop to check (``Guard.pending``), checked on the
+        engine's thread before what follows them goes out."""
+        guard = ctx.guard
+        if guard is not None and guard.pending:
+            await self.run(guard.run_pending)
 
     def _on_response_id(self, session: Session) -> Callable[[str], None]:
         name, key = self.engine.conversations.name, session.key
@@ -4140,6 +4240,15 @@ _STOPPED_STREAM = "{}: the rest of it was not passed on"
 STOPPED_ANSWER = "{}: it was not passed on"
 
 
+def held_failed(text: str, response_id: str | None) -> dict[str, Any]:
+    """What ends a Responses answer (a stream, or a WebSocket's turn) the rule "hold" stopped at a tool call: the
+    response failed, its error's code `invalid_prompt`, which Codex shows in ``text`` and does not try again (plan 2's
+    Task 12a, the real agents' run). An `error` event it reads as a stream cut short, tried again with the calls it
+    already ran (over a WebSocket it waits on it), and a failure of another code as one to try again."""
+    response: dict[str, Any] = {"status": "failed", "error": {"code": "invalid_prompt", "message": text}}
+    return {"type": "response.failed", "response": {"id": response_id, **response} if response_id else response}
+
+
 @dataclass(slots=True)
 class _RewrittenEvents:
     data: bytes
@@ -4147,6 +4256,24 @@ class _RewrittenEvents:
     named: list[str] = field(default_factory=list)
     charge: int = -1  # detached from worker staging only when its owner accepts the validated batch
     json_charge: int = 0
+    # Under the rule "hold" (plan 2's Task 12a): the tool call the answer stops at, before which ``data`` ends; or, a
+    # tool call's block kept for the engine's thread, what its event restored (``then``) and the events after it
+    # (``rest``), which wait for its check.
+    stop: LeftoverHeld | None = None
+    then: bytes = b""
+    rest: list[SSEEvent] | None = None
+
+
+def _unparsed(data: str | None) -> bool:
+    """Whether an event's data is a text that does not parse (Ruling P2-31): not an event with no data, nor a
+    stream's `[DONE]`, nor JSON that parses (to null)."""
+    if data is None or data.strip() in ("", "[DONE]"):
+        return False
+    try:
+        wellformed.loads(data)
+    except ValueError:
+        return True
+    return False
 
 
 def _json_work(value: Any) -> bool:
@@ -4259,6 +4386,7 @@ class SSETransform(ResponseTransform):
         self.on_response_id = on_response_id
         self.mediator = mediator  # its engine's thread restores events too large for the event loop
         self.stopped: str | None = None  # why it was stopped: an error's type
+        self.response_id: str | None = None  # a Responses answer's id, as its `response.created` gives it
         if protocol == "anthropic":
             self.rewriter: Any = AnthropicStream(ctx)
         elif protocol == "chat":
@@ -4275,8 +4403,9 @@ class SSETransform(ResponseTransform):
         work = self._work
         self._busy = True
         try:
-            data = self._rewrite_events(events, work)
-            return _RewrittenEvents(data, work.pending, work.named)
+            batch = _RewrittenEvents(b"", work.pending, work.named)
+            batch.data = self._rewrite_events(events, work, batch)
+            return batch
         finally:
             work.stream.budget.release_reconstructed()
             if self.stopped is not None:
@@ -4316,48 +4445,97 @@ class SSETransform(ResponseTransform):
             work.stream.budget.check(2 * already + 2 * _json_size(item) + 256)
         return serialize(name, dumps_compact(item), newline)
 
-    def _rewrite_events(self, events: list, work: _StreamWork) -> bytes:
+    def _rewrite_events(self, events: list, work: _StreamWork, batch: _RewrittenEvents) -> bytes:
         out = bytearray()
         rewriter = work.stream
+        guard = rewriter.ctx.guard
+        holds = guard is not None and guard.hold
         work.json_batch = any(channel.json_mode for channel in rewriter.channels.values())
-        for ev in events:
+        for at, ev in enumerate(events):
             if self.stopped is not None:
                 return b""
-            if ev.data == "[DONE]" and isinstance(rewriter, ChatStream):
-                if work.json_batch:
-                    rewriter.budget.check(2 * (len(out) + len(ev.raw)))
-                extra = rewriter.on_done()
-                if extra is not None:
-                    out += self._encoded(work, extra, None, ev.newline, len(out))
-                out += ev.raw
+            mark = len(out)
+            self._rewrite_event(ev, work, out)
+            if not holds:
                 continue
-            obj = ev.json()
-            if self.opaque is not None:
-                self.opaque.event(obj)
-            work.json_batch |= _json_work(obj)
-            if work.json_batch:
-                rewriter.budget.check(2 * (len(out) + len(ev.raw)))
-            if not isinstance(obj, dict):
-                out += ev.raw
-                continue
-            if self.protocol == "responses" and obj.get("type") == "response.created":
-                rid = (obj.get("response") or {}).get("id")
-                if isinstance(rid, str):
-                    work.name(rid)
-            if isinstance(rewriter, ChatStream):
-                new = rewriter.on_chunk(obj)
-                result = None if new is None else [new]
-            else:
-                result = rewriter.on_event(obj)
-            if result is None:
-                out += ev.raw
-                continue
-            for item in result:
-                name = item.get("type") if ev.event is not None else None
-                out += self._encoded(work, item, name, ev.newline, len(out))
+            assert guard is not None
+            # Under the rule "hold": nothing of the event that ends a tool call held goes out, and what follows a tool
+            # call checked on the engine's thread waits for its check (``SSETransform._held``).
+            batch.stop = guard.stop()
+            if batch.stop is not None:
+                del out[mark:]
+                break
+            if guard.waiting():
+                batch.then, batch.rest = bytes(out[mark:]), events[at + 1 :]
+                del out[mark:]
+                break
         if work.json_batch:
             rewriter.budget.check(2 * len(out))
         return bytes(out)
+
+    def _rewrite_event(self, ev: SSEEvent, work: _StreamWork, out: bytearray) -> None:
+        """``ev`` restored, at the end of ``out``."""
+        rewriter = work.stream
+        if ev.data == "[DONE]" and isinstance(rewriter, ChatStream):
+            if work.json_batch:
+                rewriter.budget.check(2 * (len(out) + len(ev.raw)))
+            extra = rewriter.on_done()
+            if extra is not None:
+                out += self._encoded(work, extra, None, ev.newline, len(out))
+            out += ev.raw
+            return
+        obj = ev.json()
+        if self.opaque is not None:
+            self.opaque.event(obj)
+        work.json_batch |= _json_work(obj)
+        if work.json_batch:
+            rewriter.budget.check(2 * (len(out) + len(ev.raw)))
+        if not isinstance(obj, dict):
+            if obj is None and _unparsed(ev.data):  # passed on unread: `not-checked`, under hold the stop (P2-31)
+                rewriter.ctx.unread()
+            out += ev.raw
+            return
+        if self.protocol == "responses" and obj.get("type") == "response.created":
+            rid = (obj.get("response") or {}).get("id")
+            if isinstance(rid, str):
+                work.name(rid)
+                self.response_id = rid
+        if isinstance(rewriter, ChatStream):
+            new = rewriter.on_chunk(obj)
+            result = None if new is None else [new]
+        else:
+            result = rewriter.on_event(obj)
+        if result is None:
+            out += ev.raw
+            return
+        for item in result:
+            name = item.get("type") if ev.event is not None else None
+            out += self._encoded(work, item, name, ev.newline, len(out))
+
+    def _out(self, batch: _RewrittenEvents) -> bytes:
+        """``batch`` as it goes out, where nothing is awaited (``pieces``, ``end``): under the rule "hold", up to the
+        tool call it stops at, then the stop; a tool call's block kept for the engine's thread checked here first."""
+        out = self._commit(batch)
+        while batch.stop is None and batch.rest is not None:
+            guard = self.ctx.guard
+            if guard is not None:
+                guard.run_pending()
+            batch.stop = guard.stop() if guard is not None else None
+            if batch.stop is None:
+                then, batch = batch.then, self._events(batch.rest)
+                out += then + self._commit(batch)
+        return out + self._stop(batch.stop) if batch.stop is not None else out
+
+    async def _held(self, batch: _RewrittenEvents) -> bytes:
+        """``batch`` as it goes out once its blocks kept for the engine's thread were checked there: under the rule
+        "hold", up to the tool call it stops at, then the stop; or the event that ended a tool call found clean, then
+        the events after it."""
+        if batch.stop is None and batch.rest is not None:
+            guard = self.ctx.guard
+            batch.stop = guard.stop() if guard is not None else None
+            if batch.stop is None:
+                return batch.data + batch.then + await self._restore(batch.rest)
+        return batch.data + self._stop(batch.stop) if batch.stop is not None else batch.data
 
     def _read(self, chunk: bytes) -> Iterator[list[SSEEvent] | bytes]:
         """For each piece ``chunk`` decodes to, the events it ends, to restore; the error that ends the stream when it
@@ -4391,7 +4569,7 @@ class SSETransform(ResponseTransform):
         work = self._work
         try:
             if self.mediator is None:
-                return self._commit(self._events(events), work)
+                return self._out(self._events(events))
             if sum(len(event.raw) for event in events) + self.rewriter.budget.held > RESTORED_ON_LOOP:
                 self._busy = True  # ownership transfers before queuing, not after the worker starts
                 batch = await self.mediator.run(self._events, events)
@@ -4416,7 +4594,8 @@ class SSETransform(ResponseTransform):
                 work.stream.ctx.restored_ids.clear()
                 work.json_batch = False
             await self.mediator.commit_opaque(self.opaque, len(batch.data) + 64)
-            return batch.data
+            await self.mediator.checked_off_loop(work.stream.ctx)
+            return await self._held(batch)
         except ResponseError as exc:
             return self._stop(exc)
 
@@ -4425,7 +4604,7 @@ class SSETransform(ResponseTransform):
         stopped (and nothing once it was)."""
         for read in self._read(chunk):
             try:
-                yield read if isinstance(read, bytes) else self._commit(self._events(read))
+                yield read if isinstance(read, bytes) else self._out(self._events(read))
             except ResponseError as exc:
                 yield self._stop(exc)
 
@@ -4448,9 +4627,18 @@ class SSETransform(ResponseTransform):
     def end(self) -> bytes:
         read = self._last()
         try:
-            return read if isinstance(read, bytes) else self._ended(self._commit(self._events(read)))
+            if isinstance(read, bytes):
+                return read
+            out = self._out(self._events(read))
+            if self.stopped is not None:
+                return out
+            ended = self._ended()
         except ResponseError as exc:
             return self._stop(exc)
+        guard = self.ctx.guard
+        if guard is not None and guard.waiting():
+            guard.run_pending()
+        return self._after_end(out, ended)
 
     async def restored_end(self) -> bytes:
         read = self._last()
@@ -4458,16 +4646,34 @@ class SSETransform(ResponseTransform):
             return read
         steps = range(0, len(read), RESTORED_EVENTS_AT_ONCE)
         try:
-            return self._ended(
-                b"".join([await self._restore(read[start : start + RESTORED_EVENTS_AT_ONCE]) for start in steps])
-            )
+            out = b"".join([await self._restore(read[start : start + RESTORED_EVENTS_AT_ONCE]) for start in steps])
+            if self.stopped is not None:
+                return out
+            ended = self._ended()
         except ResponseError as exc:
             return self._stop(exc)
+        if self.mediator is not None and self.stopped is None:  # the blocks its end ended
+            await self.mediator.checked_off_loop(self.ctx)
+        return self._after_end(out, ended)
 
-    def _ended(self, out: bytes) -> bytes:
-        """The stream's end, after ``out``: what the rewriter still holds, then what never ended, as it came."""
-        out += b"".join(serialize(e.get("type"), dumps_compact(e)) for e in self.rewriter.on_end())
-        return out + self.parser.rest()
+    def _ended(self) -> tuple[bytes, bytes]:
+        """The stream's end: what the rewriter still holds, and what never ended, as it came."""
+        out = b"".join(serialize(e.get("type"), dumps_compact(e)) for e in self.rewriter.on_end())
+        rest = self.parser.rest()
+        if rest.strip():  # an event the stream never ended goes on unread: reported `not-checked`, never clean
+            self.ctx.unread()
+        return out, rest
+
+    def _after_end(self, out: bytes, ended: tuple[bytes, bytes]) -> bytes:
+        """``out``, then the stream's end (``ended``: what the rewriter held, what never ended); under the rule "hold",
+        the stop in its place where a tool's input it ended (a text one: a Responses custom tool's, a Gemini argument
+        streamed) is held, or, after what the rewriter held, in place of what never ended (Ruling P2-29)."""
+        held, rest = ended
+        guard = self.ctx.guard
+        stop = guard.stop() if guard is not None and self.stopped is None else None
+        if stop is None:
+            return out + held + rest
+        return out + (held if stop.unread else b"") + self._stop(stop)
 
     def close(self) -> None:
         self.stopped = self.stopped or "CancelledError"
@@ -4482,21 +4688,58 @@ class SSETransform(ResponseTransform):
         self.parser.rest()
 
     def _stop(self, error: ResponseError) -> bytes:
-        """The event that ends a stream Latet stopped, in the shape the client's SDK reads as an error."""
+        """The event that ends a stream Latet stopped, in the shape the client's SDK reads as an error. A tool call the
+        rule "hold" stopped is told in its own words (``rewrite.held_words``), as a refusal its agent shows and does not
+        try again (plan 2's Task 12a, the real agents' run): Anthropic's `invalid_request_error`, which Claude Code
+        shows with its words (an `api_error` it shows as "Server error mid-response", the cause hidden, and before
+        anything else of the answer it sends the request again), and Google's 400, which its clients do not retry as
+        they do a 500."""
         if self.stopped is not None:
             return b""
         self.stopped = type(error).__name__
         self.close()
-        text = f"Latet: {_STOPPED_STREAM.format(error)}"
+        held = isinstance(error, LeftoverHeld)  # a Responses stream's ends as Codex shows it: ``held_failed``
+        text = str(error) if held else f"Latet: {_STOPPED_STREAM.format(error)}"
         if self.protocol == "anthropic":
-            return serialize("error", dumps_compact({"type": "error", "error": {"type": "api_error", "message": text}}))
+            said = {
+                "type": "error",
+                "error": {"type": "invalid_request_error" if held else "api_error", "message": text},
+            }
+            return serialize("error", dumps_compact(said))
         if self.protocol == "chat":
             said = {"error": {"message": text, "type": "latet_error", "code": "latet_blocked"}}
             return serialize(None, dumps_compact(said))
         if self.protocol == "gemini":  # Google's shape, ``error`` its first key: its Python SDK knows an error by it
-            said = {"error": {"code": 500, "message": text, "status": "INTERNAL"}}
+            said = (
+                {"error": {"code": 400, "message": text, "status": "INVALID_ARGUMENT"}}
+                if held
+                else {"error": {"code": 500, "message": text, "status": "INTERNAL"}}
+            )
             return serialize(None, dumps_compact(said))
+        if held:
+            return serialize("response.failed", dumps_compact(held_failed(text, self.response_id)))
         return serialize("error", dumps_compact({"type": "error", "code": "latet_blocked", "message": text}))
+
+
+class _RefusedUnread(ResponseTransform):
+    """An answer of a content type Latet does not read, under the rule "hold" (Ruling P2-29): taken as a whole answer,
+    so that nothing of it goes on, and refused as its first bytes come (``LeftoverHeld``, `not-checked`), the client
+    answered 400 with the words (``Forwarder._restored_whole``). An empty one holds nothing to check: passed on, not
+    flagged (final review, agent M4)."""
+
+    streams = False
+
+    def __init__(self, ctx: RestoreContext) -> None:
+        self.ctx = ctx
+
+    def feed(self, chunk: bytes) -> bytes:
+        if not chunk:
+            return b""
+        self.ctx.unread()
+        raise LeftoverHeld("", ["not-checked"], unread=True)
+
+    def end(self) -> bytes:
+        return b""
 
 
 class JSONTransform(ResponseTransform):
@@ -4544,31 +4787,56 @@ class JSONTransform(ResponseTransform):
             result = await self.mediator.run(self.end)
         if self.mediator is not None:
             await self.mediator.commit_opaque(self.opaque, len(result) + 64)
+            await self.mediator.checked_off_loop(self.ctx)
+        self._hold()
         return result
+
+    def _hold(self) -> None:
+        """Under the rule "hold": ``LeftoverHeld`` where a tool call of the answer has a place (its blocks checked)."""
+        guard = self.ctx.guard
+        stop = guard.stop() if guard is not None else None
+        if stop is not None:
+            raise stop
 
     def close(self) -> None:
         if self.opaque is not None:
             self.opaque.close()
+
+    def _unread(self) -> bytes:
+        """The answer as it came, never read (it does not parse, or is no answer Latet reads): reported `not-checked`,
+        never clean, where it holds anything (Ruling P2-26)."""
+        if self.buf.strip():
+            self.ctx.unread()
+        return bytes(self.buf)
 
     def end(self) -> bytes:
         self._held(self.decoder.flush())
         try:
             body = wellformed.loads(self.buf)
         except ValueError:
-            return bytes(self.buf)
+            return self._checked(self._unread())  # under the rule "hold", refused (Ruling P2-29)
         if self.opaque is not None:
             self.opaque.body(body)
         if self.protocol == "gemini" and isinstance(body, dict | list):  # an array: a stream not sent as events
-            return dumps_compact(restore_gemini_answer(self.ctx, body)).encode()
+            return self._checked(dumps_compact(restore_gemini_answer(self.ctx, body)).encode())
         if not isinstance(body, dict):
-            return bytes(self.buf)
+            return self._checked(self._unread())
         if self.protocol == "anthropic":
             body = restore_anthropic_message(self.ctx, body)
         elif self.protocol == "chat":
             body = restore_chat_completion(self.ctx, body)
         elif self.protocol == "responses":
             body = restore_response_body(self.ctx, body)
-        return dumps_compact(body).encode()
+        return self._checked(dumps_compact(body).encode())
+
+    def _checked(self, result: bytes) -> bytes:
+        """``result``, its tool calls checked under the rule "hold" (``_hold``): where nothing awaits their check on the
+        engine's thread (``restored_end``), they are checked here."""
+        guard = self.ctx.guard
+        if guard is not None and guard.waiting() and self.mediator is None:
+            guard.run_pending()
+        self._hold()
+        return result
 
 
 @dataclass(slots=True, repr=False)
@@ -4590,12 +4858,14 @@ class WSResponseRewriter:
         self.mediator = mediator
         self.session = session
         self.stream: ResponsesStream | None = None
-        self.version = (-1, -1)
+        self.version: tuple[int, int, int, frozenset[str]] = (-1, -1, -1, frozenset())
+        self.prepared: Prepared | None = None  # the turn whose answer comes now (``observe``)
         self.stopped = False
         self._busy = False
         self._deferred = False
         self._work: _StreamWork | None = None
         self._name = mediator._on_response_id(session)
+        self.response_id: str | None = None  # the turn's answer's id, as its `response.created` gives it
         self.opaque: OpaqueCapture | None = None
         # None: never sent; False: stateless quarantine after reservation failure or closure.
         self._target: _ResponseState | bool | None = None
@@ -4706,14 +4976,25 @@ class WSResponseRewriter:
         if self.opaque is not None:
             self.opaque.close()
         self.opaque = self.mediator.opaque_capture(prepared)
+        self.prepared = prepared
+        guard = self.stream.ctx.guard if self.stream is not None else None
+        if guard is not None:  # a turn's blocks go on its own request, whatever restores it shares with the last one
+            guard.blocks = prepared.checked
+            guard.hold, guard.held = self.mediator.holds(self.session), None  # the rule as it is at this turn
 
     def _ctx(self) -> ResponsesStream:
-        # Restores are rebuilt when the session learnt new entities (a new response.create).
-        version = (len(self.session.entity_ids), self.mediator.engine.vault.version)
+        # Restores are rebuilt when the session learnt new entities (a new response.create), its fakes' loose forms were
+        # judged otherwise (``Session.loose_epoch``), or the turn masked other entities for the first time.
+        prepared = self.prepared
+        current = prepared.current if prepared is not None else frozenset()
+        session = self.session
+        version = (len(session.entity_ids), self.mediator.engine.vault.version, session.loose_epoch, current)
         if self.stream is None or version != self.version:
-            self.stream = ResponsesStream(self.mediator.restore_context(self.session))
+            self.stream = ResponsesStream(self.mediator.restore_context(session, current, prepared))
             self._work = _StreamWork(self.stream)
             self.version = version
+        elif prepared is not None and prepared.restored_by is None:  # the same restores: its turn's record reads them
+            prepared.restored_by = self.stream.ctx
         return self.stream
 
     async def restored(self, text: str) -> list[str]:
@@ -4732,6 +5013,9 @@ class WSResponseRewriter:
             else:
                 out, held = self._observed_frame(text)
             await self.mediator.commit_opaque(self.opaque, held)
+            if self.stream is not None and not self.stopped:
+                await self.mediator.checked_off_loop(self.stream.ctx)
+                self._hold(self.stream)  # a tool call checked on the engine's thread, held: its frame never goes
             if self.stopped:
                 return []
             work = self._work
@@ -4751,6 +5035,14 @@ class WSResponseRewriter:
             raise
         finally:
             self._deferred = False
+
+    @staticmethod
+    def _hold(stream: ResponsesStream) -> None:
+        """Under the rule "hold": ``LeftoverHeld`` where a tool call of the turn's answer has a place."""
+        guard = stream.ctx.guard
+        stop = guard.stop() if guard is not None else None
+        if stop is not None:
+            raise stop
 
     def _observed_frame(self, text: str) -> tuple[list[str], int]:
         out = self.on_frame(text)
@@ -4789,6 +5081,16 @@ class WSResponseRewriter:
             else:
                 self._work.close()
 
+    def on_binary(self) -> None:
+        """A binary frame from the upstream, passed on as it came: read no more than a text frame that does not parse
+        (Ruling P2-31; final review, agent M1): `not-checked` where the conversation holds a fake, and under the rule
+        "hold" the stop (``LeftoverHeld``), before the frame goes."""
+        if self.stopped or not self.session.entity_ids:
+            return
+        stream = self.stream if self.stream is not None else self._ctx()
+        stream.ctx.unread()
+        self._hold(stream)
+
     def on_frame(self, text: str) -> list[str]:
         if self.stopped:
             return []
@@ -4796,6 +5098,10 @@ class WSResponseRewriter:
         try:
             event = wellformed.loads(text)
         except ValueError:
+            if self.session.entity_ids:  # passed on unread: `not-checked`, under hold the stop (Ruling P2-31)
+                stream = self.stream if self.stream is not None else self._ctx()
+                stream.ctx.unread()
+                self._hold(stream)
             return [text]
         if not isinstance(event, dict):
             return [text]
@@ -4818,10 +5124,12 @@ class WSResponseRewriter:
                 rid = (event.get("response") or {}).get("id")
                 if isinstance(rid, str):
                     work.name(rid)
+                    self.response_id = rid
             result = stream.on_event(event)
             if etype in ("response.completed", "response.done", "response.incomplete", "error"):
                 tail = stream.on_end()
                 result = (result or [event]) + tail if tail else result
+            self._hold(stream)  # a tool call this frame ended, held: nothing of the frame goes
             out = []
             if result is None:
                 out = [text]

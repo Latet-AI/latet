@@ -194,6 +194,7 @@ def _unbuilt(config: Config, enabled: bool, vault: Vault, refusing: _PastShare |
     return Scope(
         key, key, Masker(vault, [refusing or _Unbuilt()]), enabled, image_policy(config), config.dump_guard,
         config.llm_review, config.live_review, ocr=config.ocr == "auto", unknown_members=config.unknown_members,
+        leftovers=config.leftovers,
     )  # fmt: skip
 
 
@@ -510,6 +511,11 @@ def _layer(
             config.ocr = s.ocr
     if s.unknown_members is not None:  # `ask` or `refuse`: a project, its repository's file too, only tightens it
         config.unknown_members = stricter(config.unknown_members, s.unknown_members)
+    if s.leftovers is not None and s.leftovers != config.leftovers:
+        if strict and s.leftovers == "report":
+            ignore("leftovers", "a repository file can only hold tool calls where a fake may be left (`hold`)")
+        else:
+            config.leftovers = s.leftovers
     if s.llm_review is not None:
         current = config.llm_review.mode() if config.llm_review.enabled else "off"
         if strict and REVIEW_MODES.index(s.llm_review) < REVIEW_MODES.index(current):
@@ -1485,6 +1491,7 @@ class Projects:
                     config.live_review,
                     ocr=config.ocr == "auto",
                     unknown_members=config.unknown_members,
+                    leftovers=config.leftovers,
                 ),
                 statuses,
             )

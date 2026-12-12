@@ -1,6 +1,6 @@
 """`latet server reports` and `latet server siem` (Enterprise): a server's reports and SIEM outputs, through its
 administration API with the administration token, as every `latet server` command run away from the server (R21). What
-the server said is printed escaped (E3's ``_said``); a refusal of the server, and a server that cannot be reached or
+the server said is printed escaped (E3's ``escaped``); a refusal of the server, and a server that cannot be reached or
 named, exit 2. A change is refused to an agent by ``admin_call`` itself; a secret is asked for, hidden, never taken as
 an argument. A group named by its name is resolved to its id first, as E3's commands do: a query names ids."""
 
@@ -16,8 +16,9 @@ import typer
 import yaml
 from yaml.events import AliasEvent, CollectionEndEvent, CollectionStartEvent
 
-from latet.cli.server import _mutation, _seen, admin_call, server_app
-from latet.ee.server_cli import GROUP_ID, _said
+from latet.cli import server as cli_server
+from latet.cli.server import _mutation, _seen, server_app
+from latet.ee.server_cli import GROUP_ID, escaped
 from latet.fileio import FileReadError, _windows_device, read_regular_bytes
 from latet.server.client import ServerError
 from latet.server.connection import NotConnected
@@ -36,11 +37,11 @@ BOM = chr(0xFEFF)
 
 def _out(words: str) -> None:
     """Escape each composed terminal line exactly once."""
-    typer.echo(_said(words))
+    typer.echo(escaped(words))
 
 
 def _stop(words: str) -> NoReturn:
-    typer.secho(f"latet: {_said(words)}", fg="red", err=True)
+    typer.secho(f"latet: {escaped(words)}", fg="red", err=True)
     raise typer.Exit(2)
 
 
@@ -48,11 +49,11 @@ def _call(method: str, path: str, body: Any = None, *, query: dict[str, Any] | N
     """The server's answer to ``path`` under its administration API's ee/; its refusal printed (escaped, with what is
     wrong where it says) and exit 2, as is a server that cannot be named or reached."""
     try:
-        answer = admin_call(method, f"ee/{path}", body, query=query)
+        answer = cli_server.admin_call(method, f"ee/{path}", body, query=query)
     except ServerError as exc:
-        typer.secho(f"latet: {_said(str(exc.message))}", fg="red", err=True)
+        typer.secho(f"latet: {escaped(str(exc.message))}", fg="red", err=True)
         for detail in exc.details:
-            typer.secho(f"  {_said(str(detail))}", fg="red", err=True)
+            typer.secho(f"  {escaped(str(detail))}", fg="red", err=True)
         raise typer.Exit(2) from None
     except NotConnected as exc:
         _stop(str(exc.message))

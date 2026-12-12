@@ -67,6 +67,7 @@ function project(id: string, name: string, repo: ProjectSettings | null, persona
       dump_guard: null,
       images: 'allow',
       unknown_members: 'check',
+      leftovers: 'report',
       llm_review: 'off',
     },
     recognizer_status: [],
@@ -179,6 +180,8 @@ function withEffective(p: ProjectDetail, config: ConfigView): ProjectDetail {
       images: mine.images ?? (repo.images === 'block' ? 'block' : config.images),
       // A project, or its repository's file, may only tighten it: the strictest of every layer.
       unknown_members: stricterMembers(config.unknown_members ?? 'ask', repo.unknown_members, mine.unknown_members),
+      // Yours replaces the global value; a repository file may only hold.
+      leftovers: mine.leftovers ?? (repo.leftovers === 'hold' ? 'hold' : (config.leftovers ?? 'report')),
       llm_review: config.llm_review.enabled ? (mine.llm_review ?? repo.llm_review ?? 'inline') : 'off',
     },
     recognizer_status: [...(repo.recognizers ?? []), ...(mine.recognizers ?? [])].map((r) => ({

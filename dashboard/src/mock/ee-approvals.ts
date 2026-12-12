@@ -52,6 +52,8 @@ const UNVERSIONED = 'an approval of a text names the version of it you read (`ve
 const NOT_YOURS = 'only the people who decide on it see it and decide on it'
 const REQUESTERS = 'you met this yourself: another person of your security team decides it, or two others meet it first'
 const NO_CARD = 'no card waits for you with that id'
+const NO_APPROVAL = 'no approved new part of the company has that id'
+const NOT_IN_USE = 'only an approval in use is renewed: one that ended, was revoked or is suspended is not'
 const ANY_TEXT = 'any_text: the indices of parts it approves, each once, each a new field whose value is a text'
 
 const refused = (status: number, error: string, code: string) => new ApiError(status, error, [], { error, code })
@@ -187,6 +189,7 @@ let companyApproved: CompanyApproval[] = [
     requesters: 23,
     refused_by: 1,
     any_text: false,
+    renewable: true,
   },
   {
     id: 'a61b3e9d0c5',
@@ -200,19 +203,31 @@ let companyApproved: CompanyApproval[] = [
     destination: 'relay',
     profile_label: 'Anthropic Messages API',
     issued_by: 'security',
-    granted: iso(now - 30 * 86400),
-    ends: iso(now + 60 * 86400),
+    granted: iso(now - 85 * 86400),
+    ends: iso(now + 5 * 86400), // ends within 7 days: the list says so, beside Renew
     state: 'active',
     requesters: 1,
     refused_by: 0,
     any_text: true, // approved with Approve any text here
+    renewable: true,
   },
 ]
 
 /** `/ee/approvals/new-parts…` for Daniel, of the security team: undefined for any other path. */
 function routeNewParts(method: Method, p: string, body: unknown): unknown {
   if (method === 'GET' && p === '/ee/approvals/new-parts') return structuredClone({ cards: partCards })
-  if (method === 'GET' && p === '/ee/approvals/new-parts/approved') return structuredClone({ approved: companyApproved })
+  if (method === 'GET' && p === '/ee/approvals/new-parts/approved') return structuredClone({ approved: companyApproved, renewable: true })
+  const renewing = p.match(/^[/]ee[/]approvals[/]new-parts[/]approved[/]([^/]+)[/]renew$/)
+  if (method === 'POST' && renewing) {
+    if (CODE_SESSION) throw refused(403, CHANGES_BY_SSO, 'company-sign-in')
+    if (TRIAL_ENDED) throw refused(403, TRIAL, 'trial-ended')
+    const found = companyApproved.find((one) => one.id === decodeURIComponent(renewing[1] ?? ''))
+    if (!found) throw new ApiError(404, NO_APPROVAL, [], { error: NO_APPROVAL })
+    if (found.state !== 'active') throw refused(409, NOT_IN_USE, 'stale')
+    const renewed = { ...found, granted: iso(Date.now() / 1000), ends: iso(Date.now() / 1000 + 90 * 86400) }
+    companyApproved = companyApproved.map((one) => (one.id === found.id ? renewed : one))
+    return { ok: true, ends: renewed.ends }
+  }
   const values = p.match(/^[/]ee[/]approvals[/]new-parts[/]([^/]+)[/]values$/)
   if (method === 'GET' && values) {
     if (CODE_SESSION) throw refused(403, TEXT_SIGN_IN, 'company-sign-in') // [D6], before anything is read
@@ -264,6 +279,7 @@ function routeNewParts(method: Method, p: string, body: unknown): unknown {
     requesters: part.people,
     refused_by: 0,
     any_text: wide.has(part.index),
+    renewable: true, // a decision keeps how it was decided
   }))
   companyApproved = [...made, ...companyApproved]
   return { ok: true, state: chosen.length === card.parts.length ? 'approved' : 'partly', approvals: made.map((one) => one.id) }

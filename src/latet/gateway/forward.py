@@ -86,12 +86,19 @@ from latet.gateway.response_finalizer import ResponseFinalizer, close_response
 from latet.gateway.routes import RouteTable, Upstream, readable_path, wire_path
 from latet.gateway.sigv4 import AwsCredentials
 from latet.protocols.codec import DecodedTooLarge
+from latet.protocols.rewrite import LeftoverHeld
 from latet.protocols.sse import ResponseError
 from latet.server.egress import EgressRefused
 
 log = logging.getLogger(__name__)
 
 _REFUSED = ("ResponseError", "ResponseTooLarge")  # an answer stopped: recorded with the status its client got
+# An answer the rule "hold" stopped at a tool call (``leftovers: hold``, plan 2's Task 12a): its exchange is recorded
+# stopped, under this code (``outcome.BLOCK_CODES``), and a whole answer is refused with 400 and these words, which an
+# agent shows and never retries (a 5xx would be tried again, the model writing the same call).
+_HELD = LeftoverHeld.__name__
+HELD_CODE = "leftover-held"
+HELD_STATUS = 400
 # What an upstream answers to send the request elsewhere: these, and any other 3xx that names a Location. Never
 # followed, and never passed on as it came: a client that followed it would send its request, unmasked, straight to
 # the address it names, past Latet. The client is answered REDIRECTED instead, a 502 naming no address.
@@ -1879,6 +1886,8 @@ class Forwarder:
                     if written is not None:
                         await written(chunk)  # before it is passed on
                     if transform is None:
+                        if chunk and prepared is not None:
+                            prepared.passed_unread()
                         if (
                             echo_owner is not None
                             and capture is not None
@@ -1925,6 +1934,8 @@ class Forwarder:
                     ):  # the answer, cut at what Latet reads: said, and not recorded whole
                         error = transform.stopped
                         log.warning("stopped the answer to %s %s: %s", request.method, path, error)
+                        if error == _HELD and outcome is not None:  # a tool call held: the exchange was stopped
+                            outcome.block_code = HELD_CODE
                 completed = error is None
             except BaseException as exc:  # includes the client going away (cancellation)
                 error = type(exc).__name__
@@ -2020,6 +2031,8 @@ class Forwarder:
         except ResponseError as refused:
             error = type(refused).__name__
             log.warning("stopped the answer to %s %s: %s", method, path, error)
+            if isinstance(refused, LeftoverHeld):  # its own words, which say it was not passed on
+                return upstream_error(str(refused), HELD_STATUS, shape=error_shape(upstream, prepared))
             text = STOPPED_ANSWER.format(refused)
             return upstream_error(text, 502, shape=error_shape(upstream, prepared))
         except BaseException as exc:  # includes the client going away (cancellation)
@@ -2028,6 +2041,8 @@ class Forwarder:
         finally:
             if outcome is not None and error in _REFUSED:
                 outcome.status = 502
+            if outcome is not None and error == _HELD:
+                outcome.status, outcome.block_code = HELD_STATUS, HELD_CODE
             whole.finalizer.seal(outcome, complete=completed, error=error)
             await _finish_response(
                 response,

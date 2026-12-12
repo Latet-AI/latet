@@ -49,13 +49,19 @@ from latet.gateway.approved_parts import (
     ApprovedParts,
     Destination,
     Issuer,
+    NotRenewable,
+    NotWeighed,
     PartsAdmission,
     PartsScope,
+    Weighed,
+    approval_state,
     issued_counts,
+    renewable,
 )
 from latet.gateway.cards import (
     DEFAULT_LIMITS,
     Allowed,
+    AnyTextChosen,
     Blocked,
     Card,
     CardBook,
@@ -66,8 +72,11 @@ from latet.gateway.cards import (
     PartKey,
     Recheck,
     RefusedPart,
+    SharedHour,
     Tally,
     WaitingFor,
+    Weighing,
+    days_after,
 )
 from latet.gateway.new_parts import NewPart
 
@@ -89,11 +98,35 @@ _OWN_ISSUERS = frozenset({"person", "owner"})
 _RECHECK = "new-parts|recheck"  # the conversation a part's re-check is read in: never recorded, so never sent before
 
 
-class NotRenewable(ValueError):
-    """An approval revoked or now known to Latet (declared): never renewed, and nothing was written."""
+def _indices(given: object) -> list[int] | None:
+    """A list of a card's parts' indices, each once and at most ``PARTS_MOST`` of them; None for anything else."""
+    if (
+        type(given) is not list
+        or len(given) > PARTS_MOST
+        or any(type(index) is not int or index < 0 for index in given)
+        or len(set(given)) != len(given)
+    ):
+        return None
+    return given
 
-    def __init__(self) -> None:
-        super().__init__("an approval revoked or declared is not renewed")
+
+def chosen_parts(data: dict[str, Any]) -> tuple[bool, list[int] | None, list[int] | None] | None:
+    """A card's decision as its body says it (``{action: "approve" | "refuse", parts?: [int], any_text?: [int]}``):
+    whether it approves, the parts chosen (None: all of them), and those of them approved as any text there (design
+    §4a; None: none). None for a body that says neither, or whose parts are not indices. Raises ``AnyTextChosen`` for
+    an ``any_text`` that is not a list of indices, each once, among the parts chosen where they are named, or given
+    with a refusal: whether each is a new field whose value is a string is the card's to say (``CardBook.decide``)."""
+    action, parts, wide = data.get("action"), data.get("parts"), data.get("any_text")
+    if action not in ("approve", "refuse"):
+        return None
+    if parts is not None and (_indices(parts) is None or not parts):
+        return None
+    if wide is not None:
+        if _indices(wide) is None or (wide and action != "approve"):
+            raise AnyTextChosen()
+        if parts is not None and not set(wide) <= set(parts):
+            raise AnyTextChosen()
+    return action == "approve", parts, wide
 
 
 class NewParts:
@@ -109,7 +142,8 @@ class NewParts:
     company's): an approval of a person's own reaches them alone, a refusal for oneself whoever refused. ``met``: the
     record of who met each company field (``state.protocols.MetRecord``), the company's alone (Latet Enterprise's;
     None everywhere else), which each space's blocked requests write (``blocked``), and those an approval of the
-    requester's own lets through (``passed``)."""
+    requester's own lets through (``passed``). ``shared_hour``: the new cards each requester opened in the hour on every
+    instance of a server (``cards.SharedHour``), weighed beside its card book's own count; None on a computer."""
 
     def __init__(
         self,
@@ -125,6 +159,7 @@ class NewParts:
         company: NewParts | None = None,
         reached: Callable[[frozenset[str] | None], None] | None = None,
         met: MetRecord | None = None,
+        shared_hour: SharedHour | None = None,
     ) -> None:
         self._backend = backend
         self.company = company
@@ -138,7 +173,7 @@ class NewParts:
         self.kind: Literal["identity", "key"] = kind
         # Nothing read yet: it admits nothing until ``refresh`` (``ready``) reads what is kept.
         self.approved = ApprovedParts((), version=-1)
-        self.cards = CardBook(backend, clock=clock, limits=limits, routing=self._waits_for)
+        self.cards = CardBook(backend, clock=clock, limits=limits, routing=self._waits_for, shared_hour=shared_hour)
         self._loaded = False
         self._reading = asyncio.Lock()
 
@@ -524,10 +559,12 @@ class NewParts:
         issuer: Issuer,
         allowed: Allowed | None = None,
         any_text: Sequence[int] | None = None,
+        weighing: Weighing | None = None,
     ) -> Decided:
         """Approve or refuse a card's ``parts`` (``CardBook.decide``, the parts re-checked with every detector before
         any is approved; who may decide it read from ``routing``; ``allowed``, the requesters' rule of Latet
-        Enterprise; ``any_text``, the parts approved as any text there, design §4a), then the approvals and the cards
+        Enterprise, and ``weighing``, what it weighed of each part, which each approval keeps;
+        ``any_text``, the parts approved as any text there, design §4a), then the approvals and the cards
         read again where another process wrote them meanwhile. It narrows nothing that may leave now: ``changed`` is
         not told (Ruling R28). A card of the company's (one the requester's own requests met, waiting for the security
         team) is decided there, which refuses anyone but the security team. Raises as ``CardBook.decide`` does, nothing
@@ -537,11 +574,11 @@ class NewParts:
         if theirs and company is not None and card_id in await company.cards.waiting():
             return await company.decide_card(
                 card_id, approve=approve, parts=parts, decider=decider, issuer=issuer, allowed=allowed,
-                any_text=any_text,
+                any_text=any_text, weighing=weighing,
             )  # fmt: skip
         decided = await self.cards.decide(
             card_id, approve=approve, parts=parts, decider=decider, issuer=issuer, recheck=self._recheck,
-            allowed=allowed, any_text=any_text,
+            allowed=allowed, any_text=any_text, weighing=weighing,
         )  # fmt: skip
         await self.refresh(cards=True)
         return decided
@@ -583,9 +620,10 @@ class NewParts:
 
     def _issued_by(self, approval: str, by: str) -> Any:
         """``by``'s own approval that ``by`` issued, for a write that widens it (a renewal): only one the person issued
-        (``person``; ``owner`` on a computer), and only while their own approvals count (``own_counts``). One the
-        security team, the administration or a key's controllers issued is theirs to renew (Tasks 13 and 14):
-        ``CardNotYours``."""
+        (``person``; ``owner`` on a computer), and only while their own approvals count (``own_counts``). Any other:
+        ``CardNotYours``. One the security team issued, kept by the company, is its own to renew from its list
+        (``renew_for_everyone``, Latet Enterprise); an API key's that the administration or its controllers issued is
+        renewed by nobody yet (their renewal is to come: until then, a new card once it ends)."""
         row = self._own(approval, by)
         if row is not None and (row.issuer not in _OWN_ISSUERS or not self.own_counts(by)):
             raise CardNotYours()
@@ -646,8 +684,9 @@ class NewParts:
         security team, the administration or a key's controllers issued), renewed for ``APPROVAL_DAYS`` from now
         (granted anew at the backend's own time), then the approvals read again: it widens, so ``changed`` is not told
         (Ruling R28). False where no approval of that id is held, ``CardNotYours`` for one not ``by``'s to renew,
-        ``NotRenewable`` (a ``ValueError``) for one revoked or declared. The company's are its security team's to
-        renew: ``CardNotYours``."""
+        ``NotRenewable`` (a ``ValueError``) for one revoked or declared, here or as its write finds it (the approvals
+        read again then too). The company's
+        are its security team's to renew (``renew_for_everyone``): ``CardNotYours``."""
         if self._kept_by_company(id):
             raise CardNotYours()
         row = self._issued_by(id, by)
@@ -655,8 +694,41 @@ class NewParts:
             return False
         if row.state in ("revoked", "declared"):
             raise NotRenewable()
-        found = await self._backend.renew(id, self._clock() + timedelta(days=APPROVAL_DAYS), actor=by)
-        await self.refresh()
+        try:
+            found = await self._backend.renew(id, days_after(self._clock(), APPROVAL_DAYS), actor=by)
+        finally:  # read again whatever the write does: one it refused was revoked or declared meanwhile
+            await self.refresh()
+        return found is not None
+
+    async def weighed(self, row: ApprovedPart) -> Weighed:
+        """What the decision of ``row``, an approval the index holds, weighed, whole (``PartsBackend.weighed``): read
+        for the security team's renewal alone, never with the approvals. ``NotWeighed`` where nobody renews it (none
+        kept, overflowed, or not read whole as its record names it)."""
+        return await self._backend.weighed(row)
+
+    async def renew_for_everyone(self, id: str, *, actor: str) -> bool:
+        """An approval of any scope kept here renewed by ``actor``, who may (the caller says so: Latet Enterprise's
+        security team, for the company's approvals and those it made for one person alone), for ``APPROVAL_DAYS`` of
+        elapsed time from the backend's own time (granted anew then), its write naming ``actor``; then the approvals
+        read again: it widens, so ``changed`` is not told (Ruling R28). Only one in use now: active, carried by this
+        version and not ended, as the index holds it and again as its write finds it (``active``), so that a revoke
+        or an end since, on any instance, is never renewed; ``NotRenewable`` otherwise (ended, revoked, declared or
+        suspended), nothing written, the approvals read again all the same. And only one that keeps what its decision
+        weighed (``ApprovedPart.weighed``), as the index holds it and as its write finds it (``weighed``):
+        ``NotWeighed`` for one made by 0.17.0 or earlier, or rewritten by such an instance meanwhile, or whose kept
+        inputs overflowed. False where no approval of that id is held."""
+        row = self.approved.get(id)
+        if row is None:
+            return False
+        if approval_state(row, "", self._clock()) != "active":
+            raise NotRenewable()
+        if not renewable(row):
+            raise NotWeighed()
+        ends = days_after(self._clock(), APPROVAL_DAYS)
+        try:
+            found = await self._backend.renew(id, ends, actor=actor, active=True, weighed=True)
+        finally:  # read again whatever the write does: one it refused changed meanwhile, on another instance
+            await self.refresh()
         return found is not None
 
 

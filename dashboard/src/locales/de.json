@@ -285,7 +285,8 @@
     },
     "blocked": {
       "label": "Blockiert",
-      "help": "Latet hat diese Anfrage gestoppt, weil sie einen sensiblen Wert im Klartext gesendet hätte. Nichts hat Ihren Rechner verlassen; der Agent hat einen Fehler erhalten."
+      "help": "Latet hat diese Anfrage gestoppt, weil sie einen sensiblen Wert im Klartext gesendet hätte. Nichts hat Ihren Rechner verlassen; der Agent hat einen Fehler erhalten.",
+      "heldHelp": "Latet hat einen Tool-Aufruf gestoppt, in dem ein Ersatzwert übrig sein kann, wie es Ihre Regel für solche Aufrufe (Anhalten) vorsieht: Das Tool ist nicht gelaufen. Was an das Modell ging, ging mit maskierten Werten."
     },
     "leak": {
       "label": "Leck",
@@ -343,6 +344,10 @@
       "label": "Ersatzwert an externes Tool",
       "help": "Ein Tool, das außerhalb Ihres Rechners läuft (eine Websuche, eine Seite, ein claude.ai-Connector, ein Tool, das der Anbieter ausführt), hat einen Wert erhalten oder hätte ihn erhalten, den Latet ersetzt hat: Es arbeitet mit dem Ersatzwert, nicht mit dem echten Wert."
     },
+    "leftover": {
+      "label": "Ersatzwert möglicherweise übrig",
+      "help": "An einigen Stellen der Antwort hat das Modell etwas geschrieben, das ein Ersatzwert in anderer Form sein kann. Latet hat es so gelassen, wie es geschrieben wurde, statt den echten Wert zu raten; dort kann also ein Ersatzwert übrig sein. Der Austausch zeigt, wo."
+    },
     "route-bypass": {
       "label": "An Latet vorbei",
       "help": "Claude Code war so eingestellt, dass es seine Anfragen an Latet vorbei woandershin sendet: Seine Prompts wurden gestoppt. Die Begründung nennt die Einstellungsdatei, die das bewirkt hat."
@@ -351,6 +356,7 @@
   "masked": {
     "empty": "Leer",
     "valueLabel": "{{type}}: {{value}}",
+    "leftoverLabel": "{{reason}}: Hier kann ein Ersatzwert übrig sein, {{value}}",
     "stoppedLabel": "{{type}} hat die Anfrage gestoppt: {{value}}",
     "expand_one": "{{count}} Zeile anzeigen",
     "expand_other": "Alle {{count}} Zeilen anzeigen",
@@ -387,6 +393,11 @@
     "termAdded": "Als eigener Begriff hinzugefügt ({{type}}): Er wird überall maskiert, wo er vorkommt.",
     "termAddedInProject": "Als Begriff dieses Projekts hinzugefügt ({{type}}): Er wird dort überall maskiert, wo er vorkommt.",
     "noOriginal": "Der echte Wert ist nicht verfügbar und kann daher keiner Liste hinzugefügt werden.",
+    "leftover": {
+      "title": "Hier kann ein Ersatzwert übrig sein: {{reason}}",
+      "note": "Hier wurde nichts wieder eingesetzt: Der Text steht so da, wie das Modell ihn geschrieben hat, und kann auch ein gewöhnliches Wort oder eine gewöhnliche Zahl sein.",
+      "written": "Geschrieben als"
+    },
     "pinHint": "Klicken Sie oder drücken Sie Enter, damit dies geöffnet bleibt.",
     "keepInProject": "{{field}} in diesem Projekt nicht maskieren",
     "keep": "{{field}} nirgends maskieren",
@@ -768,6 +779,7 @@
     "back": "Live",
     "copyId": "Austausch-ID kopieren",
     "title": "Anfrage an {{upstream}}, {{time}}",
+    "toolInputTitle": "Tool-Eingabe, {{time}}",
     "notFound": {
       "title": "Dieser Austausch ist nicht im Verlauf",
       "body": "Er wurde vielleicht gelöscht, oder er ist älter als die Aufbewahrungszeit des Verlaufs."
@@ -786,6 +798,10 @@
       "notRecorded": "Von einer älteren Version von Latet aufgezeichnet.",
       "notRecordedDetail": "Wie viel diese Version von der Anfrage gelesen hat, wurde nicht aufgezeichnet, daher wird die Anfrage nicht als verifiziert angezeigt.",
       "pluginCheck": "Eine Prüfung des Claude-Code-Plugins.",
+      "toolInput": "Die Eingabe eines Tools, in die das Plugin für Claude Code die Werte wieder eingesetzt hat.",
+      "toolInputDetail": "Das Plugin hat die echten Werte in die Eingabe eines Tool-Aufrufs eingesetzt, bevor das Tool auf diesem Rechner lief, und sie hier aufbewahrt, weil darin ein Ersatzwert übrig sein kann. Es wurde nichts gesendet oder gestoppt.",
+      "toolInputDenied": "Die Eingabe eines Tools, die das Plugin für Claude Code abgelehnt hat.",
+      "toolInputDeniedDetail": "In der Eingabe dieses Tool-Aufrufs kann ein Ersatzwert übrig sein, und Ihre Regel für solche Aufrufe ist Anhalten: Das Plugin hat den Aufruf abgelehnt, daher ist das Tool auf diesem Rechner nicht gelaufen. Es wurde nichts gesendet.",
       "pluginCheckDetail": "Sie lief in Claude Code und hat selbst nichts gesendet; die Anfrage, die sie gelesen hat, ist ein eigener Austausch.",
       "uninspected": "Die Prüfung umfasst nur Text: Latet hat {{what}} unverändert gesendet.",
       "reviewAllowed": "An den Prüfer des Auto-Modus gesendet.",
@@ -856,6 +872,18 @@
         "meant": "Nichts hat Ihren Rechner verlassen, und der Agent hat einen Fehler erhalten. Claude Code sendet das Schema eines Tools mit jeder Anfrage, sobald es das Tool geladen hat, und nach einem Fehler die Schemas aller Tools: Seine Anfragen halten hier an, bis Sie etwas ändern.",
         "todo": "Wenn der Wert nicht sensibel ist, etwa eine Beispieladresse in der Dokumentation des Tools, klicken Sie unten in der Anfrage darauf, und wählen Sie Nicht sensibel. Wenn er es ist, schalten Sie den MCP-Server oder das Plugin ab, das das Tool bereitstellt (in Claude Code /mcp oder /plugin), oder bitten Sie dessen Autor, den Wert aus dem Schema zu nehmen.",
         "todoUnmarked": "Wenn der Wert nicht sensibel ist, etwa eine Beispieladresse in der Dokumentation des Tools, fügen Sie ihn unter Regeln zur Zulassungsliste hinzu. Wenn er es ist, schalten Sie den MCP-Server oder das Plugin ab, das das Tool bereitstellt (in Claude Code /mcp oder /plugin), oder bitten Sie dessen Autor, den Wert aus dem Schema zu nehmen."
+      },
+      "held": {
+        "title": "Bei einem Tool-Aufruf angehalten: Darin kann ein Ersatzwert übrig sein",
+        "happened": "Latet hat die Anfrage mit maskierten Werten gesendet, und das Modell hat geantwortet. Ein Tool-Aufruf der Antwort kann einen Ersatzwert enthalten, den Latet nicht sicher zurücksetzen konnte ({{reasons}}), und Ihre Regel für solche Aufrufe ist Anhalten: Latet hat die Antwort dort gestoppt, bevor der Aufruf den Agenten erreichte.",
+        "meant": "Der Tool-Aufruf wurde nicht ausgeführt. Was die Antwort davor sagte, hat den Agenten erreicht; er hat einen Fehler erhalten, der die Gründe nennt, nie einen Wert.",
+        "todo": "Sehen Sie sich die markierten Stellen in der Antwort unten an. Bitten Sie den Agenten, es noch einmal zu versuchen und die Werte genau so zu schreiben, wie sie sind. Wenn Sie diese Stopps stören, wählen Sie unter Regeln Melden: Ein solcher Aufruf läuft dann weiter, und diese Seite zeigt jede Stelle."
+      },
+      "heldUnread": {
+        "title": "Angehalten: Latet konnte die Antwort nicht prüfen",
+        "happened": "Latet hat die Anfrage mit maskierten Werten gesendet, und das Modell hat geantwortet. Latet konnte die Antwort oder einen ihrer Tool-Aufrufe nicht vollständig prüfen: Es konnte sie nicht lesen, oder es konnte sie noch nicht prüfen (nach einem Upgrade, solange ein Server die Schlüssel seines Tresors noch erstellt). Ihre Regel für solche Aufrufe ist Anhalten, daher hat Latet die Antwort dort gestoppt, bevor das, was es nicht prüfen konnte, den Agenten erreichte.",
+        "meant": "Was nach dieser Stelle kam, hat den Agenten nicht erreicht; er hat einen Fehler erhalten, der den Grund nennt, nie einen Wert.",
+        "todo": "Wurde die Antwort abgebrochen oder in einer Form geschrieben, die Latet nicht liest, bitten Sie den Agenten, es noch einmal zu versuchen. Konnte Latet sie noch nicht prüfen, hilft ein neuer Versuch erst, wenn die Prüfung laufen kann: nach einem Upgrade, sobald der Server die Schlüssel seines Tresors erstellt hat. Wenn Sie diese Stopps stören, wählen Sie unter Regeln Melden: Eine solche Antwort läuft dann weiter und wird als nicht geprüft gemeldet."
       },
       "other": {
         "title": "Nicht gesendet",
@@ -958,7 +986,8 @@
       "restored_one": "{{count}} Wert wieder eingesetzt",
       "restored_other": "{{count}} Werte wieder eingesetzt",
       "noResponse": "Keine Antwort",
-      "pluginDetail": "In Claude Code gestoppt"
+      "pluginDetail": "In Claude Code gestoppt",
+      "heldDetail": "Antwort durch Anhalten gestoppt"
     },
     "leaks": {
       "title_one": "{{count}} Wert im Klartext",
@@ -1119,7 +1148,22 @@
       "noArgs": "Keine Argumente",
       "blocked": "Nicht weitergeleitet: Latet hat die Anfrage blockiert, daher hat das Modell sie nie gesehen, und der Agent hat stattdessen einen Fehler erhalten.",
       "none": "Für diesen Austausch wurde keine Antwort aufgezeichnet.",
-      "plugin": "Es wurde nichts gesendet: Das Plugin für Claude Code hat die Anfrage in Claude Code gestoppt."
+      "plugin": "Es wurde nichts gesendet: Das Plugin für Claude Code hat die Anfrage in Claude Code gestoppt.",
+      "held": "Die Antwort wurde bei einem Tool-Aufruf gestoppt, in dem ein Ersatzwert übrig sein kann. Der Verlauf hat ihren Text nicht aufbewahrt.",
+      "toolInputNone": "Die Eingabe selbst wurde nicht aufbewahrt: Dieser Verlauf bewahrt keine Texte auf."
+    },
+    "leftovers": {
+      "title_one": "An einer Stelle dieser Antwort kann ein Ersatzwert übrig sein.",
+      "title_other": "An {{count}} Stellen dieser Antwort kann ein Ersatzwert übrig sein.",
+      "body": "Latet hat jeden Wert wieder eingesetzt, den es zuordnen konnte. Hier hat das Modell etwas geschrieben, das ein Ersatzwert in anderer Form sein kann, und Latet hat es so gelassen, statt zu raten. Es kann auch ein gewöhnliches Wort oder eine gewöhnliche Zahl sein: Prüfen Sie diese Stellen, bevor Sie sich auf ihren Inhalt verlassen.",
+      "reasons": "Gründe",
+      "unmarked_one": "Eine davon ist gezählt, aber unten nicht markiert: Wo sie in der Antwort steht, wurde nicht aufbewahrt.",
+      "unmarked_other": "{{count}} davon sind gezählt, aber unten nicht markiert: Wo sie in der Antwort stehen, wurde nicht aufbewahrt.",
+      "notChecked_one": "Außerdem konnte ein Teil der Antwort nicht geprüft werden: Auch dort kann ein Ersatzwert übrig sein.",
+      "notChecked_other": "Außerdem konnten {{count}} Teile der Antwort nicht geprüft werden: Auch dort kann ein Ersatzwert übrig sein.",
+      "notCheckedTitle_one": "Ein Teil dieser Antwort konnte nicht geprüft werden.",
+      "notCheckedTitle_other": "{{count}} Teile dieser Antwort konnten nicht geprüft werden.",
+      "notCheckedBody": "Latet konnte nicht alles vollständig lesen, daher kann ein Ersatzwert übrig sein. Unten gibt es keine Stelle, die sich markieren ließe."
     },
     "headers": {
       "title": "Header",
@@ -1803,8 +1847,48 @@
     "body": "Die Adresse ist vielleicht falsch geschrieben, oder die Seite wurde verschoben.",
     "action": "Zu Live wechseln"
   },
+  "leftovers": {
+    "reasons": {
+      "ambiguous": {
+        "label": "Mehrdeutig",
+        "help": "Ein Ersatzwert in anderer Schreibweise, der für mehr als einen Wert oder für keinen stehen kann; Latet hat ihn so gelassen, wie er geschrieben wurde."
+      },
+      "name-part": {
+        "label": "Teil eines Namens",
+        "help": "Ein Wort, das Teil des Ersatzwerts einer Person ist, allein geschrieben: Es kann ein gewöhnliches Wort sein oder ein Name, den zwei Personen teilen, daher hat Latet es so gelassen."
+      },
+      "digits": {
+        "label": "Letzte Ziffern",
+        "help": "Die letzten Ziffern eines Ersatzwerts, ohne den Rest geschrieben (eine Karte, die auf 4821 endet)."
+      },
+      "number": {
+        "label": "Gerundete Zahl",
+        "help": "Eine Zahl, die eine gerundete oder gekürzte Ersatzzahl sein kann (9.975 oder 9974 für 9974,76)."
+      },
+      "accents": {
+        "label": "Andere Akzente",
+        "help": "Ein Wort eines Ersatzwerts, mit anderen Akzenten oder ohne geschrieben (Nicolo für Nicolò)."
+      },
+      "translated": {
+        "label": "Übersetzter Name",
+        "help": "Eine Stadt eines Ersatzwerts, mit ihrem Namen in einer anderen Sprache geschrieben (Lucques für Lucca)."
+      },
+      "not-checked": {
+        "label": "Nicht geprüft",
+        "help": "Ein Teil der Antwort, der nicht vollständig geprüft werden konnte: Darin kann ein Ersatzwert übrig sein, ohne eine Stelle, die sich markieren ließe."
+      },
+      "other": {
+        "label": "Sonstiges",
+        "help": "Ein Grund, den dieses Dashboard nicht kennt: Eine neuere Version von Latet hat ihn möglicherweise aufgezeichnet."
+      }
+    }
+  },
   "transport": {
     "ws": "WS",
+    "toolInput": "Tool-Eingabe",
+    "toolInputHelp": "Die Eingabe eines Tools, in die das Plugin für Claude Code auf diesem Rechner die Werte wieder eingesetzt hat, aufbewahrt, weil darin ein Ersatzwert übrig sein kann. Sie ist keine Anfrage: Es wurde nichts gesendet oder gestoppt.",
+    "toolInputDenied": "Tool-Eingabe abgelehnt",
+    "toolInputDeniedHelp": "Die Eingabe eines Tools, die das Plugin für Claude Code auf diesem Rechner abgelehnt hat: Darin kann ein Ersatzwert übrig sein, und Ihre Regel für solche Aufrufe ist Anhalten. Das Tool ist nicht gelaufen, und es wurde nichts gesendet.",
     "websocket": "Runde über WebSocket",
     "plugin": "In Claude Code gestoppt",
     "pluginHelp": "Die abschließende Prüfung des Plugins für Claude Code hat sensible Werte im Klartext gefunden und die Anfrage in Claude Code gestoppt: Die Anfrage hat das Netzwerk nie erreicht."
@@ -1909,6 +1993,9 @@
       "newMembersChecked": "Gelesen und geprüft",
       "newMembersRefused": "Abgelehnt",
       "newMembersAsked": "Warten auf Ihre Freigabe",
+      "leftovers": "Möglicherweise übrige Ersatzwerte",
+      "leftoversReported": "Gemeldet",
+      "leftoversHeld": "Tool-Aufrufe vor der Ausführung angehalten",
       "reviewer": "Lokaler Prüfer"
     },
     "repo": {
@@ -2050,6 +2137,12 @@
       "check": "Gelesen und geprüft",
       "ask": "Fragen: die Anfrage anhalten, bis ich sie freigebe",
       "refuse": "Abgelehnt"
+    },
+    "leftovers": {
+      "title": "Tool-Aufrufe, in denen ein Ersatzwert übrig sein kann",
+      "help": "Ein Wert, den das Modell in anderer Form geschrieben hat und den Latet nicht sicher wiederherstellen konnte: In der Antwort kann ein Ersatzwert übrig sein. Melden: Die Antwort geht weiter, und der Austausch zeigt jede Stelle. Anhalten: Ein Tool-Aufruf mit einer solchen Stelle oder mit einer Prüfung, die nicht laufen konnte, wird angehalten, bevor er ausgeführt wird, ebenso eine Antwort oder ihr Rest, die Latet zur Prüfung nicht lesen konnte; der Agent zeigt den Grund. Text, den Latet lesen konnte und der kein Tool-Aufruf ist, geht immer weiter. Auch die Einstellungen eines Projekts können es festlegen, und die latet.yaml seines Repositorys kann nur anhalten (`leftovers: hold`).",
+      "report": "Melden",
+      "hold": "Anhalten: den Tool-Aufruf stoppen, bevor er ausgeführt wird"
     },
     "ruleStrict": "Strikter Datenmodus: {{field}}",
     "ruleField": "Feldregel: {{field}}"
@@ -2614,6 +2707,7 @@
         "ocr": "Der Text in Bildern wird immer gelesen",
         "unknownMembers": "Neue Elemente in Anfragen bleiben abgelehnt (unknown_members: refuse)",
         "unknownMembersAsk": "Neue Elemente und Werte in Anfragen warten auf eine Freigabe oder werden abgelehnt, wenn Sie das wählen (unknown_members: ask)",
+        "leftovers": "Tool-Aufrufe, in denen ein Ersatzwert übrig sein kann, werden immer angehalten (leftovers: hold)",
         "project": "Latet bleibt in diesem Projekt eingeschaltet"
       }
     },
@@ -2984,6 +3078,7 @@
         "localReviewer": "Der lokale Prüfer",
         "liveReviewer": "Im Live-Prüfer nicht freigegeben",
         "settingsChanged": "Die Einstellungen haben sich während der Vorbereitung geändert",
+        "leftover": "Ein Tool-Aufruf, in dem ein Ersatzwert übrig geblieben sein kann, oder eine Antwort, die Latet nicht lesen konnte (die Regel hold)",
         "awsSigning": "AWS-Signierung",
         "routeBypass": "Eine Sitzung, die Latet umgeht",
         "outboundTool": "Ein Tool außerhalb des Rechners",
@@ -3197,8 +3292,14 @@
         "refusedBy_other": "Von {{count}} Personen jeweils nur für sich abgelehnt",
         "revokeHelp": "Widerrufen, endet sie sofort für alle, für die sie galt.",
         "revoked": "Für alle widerrufen: Eine Anfrage, die es enthält, wartet wieder auf Freigabe.",
+        "renewHelp": "Verlängert gilt sie ab jetzt 90 Tage lang, für alle, auf die sie sich erstreckt.",
+        "endsSoon": "Endet innerhalb von 7 Tagen",
+        "endingSoon_one": "{{count}} Freigabe endet innerhalb von 7 Tagen. Verlängern Sie sie vorher, wenn sie noch gebraucht wird: Danach wartet eine Anfrage mit dem, was sie durchlässt, wieder auf Freigabe.",
+        "endingSoon_other": "{{count}} Freigaben enden innerhalb von 7 Tagen. Verlängern Sie vorher die, die noch gebraucht werden: Sobald eine endet, wartet eine Anfrage mit dem, was sie durchließ, wieder auf Freigabe.",
         "answer": {
           "requesters": "Sie haben dies selbst gesendet und dürfen es deshalb nicht freigeben: Darüber entscheidet eine andere Person Ihres Sicherheitsteams, oder zuerst senden es zwei weitere Personen.",
+          "renewRequesters": "Sie haben dies selbst gesendet und dürfen die Freigabe deshalb nicht verlängern: Das übernimmt eine andere Person Ihres Sicherheitsteams.",
+          "renewNotRouted": "Zentrale Freigaben sind ausgeschaltet, deshalb verlängert Ihr Sicherheitsteam jetzt nichts. Die Freigabe gilt weiter, bis sie endet oder widerrufen wird.",
           "notYours": "Darüber entscheiden Sie nicht: Es wartet auf jemand anderen.",
           "notRouted": "Ihr Sicherheitsteam entscheidet nicht mehr darüber: Jetzt entscheidet jede Person über ihre eigenen, und diese Karte wurde verworfen.",
           "stale": "Es wartet nicht mehr so, wie es aufgeführt war: Darüber wurde an anderer Stelle entschieden, oder es wurde verworfen.",

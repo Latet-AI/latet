@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import type { Agent, ExchangeSummary, Mode } from '../api/types'
+import { isHeld } from '../lib/blocks'
 import { parseFlags, type ParsedFlag } from '../lib/flags'
 import {
   AGENT_LABEL,
@@ -17,6 +18,7 @@ import {
 } from '../lib/labels'
 import { useFormat } from '../lib/useFormat'
 import { FLAG_DOCS } from '../lib/docsPlaces'
+import { isToolInput } from '../lib/leftovers'
 import { useDeploymentKey } from '../lib/me'
 import { rankEntries } from '../lib/stats'
 import { DocsWhyLink } from './DocsLinks'
@@ -62,6 +64,7 @@ const FLAG_ICON: Record<ParsedFlag['key'], IconName> = {
   history: 'sessions',
   outbound: 'external',
   'route-bypass': 'external',
+  leftover: 'question',
   image: 'image',
   other: 'info',
 }
@@ -76,18 +79,24 @@ export function FlagBadge({
   flag,
   focusable = false,
   reason,
+  held = false,
 }: {
   flag: ParsedFlag
   focusable?: boolean
   /** The block reason the daemon gave, shown as it is under the help of "Blocked". */
   reason?: string | null
+  /** The rule hold stopped it at a tool call (`isHeld`): "Blocked" says that, never that nothing was sent. */
+  held?: boolean
 }) {
   const { t } = useTranslation()
   const key = useDeploymentKey()
   const base = flag.key === 'other' ? flag.raw : t(FLAG_LABEL[flag.key])
   const detail = flag.detail ? flagDetail(flag, t) : null
   const label = detail && flag.key !== 'other' ? t('flags.withDetail', { label: base, detail }) : base
-  const help = t(key(FLAG_HELP[flag.key]), { detail: detail ?? '', flag: flag.raw })
+  const help =
+    flag.key === 'blocked' && held
+      ? t('flags.blocked.heldHelp')
+      : t(key(FLAG_HELP[flag.key]), { detail: detail ?? '', flag: flag.raw })
   const content =
     flag.key === 'blocked' && reason ? (
       <>
@@ -112,12 +121,15 @@ export function FlagList({
   verified,
   focusable = false,
   reason,
+  held = false,
   why = false,
 }: {
   flags: string[]
   verified?: boolean
   focusable?: boolean
   reason?: string | null
+  /** See FlagBadge. */
+  held?: boolean
   /** On a request's own page: a "Why" after each flag that tells what happened, to where that is explained. */
   why?: boolean
 }) {
@@ -127,7 +139,7 @@ export function FlagList({
   return (
     <span className={`flex flex-wrap ${why ? 'gap-x-3 gap-y-1' : 'gap-1'}`}>
       {parsed.map((flag) => {
-        const badge = <FlagBadge key={flag.raw} flag={flag} focusable={focusable} reason={reason} />
+        const badge = <FlagBadge key={flag.raw} flag={flag} focusable={focusable} reason={reason} held={held} />
         const docs = why ? FLAG_DOCS[flag.key] : undefined
         if (!docs) return badge
         return (
@@ -170,6 +182,28 @@ export function HttpStatus({ status }: { status: number | null }) {
 export function TransportStatus({ summary, focusable = false }: { summary: ExchangeSummary; focusable?: boolean }) {
   const { t } = useTranslation()
   const key = useDeploymentKey()
+  // A tool's input the Claude Code plugin restored, kept for a fake that may be left in it: never sent. Under the rule
+  // hold the plugin denied the call, and the tool did not run.
+  if (isToolInput(summary)) {
+    if (isHeld(summary)) {
+      return (
+        <Tooltip content={t('transport.toolInputDeniedHelp')} focusable={focusable}>
+          <span className="tag border-crit/50 bg-crit/10 text-ink [&_svg]:text-crit-ink">
+            <Icon name="ban" size={12} />
+            {t('transport.toolInputDenied')}
+          </span>
+        </Tooltip>
+      )
+    }
+    return (
+      <Tooltip content={t('transport.toolInputHelp')} focusable={focusable}>
+        <span className="tag border-line-2 text-ink-2">
+          <Icon name="terminal" size={12} />
+          {t('transport.toolInput')}
+        </span>
+      </Tooltip>
+    )
+  }
   if (summary.transport === 'plugin') {
     return (
       <Tooltip content={t(key('transport.pluginHelp'))} focusable={focusable}>

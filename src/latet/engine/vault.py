@@ -16,17 +16,37 @@ import hmac
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from functools import partial
+from typing import TYPE_CHECKING
 
 from latet.engine.detectors.ids import ID_TYPES
+from latet.engine.detectors.pii import DEFAULT_PHONE_REGIONS
 from latet.engine.escapes import TAIL, ends_with_escape, plus_as_space, readings, written_like
 from latet.engine.known import Matchers, ValueMatchers, value_chars
+from latet.engine.loose import (
+    DATA_NUMBER_DIGITS,
+    DRAWN_IN_SCOPE,
+    LOOSE_TYPES,
+    NO_CLAIMS,
+    PART_SHORTEST,
+    KeyKind,
+    LooseClaims,
+    Window,
+    loose_key,
+    may_be_key,
+    national_key,
+    number_key,
+    number_like,
+    windows,
+)
 from latet.engine.modules import AGAIN, kept
 from latet.engine.response_guard import safe_text
 from latet.engine.surrogates.data.names import NAME_EDGES, PUBLIC_MAIL_DOMAINS
 from latet.engine.surrogates.generators import (
+    _ISO_DATE,
+    _SCHEME,
     GENERATORS,
     WIDE,
     WIDER,
@@ -42,6 +62,9 @@ from latet.engine.surrogates.generators import (
     shape,
 )
 from latet.engine.types import SECRET_FAKE_SHORTEST, SHORT_FAKE_LONGEST, EntityClass
+
+if TYPE_CHECKING:
+    from latet.engine.rehydrate import Restored
 
 log = logging.getLogger(__name__)
 
@@ -184,6 +207,163 @@ def fake_reading(entity: Entity) -> str | None:
     return read[0] if read is not None and read[0] != entity.surrogate else None
 
 
+def as_read(entity: Entity) -> tuple[str, str]:
+    """``entity``'s fake and value as they read where its value is kept as written in escapes (`333 1234567` for
+    `333%201234567`, as ``rehydrate.restores_for`` gives them back), else as they are written: what their loose keys
+    are read from, never an escape (`%20` is no `20` a model writes). A server's vault reads them so too
+    (``server.vault.PgVaultStore``, ``vault_loose``)."""
+    words = written_in_escapes(entity)
+    read = readings(entity.original, entity.surrogate, words=words) if words is not None else None
+    return read if read is not None else (entity.surrogate, entity.original)
+
+
+def loose_keys(etype: str, text: str, regions: Sequence[str]) -> list[tuple[str, KeyKind]]:
+    """The loose keys of ``text``, a fake or a value of ``etype`` as it reads, each with its kind: its letters and
+    digits (``loose.loose_key``), and a phone's national number (``loose.national_key``), each where it holds an ASCII
+    digit (``loose.may_be_key``, Ruling R30): a fake of letters alone (a value without a digit in a field typed as an
+    IBAN, its fake drawn in its shape) has none, and comes back in its exact form alone. None empty."""
+    keys: list[tuple[str, KeyKind]] = []
+    if (full := loose_key(text)) and may_be_key(full):
+        keys.append((full, "full"))
+    if etype == "PHONE" and (national := national_key(text, regions)) and may_be_key(national):
+        keys.append((national, "national"))
+    return keys
+
+
+def data_number(entity: Entity) -> str | None:
+    """The number of ``entity``'s fake (``loose.number_key``), where it is a `DATA` value of strict data mode that is a
+    number, its fake one too (``generators.gen_data``: `9974.76` for `4500.00`), of ``loose.DATA_NUMBER_DIGITS`` digits
+    or more: one a model may write with other separators or grouping (`9,974.76`), restored by its value in scope, and
+    rounded or cut (`9,975`) reported (plan 2's Task 6). None for any other entity, and for a value read otherwise
+    (`00123`, a code; `9,974`, two ways)."""
+    if entity.etype != "DATA":
+        return None
+    fake, value = as_read(entity)
+    key = number_key(fake)
+    if key is None or number_key(value) is None or sum(c.isdigit() for c in key) < DATA_NUMBER_DIGITS:
+        return None
+    return key
+
+
+def data_code(entity: Entity) -> str | None:
+    """The loose key of ``entity``'s fake (``loose.loose_key``), where it is a `DATA` value of strict data mode that is
+    a code (`AFT-8659-3438`; `5042113377` for `0042113377`, a value no number), not a date (``gen_data`` moves a date
+    within two years, no character of it drawn), holding a digit (``loose.may_be_key``) and ``DRAWN_IN_SCOPE`` letters
+    and digits or more drawn at random (``gen_data`` draws each, a link's scheme kept): a fake a model may regroup
+    (`AFT86593438`), restored loosely in scope only (plan 2's Task 6). A number of ``data_number``'s is no code, but a
+    whole one of ``DRAWN_IN_SCOPE`` digits or more, an id (`91736652`, `+812846102937` its sign not read), is both: a
+    model regroups it as a code (`9173 6652`, `+81 2846 102937`) as well as a number (Ruling P2-11). None for any other
+    entity."""
+    if entity.etype != "DATA":
+        return None
+    fake, value = as_read(entity)
+    number = data_number(entity)
+    if (number is not None and not (number.isdigit() and len(number) >= DRAWN_IN_SCOPE)) or _ISO_DATE.match(value):
+        return None
+    key = loose_key(fake)
+    scheme = _SCHEME.match(value)
+    kept = len(loose_key(scheme.group())) if scheme else 0
+    return key if may_be_key(key) and len(key) - kept >= DRAWN_IN_SCOPE else None
+
+
+def loose_value(entity: Entity, kind: KeyKind, regions: Sequence[str]) -> str:
+    """What a loose key of ``entity``'s fake of that ``kind`` is put back as: its value's letters and digits, or for a
+    phone's national number its value's (empty where it has none)."""
+    return loose_key(entity.original) if kind == "full" else national_key(entity.original, regions) or ""
+
+
+def loose_patterns(entity: Entity, regions: Sequence[str]) -> list[tuple[str, str, str]]:
+    """The loose patterns of ``entity``'s fake, each a loose key, the value's letters and digits it is put back as, and
+    its kind: a fake of ``LOOSE_TYPES``'s keys (``loose_keys``, `full` and `national`: ``loose_value``), a `DATA` code's
+    (``data_code``, `code`); none for another entity. What a conversation's loose restores are made of
+    (``Engine.judge_loose``), and what the history lays a loose match's value out by (``recorder.reconstruct``)."""
+    if entity.etype in LOOSE_TYPES:
+        keys = loose_keys(entity.etype, as_read(entity)[0], regions)
+        return [(key, loose_value(entity, kind, regions), kind) for key, kind in keys]
+    if (code := data_code(entity)) is not None:
+        return [(code, loose_key(as_read(entity)[1]), "code")]
+    return []
+
+
+def data_number_like(run: str, entity: Entity) -> str:
+    """The value of ``entity``, a `DATA` number (``data_number``), laid out as ``run``, its fake as a model wrote it
+    with other separators or grouping (`4,500.00` for `9,974.76`, ``loose.number_like``), its decimal separator the
+    value's where ``run`` tells none."""
+    _, value = as_read(entity)
+    point = next((c for c in reversed(value) if c in ".,"), ".")
+    return number_like(run, number_key(value) or "", point)
+
+
+def fake_parts(entity: Entity) -> set[str]:
+    """The words of a person's fake as it reads (``as_read``) of ``loose.PART_SHORTEST`` characters or more,
+    casefolded: what ``Vault.fake_part`` finds (`luca` and `ferri` of `Luca De Ferri`). Never its value's."""
+    fake, _ = as_read(entity)
+    return {word.casefold() for word in fake.split() if len(word) >= PART_SHORTEST}
+
+
+@dataclass(slots=True)
+class _LooseIndex:
+    """What ``Vault.loose_claims`` and ``Vault.fake_part`` read, for the entities the vault holds, its phones read in
+    ``regions``: each loose key of a fake of ``LOOSE_TYPES`` with the entities whose fake has it, each with the kind of
+    key and its value's loose key (``fakes``); the loose keys of their values (``values``); the words of persons'
+    fakes, casefolded (``parts``). Made once from the vault's entities, then kept current in place as each entity
+    joins or leaves it (``Vault._keyed``, under the vault's lock), so that a draw never walks every entity (plan 2's
+    Task 3b): how many entities give each value's key and each word is counted beside (``_given``), so that one
+    leaving takes out only its own share."""
+
+    regions: tuple[str, ...]
+    fakes: dict[str, tuple[tuple[Entity, KeyKind, str], ...]] = field(default_factory=dict)
+    values: set[str] = field(default_factory=set)
+    parts: set[str] = field(default_factory=set)
+    _given: dict[tuple[bool, str], int] = field(default_factory=dict)  # (a word of a person's?, key) to how many
+
+    def add(self, entity: Entity) -> None:
+        """``entity``'s keys, or its fake's words if it is a person's. Each key's claims are a new tuple, given in one
+        step: a lookup on another thread, which takes no lock, reads them before or after, never in between."""
+        if entity.etype == "PERSON":
+            self._more(self.parts, True, fake_parts(entity))
+            return
+        if entity.etype not in LOOSE_TYPES:
+            return
+        fake, value = as_read(entity)
+        own = loose_key(value)
+        for key, kind in loose_keys(entity.etype, fake, self.regions):
+            self.fakes[key] = (*self.fakes.get(key, ()), (entity, kind, own))
+        self._more(self.values, False, {key for key, _ in loose_keys(entity.etype, value, self.regions)})
+
+    def remove(self, entity: Entity) -> None:
+        """``entity``, as ``add`` added it (the same object), taken out: its claims, and its share of each value's key
+        and word. Called after the entity that takes its place was added (``Vault._keyed``), so that a key both give
+        is never missing in between."""
+        if entity.etype == "PERSON":
+            self._less(self.parts, True, fake_parts(entity))
+            return
+        if entity.etype not in LOOSE_TYPES:
+            return
+        fake, value = as_read(entity)
+        for key in {key for key, _ in loose_keys(entity.etype, fake, self.regions)}:
+            left = tuple(claim for claim in self.fakes.get(key, ()) if claim[0] is not entity)
+            if left:
+                self.fakes[key] = left
+            else:
+                self.fakes.pop(key, None)
+        self._less(self.values, False, {key for key, _ in loose_keys(entity.etype, value, self.regions)})
+
+    def _more(self, held: set[str], part: bool, keys: Iterable[str]) -> None:
+        for key in keys:
+            self._given[part, key] = self._given.get((part, key), 0) + 1
+            held.add(key)
+
+    def _less(self, held: set[str], part: bool, keys: Iterable[str]) -> None:
+        for key in keys:
+            left = self._given.get((part, key), 0) - 1
+            if left > 0:
+                self._given[part, key] = left
+            else:
+                self._given.pop((part, key), None)
+                held.discard(key)
+
+
 def _kept(entity: Entity) -> Entity:
     """``entity`` with its rule as the vault keeps it (``modules.kept``): one kept before with a field's name in it, by
     the field's kind. A name the name model found before it left quotes out (`'Francesca Solieri`, from a string
@@ -215,6 +395,9 @@ class Vault:
     # Whether its prefetch reads a store (``engine.stored.StoredVault``'s does): one that reads none looks nothing up,
     # so ``prefetch`` hands it nothing and spends nothing on screening its texts (root's ruling on R-2's cost).
     reads_store = False
+    # The countries of the phone numbers its masker reads (``PiiDetector``), set from the configuration where the masker
+    # is built (``build.build_masker``): those a phone's national number is read in (``loose.national_key``).
+    phone_regions: tuple[str, ...] = DEFAULT_PHONE_REGIONS
 
     def __init__(
         self,
@@ -258,6 +441,18 @@ class Vault:
         # by every masker of this vault, a project's included, so that a process holding many maskers (an identity's
         # space on a server, one for each project) holds one pair, made again in part as the vault changes.
         self._matchers: ValueMatchers | None = None
+        # The loose keys of its fakes and values, and the words of its persons' fakes (``_loose``): made when first
+        # read, then kept current in place as values join and leave memory (``_keyed``).
+        self._loose_index: _LooseIndex | None = None
+        # The loose keys of the fakes that left their entry (``_retire_loose``: forgotten, drawn anew, replaced): no new
+        # fake takes one, and a fake regrouped on one is restored as nobody's. In memory alone, for the life of the
+        # process, as it keeps no fake it forgot either.
+        self._retired_loose: set[str] = set()
+        # The fake to try first for a value, before those its generator draws (``_draws``): given the value's type, the
+        # value and its address's domain's fake (an e-mail address's), a fake, or None for the generator's. None here:
+        # every vault draws its fakes. The tutorial's sandbox gives the fakes its chapters show (``tutorial.fakes``); a
+        # fake given is refused as a drawn one is (taken, showing its value, in the text), and the drawn ones follow.
+        self.chosen: Callable[[str, str, str | None], str | None] | None = None
         for e in entities:
             self._index(_kept(e))
         if on_replace is not None:
@@ -292,10 +487,30 @@ class Vault:
     def get(self, entity_id: str) -> Entity | None:
         return self._by_id.get(entity_id)
 
+    def get_many(self, ids: Iterable[str]) -> dict[str, Entity]:
+        """The entities of ``ids`` this vault holds, by id, as ``get`` finds each (an API key's vault asks its store for
+        those out of memory in one call). Raises what its store raises when it does not answer."""
+        return {i: e for i in dict.fromkeys(ids) if (e := self.get(i)) is not None}
+
     def in_memory(self, entity_id: str) -> Entity | None:
         """The entity this vault holds in memory under ``entity_id``, its store never asked (an API key's vault, which
         holds its working set alone, asks its store in ``get``)."""
         return self._by_id.get(entity_id)
+
+    def taught_domain(self, entity: Entity) -> Entity | None:
+        """The entity of the domain an e-mail address taught the vault as it was kept (``intern``: its domain as it
+        reads, at no mailbox provider, a `DOMAIN`, or the value of another type it was first), whose fake is the domain
+        of the address's fake; None for any other entity, for an address at a mailbox provider, and where the vault
+        keeps no such entity now (the domain forgotten by itself, or kept again with another fake). Found as
+        ``by_original`` finds a value: an API key's vault asks its store where memory does not hold it."""
+        if entity.etype != "EMAIL":
+            return None
+        fake, value = as_read(entity)
+        domain, fake_domain = email_domain(value).lower(), email_domain(fake).lower()
+        if not domain or not fake_domain or domain in PUBLIC_MAIL_DOMAINS:
+            return None
+        found = self.by_original(domain)
+        return found if found is not None and found.surrogate.lower() == fake_domain else None
 
     def forgot_any(self, ids: Sequence[str]) -> bool:
         """Whether a value of the entries ``ids`` (those a text kept as it left names) was forgotten since, so that the
@@ -472,11 +687,13 @@ class Vault:
                 self._touched_all, self._touched = True, {}
 
     def forget(self, entity_id: str) -> Entity | None:
-        """Drop an entity: its surrogate is no longer restored, and its original no longer known."""
+        """Drop an entity: its surrogate is no longer restored, and its original no longer known. Its fake's loose keys
+        are retired (``_retire_loose``): no new fake takes one, and the fake regrouped is restored as nobody's."""
         with self._lock:
             entity = self._by_id.get(entity_id)
             if entity is None:
                 return None
+            self._retire_loose(entity)
             self._unindex(entity)
             self._moved()
             return entity
@@ -503,6 +720,8 @@ class Vault:
                     self.lacking = str(refused)
                     self._moved()
                     raise
+            if known is not None:
+                self._retire_loose(known, entity)  # a fake replaced by another process's leaves its entry
             self._swapped(known, entity)
             self._moved()
 
@@ -529,6 +748,147 @@ class Vault:
             self._read_as(known, False)
             if self._by_original.get(known.original) is known:
                 del self._by_original[known.original]
+
+    # --- loose keys ------------------------------------------------------------------------------
+
+    def loose_claims(self, key: str) -> LooseClaims:
+        """Who claims the loose key ``key`` (``loose.loose_key``, a phone's ``loose.national_key``): the fakes of
+        ``LOOSE_TYPES`` whose key it is, each with its kind; whether it is a key of a value the vault knows, or of a
+        fake that left its entry (``_retire_loose``)."""
+        index = self._loose()
+        fakes = index.fakes.get(key, ())
+        taken, retired = key in index.values, key in self._retired_loose
+        if not fakes and not taken and not retired:
+            return NO_CLAIMS
+        return LooseClaims(tuple((entity, kind) for entity, kind, _ in fakes), taken, retired)
+
+    def loose_judged(
+        self, keys: Collection[str], fakes: Collection[str], judged: Collection[str] = ()
+    ) -> tuple[dict[str, LooseClaims], frozenset[str]] | None:
+        """What a conversation's loose fakes are judged by (``Engine.judge_loose``, plan 2's Task 9a), over the whole
+        vault: the claims of each of ``keys`` (``loose_claims``), and those of ``fakes`` (fakes as written) that are
+        retired as written (``retired_as_written``); None where it cannot answer whole, and then no loose form is
+        safe. ``judged``: those of ``keys`` asked whole before in this process, which a vault that keeps most of its
+        values elsewhere asks its store again only where a value may have taken one since (``engine.stored``). Here
+        memory's, which holds every value: at any time, on the event loop too."""
+        return {key: self.loose_claims(key) for key in keys}, frozenset(f for f in fakes if self.retired_as_written(f))
+
+    def fake_part(self, word: str) -> bool:
+        """Whether ``word``, whatever its case, is a word of a person's fake of ``loose.PART_SHORTEST`` letters or more
+        (`Luca` of `Luca Ferri`), which a model may write alone."""
+        return word.casefold() in self._loose().parts
+
+    def text_words(self, text: str) -> tuple[tuple[int, int, str], ...]:
+        """The words of ``text`` a part of a person's fake may be, each with where it is (``guard.name_words``), which
+        a check reads (``guard.leftovers``, ``guard.clear_words``): here read at each ask. A vault that reads a call's
+        texts for its store first keeps them with the call (``engine.stored.StoredVault``): each text's are read once,
+        and a text nothing was restored in is the very text its loose read read."""
+        from latet.engine.guard import name_words  # the guard reads a vault: asked for here, never at import
+
+        return name_words(text)
+
+    def restored_from(self, text: str, restored: Restored) -> None:
+        """``restored`` was made of ``text`` by a check (``Engine.unmask_checked``), which reads it next: here nothing
+        is kept, each text being read at each ask. A vault that keeps a call's texts read (``engine.stored``) reads the
+        restored text's words and windows again only around its replacements."""
+
+    def covered(self, text: str) -> bool:
+        """Whether ``loose_claims`` and ``fake_part`` answer for every loose key and word of ``text``: here always, as
+        every value is in memory. A vault that keeps most of its values elsewhere (``engine.stored.StoredVault``)
+        answers for each text by itself, and for its whole call at once:
+
+        - by text: no for a text its call never asked for, one it may not ask its store about, or one at or after the
+          text where the call's share of loose keys ran out (its windows cut, or their lookup past its bounds); a text
+          read whole before that stays covered;
+        - by call: no for every text once the call's lookups of the exact restore read past their bounds or dropped
+          windows, once a lookup of loose keys, words or runs went unanswered or ran out (``retired_as_written``), or
+          while the store's loose keys are not all made. These count for the lookups made later in the same call too
+          (``Masker.known_in`` of a run, ``retired_as_written``): asked again after them, it answers no once they ran
+          out (``Engine.unmask_checked``'s ``admit``, Ruling R18).
+
+        "The call" is one attempt: a retry after a refresh found the store changed (the applications API's second
+        attempt, ``StoredVault.refresh(anew=True)``, Ruling R31) reads its texts again with a budget of its own, and
+        answers by what that attempt read alone."""
+        return True
+
+    def loose_windows(self, text: str) -> list[Window]:
+        """The windows of ``text`` (``loose.windows``: those that may be a key, an ASCII digit in each) whose keys
+        ``loose_claims`` is asked for: here every one. A vault that asks its store for them bounds them by its call's
+        budget (``engine.stored.StoredVault``), so that a text of millions of windows costs no more than the budget
+        allows, and says such a text not ``covered``."""
+        return windows(text)
+
+    def retired_as_written(self, run: str) -> bool:
+        """Whether ``run``, as written, is a fake retired before loose keys were kept, whose loose keys were never
+        retired with it (design §1, "Fakes retired before the migration"): a loose match on such a run is never
+        restored (``Engine.unmask_checked``). Never here: this vault holds no fake retired before then, and retires
+        the loose keys of every fake it forgets (``_retire_loose``). A server's vault reads the strings its store
+        retired (``engine.stored.StoredVault``), and answers True where it cannot tell (its store could not be read, or
+        the call's lookups ran out): a run it cannot clear is never restored."""
+        return False
+
+    def _loose_taken(self, etype: str, original: str, candidate: str) -> bool:
+        """Whether ``candidate``, a fake drawn for ``original`` (each as it reads), shares a loose key with a value the
+        vault knows (``original`` too), a fake it forgot, or another value's fake: a model that regrouped it would
+        bring back another value, or read a real one. A fake of the same value in another layout (`333 123 4567` and
+        `3331234567`, their loose keys equal) has the same digits by construction (``_seed``), and is no other
+        value's. For the kinds of ``LOOSE_TYPES`` alone. A vault that keeps most of its values elsewhere asks its
+        store (``engine.stored.StoredVault``)."""
+        if etype not in LOOSE_TYPES:
+            return False
+        own = {key for key, _ in loose_keys(etype, original, self.phone_regions)}
+        value = loose_key(original)
+        index = self._loose()
+        for key, _ in loose_keys(etype, candidate, self.phone_regions):
+            if key in own or key in index.values or key in self._retired_loose:
+                return True
+            # Another value's fake has it; two values of no key of their own (no ASCII digit) are never one.
+            if any(other != value or not value for _, _, other in index.fakes.get(key, ())):
+                return True
+        return False
+
+    def _loose(self) -> _LooseIndex:
+        """What ``loose_claims`` and ``fake_part`` read: made from every entity the first time it is read (and again
+        if its phones' regions changed since), then kept current in place as entities join and leave the vault
+        (``_keyed``), never made again by a draw."""
+        index = self._loose_index
+        if index is not None and index.regions == self.phone_regions:
+            return index
+        with self._lock:
+            index = self._loose_index
+            if index is None or index.regions != self.phone_regions:
+                index = _LooseIndex(tuple(self.phone_regions))
+                for entity in self._by_key.values():
+                    index.add(entity)
+                self._loose_index = index
+            return index
+
+    def _retire_loose(self, entity: Entity, kept: Entity | None = None) -> None:
+        """The loose keys of ``entity``'s fake, which leaves its entry (forgotten here or by another process, drawn
+        anew, replaced by another process's), retired for the life of the process (under the lock); but those of the
+        fake ``kept`` in its place, which stay the entry's."""
+        if entity.etype not in LOOSE_TYPES:
+            return
+        keys = {key for key, _ in loose_keys(entity.etype, as_read(entity)[0], self.phone_regions)}
+        if kept is not None:
+            keys -= {key for key, _ in loose_keys(kept.etype, as_read(kept)[0], self.phone_regions)}
+        self._retired(keys)
+
+    def _retired(self, keys: set[str]) -> None:
+        """``keys``, the loose keys of a fake that left its entry, retired in memory (under the lock): for the life of
+        the process here. A vault whose store keeps them retired keeps the newest alone (``engine.stored``)."""
+        self._retired_loose.update(keys)
+
+    def start_afresh(self) -> None:
+        """The vault, emptied of every value (``forget``), as a new one: the loose keys of the fakes it forgot let go,
+        so that a value met again gets the fake it got first. Only for a vault emptied together with every text that
+        held its fakes, where no model can write an old fake back (the tutorial's Start over: its history emptied, a
+        new conversation, the pretend model made new); refused while it holds a value. An API key's vault, whose store
+        keeps them for every instance, refuses (``engine.stored.StoredVault``)."""
+        with self._lock:
+            if self._by_key:
+                raise MaskingError("the vault still holds values: forget them first")
+            self._retired_loose.clear()
 
     # --- interning -------------------------------------------------------------------------------
 
@@ -573,6 +933,7 @@ class Vault:
             whole = restored_whole(etype, eclass)
             refused = 0  # fakes the store refused: another process's
             for counter, candidate in self._draws(etype, eclass, original, domain_surrogate, generate, reads):
+                loose = (original, candidate)  # the value and the fake as they read, for ``_loose_taken``
                 if reads is not None:
                     # As it reads, the fake is none of the values the vault knows nor of their fakes, nor in the text,
                     # as any fake is none: the model would read a real name, or write one that comes back as another
@@ -583,11 +944,13 @@ class Vault:
                         or (context and _occurs(candidate, context, whole))
                     ):
                         continue
+                    loose = (reads, candidate)
                     candidate = written_like(candidate, original, reads)
                 if (
                     _shows(candidate, original)
                     or self._taken(candidate)
                     or (context and _occurs(candidate, context, whole))
+                    or self._loose_taken(etype, *loose)
                 ):
                     continue
                 entity = Entity(
@@ -629,8 +992,13 @@ class Vault:
             if domain and domain.lower() not in PUBLIC_MAIL_DOMAINS:
                 domain_surrogate = self.intern("DOMAIN", EntityClass.PII, domain.lower(), rule=entity.rule).surrogate
         refused = 0
+        _, value = as_read(entity)
         for counter, candidate in self._draws(entity.etype, entity.eclass, entity.original, domain_surrogate, None):
-            if _shows(candidate, entity.original) or self._taken(candidate):
+            if (
+                _shows(candidate, entity.original)
+                or self._taken(candidate)
+                or self._loose_taken(entity.etype, value, candidate)
+            ):
                 continue
             drawn = replace(entity, surrogate=candidate, counter=counter)
             try:
@@ -641,10 +1009,13 @@ class Vault:
                     break
                 continue
             except EntryGone:
+                self._retire_loose(entity)
                 self._unindex(entity)  # forgotten by another process: known here no more
                 return
+            new = kept if kept is not None else drawn
+            self._retire_loose(entity, new)  # the old fake leaves its entry
             self._unindex(entity)
-            self._index(kept if kept is not None else drawn)
+            self._index(new)
             return
         log.warning("vault entry %s keeps a fake that shows its value: no other could be drawn", entity.id)
 
@@ -687,6 +1058,11 @@ class Vault:
 
         def draw(counter: int, grow: int = 0, wide: int = 0) -> str:
             return self._generate(etype, eclass, original, counter, domain_surrogate, generate, grow, reads, wide)
+
+        if self.chosen is not None and generate is None and reads is None:
+            first = self.chosen(etype, original, domain_surrogate)
+            if first is not None:
+                yield 0, first  # then the drawn ones, from the first counter, as without it
 
         if eclass == EntityClass.STRUCT:
             for grow in range(_MAX_GROWTH + 1):
@@ -786,6 +1162,12 @@ class Vault:
         else:
             self._by_key[key] = entity
             self.chars += value_chars(entity)
+        index = self._loose_index
+        if index is not None and old is not entity:  # kept current in place: the new one first, then the old one out
+            if entity is not None:
+                index.add(entity)
+            if old is not None:
+                index.remove(old)
 
     def _index(self, entity: Entity) -> None:
         self._place(entity)

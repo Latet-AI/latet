@@ -68,7 +68,7 @@ _HEX = re.compile(r"[0-9A-Fa-f]{48}")
 # Each where a token starts, never inside a path (src/models/user.py, ~/projects/app). A prefix that begins words too
 # (file_read, a file-based cache, vs_code) names an id only before the 20 letters and digits or more its ids have;
 # prefixes that are common words (run_, thread_, batch_) are left out.
-_RESOURCE_ID = re.compile(
+RESOURCE_ID = re.compile(
     r"(?<![A-Za-z0-9_/-])(?:"
     r"(?:conv_|resp_|cntr_|cfile_|vsfb_|asst_|pmpt_|msgbatch_|ftjob-)[A-Za-z0-9]"
     r"|(?:file-|file_|upload_|skill_|container_|vs_)[A-Za-z0-9]{20}"
@@ -247,7 +247,7 @@ def _path(segments: tuple[str, ...]) -> str:
 
 
 def _text(text: str) -> str | None:
-    if _RESOURCE_ID.search(text):  # first: an ARN holds a service's name after a colon (arn:aws:s3:...)
+    if RESOURCE_ID.search(text):  # first: an ARN holds a service's name after a colon (arn:aws:s3:...)
         return RESOURCE
     if _URI.search(text) or _SCHEME.search(text):
         return DESTINATION

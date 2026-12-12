@@ -5,6 +5,7 @@ import {
   personalDraftOf,
   personalOf,
   protectionOf,
+  REPO_KEYS,
   ruleLayer,
   samePersonal,
   sameSettings,
@@ -51,6 +52,18 @@ describe('project drafts', () => {
     expect(personalOf(personalDraftOf({ unknown_members: 'ask' }))).toEqual({ unknown_members: 'ask' })
     expect(sameSettings(draftOf({ unknown_members: 'ask' }), draftOf({ unknown_members: 'refuse' }))).toBe(false)
     expect(settingsOf(draftOf({ unknown_members: 'check' as never }), false)).toEqual({})
+  })
+
+  it('saves back what a tool call where a fake may be left gets there, which no editor of a project sets', () => {
+    // Dropped, a save of the project's latet.yaml or of your settings for it would take the hold away unseen.
+    expect(REPO_KEYS).toContain('leftovers')
+    expect(settingsOf(draftOf({ leftovers: 'hold', terms: [] }), true)).toEqual({ leftovers: 'hold' })
+    expect(personalOf(personalDraftOf({ leftovers: 'report', allow_values: ['billing-dev'] }))).toEqual({
+      leftovers: 'report',
+      allow_values: ['billing-dev'],
+    })
+    expect(sameSettings(draftOf({ leftovers: 'hold' }), draftOf({}))).toBe(false)
+    expect(settingsOf(draftOf({ leftovers: 'stop' as never }), false)).toEqual({})
   })
 
   it('compares drafts by what they would save', () => {

@@ -60,6 +60,7 @@ export const FIELD_SECTIONS = {
   dump_guard: ANCHORS.data,
   images: ANCHORS.data,
   unknown_members: ANCHORS.data,
+  leftovers: ANCHORS.data,
   ocr: ANCHORS.data,
   terms: ANCHORS.terms,
   recognizers: ANCHORS.recognizers,
@@ -125,7 +126,8 @@ export function projectTabOf(anchor: string): ProjectTab {
 /**
  * The section each of your own settings for a project is edited in. What the page does not edit (the personal-data
  * types and countries, the phone regions, private IP addresses, name detection, reading the text in images, the
- * secret rules turned off) is saved back as it is, and never differs.
+ * secret rules turned off, new request members, tool calls where a fake may be left) is saved back as it is, and never
+ * differs.
  */
 export const PROJECT_FIELD_SECTIONS = {
   enabled: PROJECT_ANCHORS.protection,

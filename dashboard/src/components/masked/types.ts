@@ -1,5 +1,6 @@
 import type { Module, Via } from '../../api/types'
 import type { ViewClass } from '../../lib/labels'
+import type { LeftoverReason } from '../../lib/leftovers'
 
 export type Side = 'original' | 'sent' | 'model' | 'agent'
 
@@ -41,6 +42,11 @@ export interface SpanInfo {
    * sensitive must all name, or the request stops again on the one left.
    */
   texts?: string[]
+  /**
+   * A place of an answer where a fake may be left, and why: nothing was put back there, so `sent` and `original` are
+   * the text as the model wrote it and as your agent got it, the same text. Not a value: no footnote, no vault entry.
+   */
+  leftover?: LeftoverReason
 }
 
 /** A highlighted range of a text, in UTF-16 offsets. */

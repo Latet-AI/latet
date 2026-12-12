@@ -80,6 +80,7 @@ const REASONS: Record<string, string> = {
   'local-reviewer': tk('ee.reports.reasons.localReviewer'),
   'live-reviewer': tk('ee.reports.reasons.liveReviewer'),
   'settings-changed': tk('ee.reports.reasons.settingsChanged'),
+  leftover: tk('ee.reports.reasons.leftover'),
   'aws-signing': tk('ee.reports.reasons.awsSigning'),
   'route-bypass': tk('ee.reports.reasons.routeBypass'),
   'outbound-tool': tk('ee.reports.reasons.outboundTool'),

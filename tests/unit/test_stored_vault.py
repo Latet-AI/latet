@@ -6,6 +6,7 @@ answer masks nothing."""
 import asyncio
 import contextlib
 import dataclasses
+import hashlib
 import itertools
 import json
 import threading
@@ -19,20 +20,33 @@ import httpx
 import pytest
 
 from latet.config import Config
+from latet.engine import guard, lookup, stored
 from latet.engine import known as known_module
-from latet.engine import stored
 from latet.engine.anchors import anchor
 from latet.engine.build import build, build_masker
+from latet.engine.detectors.pii import DEFAULT_PHONE_REGIONS
+from latet.engine.guard import Place, Unmasked
+from latet.engine.loose import LOOSE_TYPES, NO_CLAIMS, Window, loose_key, may_be_key, national_key, windows
 from latet.engine.pipeline import Engine, Session
 from latet.engine.rehydrate import restore_text
-from latet.engine.stored import EVICT_SHARE, WORKING_VALUES, StoredVault, VaultUnread
+from latet.engine.stored import EVICT_SHARE, LOOSE_ROLES, WORKING_VALUES, StoredVault, VaultUnread
 from latet.engine.types import EntityClass, SlotKind
-from latet.engine.vault import Entity, FakeTaken, MaskingError, Vault, fake_reading
+from latet.engine.vault import (
+    Entity,
+    FakeTaken,
+    MaskingError,
+    Vault,
+    as_read,
+    fake_parts,
+    fake_reading,
+    loose_keys,
+)
 from latet.gateway.app import GatewayConfig, create_app
 from latet.gateway.lease import ExchangeLease
 from latet.gateway.mediate import Mediator
 from latet.gateway.routes import Upstream
 from latet.server.settings import KEY_WORKING_VALUES, ServerSettings
+from latet.server.vault import _KEY_FAMILIES, LOOSE_FAMILIES, LooseRow
 
 from ..conftest import ROOT_KEY
 from .test_short_secrets import (
@@ -94,6 +108,11 @@ class _Store:
         self.count = 0
         self._lock = threading.RLock()
         self._together: dict[int, _Together] = {}
+        # The fakes that left their entry (forgotten, given anew), as written, and their loose keys, each with its
+        # retired kind: what ``PgVaultStore`` keeps of them (``vault_strings``' `retired`, ``vault_loose``).
+        self.retired_fakes: set[str] = set()
+        self.retired_loose: set[tuple[str, str]] = set()
+        self.loose_ready = True  # its keys are read from its rows themselves: always all made
 
     def _asked(self, name: str) -> None:
         self.calls.append(name)
@@ -148,11 +167,25 @@ class _Store:
     def replace_fake(self, old: Entity, new: Entity) -> Entity | None:
         with self._lock:
             self.rows[old.id] = new
+            self._retire(old, new)
         return None
 
     def forget_entity(self, entity_id: str) -> None:
         with self._lock:
-            self.rows.pop(entity_id, None)
+            gone = self.rows.pop(entity_id, None)
+            if gone is not None:
+                self._retire(gone)
+
+    def _retire(self, gone: Entity, kept: Entity | None = None) -> None:
+        """``gone``'s fake, which leaves its entry, retired as written and by its loose keys, as ``PgVaultStore``
+        retires them; but the keys of the fake ``kept`` in its place, which stay the entry's."""
+        self.retired_fakes.update(fake for fake in (gone.surrogate, fake_reading(gone)) if fake is not None)
+        staying = {key for key, kind in self._loose_of(kept) if kind.startswith("fake-")} if kept is not None else set()
+        self.retired_loose.update(
+            (key, f"retired-{kind.removeprefix('fake-')}")
+            for key, kind in self._loose_of(gone)
+            if kind in ("fake-full", "fake-national") and key not in staying
+        )
 
     def load_review(self, key: bytes) -> None:
         return None
@@ -224,6 +257,57 @@ class _Store:
 
     def backfill_words(self) -> int:
         return 0
+
+    # --- the loose keys, as ``PgVaultStore`` keeps them (``vault_loose``) -----------------------------
+
+    def loose_hash(self, key: str, kind: str) -> bytes:
+        """A plain digest of the key under its kind's label: ``PgVaultStore``'s is keyed."""
+        if kind not in LOOSE_FAMILIES:
+            raise ValueError(f"a loose key's kind is one of {', '.join(LOOSE_FAMILIES)}")
+        return hashlib.sha256(f"loose-{kind}\x00{key}".encode()).digest()
+
+    @staticmethod
+    def _loose_of(e: Entity) -> list[tuple[str, str]]:
+        """``e``'s loose keys, each with the kind of its row, as ``PgVaultStore._loose_of`` makes them: its fake's,
+        then its value's, for an entry of ``LOOSE_TYPES``."""
+        if e.etype not in LOOSE_TYPES:
+            return []
+        fake, value = as_read(e)
+        return [(key, f"fake-{kind}") for key, kind in loose_keys(e.etype, fake, DEFAULT_PHONE_REGIONS)] + [
+            (key, f"value-{kind}") for key, kind in loose_keys(e.etype, value, DEFAULT_PHONE_REGIONS)
+        ]
+
+    def loose_rows(self, keys, *, fresh: bool = False) -> dict[str, list[LooseRow]]:
+        self._asked("loose_rows")
+        asked = set(keys)
+        found: dict[str, list[LooseRow]] = {}
+        for e in self._all():
+            own = loose_key(as_read(e)[1])
+            for key, kind in self._loose_of(e):
+                if key in asked:
+                    value = self.loose_hash(own, "value-full") if kind.startswith("fake-") and own else None
+                    found.setdefault(key, []).append(LooseRow(e.id, kind, value))
+        for key, kind in self.retired_loose:
+            if key in asked:
+                found.setdefault(key, []).append(LooseRow(None, kind, None))
+        for rows in found.values():
+            rows.sort(key=lambda row: (row.kind, row.entity_id or ""))
+        return found
+
+    def part_words(self, words) -> set[str]:
+        self._asked("part_words")
+        parts = {part for e in self._all() if e.etype == "PERSON" for part in fake_parts(e)}
+        return {word for word in words if word.casefold() in parts}
+
+    def retired_strings(self, runs) -> set[str]:
+        self._asked("retired_strings")
+        return {run for run in runs if run in self.retired_fakes}
+
+    def backfill_loose(self) -> int:
+        return 0
+
+    def loose_complete(self) -> bool:
+        return self.loose_ready
 
     def paged(self, offset, limit, *, etype=None, eclass=None, of_types=None, of_ids=None):
         self._asked("paged")
@@ -790,15 +874,16 @@ def test_a_conversation_held_for_its_answer_stays_in_memory_until_the_answer_end
 
 
 def test_what_conversations_hold_is_bounded_by_the_working_set():
-    """Review round 2: forty conversations of a key answered at once, fifty values each, on a working set of a hundred:
-    what they hold for their answers is a working set at most, the oldest holds lapsing first."""
+    """Review round 2: forty conversations of a key answered at once, fifty values each (forty-nine addresses and the
+    domain they share, which each is shown with them: ``Engine.show``), on a working set of a hundred: what they hold
+    for their answers is a working set at most, the oldest holds lapsing first."""
     store = _Store()
     vault = _vault(store)
     engine = _engine(vault)
     sessions = []
     for c in range(40):
         session = Session(f"conversation-{c}", kept=False)
-        for n in range(50):
+        for n in range(49):
             engine.mask_text(f"write to c{c:02d}.person{n:03d}@acme.it", SlotKind.USER_TEXT, session)
         engine.hold(session)
         sessions.append(session)
@@ -2630,3 +2715,881 @@ def test_a_base_made_apart_is_weighed_while_made_and_handed_over_only_to_its_own
     else:
         assert shared.base is not old.base and not shared.delta and len(shared) == 23
     assert vault.whole_count == 23
+
+
+# --- the loose keys, asked of the store (Task 7: ``loose_claims``, ``fake_part``, ``covered``) -------------------------
+
+SPACED_IBAN = "IT60 X054 2811 1010 0000 0123 456"  # as a person writes it (``IBAN``: one run)
+LIVE_KEY = "latet_lk_" + "Ab3-xY9_" * 5 + "Qz7"  # a live launch key's shape (``response_guard``): 43 after its prefix
+_LOOSE_CALLS = ("loose_rows", "part_words", "retired_strings")
+
+
+def _loose_calls(store: _Store) -> list[str]:
+    return [call for call in store.calls if call in _LOOSE_CALLS]
+
+
+def _let_go(vault: StoredVault, *entities: Entity) -> None:
+    """``entities`` out of the vault's memory, in its store alone (``_many``: its working set taken by others)."""
+    _many(vault, start=5000)
+    assert not any(_held(vault, entity) for entity in entities)
+
+
+def _compact(entity: Entity) -> str:
+    """``entity``'s fake regrouped, its spaces taken out: a model's layout of it."""
+    return entity.surrogate.replace(" ", "")
+
+
+def _draws(vault: StoredVault, monkeypatch: pytest.MonkeyPatch, *candidates: str) -> None:
+    """The vault's next value drawn as ``candidates``, in order: the fakes it tries (as tests/unit/test_vault_loose.py
+    draws them)."""
+    monkeypatch.setattr(vault, "_draws", lambda *args: iter(enumerate(candidates)))
+
+
+def test_prefetch_asks_loose_keys_once():
+    """The loose keys of the windows of a call's texts, their words of three letters or more (``fake_part``) and the
+    runs a restore may ask about as written (``retired_as_written``) are asked of the store at once for every text the
+    call asked fakes for (``prefetch_fakes``): one ``loose_rows``, one ``part_words``, one ``retired_strings``, however
+    many texts; and only once a text is checked, never for an unmask (``Engine.unmask`` asks none of them)."""
+    store = _Store()
+    vault = _vault(store)
+    engine = _engine(vault)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    card = vault.intern("CREDIT_CARD", EntityClass.PII, "4539 1488 0343 6467")
+    phone = vault.intern("PHONE", EntityClass.PII, "+39 333 1234567")
+    person = vault.intern("PERSON", EntityClass.NER, NAME, rule="ner")
+    _let_go(vault, iban, card, phone, person)
+    first = person.surrogate.split()[0]
+    texts = [f"line {n}: IBAN {_compact(iban)}, card {_compact(card)}" for n in range(20)]
+    texts.append(f"Dear {first}, call {phone.surrogate}")
+    store.calls.clear()
+    with vault.holding():
+        vault.prefetch(texts)
+        vault.prefetch_fakes(texts)
+        assert engine.unmask(texts[0])[1] == 0 and not _loose_calls(store)
+        checked = [engine.unmask_checked(text) for text in texts]
+    assert _loose_calls(store) == ["loose_rows", "part_words", "retired_strings"]
+    compact, number = SPACED_IBAN.replace(" ", ""), "4539148803436467"
+    assert [(c.text, c.loose, c.unrestored) for c in checked[:20]] == [
+        (f"line {n}: IBAN {compact}, card {number}", 2, []) for n in range(20)
+    ]
+    last = checked[-1]
+    assert last.text == f"Dear {first}, call +39 333 1234567" and last.restored == 1
+    assert last.unrestored == [Place("PERSON", "NER", 5, 5 + len(first), "name-part")]
+
+
+def test_claims_come_from_the_call():
+    """Within a call, a loose key's claims are the store's rows of it, the entities of its fakes read by their ids
+    (``by_ids``, not brought into memory); outside a call, memory's, which holds a working set alone."""
+    store = _Store()
+    vault = _vault(store)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    _let_go(vault, iban)
+    key, value = loose_key(iban.surrogate), loose_key(SPACED_IBAN)
+    text = f"IBAN {_compact(iban)}, or {SPACED_IBAN.replace(' ', '')}"
+    assert vault.loose_claims(key) == NO_CLAIMS and vault.loose_claims(value) == NO_CLAIMS
+    store.calls.clear()
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        claims = vault.loose_claims(key)
+        assert [(e.id, e.original, kind) for e, kind in claims.fakes] == [(iban.id, SPACED_IBAN, "full")]
+        assert not claims.value_taken and not claims.retired
+        taken = vault.loose_claims(value)
+        assert taken.fakes == () and taken.value_taken and not taken.retired
+        assert vault.loose_claims("0" * 12) == NO_CLAIMS  # no window of the text: memory's, which knows none
+    assert "by_ids" in store.calls and not _held(vault, iban)
+    assert vault.loose_claims(key) == NO_CLAIMS  # the call over: memory's again
+
+
+def test_fake_part_from_the_call():
+    """A word of a person's fake out of memory is a part within a call that asked the text's words (``part_words``),
+    whatever its case; a word of its value is none."""
+    store = _Store()
+    vault = _vault(store)
+    person = vault.intern("PERSON", EntityClass.NER, NAME, rule="ner")
+    _let_go(vault, person)
+    first = person.surrogate.split()[0]
+    assert not vault.fake_part(first.casefold())  # memory's: it holds it no longer
+    with vault.holding():
+        vault.prefetch_fakes([f"Dear {first}, from Ferruccio"])
+        assert vault.fake_part(first.casefold()) and vault.fake_part(first.upper())
+        assert not vault.fake_part("ferruccio") and not vault.fake_part("from")
+    assert store.calls.count("part_words") == 1
+
+
+def test_covered_false_past_the_budget(monkeypatch):
+    """A text is covered once its call asked its keys and words whole, within its bounds: not outside a call, not for a
+    text the call never asked for, not once the call reads past a bound (``LookupBudget.relax``), nor while the store's
+    loose keys are not all made (``loose_ready``); nor where its words, or the rows its keys find, pass the budget."""
+    store = _Store()
+    vault = _vault(store)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    _let_go(vault, iban)
+    text = f"IBAN {_compact(iban)}"
+    assert not vault.covered(text)
+    with vault.holding():
+        assert not vault.covered(text)
+        vault.prefetch_fakes([text])
+        assert vault.covered(text) and not vault.covered("another text")
+        call = vault._call()
+        assert call is not None and call.lookup.covered()
+        call.lookup.relax()
+        assert not call.lookup.covered() and not vault.covered(text)
+    store.loose_ready = False
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        assert not vault.covered(text)
+    store.loose_ready = True
+    budget = lookup.LookupBudget()
+    budget.windows_off = True
+    assert not budget.covered()
+    # Words past what the budget leaves (each asked by one hash), in a text of no window (none with a digit): that
+    # text's words are not asked, the texts before it in the call are; the text is not covered, the one read whole
+    # before it is (Ruling R27: the cut is the text's own, nothing call-wide dropped).
+    words = ", ".join(f"word{chr(97 + n % 26)}{chr(97 + n // 26)}x" for n in range(200))
+    assert not windows(words)
+    with vault.holding():
+        vault.prefetch_fakes([text, words])
+        call = vault._call()
+        assert call is not None
+        monkeypatch.setattr(lookup, "LOOKUP_WORD_ROLES", call.lookup.words + 199)
+        assert not vault.covered(words) and call.lookup.loose_cut and not call.lookup.loose_off
+        assert not call.lookup.past and call.lookup.covered()
+        assert vault.loose_claims(loose_key(iban.surrogate)).fakes and vault.covered(text)
+    monkeypatch.undo()
+    # The rows its keys find past the candidates a call reads (a value's row, a fake's row and its entity): none kept.
+    value = f"IBAN {SPACED_IBAN.replace(' ', '')}"
+    for asked, rows in ((value, 0), (text, 1)):
+        store.calls.clear()
+        with vault.holding():
+            vault.prefetch_fakes([asked])
+            call = vault._call()
+            assert call is not None
+            monkeypatch.setattr(lookup, "LOOKUP_CANDIDATES", call.lookup.candidates + rows)
+            assert not vault.covered(asked) and call.lookup.loose_cut and not call.lookup.past
+            assert vault.loose_claims(loose_key(iban.surrogate)) == NO_CLAIMS  # memory's: none kept from the store
+        assert "loose_rows" in store.calls
+        monkeypatch.undo()
+
+
+def test_coverage_keeps_the_readiness_the_rows_were_read_with():
+    """Task 7's review 1: whether the store's loose keys were all made (``loose_ready``) is read before its rows are,
+    and kept with the call: rows read while some keys were missing (an old fake with no row yet) never cover a text,
+    though the background fill makes them meanwhile (until a refresh reads them again); rows read while they were all
+    made cover it only while they still are."""
+    store = _Store()
+    vault = _vault(store)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    _let_go(vault, iban)
+    key, text = loose_key(iban.surrogate), f"IBAN {_compact(iban)}"
+    store.calls.clear()
+    store.loose_ready = False
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        assert vault.loose_claims(key).fakes and not vault.covered(text)  # rows read while not all made
+        store.loose_ready = True  # the fills made them meanwhile
+        assert not vault.covered(text) and store.calls.count("loose_rows") == 1
+        store.current = lambda: True  # type: ignore[method-assign]
+        assert vault.refresh()  # read again, as the store is now
+        store.current = lambda: False  # type: ignore[method-assign]
+        assert vault.covered(text) and store.calls.count("loose_rows") == 2
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        assert vault.covered(text)  # rows read while all made
+        store.loose_ready = False
+        assert not vault.covered(text)
+    # The fill done while the rows are read: what was read may predate it, so readiness is read first.
+    rows = store.loose_rows
+
+    def filled_meanwhile(keys):
+        store.loose_ready = True
+        return rows(keys)
+
+    store.loose_rows = filled_meanwhile  # type: ignore[method-assign]
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        assert vault.loose_claims(key).fakes and store.loose_ready and not vault.covered(text)
+
+
+def test_covered_false_for_an_unsafe_text():
+    """A text that holds a live launch key is never covered, and the store is asked nothing of it (N-2): its keys, its
+    words and its runs are memory's alone, so a fake regrouped in it is left as written, the text not checked."""
+    store = _Store()
+    vault = _vault(store)
+    engine = _engine(vault)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    text = f"IBAN {_compact(iban)}, key {LIVE_KEY}"
+    store.calls.clear()
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        done = engine.unmask_checked(text)
+        assert not vault.covered(text)
+    assert not _loose_calls(store)
+    start = text.index(_compact(iban))
+    assert (done.text, done.loose) == (text, 0)
+    assert done.unrestored == [  # memory's claims (it holds the IBAN): the fake left as written, reported
+        Place("", "", 0, len(text), "not-checked"),
+        Place("IBAN", "PII", start, start + len(_compact(iban)), "ambiguous"),
+    ]
+
+
+def test_a_loose_key_counts_the_hashes_a_server_asks_it_by():
+    """``LOOSE_ROLES``, what a loose key costs a call's budget, is the number of hashes a server's store asks each key
+    by (``PgVaultStore.loose_rows``, one for each family of ``_KEY_FAMILIES``)."""
+    assert len(_KEY_FAMILIES) == LOOSE_ROLES
+
+
+def test_a_table_of_digits_is_bounded(monkeypatch):
+    """Review Focus 3: a text of 10,000 lines of numbers has more windows than a call's budget asks for (each key asked
+    by ``LOOSE_ROLES`` hashes, within ``LOOKUP_WORD_ROLES``): they are made no further than the budget, none is asked of
+    the store, and the text comes back as it was, in time, not checked. The engine and the guard read the windows the
+    vault made (``Vault.loose_windows``), never the text's whole."""
+    store = _Store()
+    vault = _vault(store)
+    engine = _engine(vault)
+    lines = [" ".join(f"{(n * 7919 + column * 104729) % 10000:04d}" for column in range(10)) for n in range(10_000)]
+    text = "\n".join(lines)
+    read: list[int] = []
+    windows_of = vault.loose_windows
+
+    def spied(asked: str) -> list[Window]:
+        found = windows_of(asked)
+        read.append(len(found))
+        return found
+
+    monkeypatch.setattr(vault, "loose_windows", spied)
+    store.calls.clear()
+    began = time.monotonic()
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        done = engine.unmask_checked(text)
+        call = vault._call()
+        assert call is not None
+        budget = call.lookup
+        assert not vault.covered(text)
+        # The windows the call made, cut at what its budget left after the text's words.
+        assert read == [len(call.windows_of[text])] and read[0] < lookup.LOOKUP_WORD_ROLES // LOOSE_ROLES
+    took = time.monotonic() - began
+    assert done.text == text and done.unrestored == [Place("", "", 0, len(text), "not-checked")]
+    assert budget.loose_cut and budget.covered()  # the text's own cut (Ruling R27): nothing call-wide dropped
+    assert budget.loose_windows <= lookup.LOOKUP_WORD_ROLES // LOOSE_ROLES + 1
+    assert "loose_rows" not in store.calls
+    assert took < 10, took
+    # A text no call asked for is read no further either (the guard's, an unmask outside a call).
+    began = time.monotonic()
+    assert len(vault.loose_windows("1 " * 200_000)) <= lookup.LOOKUP_WORD_ROLES // LOOSE_ROLES
+    assert time.monotonic() - began < 2
+    # The guard reads them so too, for the fakes of the masked text given with the answer (``shown``).
+    phone = vault.intern("PHONE", EntityClass.PII, "+39 333 1234567")
+    shown = f"call {phone.surrogate}"
+    read.clear()
+    with vault.holding():
+        vault.prefetch_fakes(["no number here", shown])
+        assert engine.unmask_checked("no number here", shown).unrestored == []
+    assert len(read) == 2
+
+
+def test_a_regrouped_fake_out_of_memory_is_restored_from_the_table():
+    """The loose restore of a fake the store alone holds (an IBAN regrouped, out of scope), in the model's layout; a
+    run that is, as written, a fake the store retired before its loose keys were kept, is left as written and reported
+    (Ruling R19, ``retired_strings``), as is one a forget retired meanwhile (``forgotten``, Ruling R11)."""
+    store = _Store()
+    vault = _vault(store)
+    engine = _engine(vault)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    _let_go(vault, iban)
+    text = f"IBAN: {_compact(iban)}."
+    with vault.holding():
+        vault.prefetch(texts := [text])
+        vault.prefetch_fakes(texts)
+        done = engine.unmask_checked(text)
+    assert (done.text, done.loose, done.unrestored) == (f"IBAN: {SPACED_IBAN.replace(' ', '')}.", 1, [])
+    store.retired_fakes.add(_compact(iban))  # as written: a fake retired before the table kept its keys
+    with vault.holding():
+        vault.prefetch(texts)
+        vault.prefetch_fakes(texts)
+        assert vault.retired_as_written(_compact(iban)) and not vault.retired_as_written(iban.surrogate)
+        done = engine.unmask_checked(text)
+    start = text.index(_compact(iban))
+    assert (done.text, done.loose) == (text, 0)
+    assert done.unrestored == [Place("IBAN", "PII", start, start + len(_compact(iban)), "ambiguous")]
+    assert vault.retired_as_written("anything")  # outside a call: it cannot tell
+
+
+def test_a_new_fake_avoids_loose_keys_the_store_knows(monkeypatch):
+    """A fake drawn on a server shares no loose key with another value's fake, a value, or a fake a forget retired, as
+    the store's rows say (``loose_rows``), whatever memory holds: the vault that draws it holds none of them. A fake of
+    the same value in another layout (their keys equal by construction) is no other value's."""
+    store = _Store()
+    keeper = _vault(store)
+    first = keeper.intern("PHONE", EntityClass.PII, "+39 333 1234567")
+    gone = keeper.intern("PHONE", EntityClass.PII, "+39 333 7654321")
+    store.forget_entity(gone.id)
+    vault = StoredVault(ROOT_KEY, store, working=0, held_at_most=0, on_insert=store.save_entity)
+    assert not _held(vault, first) and not vault._retired_loose
+
+    def regrouped(phone: str) -> str:
+        digits = loose_key(phone)
+        return f"+{digits[:2]} {digits[2:5]}-{digits[5:8]}-{digits[8:]}"
+
+    taken = [regrouped(first.surrogate), regrouped(first.original), regrouped(gone.surrogate)]
+    for n, candidate in enumerate(taken):
+        free = f"+39 320 98765{n:02d}"
+        _draws(vault, monkeypatch, candidate, free)
+        assert vault.intern("PHONE", EntityClass.PII, f"+39 351 12345{n:02d}").surrogate == free
+    # The national number alone, written without the country code.
+    national = national_key(first.surrogate, DEFAULT_PHONE_REGIONS)
+    assert national is not None
+    _draws(vault, monkeypatch, f"{national[:3]} {national[3:]}", "320 1112233")
+    assert vault.intern("PHONE", EntityClass.PII, "351 7654321").surrogate == "320 1112233"
+    # One value in two layouts: their fakes share their digits, as they always did.
+    monkeypatch.undo()  # its own draws again
+    a = keeper.intern("PHONE", EntityClass.PII, "333 555 4321")
+    b = vault.intern("PHONE", EntityClass.PII, "3335554321")
+    assert loose_key(b.surrogate) == loose_key(a.surrogate)
+
+
+def test_a_stored_vault_never_lets_its_retired_keys_go():
+    """``Vault.start_afresh`` is a computer's (the tutorial's): an API key's vault, emptied, keeps its forgotten fakes'
+    keys retired, as its store does for every instance."""
+    store = _Store()
+    vault = _vault(store, working=10)
+    gone = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    store.forget_entity(gone.id)
+    vault.forgotten([gone.id])
+    with pytest.raises(MaskingError, match="keeps its retired"):
+        vault.start_afresh()
+    assert vault.loose_claims(loose_key(gone.surrogate)).retired
+
+
+def test_a_fake_that_left_its_entry_is_retired_in_memory_and_one_let_go_is_not():
+    """Ruling R11 where a stored vault drops a fake from memory: one its store forgot (``forgotten``), one given anew
+    there (a resync), one another value took the place of (``displaced_by``) retire their loose keys in memory; one let
+    go of with the working set (``_trim``) does not."""
+    store = _Store()
+    vault = _vault(store, working=10)
+    forgot = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    store.forget_entity(forgot.id)
+    vault.forgotten([forgot.id])
+    assert vault.loose_claims(loose_key(forgot.surrogate)).retired
+    moved = vault.intern("PHONE", EntityClass.PII, "+39 333 1234567")
+    anew = dataclasses.replace(moved, surrogate="+39 320 9876543", counter=1)
+    store.replace_fake(moved, anew)
+    vault.resync()
+    assert vault.loose_claims(loose_key(moved.surrogate)).retired
+    assert not vault.loose_claims(loose_key(anew.surrogate)).retired
+    let_go = vault.intern("PHONE", EntityClass.PII, "+39 333 5550000")
+    _many(vault, 50, start=7000)
+    assert not _held(vault, let_go)
+    assert not vault.loose_claims(loose_key(let_go.surrogate)).retired
+    # Another entry of the same value in the store now (forgotten by itself, met again: a new id and a new fake), read
+    # into memory: the one memory held is put out, its fake retired.
+    old = vault.intern("PHONE", EntityClass.PII, "+39 333 4440000")
+    new = dataclasses.replace(old, id="n" * 20, surrogate="+39 320 1110000")
+    with store._lock:
+        del store.rows[old.id]
+        store.rows[new.id] = new
+    assert vault.get(new.id) is not None and not _held(vault, old)
+    assert vault.loose_claims(loose_key(old.surrogate)).retired
+    assert vault.loose_claims(loose_key(new.surrogate)).fakes == ((new, "full"),)
+    # A vault that holds every value (a person's): the store's entry in place of memory's (``_replaced``).
+    whole = StoredVault(ROOT_KEY, store, working=10, whole_at_most=10_000, on_insert=store.save_entity)
+    assert whole.holds_all
+    kept = whole.intern("IBAN", EntityClass.PII, "DE89 3704 0044 0532 0130 00")
+    changed = dataclasses.replace(kept, surrogate="DE02 1203 0000 0000 2020 51", counter=1)
+    store.replace_fake(kept, changed)
+    whole.resync()
+    assert whole.loose_claims(loose_key(kept.surrogate)).retired
+    assert whole.loose_claims(loose_key(changed.surrogate)).fakes == ((changed, "full"),)
+
+
+def test_within_a_call_a_fake_that_left_its_entry_since_is_retired():
+    """Claims read from the store at a call's first check, then a forget in the same call (here, or heard of): the key
+    is retired, never restored on what was read before. A fake's row whose entry the store no longer gives (forgotten
+    since the rows were read, or one that does not open) makes its key a retired fake's too: whose value it is cannot be
+    told."""
+    store = _Store()
+    vault = _vault(store)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    card = vault.intern("CREDIT_CARD", EntityClass.PII, "4539 1488 0343 6467")
+    _let_go(vault, iban, card)
+    text = f"IBAN {_compact(iban)}, card {_compact(card)}"
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        key = loose_key(iban.surrogate)
+        assert vault.loose_claims(key).fakes and not vault.loose_claims(key).retired
+        store.forget_entity(iban.id)
+        vault.forgotten([iban.id])
+        assert vault.loose_claims(key).retired
+    unreadable = dataclasses.replace(card, id="u" * 20)
+    with store._lock:
+        store.rows[unreadable.id] = unreadable  # a second entry of that fake, which ``by_ids`` will not give
+    original = store.by_ids
+    store.by_ids = lambda ids: [e for e in original(ids) if e.id != unreadable.id]  # type: ignore[method-assign]
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        claims = vault.loose_claims(loose_key(card.surrogate))
+        assert claims.retired and [e.id for e, _ in claims.fakes] == [card.id]
+
+
+def test_memory_keeps_the_newest_retired_keys_alone(monkeypatch):
+    """The loose keys a stored vault retires in memory are bounded (``_GONE_KEPT``, the newest kept): its store keeps
+    every one, and its answers read the store's."""
+    monkeypatch.setattr(stored, "_GONE_KEPT", 3)
+    store = _Store()
+    vault = _vault(store)
+    phones = [vault.intern("PHONE", EntityClass.PII, f"+39 333 12345{n:02d}") for n in range(3)]
+    for phone in phones:
+        vault.forget(phone.id)
+    keys = [loose_key(phone.surrogate) for phone in phones]
+    assert keys[0] not in vault._retired_loose and len(vault._retired_loose) == 3
+    assert {keys[2], national_key(phones[2].surrogate, DEFAULT_PHONE_REGIONS)} <= vault._retired_loose
+
+
+def test_a_run_no_check_read_first_is_asked_alone_within_the_budget(monkeypatch):
+    """``retired_as_written`` of a run the call's first check did not read: asked of the store alone, counted in the
+    budget; past it, it cannot tell (True), and the texts are not covered from then on (Ruling R18 inside the
+    restore)."""
+    store = _Store()
+    vault = _vault(store)
+    store.retired_fakes.add("IT00 RETIRED")
+    text = "nothing here"
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        assert vault.covered(text)
+        store.calls.clear()
+        assert vault.retired_as_written("IT00 RETIRED") and not vault.retired_as_written("IT00 LIVE")
+        assert vault.retired_as_written("IT00 RETIRED")  # asked once
+        assert vault.retired_as_written(f"run {LIVE_KEY}")  # never asked about a live launch key: it cannot tell
+        assert store.calls == ["retired_strings", "retired_strings"] and vault.covered(text)
+        budget = vault._call().lookup  # type: ignore[union-attr]
+        monkeypatch.setattr(lookup, "LOOKUP_WORD_ROLES", budget.words)
+        assert vault.retired_as_written("IT00 OTHER") and not vault.covered(text)
+    assert store.calls == ["retired_strings", "retired_strings"]
+
+
+def test_a_refresh_reads_the_checks_again():
+    """Values kept elsewhere taken in during a call (``refresh``): what its checks read is asked again of the store as
+    it is now, for every text it asked fakes for."""
+    store = _Store()
+    vault = _vault(store)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    text = f"IBAN {_compact(iban)}"
+    store.calls.clear()
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        assert vault.covered(text) and vault.loose_claims(loose_key(iban.surrogate)).fakes
+        store.current = lambda: True  # type: ignore[method-assign]
+        assert vault.refresh()
+        store.current = lambda: False  # type: ignore[method-assign]
+        assert vault.covered(text) and vault.loose_claims(loose_key(iban.surrogate)).fakes
+    assert store.calls.count("loose_rows") == 2
+
+
+def test_memorys_answers_follow_what_it_holds_whatever_its_version():
+    """Outside a call, a stored vault answers from memory, whose values join and leave without its count or version
+    moving (a value read from the store in, another let go): the answers follow them (P2)."""
+    store = _Store()
+    vault = _vault(store)
+    held = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    other = vault.intern("CREDIT_CARD", EntityClass.PII, "4539 1488 0343 6467")
+    vault._unindex(other)  # out of memory, as the working set lets it go
+    assert vault.loose_claims(loose_key(held.surrogate)).fakes == ((held, "full"),)
+    stamp = (vault.count, vault.version)
+    with vault._lock:
+        vault._unindex(held)
+        vault._place(other)
+    assert (vault.count, vault.version) == stamp
+    assert vault.loose_claims(loose_key(held.surrogate)) == NO_CLAIMS
+    assert vault.loose_claims(loose_key(other.surrogate)).fakes == ((other, "full"),)
+
+
+# --- checks that hold for a batch (Task 11b, Rulings R27 and R30) -------------------------------------------------------
+
+PROSE = "Dear customer, thank you for your message about the invoice for October. Kind regards, the billing team."
+
+
+def _table(lines: int) -> str:
+    """A table of numbers: each line ten columns of four digits, many windows a line, all holding digits."""
+    return "\n".join(" ".join(f"{(n * 7919 + c * 104729) % 10000:04d}" for c in range(10)) for n in range(lines))
+
+
+def test_windows_without_a_digit_are_not_asked():
+    """A text of prose asks its store for no window (a loose key holds a digit, ``loose.may_be_key``), its words alone;
+    a text with numbers asks for the windows that hold one, never the others (Ruling R30)."""
+    store = _Store()
+    vault = _vault(store)
+    asked: list[str] = []
+    rows = store.loose_rows
+
+    def spied(keys):
+        asked.extend(keys)
+        return rows(keys)
+
+    store.loose_rows = spied  # type: ignore[method-assign]
+    reply = "The transfer of 120 euros was sent to IT60 X054 2811 1010 0000 0123 456 today, thank you."
+    store.calls.clear()
+    with vault.holding():
+        vault.prefetch_fakes([PROSE])
+        assert vault.covered(PROSE) and vault.loose_windows(PROSE) == []
+    assert "loose_rows" not in store.calls and store.calls.count("part_words") == 1
+    with vault.holding():
+        vault.prefetch_fakes([reply])
+        assert vault.covered(reply)
+    assert {"transferof120", "it60x0542811101000000123456"} <= set(asked)
+    assert all(may_be_key(key) for key in asked) and "transferofeuros" not in asked
+    assert set(asked) == {window.key for window in windows(reply)}
+
+
+def test_a_regrouped_fake_is_still_found_among_digit_windows():
+    """An IBAN and a phone a model regrouped in prose, the vault holding neither in memory, come back from the store by
+    the windows that hold a digit, as before: no key of a fake is left unasked (Ruling R30)."""
+    store = _Store()
+    vault = _vault(store)
+    engine = _engine(vault)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    phone = vault.intern("PHONE", EntityClass.PII, "+39 333 1234567")
+    _let_go(vault, iban, phone)
+    digits = loose_key(phone.surrogate)
+    regrouped = f"+{digits[:2]} {digits[2:5]}-{digits[5:8]}-{digits[8:]}"
+    text = f"Dear customer, we sent it to {_compact(iban)} and will call you at {regrouped} tomorrow."
+    shown = f"Ticket: IBAN {iban.surrogate}, phone {phone.surrogate}."
+    with vault.holding():
+        vault.prefetch([text])
+        vault.prefetch_fakes([text, shown])
+        done = engine.unmask_checked(text, shown)
+    restored = text.replace(_compact(iban), SPACED_IBAN.replace(" ", "")).replace(regrouped, "+39 333-123-4567")
+    assert (done.text, done.restored, done.loose, done.unrestored) == (restored, 2, 2, [])
+
+
+def test_a_later_text_past_the_loose_budget_leaves_earlier_texts_covered():
+    """Coverage by text (Ruling R27): three texts, the loose share of the budget running out at the second (a table of
+    numbers). The first, read whole before the cut, stays covered and its regrouped IBAN comes back; the second and the
+    third are not covered: answered not checked, the third's fake left as written. Nothing call-wide is dropped."""
+    store = _Store()
+    vault = _vault(store)
+    engine = _engine(vault)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    _let_go(vault, iban)
+    first, table, third = f"IBAN: {_compact(iban)}.", _table(2_000), f"Again: {_compact(iban)}."
+    texts = [first, table, third]
+    with vault.holding():
+        vault.prefetch(texts)
+        vault.prefetch_fakes(texts)
+        assert vault.covered(first) and not vault.covered(table) and not vault.covered(third)
+        call = vault._call()
+        assert call is not None
+        budget = call.lookup
+        assert budget.loose_cut and not budget.loose_off and budget.covered() and call.loose_read == {first}
+        done = [engine.unmask_checked(text) for text in texts]
+        # A text handed on after the cut, in the same call, is not read either: the share is spent.
+        vault.prefetch_fakes(["Later: 4539 1488 0343 6467."])
+        assert not vault.covered("Later: 4539 1488 0343 6467.") and vault.covered(first)
+    assert (done[0].text, done[0].loose, done[0].unrestored) == (f"IBAN: {SPACED_IBAN.replace(' ', '')}.", 1, [])
+    assert done[1].text == table and done[1].unrestored[0] == Place("", "", 0, len(table), "not-checked")
+    start = third.index(_compact(iban))
+    assert (done[2].text, done[2].loose) == (third, 0)
+    assert done[2].unrestored == [
+        Place("", "", 0, len(third), "not-checked"),
+        Place("IBAN", "PII", start, start + len(_compact(iban)), "ambiguous"),
+    ]
+
+
+def _short_call(
+    monkeypatch: pytest.MonkeyPatch, vault: StoredVault, texts: list[str], short: int
+) -> tuple[list[bool], lookup.LookupBudget, int]:
+    """``texts`` checked in a call with the room they all need, then in one whose budget is ``short`` word roles short
+    of it: which texts that one covers, its budget, and how many runs it asked."""
+    with vault.holding():
+        vault.prefetch_fakes(texts)
+        assert all(vault.covered(text) for text in texts)
+        call = vault._call()
+        assert call is not None
+        whole = call.lookup.words  # the texts' keys, words and runs
+    monkeypatch.setattr(lookup, "LOOKUP_WORD_ROLES", whole - short)
+    with vault.holding():
+        vault.prefetch_fakes(texts)
+        covered = [vault.covered(text) for text in texts]
+        call = vault._call()
+        assert call is not None
+        return covered, call.lookup, len(call.runs)
+
+
+def _ibans_let_go(vault: StoredVault) -> list[Entity]:
+    values = (SPACED_IBAN, "DE89 3704 0044 0532 0130 00", "GB82 WEST 1234 5698 7654 32")
+    ibans = [vault.intern("IBAN", EntityClass.PII, value) for value in values]
+    _let_go(vault, *ibans)
+    return ibans
+
+
+def test_room_is_left_for_the_runs_of_each_text(monkeypatch):
+    """The runs a fake's key may be restored on (``retired_strings``) are known once the rows are, after the texts'
+    keys and words were counted: room for ``RUNS_A_TEXT`` of them is left for each text as they are. Three texts with
+    one fake each, the budget just big enough for their keys and words: the first two are read whole, the third cut,
+    their runs asked. With no room left (before), the three texts' keys filled the budget and none had its runs."""
+    vault = _vault(_Store())
+    texts = [f"Text {n}: {iban.surrogate}." for n, iban in enumerate(_ibans_let_go(vault))]  # in groups: many keys
+    covered, budget, runs = _short_call(monkeypatch, vault, texts, 3)  # room for the keys and words alone
+    assert covered == [True, True, False] and budget.loose_cut and not budget.loose_off and runs == 2
+
+
+def test_a_retry_after_a_refresh_reads_with_a_budget_of_its_own():
+    """Ruling R31: the applications API's second attempt, once a refresh found the store changed during the call
+    (``refresh(anew=True)``), reads as a call of its own: a budget of the same bounds, its flags cleared, the cut of
+    the first attempt with them. Three texts, the share running out at the second (a table): the first is read whole
+    in each attempt, the second attempt's reads charged to its own budget. A refresh that is no retry (the final check
+    of a masking, the gateway's settling) keeps the call's budget, its work counted with the rest."""
+    store = _Store()
+    vault = _vault(store)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    _let_go(vault, iban)
+    first, table, third = f"IBAN: {_compact(iban)}.", _table(2_000), f"Again: {_compact(iban)}."
+    texts = [first, table, third]
+    with vault.holding():
+        vault.prefetch(texts)
+        vault.prefetch_fakes(texts)
+        assert vault.covered(first) and not vault.covered(table)
+        call = vault._call()
+        assert call is not None
+        before = call.lookup
+        assert before.loose_cut
+        store.current = lambda: True  # type: ignore[method-assign]
+        assert vault.refresh(anew=True)
+        store.current = lambda: False  # type: ignore[method-assign]
+        assert call.lookup is not before and not call.lookup.loose_cut and call.lookup.words == 0
+        assert call.lookup.plain == before.plain  # the texts' words as 0.10.x read them, a property of the texts
+        vault.prefetch(texts)
+        vault.prefetch_fakes(texts)
+        assert vault.covered(first) and not vault.covered(table) and not vault.covered(third)
+        assert call.lookup.loose_cut and call.lookup.words <= before.words
+        # Not a retry: the call's budget, counted on.
+        kept = call.lookup
+        store.current = lambda: True  # type: ignore[method-assign]
+        assert vault.refresh()
+        store.current = lambda: False  # type: ignore[method-assign]
+        assert call.lookup is kept and kept.loose_cut and not vault.covered(first)
+
+
+def test_a_call_renews_its_budget_once():
+    """A call does at most twice the bounded work, whatever its caller does: ``refresh(anew=True)`` gives it a budget
+    of its own the first time (the applications API's retry, Ruling R31) and says so on the call (``_Call.renewed``);
+    one more in the same call revokes its answers as any refresh does, and keeps the budget of the second attempt,
+    counted on. The next call renews once again."""
+    store = _Store()
+    vault = _vault(store)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    _let_go(vault, iban)
+    text = f"IBAN: {_compact(iban)}."
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        assert vault.covered(text)
+        call = vault._call()
+        assert call is not None and not call.renewed
+        first = call.lookup
+        store.current = lambda: True  # type: ignore[method-assign]
+        assert vault.refresh(anew=True)
+        store.current = lambda: False  # type: ignore[method-assign]
+        second = call.lookup
+        assert second is not first and second.words == 0 and call.renewed
+        vault.prefetch_fakes([text])
+        assert vault.covered(text) and second.words > 0
+        spent = second.words
+        store.current = lambda: True  # type: ignore[method-assign]
+        assert vault.refresh(anew=True)
+        store.current = lambda: False  # type: ignore[method-assign]
+        assert call.lookup is second and second.words == spent and not call.loose_read  # revoked, counted on
+        vault.prefetch_fakes([text])
+        assert vault.covered(text) and second.words > spent
+    with vault.holding():
+        call = vault._call()
+        assert call is not None and not call.renewed
+
+
+def test_the_runs_past_the_budget_cut_at_their_text(monkeypatch):
+    """Texts with more runs than the room left for them (here none is left, ``RUNS_A_TEXT`` 0): taken text by text,
+    each run with its words (asked for the values it holds, ``Masker.known_in``), the first text whose runs pass the
+    budget is cut there with the texts after it, those before it read whole, the budget spent to the first run that did
+    not fit. Before, the whole batch was dropped, every text of it left unread."""
+    monkeypatch.setattr(stored, "RUNS_A_TEXT", 0)
+    vault = _vault(_Store())
+    ibans = _ibans_let_go(vault)
+    texts = [f"Text {n}: {iban.surrogate}." for n, iban in enumerate(ibans)]
+    # What each text's run costs: the run asked as written, and its words for the values it holds.
+    words = [set().union(*stored.words_and_windows(i.surrogate, dotted=True, interior=lambda _n: True)) for i in ibans]
+    assert not (words[0] & words[1] or words[0] & words[2] or words[1] & words[2])  # each run's words its own cost
+    costs = [1 + len(each) for each in words]
+    covered, budget, runs = _short_call(monkeypatch, vault, texts, costs[2] + 1)  # room for the first run alone
+    assert covered == [True, False, False] and budget.loose_cut and not budget.loose_off and runs == 1
+    assert budget.words == lookup.LOOKUP_WORD_ROLES - costs[1] + 1
+
+
+def test_an_exact_lookup_past_its_bound_still_uncovers_every_text(monkeypatch):
+    """The call-wide parts of coverage stay call-wide: texts read whole, then a lookup of the exact restore of the same
+    call past its bound (its words past ``LOOKUP_WORD_ROLES``, read as the release before: ``past``), or its windows
+    dropped (``windows_off``): no text of the call is covered from then on, those read before included."""
+    store = _Store()
+    vault = _vault(store)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    _let_go(vault, iban)
+    text = f"IBAN: {_compact(iban)}."
+    with vault.holding():
+        vault.prefetch([text])
+        vault.prefetch_fakes([text])
+        assert vault.covered(text)
+        call = vault._call()
+        assert call is not None
+        monkeypatch.setattr(lookup, "LOOKUP_WORD_ROLES", call.lookup.words)
+        vault.prefetch(["Another text, with words of its own and more of them."])
+        assert call.lookup.past and not call.lookup.loose_cut
+        assert not vault.covered(text)
+    monkeypatch.undo()
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        assert vault.covered(text)
+        call = vault._call()
+        assert call is not None
+        call.lookup.windows_off = True  # a lookup of the call's windows dropped (``_lookup``, ``admit_windows``)
+        assert not vault.covered(text)
+
+
+def test_a_run_the_store_does_not_answer_uncovers_every_text():
+    """``retired_as_written`` of a run no check read first, its store not answering: it cannot tell (True), and no
+    text of the call is covered from then on, those read whole before included (Ruling R18's re-check inside a
+    restore, for the whole call)."""
+    store = _Store()
+    vault = _vault(store)
+    text = "nothing here"
+    with vault.holding():
+        vault.prefetch_fakes([text])
+        assert vault.covered(text)
+        store.down = True
+        try:
+            assert vault.retired_as_written("IT00 OTHER")
+        finally:
+            store.down = False
+        call = vault._call()
+        assert call is not None and call.lookup.loose_off and not vault.covered(text)
+
+
+def test_a_store_that_does_not_answer_uncovers_every_text():
+    """A store that does not answer the loose read of a later text of the call: no text of it is covered, those read
+    whole before included (a check that failed is said not checked, for the whole call)."""
+    store = _Store()
+    vault = _vault(store)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    _let_go(vault, iban)
+    first, later = f"IBAN: {_compact(iban)}.", "Later: 4539 1488 0343 6467."
+    with vault.holding():
+        vault.prefetch_fakes([first])
+        assert vault.covered(first)
+        vault.prefetch_fakes([later])  # read at the next check
+        store.down = True
+        try:
+            assert not vault.covered(later) and not vault.covered(first)
+        finally:
+            store.down = False
+        call = vault._call()
+        assert call is not None and call.lookup.loose_off and not call.lookup.loose_cut
+
+
+def test_a_check_asks_values_only_for_the_runs_a_fake_claims(monkeypatch):
+    """A check of a call's texts asks its store for the values a run holds (``Masker.known_in``, which leaves a run that
+    holds a value as written) only for the runs a fake's loose key claims, at once with their loose read, never for
+    every word of the texts (``Vault.prefetch``, which a checked unmask no longer asks): a run that holds a value the
+    vault knows is still left as written and reported, and a call whose texts hold no such run asks no value."""
+    store = _Store()
+    vault = _vault(store)
+    engine = _engine(vault)
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    _let_go(vault, iban)
+    asked: list[tuple[str, list[str]]] = []
+    with_words = store.with_words
+
+    def recorded(role, words, *, most=None):
+        asked.append((role if isinstance(role, str) else "+".join(role), sorted(words)))
+        return with_words(role, words, most=most)
+
+    def values_asked() -> list[str]:
+        return [word for role, words in asked if role == "original" for word in words]
+
+    monkeypatch.setattr(store, "with_words", recorded)
+    run = "-".join(iban.surrogate.split())  # the fake, its groups joined by dashes: a model's layout of it
+    texts = [f"Pay to {run} today, said Rossana.", f"Or to {_compact(iban)}.", "Thanks, everything is settled now."]
+    with vault.holding():
+        vault.prefetch_fakes(texts)
+        done = [engine.unmask_checked(text) for text in texts]
+    words: set[str] = set()
+    for each in (run, _compact(iban)):
+        plain, windows_of = stored.words_and_windows(each, dotted=True, interior=lambda _count: True)
+        words |= plain | windows_of
+    assert values_asked() and set(values_asked()) <= words  # never `today`, `rossana` or `thanks`
+    assert [role for role, _ in asked].count("original") == 1  # the call's runs at once, with their loose read
+    assert done == [
+        Unmasked(f"Pay to {'-'.join(SPACED_IBAN.split())} today, said Rossana.", 1, 1, 0, [], False),
+        Unmasked(f"Or to {SPACED_IBAN.replace(' ', '')}.", 1, 1, 0, [], False),
+        Unmasked(texts[2], 0, 0, 0, [], False),
+    ]
+    asked.clear()
+    with vault.holding():
+        vault.prefetch_fakes(texts[2:])
+        assert engine.unmask_checked(texts[2]) == Unmasked(texts[2], 0, 0, 0, [], False)
+    assert values_asked() == []
+    # A custom rule's account number written as the run is: kept in the store alone, found by the run's words.
+    account = vault.intern("ACCOUNT_NUMBER", EntityClass.CUSTOM, run, rule="accounts")
+    _let_go(vault, account, iban)
+    with vault.holding():
+        vault.prefetch_fakes(texts[:1])
+        held = engine.unmask_checked(texts[0])
+    start = texts[0].index(run)
+    assert held == Unmasked(texts[0], 0, 0, 0, [Place("IBAN", "PII", start, start + len(run), "ambiguous")], False)
+
+
+def test_a_texts_words_are_read_once_a_call(monkeypatch):
+    """The words of each text a check reads, for the parts of persons' fakes (``fake_part``), are read once a call: the
+    loose read asks the store for them, and the guard reads the words of the text it answers, kept with the call, where
+    nothing in the text was restored. A restored text is read again only between the blanks around each replacement
+    (``guard.words_after``, plan 2's Task 3b): here the IBAN put back, nothing else of it."""
+    store = _Store()
+    vault = _vault(store)
+    engine = _engine(vault)
+    person = vault.intern("PERSON", EntityClass.NER, NAME, rule="ner")
+    iban = vault.intern("IBAN", EntityClass.PII, SPACED_IBAN)
+    _let_go(vault, person, iban)
+    first = person.surrogate.split()[0]
+    texts = [f"Dear {first}, thanks for your message.", f"Pay to {_compact(iban)} by Friday.", "Nothing to say here."]
+    read: Counter[str] = Counter()
+    pattern = guard._WORD
+
+    class Counting:
+        """The guard's pattern of a word, counting the texts it reads."""
+
+        def finditer(self, text: str):
+            read[text] += 1
+            return pattern.finditer(text)
+
+    monkeypatch.setattr(guard, "_WORD", Counting())
+    with vault.holding():
+        vault.prefetch_fakes(texts)
+        done = [engine.unmask_checked(text) for text in texts]
+    restored = done[1].text
+    assert restored != texts[1] and done[0].text == texts[0] and done[2].text == texts[2]
+    assert done[0].unrestored == [Place("PERSON", "NER", 5, 5 + len(first), "name-part")]
+    assert restored == f"Pay to {SPACED_IBAN.replace(' ', '')} by Friday."
+    assert read == Counter({texts[0]: 1, texts[1]: 1, SPACED_IBAN.replace(" ", ""): 1, texts[2]: 1})
+
+
+def test_a_restore_that_does_not_say_where_its_runs_were_is_read_whole():
+    """Review 1's minor 1 of Task 3: a restored text is read again only around its replacements where its restore says
+    where each came from (``Restored.sources``, one for each of ``spans``, as ``restore_checked`` gives them); any other
+    is not kept with the call, and is read whole as a text of its own."""
+    from latet.engine.rehydrate import Restored
+
+    vault = _vault(_Store())
+    with vault.holding():
+        call = vault._call()
+        assert call is not None
+        vault.restored_from("Pay to XX.", Restored("Pay to YYYY.", ["e"], [], [(7, 11)], [], []))
+        vault.restored_from("Pay to XX.", Restored("Pay to ZZZZ.", ["e"], [], [(7, 11)], [], [(7, 9), (0, 1)]))
+        vault.restored_from("Same.", Restored("Same.", [], [], [], [], []))
+        assert call.restored == {}
+        vault.restored_from("Pay to XX.", Restored("Pay to WWWW.", ["e"], [], [(7, 11)], [], [(7, 9)]))
+        assert call.restored == {"Pay to WWWW.": ("Pay to XX.", [(7, 11)], [(7, 9)])}

@@ -93,11 +93,12 @@ description: Reference for the latet command line.
 | `latet server people link` | Link a person to the identity provider by their user name there: their first sign-in finds their account. |
 | `latet server people unlink` | Take the sign-in a person's account names off it, once the provider's issuer changed. |
 | `latet server keys add` | Make an API key, shown once or written privately with `--out`. |
-| `latet server keys list` | Every API key: enabled or not, when it was last used, and its vault limit if it has one of its own. |
+| `latet server keys list` | Every API key: enabled or not, when it was last used, its vault limit if it has one of its own, and whether it checks every unmask. |
 | `latet server keys tokens` | An API key's tokens: each one's name, what it may do, whether it serves the key's agents (has an address), and when it was last used; `--revoke` stops one. |
 | `latet server keys add-token` | Give an API key another token with the permissions you choose, shown once or written privately with `--out`. |
 | `latet server keys rotate` | Rotate one of an API key's tokens: its old secret and addresses stop on every instance within seconds. |
 | `latet server keys limit` | Set how many values an API key's vault may hold, or give it the server's limit again. |
+| `latet server keys check-every-unmask` | Check every unmask of an API key, or only those that ask for it. |
 | `latet server keys forget` | Forget values of an API key's vault: each taken out of it on every instance within seconds, once you agree. |
 | `latet server keys disable` | Disable an API key: its addresses stop on every instance within seconds; its space is kept. |
 | `latet server keys enable` | Enable an API key again. |
@@ -1081,7 +1082,7 @@ for their first sign-in, is left out and counted.
 
 | Argument | | Description |
 | --- | --- | --- |
-| `PERSON` | optional | The person: their id (u_…), e-mail or user name at the provider. |
+| `PERSON` | optional | The person: their id (u_…), or their e-mail or user name at the provider unless SCIM manages them. |
 
 | Option | Default | Description |
 | --- | --- | --- |
@@ -1100,7 +1101,7 @@ account.
 
 | Argument | | Description |
 | --- | --- | --- |
-| `PERSON` | optional | The person: their id (u_…), e-mail or user name. |
+| `PERSON` | optional | The person: their id (u_…), or their e-mail or user name unless SCIM manages them. |
 
 | Option | Default | Description |
 | --- | --- | --- |
@@ -1121,7 +1122,8 @@ Make an API key, shown once or written privately with `--out`.
 
 ## `latet server keys list`
 
-Every API key: enabled or not, when it was last used, and its vault limit if it has one of its own.
+Every API key: enabled or not, when it was last used, its vault limit if it has one of its own, and whether it
+checks every unmask.
 
 ## `latet server keys tokens`
 
@@ -1189,6 +1191,21 @@ forgotten (`keys forget`). The change reaches every instance within seconds.
 | --- | --- | --- |
 | `KEY` | required | The API key: its id or name. |
 | `LIMIT` | required | How many values its vault may hold (1000 to 100000000), or default for the server's limit. |
+
+## `latet server keys check-every-unmask`
+
+Check every unmask of an API key, or only those that ask for it.
+
+An unmask is checked when it sends shown or "check": true (the n8n node of version 2 and latet-client 0.2.0 always
+do): fakes the model wrote in another layout come back where it is safe, and each result says where a fake may be
+left. With this on, every unmask of the key is checked, so that an application written for Latet 0.17 (an n8n node
+of version 1, latet-client 0.1.0) gets the same without a change. A checked unmask takes longer than one that is
+not. The change reaches every instance within seconds.
+
+| Argument | | Description |
+| --- | --- | --- |
+| `KEY` | required | The API key: its id or name. |
+| `SWITCH` | required | on: check every unmask of the key; off: only those that ask. |
 
 ## `latet server keys forget`
 
@@ -1495,7 +1512,7 @@ Put a person in a group, by hand.
 | Argument | | Description |
 | --- | --- | --- |
 | `GROUP` | required | The group: its id (g_…) or its name. |
-| `PERSON` | required | The person: their id (u_…), e-mail or user name at the provider. |
+| `PERSON` | required | The person: their id (u_…), or their e-mail or user name at the provider unless SCIM manages them. |
 
 ## `latet server groups leave`
 
@@ -1504,7 +1521,7 @@ Take a person out of a group they were put in by hand.
 | Argument | | Description |
 | --- | --- | --- |
 | `GROUP` | required | The group: its id (g_…) or its name. |
-| `PERSON` | required | The person: their id (u_…), e-mail or user name at the provider. |
+| `PERSON` | required | The person: their id (u_…), or their e-mail or user name at the provider unless SCIM manages them. |
 
 ## `latet server roles list`
 
@@ -1516,7 +1533,7 @@ Give a role to a person or a group. The first administrator is made this way.
 
 | Argument | | Description |
 | --- | --- | --- |
-| `SUBJECT` | required | A person (id, e-mail or user name) or a group (id or name). |
+| `SUBJECT` | required | A person (id, or e-mail or user name unless SCIM manages them) or a group (id, or name unless SCIM pushed it). |
 | `ROLE` | required | group-lead, security, auditor or admin. |
 
 ## `latet server roles revoke`
@@ -1525,7 +1542,7 @@ Take a role back from a person or a group.
 
 | Argument | | Description |
 | --- | --- | --- |
-| `SUBJECT` | required | A person (id, e-mail or user name) or a group (id or name). |
+| `SUBJECT` | required | A person (id, or e-mail or user name unless SCIM manages them) or a group (id, or name unless SCIM pushed it). |
 | `ROLE` | required | group-lead, security, auditor or admin. |
 
 ## `latet server controllers list`
@@ -1539,7 +1556,7 @@ Give the control of an API key to a person or a group: they work in its space fr
 | Argument | | Description |
 | --- | --- | --- |
 | `KEY` | required | The API key: its id (u_…) or its name, as `latet server keys list` shows. |
-| `SUBJECT` | required | A person (id, e-mail or user name) or a group (id or name). |
+| `SUBJECT` | required | A person (id, or e-mail or user name unless SCIM manages them) or a group (id, or name unless SCIM pushed it). |
 
 ## `latet server controllers remove`
 
@@ -1548,7 +1565,7 @@ Take the control of an API key back.
 | Argument | | Description |
 | --- | --- | --- |
 | `KEY` | required | The API key: its id (u_…) or its name, as `latet server keys list` shows. |
-| `SUBJECT` | required | A person (id, e-mail or user name) or a group (id or name). |
+| `SUBJECT` | required | A person (id, or e-mail or user name unless SCIM manages them) or a group (id, or name unless SCIM pushed it). |
 
 ## `latet server sign-in show`
 

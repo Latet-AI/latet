@@ -1,0 +1,15 @@
+# Family names of people of Italian citizenship born from 1930, from Wikidata (CC0), each with the number of people who
+# bear it. The build of the fake-name lists (scripts/build_name_lists.py) reads its result,
+# wikidata_italian_family.csv, kept beside it.
+PREFIX wd: <http://www.wikidata.org/entity/>
+PREFIX wdt: <http://www.wikidata.org/prop/direct/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?name (COUNT(DISTINCT ?person) AS ?people) WHERE {
+  ?person wdt:P27 wd:Q38 ; wdt:P31 wd:Q5 ; wdt:P569 ?born ; wdt:P734 ?family .
+  FILTER(?born >= "1930-01-01T00:00:00Z"^^xsd:dateTime)
+  ?family rdfs:label ?label .
+  FILTER(LANG(?label) = "it" || LANG(?label) = "mul")
+  BIND(STR(?label) AS ?name)
+}
+GROUP BY ?name

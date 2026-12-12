@@ -298,23 +298,26 @@ l'agent, puis réessayez : le prochain essai n'est plus arrêté pour cela
 
 - `body-new-parts-waiting` : elle attend sur sa carte, sous `ask`, ou pour un nouveau modèle sous
   `check` aussi. Sur un serveur, les mots disent qui elle attend : *Your security team reviews them;
-  you can retry once they approve*, l'administration du serveur, ou les personnes qui contrôlent la clé
-  d'API. Demandez-leur.
+  you can retry once they approve* (Votre équipe de sécurité les examine ; vous pourrez réessayer une
+  fois qu'elle les aura approuvées), l'administration du serveur, ou les personnes qui contrôlent la
+  clé d'API. Demandez-leur.
 - `body-new-part-refused` : elle portait quelque chose qui a été refusé, et le refus dure 30 jours,
   tant que sa portée en garde l'enregistrement (ses 256 refus les plus récents). L'agent apprend qui
   l'a refusé. Si vous l'avez refusé vous-même, **Redemander** sous *Refusés* fait que la prochaine
   requête qui le porte vous attend de nouveau.
 - `body-new-parts-limit` : aucune carte n'a pu être ouverte pour elle, et les mots donnés à l'agent disent pourquoi et
-  ce qui aide. *Trop de nouveautés ont été mises en attente au cours de la dernière heure* : 12 cartes de la personne
-  qui l'a envoyée avaient déjà été ouvertes dans la dernière heure ; réessayez dans une heure, car décider des cartes en
-  attente ne lève pas cette limite. Un nouveau champ dont la valeur change à chaque requête l'atteint vite : approuvez
-  tout texte dans ce champ sur sa carte ([Approuver ce qui est
-  nouveau](../getting-started/upgrading-to-0-11/#approuver-ce-qui-est-nouveau)). *Trop de nouveautés attendent* : les
-  512 cartes de l'entreprise attendaient toutes et aucune n'était celle de cette personne (Latet Enterprise) ; réessayez
-  une fois que certaines ont été décidées. *Une requête peut porter au plus 64 nouveautés* : elle portait plus de 64
-  nouveautés à la fois ; répartissez le travail en requêtes plus petites. En deçà de ces limites, une nouvelle carte
-  s'ouvre : quand cette personne en a déjà 16, la plus ancienne s'en va, et tant que les 512 de l'entreprise sont
-  pleines, elle s'en va même avant 16.
+  ce qui aide. *Too many new things have been held for review in the last hour* (Trop de nouveautés ont été mises en
+  attente au cours de la dernière heure) : 12 cartes de la personne qui l'a envoyée avaient déjà été ouvertes dans la
+  dernière heure ; réessayez dans une heure, car décider des cartes en attente ne lève pas cette limite. Un nouveau
+  champ dont la valeur change à chaque requête l'atteint vite : approuvez tout texte dans ce champ sur sa carte
+  ([Approuver ce qui est nouveau](../getting-started/upgrading-to-0-11/#approuver-ce-qui-est-nouveau)). *Too many new
+  things are waiting* (Trop de nouveautés attendent) : les 512 cartes de l'entreprise attendaient toutes et aucune
+  n'était celle de cette personne (Latet Enterprise) ; réessayez une fois que certaines ont été décidées ou ont pris
+  fin, car une carte dont personne ne décide prend fin 30 jours après son ouverture. *One request can hold at most 64
+  new things for review* (Une requête peut porter au plus 64 nouveautés) : elle portait plus de 64 nouveautés à la
+  fois ; répartissez le travail en requêtes plus petites. En deçà de ces limites, une nouvelle carte s'ouvre : quand
+  cette personne en a déjà 16, la plus ancienne s'en va, et tant que les 512 de l'entreprise sont pleines, elle s'en
+  va même avant 16.
 
 Ce qu'un détecteur trouve dans ce qui est nouveau refuse la requête dans tous les modes, avec les mots
 de la vérification finale, et aucune approbation ne peut le laisser passer. Pour que les nouveautés

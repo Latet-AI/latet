@@ -179,13 +179,15 @@ async def test_each_identity_is_masked_in_its_own_space_whichever_instance_serve
             await _share(one, admin, upstream)
             _, emily, her_code = await _person(one, admin, "Emily Carter")
             _, daniel, his_code = await _person(two, admin, "Daniel Okafor")
-            # Real seed-26 generation makes Daniel's own fake contain Emily's name.
+            # Real seed-4303 generation makes Daniel's own fake begin with `emil`, as Emily's address does: a search for
+            # it finds his entry alone, never hers. (No fake holds `emily` whole: the name lists of 0.18.0 do not have
+            # that name.)
             daniels = await b.spaces.runtime(b.identities.by_secret(daniel))
-            monkeypatch.setattr(daniels.built.vault, "_k_sur", derive_keys((26).to_bytes(32, "big"))["surrogate"])
+            monkeypatch.setattr(daniels.built.vault, "_k_sur", derive_keys((4303).to_bytes(32, "big"))["surrogate"])
             made = await one.post(f"{ADMIN}/identities", json={"kind": "key", "name": "Billing CI"}, headers=admin)
             key = made.json()["key"]
             billing_mail = "billing-ci@acme.com"
-            own_fake = "emily.scott@consolidated-a08c.example"
+            own_fake = "emilly.elam@lamna-f487.example"
             for client, secret, mail in (
                 (one, emily, EMILY_MAIL),
                 (two, daniel, DANIEL_MAIL),
@@ -218,7 +220,7 @@ async def test_each_identity_is_masked_in_its_own_space_whichever_instance_serve
                 assert set(originals.values()) == {DANIEL_MAIL, "acme.com"}
                 assert len(originals) == 2
                 [email_id] = [entity_id for entity_id, value in originals.items() if value == DANIEL_MAIL]
-                for query in ("emily", own_fake, email_id):
+                for query in ("emil", own_fake, email_id):
                     found = await asyncio.wait_for(client.get(f"{API}/vault", params={"q": query}), 5)
                     assert found.status_code == 200
                     assert len(found.content) <= 16 * 1024

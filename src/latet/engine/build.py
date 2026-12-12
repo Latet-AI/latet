@@ -150,6 +150,7 @@ def build_masker(
     ``extra``: the edition's detectors, in every masker (``detectors_for``)."""
     recognizers, statuses = recognizers_for(config)
     policies = policies_of(config, recognizers)
+    vault.phone_regions = tuple(config.phone_regions)  # those of its ``PiiDetector`` (``detectors_for``)
     masker = Masker(
         vault,
         detectors_for(config, identity, models, recognizers, bounded=bounded, extra=extra),

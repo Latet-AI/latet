@@ -579,6 +579,22 @@ def test_a_mapping_that_would_leave_no_administrator_is_refused_from_the_page(cl
     assert Role.ADMIN not in cluster.people.roles_of(emily.id)
 
 
+def test_a_mapping_to_a_group_named_as_a_persons_id_is_refused_before_anyone_is_regrouped(cluster, emily):
+    """The branch security review's Low 3: no group takes a name shaped like a person's id, and the mapping's Latet
+    groups are names a sign-in makes groups of. A save of such a mapping, from the page or by `latet server sign-in`,
+    is refused (400, quoting nothing of it) before anyone is regrouped: no group made, the settings as they were."""
+    _set_up(cluster)
+    before = cluster.server.edition.settings().sso
+    mapped = {"sso": {**SSO, "groups": {"payments-leads": "u_abcdefghij"}}}
+    for refused in (
+        cluster.a.put(f"{API}/ee/sign-in", headers=UI, json=mapped),
+        _admin(cluster, "PUT", "/sign-in", mapped),
+    ):
+        assert refused.status_code == 400, refused.text
+        assert "a person's id" in refused.json()["error"] and "abcdefghij" not in refused.text
+    assert cluster.people.group("u_abcdefghij") is None and cluster.server.edition.settings().sso == before
+
+
 def test_the_secret_is_one_line_kept_for_an_issuer_and_forgotten(cluster, emily):
     assert cluster.a.put(f"{API}/ee/sign-in/secret", headers=UI, json={"secret": CLIENT_SECRET}).status_code == 409
     _set_up(cluster)

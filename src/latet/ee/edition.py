@@ -532,6 +532,15 @@ class EnterpriseEdition:
             return "administration" if identity is not None and identity.kind == "key" else "self"
         return self.approvals.parts_go_to(identity)
 
+    def parts_go_to_in(self, identity: IdentityRef | None) -> Callable[[Any], PartsRoute]:
+        """``parts_go_to`` for a decision's write, in two steps (``CentralApprovals.parts_go_to_in``: the license read
+        now, the settings and a key's controllers in the write's transaction, a read that fails there raising); as the
+        Community Edition's without central approvals."""
+        if self.approvals is None:
+            route: PartsRoute = "administration" if identity is not None and identity.kind == "key" else "self"
+            return lambda _conn: route
+        return self.approvals.parts_go_to_in(identity)
+
     def company_parts_apply(self) -> bool:
         """Whether the company's approvals of new parts, and its security team's and keys' controllers', apply now."""
         return self.approvals is not None and self.approvals.company_parts_apply()

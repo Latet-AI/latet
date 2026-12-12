@@ -210,7 +210,9 @@ rifiutato e chiama soltanto l'API per le applicazioni, dove ogni ripristino fini
 amministrativo. Quando una chiave ha più token, `keys rotate` richiede
 `--token` con l'id che elenca `keys tokens`, e `keys tokens "Billing CI" --revoke TOKEN_ID` ne ferma
 uno. `keys limit "Billing CI" 1000000` dà alla cassaforte della chiave un limite proprio, sopra o sotto
-il `vault_limit` del server.
+il `vault_limit` del server, e `keys check-every-unmask "Billing CI" on` fa controllare ogni ripristino
+della chiave, per un'applicazione scritta per Latet 0.17
+([ogni ripristino di una chiave, controllato](../../applications/#ogni-ripristino-di-una-chiave-controllato)).
 
 ## Configurare le impostazioni condivise e le regole delle chiavi API
 

@@ -128,6 +128,28 @@ export function approvedActions(view: Pick<ApprovedView, 'scope_kind' | 'issued_
   }
 }
 
+/** What the security team may do to one of its approvals (Company approvals): revoke it for everyone while it could
+ * let something through, renew it for 90 days while it is in use, it can be renewed at all (`view.renewable`: one made
+ * by 0.17.0 or earlier cannot) and the company's cards go to the security team (`renewable`, as its list says: central
+ * approvals). Never one that ended, was revoked or is now known to Latet. */
+export function companyApprovalActions(
+  view: Pick<ApprovedView, 'state'> & { renewable: boolean },
+  renewable: boolean,
+): { revoke: boolean; renew: boolean } {
+  return {
+    revoke: view.state === 'active' || view.state === 'suspended',
+    renew: renewable && view.renewable && view.state === 'active',
+  }
+}
+
+/** How long before an approval in use ends the security team's list says so, as exceptions do. */
+const ENDING_SOON_MS = 7 * 86_400_000
+
+/** The approvals in use that end within 7 days of `now` (milliseconds since the epoch): told before they end. */
+export function endingSoon<T extends Pick<ApprovedView, 'state' | 'ends'>>(items: readonly T[], now: number): T[] {
+  return items.filter((item) => item.state === 'active' && Date.parse(item.ends) - now <= ENDING_SOON_MS)
+}
+
 export interface NewPartsState {
   cards: CardView[]
   refused: RefusedView[]

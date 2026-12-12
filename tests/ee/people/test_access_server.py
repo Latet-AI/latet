@@ -234,6 +234,7 @@ def test_each_route_the_server_mounts_is_under_the_rule_its_page_needs(cluster):
         ("/approvals/new-parts/{card}/values", ("GET", "HEAD")),
         ("/approvals/new-parts/{card}", ("POST",)),
         ("/approvals/new-parts/approved/{approval}", ("DELETE",)),
+        ("/approvals/new-parts/approved/{approval}/renew", ("POST",)),  # the security team's renewal
     }
     term_sync = {  # E6's (ee/sync/api.py, Task 12): one row, terms.manage's, its sources and their secrets with it
         ("/term-sync", ("GET", "HEAD")),

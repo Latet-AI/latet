@@ -10,7 +10,7 @@ import { FlowStrip } from '../components/exchange/FlowStrip'
 import { ExchangeImages } from '../components/exchange/ExchangeImages'
 import { ClassLegend } from '../components/exchange/Legend'
 import { HeadersView, RawJsonView } from '../components/exchange/RawViews'
-import { ResponseView } from '../components/exchange/ResponseView'
+import { LeftoverNotice, ResponseView } from '../components/exchange/ResponseView'
 import { SlotView } from '../components/exchange/SlotView'
 import { StrictNotice } from '../components/exchange/StrictNotice'
 import { OutboundCard, WhyBlocked } from '../components/exchange/WhyBlocked'
@@ -20,11 +20,12 @@ import { RuleScope } from '../components/RuleName'
 import { rulesHref } from '../components/ScopeBar'
 import { knownValues, requestMarks } from '../components/masked/marks'
 import { CopyButton, EmptyState, ErrorState, Loading, Meta, Segmented } from '../components/ui'
-import { explainBlock, givenReason, outboundTools } from '../lib/blocks'
+import { explainBlock, givenReason, isHeld, outboundTools } from '../lib/blocks'
 import { coverageOutcome, showsVerified } from '../lib/coverage'
 import { signedBy } from '../lib/destinations'
 import { isBlocked, parseFlags } from '../lib/flags'
 import { flagDetail, MODULE_LABEL, moduleCounts, REVIEW_DETAIL_LABEL, REVIEW_DETAIL_TITLE, slotKindLabel } from '../lib/labels'
+import { isToolInput } from '../lib/leftovers'
 import { useDeploymentKey } from '../lib/me'
 import { usePref } from '../lib/prefs'
 import { ruleLayer } from '../lib/projects'
@@ -87,6 +88,22 @@ export function Verdict({ detail }: { detail: ExchangeDetail }) {
   const uninspected = parseFlags(summary.flags)
     .filter((f) => f.key === 'uninspected')
     .map((f) => flagDetail(f, t))
+  // A tool's input the Claude Code plugin restored, kept because a fake may be left in it: no request, nothing sent.
+  // Under the rule hold the plugin denied the call: the tool did not run.
+  if (isToolInput(summary)) {
+    const denied = isHeld(summary)
+    return (
+      <p className="flex items-start gap-2 text-body text-ink" data-verdict={denied ? 'tool-input-denied' : 'tool-input'}>
+        <span className={`mt-0.5 ${denied ? 'text-crit-ink' : 'text-ink-3'}`}>
+          <Icon name={denied ? 'ban' : 'terminal'} size={18} />
+        </span>
+        <span>
+          <strong className="font-semibold">{t(denied ? 'exchange.verdict.toolInputDenied' : 'exchange.verdict.toolInput')}</strong>{' '}
+          {t(denied ? 'exchange.verdict.toolInputDeniedDetail' : 'exchange.verdict.toolInputDetail')}
+        </span>
+      </p>
+    )
+  }
   if (isBlocked(summary.flags)) return <WhyBlocked detail={detail} />
   if (outboundTools(summary.flags).length > 0) return <OutboundCard detail={detail} blocked={false} />
   if (summary.mode === 'passthrough') {
@@ -187,7 +204,7 @@ function ExchangeView({ detail }: { detail: ExchangeDetail }) {
   )
 }
 
-function ExchangeBody({ detail }: { detail: ExchangeDetail }) {
+export function ExchangeBody({ detail }: { detail: ExchangeDetail }) {
   const { t } = useTranslation()
   const key = useDeploymentKey()
   const fmt = useFormat()
@@ -208,6 +225,10 @@ function ExchangeBody({ detail }: { detail: ExchangeDetail }) {
   const totalIn = summary.tokens ? summary.tokens.input + summary.tokens.cache_read + summary.tokens.cache_write : 0
   const cached = summary.tokens ? cacheReadRatio(summary.tokens) : null
   const signer = signedBy(summary.signed)
+  // A tool's input the Claude Code plugin restored has no request: its page is the input, and what may be left in it.
+  const toolInput = isToolInput(summary)
+  // Stopped by the rule hold at a tool call: the request went, masked; the answer stopped (never "not sent").
+  const held = isHeld(summary)
 
   return (
     <>
@@ -227,15 +248,17 @@ function ExchangeBody({ detail }: { detail: ExchangeDetail }) {
 
       <header className="pb-5">
         <h1 className="font-display text-page font-extrabold tracking-[-0.01em] text-ink">
-          {t('exchange.title', { upstream: summary.upstream, time: fmt.time(summary.ts) })}
+          {toolInput
+            ? t('exchange.toolInputTitle', { time: fmt.time(summary.ts) })
+            : t('exchange.title', { upstream: summary.upstream, time: fmt.time(summary.ts) })}
         </h1>
         <div className="mt-2">
           <Verdict detail={detail} />
         </div>
-        <CoverageList summary={summary} partsBy={explainBlock(detail)?.partsBy ?? null} />
+        {!toolInput && <CoverageList summary={summary} partsBy={explainBlock(detail)?.partsBy ?? null} />}
         {summary.flags.length > 0 && (
           <div className="mt-3">
-            <FlagList flags={summary.flags} focusable reason={givenReason(detail)} why />
+            <FlagList flags={summary.flags} focusable reason={givenReason(detail)} held={held} why />
           </div>
         )}
         <dl className="mt-5 grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-x-6 gap-y-3 border-t border-line pt-4">
@@ -300,7 +323,7 @@ function ExchangeBody({ detail }: { detail: ExchangeDetail }) {
               {summary.path}
             </span>
           </Meta>
-          <Meta label={t('exchange.meta.size')}>{fmt.bytes(request.body_bytes)}</Meta>
+          {!toolInput && <Meta label={t('exchange.meta.size')}>{fmt.bytes(request.body_bytes)}</Meta>}
           <Meta label={t('exchange.meta.when')} wrap>
             {fmt.dateTime(summary.ts)}
           </Meta>
@@ -319,7 +342,7 @@ function ExchangeBody({ detail }: { detail: ExchangeDetail }) {
         </dl>
       </header>
 
-      <FlowStrip detail={detail} />
+      {!toolInput && <FlowStrip detail={detail} />}
 
       {leaks.length > 0 && isBlocked(summary.flags) && (
         <details className="mb-2 rounded-lg border border-line bg-surface p-4">
@@ -346,77 +369,87 @@ function ExchangeBody({ detail }: { detail: ExchangeDetail }) {
         </section>
       )}
 
-      <Section
-        id="request"
-        title={t('exchange.request.title')}
-        aside={
-          <div className="flex flex-wrap items-center gap-3">
-            <Segmented<BlockFilter>
-              label={t('exchange.request.blocksLabel')}
-              value={blockFilter}
-              onChange={setBlockPref}
-              options={[
-                { value: 'new', label: t('exchange.request.newBlocks', { count: newCount }) },
-                { value: 'all', label: t('exchange.request.allBlocks', { count: request.slots.length }) },
-              ]}
-            />
-            <label className="flex items-center gap-1.5 text-meta text-ink-2">
-              <input type="checkbox" checked={footnotes} onChange={(e) => setFootnotes(e.target.checked)} className="accent-[var(--ink)]" />
-              {t('exchange.request.footnotes')}
-            </label>
-          </div>
-        }
-      >
-        <StrictNotice exchangeId={summary.id} slots={request.slots} projectId={summary.project?.id ?? null} />
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <p className="max-w-[90ch] text-ui text-ink-2">
-            {blockFilter === 'new' ? t('exchange.request.newNote', { count: newCount, total: request.slots.length }) : t('exchange.request.allNote')}
-          </p>
-          <ClassLegend values={allValues} stopped={stops.some(Boolean)} />
-        </div>
-        {isBlocked(summary.flags) && request.slots.length > 0 && (
-          <p className="mb-3 flex max-w-[100ch] items-start gap-2 rounded-md border border-crit/50 bg-crit/6 px-3 py-2 text-ui text-ink">
-            <Icon name="ban" size={15} className="mt-0.5 flex-none text-crit-ink" />
-            <span>
-              <strong className="font-semibold">{t('exchange.request.notSent')}</strong>{' '}
-              {leaks.length > 0 ? t(key('exchange.request.notSentDetail')) : t(key('exchange.request.notSentText'))}
-            </span>
-          </p>
-        )}
-        <ExchangeImages images={request.images ?? []} slots={request.slots} />
-        {request.slots.length === 0 ? (
-          <div className="panel px-4 py-5 text-ui text-ink-3">{t('exchange.request.noBlocks')}</div>
-        ) : (
-          <div className="space-y-3">
-            {visible.map(({ slot, i }) => (
-              <SlotView
-                key={`${slot.path}:${i}`}
-                slot={slot}
-                index={i}
-                marks={marks[i]!}
-                footnotes={footnotes}
-                blocked={isBlocked(summary.flags)}
-                exchangeId={summary.id}
-                agent={summary.agent}
+      {!toolInput && (
+        <Section
+          id="request"
+          title={t('exchange.request.title')}
+          aside={
+            <div className="flex flex-wrap items-center gap-3">
+              <Segmented<BlockFilter>
+                label={t('exchange.request.blocksLabel')}
+                value={blockFilter}
+                onChange={setBlockPref}
+                options={[
+                  { value: 'new', label: t('exchange.request.newBlocks', { count: newCount }) },
+                  { value: 'all', label: t('exchange.request.allBlocks', { count: request.slots.length }) },
+                ]}
               />
-            ))}
+              <label className="flex items-center gap-1.5 text-meta text-ink-2">
+                <input type="checkbox" checked={footnotes} onChange={(e) => setFootnotes(e.target.checked)} className="accent-[var(--ink)]" />
+                {t('exchange.request.footnotes')}
+              </label>
+            </div>
+          }
+        >
+          <StrictNotice exchangeId={summary.id} slots={request.slots} projectId={summary.project?.id ?? null} />
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <p className="max-w-[90ch] text-ui text-ink-2">
+              {blockFilter === 'new' ? t('exchange.request.newNote', { count: newCount, total: request.slots.length }) : t('exchange.request.allNote')}
+            </p>
+            <ClassLegend values={allValues} stopped={stops.some(Boolean)} />
           </div>
-        )}
-      </Section>
+          {isBlocked(summary.flags) && !held && request.slots.length > 0 && (
+            <p className="mb-3 flex max-w-[100ch] items-start gap-2 rounded-md border border-crit/50 bg-crit/6 px-3 py-2 text-ui text-ink">
+              <Icon name="ban" size={15} className="mt-0.5 flex-none text-crit-ink" />
+              <span>
+                <strong className="font-semibold">{t('exchange.request.notSent')}</strong>{' '}
+                {leaks.length > 0 ? t(key('exchange.request.notSentDetail')) : t(key('exchange.request.notSentText'))}
+              </span>
+            </p>
+          )}
+          <ExchangeImages images={request.images ?? []} slots={request.slots} />
+          {request.slots.length === 0 ? (
+            <div className="panel px-4 py-5 text-ui text-ink-3">{t('exchange.request.noBlocks')}</div>
+          ) : (
+            <div className="space-y-3">
+              {visible.map(({ slot, i }) => (
+                <SlotView
+                  key={`${slot.path}:${i}`}
+                  slot={slot}
+                  index={i}
+                  marks={marks[i]!}
+                  footnotes={footnotes}
+                  blocked={isBlocked(summary.flags) && !held}
+                  exchangeId={summary.id}
+                  agent={summary.agent}
+                />
+              ))}
+            </div>
+          )}
+        </Section>
+      )}
 
-      <ReviewPanel session={summary.session} slots={request.slots} />
+      {!toolInput && <ReviewPanel session={summary.session} slots={request.slots} />}
 
       <Section id="response" title={t('exchange.response.title')}>
         {response ? (
-          <ResponseView response={response} known={known} footnotes={footnotes} mode={summary.mode} />
+          <ResponseView response={response} known={known} footnotes={footnotes} mode={summary.mode} leftovers={summary.leftovers} />
         ) : (
-          <div className="panel px-4 py-5 text-ui text-ink-2">
-            {summary.transport === 'plugin'
-              ? t('exchange.response.plugin')
-              : isBlocked(summary.flags)
-                ? t('exchange.response.blocked')
-                : t('exchange.response.none')}
-          </div>
+          <>
+            {/* Counted whatever the history keeps: a history that keeps no texts still says where a fake may be left. */}
+            <LeftoverNotice leftovers={summary.leftovers} marked={0} />
+            <div className="panel px-4 py-5 text-ui text-ink-2">
+              {toolInput
+                ? t('exchange.response.toolInputNone')
+                : summary.transport === 'plugin'
+                  ? t('exchange.response.plugin')
+                  : held
+                    ? t('exchange.response.held')
+                    : isBlocked(summary.flags)
+                      ? t('exchange.response.blocked')
+                      : t('exchange.response.none')}
+            </div>
+          </>
         )}
       </Section>
 

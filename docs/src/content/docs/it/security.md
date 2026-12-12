@@ -261,11 +261,13 @@ Vedi [Progetti](../concepts/projects/#attendibili-e-dichiarati).
   dette all'agente, in cui Latet conserva un nome o un valore scelto dal client. Tutti e tre sono
   sigillati con la chiave della cassaforte (su un server, con la chiave dell'identità, o con la chiave
   principale del server per quelli aziendali) e limitati. Una scheda viene cancellata una volta decisa o
-  scartata, e il registro di una parte rifiutata dopo i suoi 30 giorni; un'approvazione resta finché
-  dura (90 giorni al massimo), poi altri 30 giorni elencata come scaduta, revocata o *Ora noto a Latet*.
-  **Agenti protetti** mostra il valore di un'approvazione solo dove lo hanno portato le tue richieste,
-  tra le prime 64 persone le cui richieste lo hanno portato, e solo finché la tua cronologia non è
-  `off`. Mai nei log, nella cronologia o nel registro amministrativo.
+  scartata, come succede a quella che nessuno decide 30 giorni dopo la sua apertura (da allora nessun
+  elenco la mostra, e i suoi dati sigillati vengono cancellati alla successiva modifica delle schede
+  conservate insieme a essa), e il registro di una parte rifiutata dopo i suoi 30 giorni;
+  un'approvazione resta finché dura (90 giorni al massimo), poi altri 30 giorni elencata come scaduta,
+  revocata o *Ora noto a Latet*. **Agenti protetti** mostra il valore di un'approvazione solo dove lo
+  hanno portato le tue richieste, tra le prime 64 persone le cui richieste lo hanno portato, e solo
+  finché la tua cronologia non è `off`. Mai nei log, nella cronologia o nel registro amministrativo.
 
 **Backup**
 

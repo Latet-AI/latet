@@ -514,7 +514,11 @@ dès qu'une se termine. Le journal dit une fois quand l'index d'un espace cesse 
 vault index of <id> is not used (<why>): its lookups go to PostgreSQL until it is built again`) et
 une fois quand il l'est de nouveau. Un coffre-fort au-delà de 16 777 216 empreintes, environ huit
 millions de valeurs, n'a pas d'index tant que son espace dure : ses recherches vont à PostgreSQL, et
-un nouvel espace de ce coffre-fort essaie de nouveau, une fois. Le coffre-fort d'une personne gardé avant Latet 0.10.0,
+un nouvel espace de ce coffre-fort essaie de nouveau, une fois. Depuis Latet 0.18.0, les clés compactes d'un
+coffre-fort ont aussi des empreintes, qui comptent dans ces 16 777 216 : un numéro de téléphone en ajoute jusqu'à
+quatre, un IBAN ou un numéro de carte deux, une personne une pour chaque mot d'au moins 3 lettres de sa valeur factice
+(deux ou trois). Un coffre-fort dont les mots tiennent, mais pas les mots avec les clés compactes, reçoit un index de
+ses seuls mots, et ses clés compactes sont cherchées dans PostgreSQL. Le coffre-fort d'une personne gardé avant Latet 0.10.0,
 dont les valeurs n'ont pas encore de mots, est gardé entier en mémoire, comme avant, jusqu'à ce que
 ses mots et ses empreintes soient calculés, une fois, sur une instance ; l'espace de la personne
 construit ensuite travaille avec PostgreSQL. La 0.11 ne refait les mots d'aucune clé ([mettre à jour
@@ -588,6 +592,41 @@ que Latet ne connaît pas encore va à l'équipe de sécurité, valeurs comprise
 ([Approbations centralisées](../../enterprise/approvals/#nouveau-dans-les-requêtes)). Pour revenir à une version
 antérieure à la 0.16.0, restaurez la copie faite avant la mise à jour, comme pour toute version qui change les tables :
 elle contient les réglages tels qu'ils étaient avant le passage à `ask`, et une version antérieure sait les lire.
+
+**Vers la 0.18.0.** Les tables de Latet 0.18.0 changent. La migration 020 ajoute une table pour les clés compactes de
+chaque coffre-fort, celui d'une personne comme celui d'une clé d'API (les hachages à clé par lesquels
+[la réponse d'un modèle](../../applications/#la-réponse-dun-modèle) trouve une valeur factice dans une autre
+présentation), et construit en s'exécutant un index des entrées de chaque coffre-fort par type : environ 5 s pour 2
+millions d'entrées, 10 à 25 s pour 10 millions, 1 à 2 minutes sur des disques lents ; la migration 021 ajoute à
+chaque clé d'API le réglage `check_every_unmask`, désactivé
+([chaque restauration d'une clé, vérifiée](../../applications/#chaque-restauration-dune-clé-vérifiée)) ; la
+migration 704 ajoute une colonne où chaque approbation de l'entreprise garde, scellé et à part de l'approbation, ce que
+sa décision a examiné (un renouvellement le lit, une lecture des approbations jamais), sur chaque serveur, avec ou
+sans licence. Arrêtez
+chaque instance, lancez une fois `latet server migrate` avec la 0.18.0, et démarrez-les toutes avec elle. Aucune
+instance d'une version
+antérieure ne doit tourner sur les nouvelles tables (une qui a démarré pendant la migration, que
+`latet server migrate` nomme avant de sortir avec 1) : elle attend cet index pour enregistrer une nouvelle valeur,
+puis n'écrit pas de clés compactes pour les valeurs qu'elle garde et n'en retire aucune pour les valeurs factices
+qu'elle oublie ou redonne, alors que les instances de la 0.18.0 tiennent les clés d'un coffre-fort pour toutes
+créées. Arrêtez-la, et démarrez-la avec la 0.18.0. Après le démarrage, la première instance qui construit
+un espace crée les clés compactes de son coffre-fort en arrière-plan, une fois, une instance à la fois ; tant qu'elles
+ne sont pas créées, chaque texte qu'une restauration de cette clé vérifie reçoit `not-checked`, sans aucune valeur
+factice remise en place depuis une autre présentation. Il en va de même pour les conversations d'un agent dans cet
+espace : tant que les clés de son coffre-fort ne sont pas créées, chaque réponse d'une conversation qui
+contient une valeur factice d'un numéro de téléphone, d'un IBAN, d'une carte, d'un numéro de TVA ou d'une
+pièce d'identité est signalée `not-checked` (dans le tableau de bord, les événements et le SIEM), et arrêtée
+avec `leftovers: hold`. Une instance crée les clés de ses coffres-forts une à une, celles d'une personne en
+attente avant celles d'une clé d'API en attente (une tâche déjà lancée finit d'abord) : lors d'une mise à niveau avec de nombreuses personnes, l'attente est donc celle de
+cette file. Posez une règle `hold` verrouillée (une politique Enterprise) une fois les premières créées, ou
+attendez-vous à ces arrêts entre-temps. Une valeur factice retirée avant la 0.18.0 (sa valeur oubliée,
+ou la valeur factice redonnée) n'a pas de clés compactes, si bien qu'une valeur factice tirée plus tard peut avoir les
+mêmes lettres et chiffres. Écrite telle qu'elle était, l'ancienne valeur factice n'est jamais restaurée, car sa chaîne
+reste retirée ; regroupée autrement, dans un ancien texte, elle pourrait revenir comme la valeur de la valeur factice
+plus récente. Il faut pour cela un IBAN ou un numéro de carte d'au moins 12 caractères tirés, dont la valeur factice
+plus récente a les mêmes lettres et chiffres que l'ancienne, avec une probabilité proche d'une sur 10<sup>12</sup>, ou
+une valeur factice plus récente que contient le `shown` de l'appel : un numéro de téléphone ne revient jamais d'une
+autre présentation sans `shown`.
 
 **Une version qui déclare quelque chose approuvé auparavant** (son journal des modifications le dit) : remplacez toutes
 les instances ensemble. Une instance de la version antérieure tient encore une telle partie pour à approuver, alors que
@@ -804,7 +843,10 @@ Avec la synchronisation des termes de Latet Enterprise, configurez une alerte po
 cette instance n'a jamais chargé les termes synchronisés, ou en masque de plus anciens que ceux du serveur.
 
 Chaque restauration par l'API pour les applications est une entrée `apps.unmasked` du journal
-d'administration, avec le jeton et le nombre de valeurs restaurées, et chaque oubli une entrée
+d'administration, avec le jeton, le nombre de textes lus et de valeurs restaurées, et pour une
+restauration vérifiée le nombre d'endroits listés où une valeur factice peut être restée
+(`unrestored`, avec parmi eux les textes `not-checked`), et chaque
+oubli une entrée
 `apps.forgotten`, avec le jeton et le nombre de valeurs retirées du coffre-fort de la clé ; l'analyse
 et le masquage ne sont
 comptés que dans les métriques (`latet_apps_texts_total` et `latet_apps_values_total`, par opération,

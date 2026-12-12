@@ -587,6 +587,39 @@
       inset 0 0 0 1.5px var(--tone),
       0 0 0 2px var(--focus);
   }
+  /* A place of an answer where a fake may be left: nothing was put back, so no tint, a dotted line under it in the
+     color of a warning; where your agent got it, its reason beside it (.leftover-tag). */
+  .mask-leftover {
+    background-color: transparent;
+    box-shadow: none;
+    background-image: linear-gradient(to right, var(--tone) 50%, transparent 0);
+    background-size: 4px 2px;
+    background-repeat: repeat-x;
+    background-position: 0 100%;
+    cursor: pointer;
+  }
+  .mask-leftover:hover,
+  .mask-leftover:focus-visible,
+  .mask-leftover[data-active] {
+    background-color: color-mix(in oklab, var(--tone) 18%, transparent);
+  }
+  .mask-leftover:focus-visible {
+    box-shadow: 0 0 0 2px var(--focus);
+  }
+  .leftover-tag {
+    font-family: var(--font-sans);
+    font-size: 10px;
+    line-height: 1;
+    margin-left: 3px;
+    padding: 1px 4px;
+    border: 1px solid color-mix(in oklab, var(--warn) 60%, transparent);
+    border-radius: 3px;
+    color: var(--ink-2);
+    background-color: color-mix(in oklab, var(--warn) 12%, transparent);
+    vertical-align: 1px;
+    white-space: nowrap;
+    user-select: none;
+  }
   /* One-way redaction: the marker sent upstream, drawn as a solid bar. */
   .mask-redacted {
     background-color: var(--ink);
@@ -763,6 +796,9 @@
   }
   [data-tone='crit'] {
     --tone: var(--crit);
+  }
+  [data-tone='warn'] {
+    --tone: var(--warn);
   }
 
   .floating {

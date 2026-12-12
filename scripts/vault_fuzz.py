@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import random
@@ -72,18 +73,20 @@ from typing import TYPE_CHECKING, Any
 from latet.bridge.apps import Apps
 from latet.bridge.review import MASKED
 from latet.engine.anchors import EDGE
-from latet.engine.detectors.pii import PiiDetector
+from latet.engine.detectors.pii import DEFAULT_PHONE_REGIONS, PiiDetector
 from latet.engine.detectors.structural import AssignmentDetector
 from latet.engine.detectors.terms import IdentityDetector, LocalIdentity, Term, TermsDetector
+from latet.engine.loose import LOOSE_TYPES, loose_key
 from latet.engine.masker import AllowList, Masker
 from latet.engine.pipeline import Engine
 from latet.engine.rehydrate import restore_text, restores_for
 from latet.engine.stored import StoredVault, edges_of, glued_both, held_glued, word_of
 from latet.engine.types import EntityClass, Policy, SlotKind
-from latet.engine.vault import Entity, FakeTaken, Vault, fake_reading
+from latet.engine.vault import Entity, FakeTaken, Vault, as_read, fake_parts, fake_reading, loose_keys
 from latet.engine.verifier import Verifier
 from latet.gateway.app import OnServer
 from latet.gateway.mediate import Mediator
+from latet.server.vault import LooseRow
 
 if TYPE_CHECKING:
     from latet.state.protocols import Role
@@ -217,11 +220,51 @@ class MemoryStore:
         self.rows: dict[str, Entity] = {}
         self.unreadable = 0
         self.count = 0
+        self.loose_ready = True  # its loose keys are read from its rows themselves: always all made
         self._lock = threading.RLock()
 
     def _all(self) -> list[Entity]:
         with self._lock:
             return list(self.rows.values())
+
+    # --- the loose keys (``vault_loose``), as ``PgVaultStore`` answers them: it forgets nothing, so retires none ---
+
+    @staticmethod
+    def loose_hash(key: str, kind: str) -> bytes:
+        """A plain digest of the key under its kind's label: ``PgVaultStore``'s is keyed."""
+        return hashlib.sha256(f"loose-{kind}\x00{key}".encode()).digest()
+
+    def loose_rows(self, keys: Iterable[str], *, fresh: bool = False) -> dict[str, list[LooseRow]]:
+        """``PgVaultStore.loose_rows``'s: every row is read from the entries themselves, as they are now, so that
+        ``fresh`` (a draw's question, never answered from an index) reads them alike."""
+        asked = set(keys)
+        found: dict[str, list[LooseRow]] = {}
+        for e in self._all():
+            if e.etype not in LOOSE_TYPES:
+                continue
+            fake, value = as_read(e)
+            own = loose_key(value)
+            mark = self.loose_hash(own, "value-full") if own else None
+            for key, kind in loose_keys(e.etype, fake, DEFAULT_PHONE_REGIONS):
+                if key in asked:
+                    found.setdefault(key, []).append(LooseRow(e.id, f"fake-{kind}", mark))
+            for key, kind in loose_keys(e.etype, value, DEFAULT_PHONE_REGIONS):
+                if key in asked:
+                    found.setdefault(key, []).append(LooseRow(e.id, f"value-{kind}", None))
+        return found
+
+    def part_words(self, words: Iterable[str]) -> set[str]:
+        parts = {part for e in self._all() if e.etype == "PERSON" for part in fake_parts(e)}
+        return {word for word in words if word.casefold() in parts}
+
+    def retired_strings(self, runs: Iterable[str]) -> set[str]:
+        return set()
+
+    def backfill_loose(self) -> int:
+        return 0
+
+    def loose_complete(self) -> bool:
+        return self.loose_ready
 
     def load_entities(self) -> list[Entity]:
         """Every value, the oldest first: a person's whole vault, read past a bound of a call (Task 8's fix round 6)."""

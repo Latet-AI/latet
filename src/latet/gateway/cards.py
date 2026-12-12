@@ -6,7 +6,8 @@ joins, shows and decides them (§6: a viewer sees only the parts their own reque
 Two sets are two cards, even where they share a part, so that one person's part never rides on a card many people
 wait on (review I-3). Cards are bounded per scope and per requester inside it, a requester's own oldest card dropping
 first, never another's, and new cards per requester are limited per hour; a blocked retry of a card already open counts
-in memory and writes at most once a minute (review I-10).
+in memory and writes at most once a minute (review I-10). A card nobody decides is dropped 30 days after it opened, in
+every scope, approving nothing: the next request that carries its set opens a new one.
 
 A card, a tally and a refused part hold a request's value, a member's name, an ID's example and the place they were met
 at: the client's text, kept under R-79's exception, as the approval made from a card keeps what the card showed
@@ -20,8 +21,8 @@ import re
 import secrets
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, cast, get_args
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, get_args
 
 from latet.gateway.approved_parts import (
     REQUESTERS_KEPT,
@@ -30,6 +31,7 @@ from latet.gateway.approved_parts import (
     Issuer,
     PartsScope,
     ScopeKind,
+    Weighed,
     any_text_part,
     approve_parts,
     carried,
@@ -59,7 +61,7 @@ Routing = Callable[[PartsScope], WaitingFor]
 RECORD = 1  # the version of a card's, a tally's and a refused part's record: one of another version is not read
 LABEL_CHARS = 64  # a card's label at most: the agent or the profile it names
 _STATES: frozenset[str] = frozenset(get_args(CardState))
-_CARD_ID = re.compile(r"c[0-9a-f]{10}")
+CARD_ID = re.compile(r"c[0-9a-f]{10}")  # a card's id, as ``card_id`` makes them
 _TALLY_ID = re.compile(r"t[0-9a-f]{10}")
 _REFUSED_ID = re.compile(r"r[0-9a-f]{10}")
 _ID_KINDS = frozenset({"id", "cache-key"})  # the kinds whose card shows one example of the value seen
@@ -117,8 +119,8 @@ class AnyTextChosen(ValueError):
 
 
 class CardStale(Exception):
-    """The card no longer waits as it was read: decided, dropped, unknown, or written meanwhile by another process.
-    Nothing was written."""
+    """The card no longer waits as it was read: decided, dropped (its days past included), unknown, or written
+    meanwhile by another process. Nothing was written."""
 
     def __init__(self) -> None:
         super().__init__("this card no longer waits as it was read")
@@ -129,18 +131,51 @@ class CardLimits:
     """The bounds of cards and refused parts (§3 leaves them to the builder): cards waiting at once for an identity or
     a key (``per_scope``) and for a company (``company``); a requester's own in one scope (``per_requester``), their
     oldest dropping first; new cards a requester opens in an hour; how often a card's counts are written while
-    requests join it; and how long and how many refused parts' records a scope keeps."""
+    requests join it; how long a card nobody decides waits, from when it opened (``card_days``, in every scope: then it
+    is dropped, approving nothing); and how long and how many refused parts' records a scope keeps."""
 
     per_scope: int = 64
     company: int = 512
     per_requester: int = 16
     per_hour: int = 12
     write_seconds: float = 60.0
+    card_days: int = 30
     refused_days: int = 30
     refused_most: int = 256
 
 
 DEFAULT_LIMITS = CardLimits()
+
+
+def days_after(start: datetime, days: int) -> datetime:
+    """``days`` times 86,400 seconds after ``start``, in UTC: elapsed time, whatever zone ``start`` is given in. A time
+    in a zone whose clocks change (the database session's, as psycopg gives it, which a book's clock carries on) would
+    take its days in that zone's wall time, an hour off across a change."""
+    return start.astimezone(UTC) + timedelta(days=days)
+
+
+def card_waits(card: Card, now: datetime, limits: CardLimits = DEFAULT_LIMITS) -> bool:
+    """Whether ``card`` still waits at ``now`` (the clock its book reads, the database's on a server): a card nobody
+    decides ends ``limits.card_days`` times 86,400 seconds after it opened (``days_after``), whatever requests joined it
+    since."""
+    return now.astimezone(UTC) < days_after(card.opened, limits.card_days)
+
+
+# What a slot of a shared hour came to (``SharedHour.take``): counted within the limit (``counted``), counted past it
+# (``past``), or not counted, the count not answering (``uncounted``: the book's own count decides alone).
+Slot = Literal["counted", "past", "uncounted"]
+
+
+class SharedHour(Protocol):
+    """The new cards each requester opened in the hour on every process that opens their cards (a server's instances,
+    in Valkey: ``server.space_parts.ValkeyHour``), beside a book's own count, which applies all the same. ``take``: a
+    slot taken right before a card opens, and whether it was counted within ``limit`` in the ``window`` seconds from
+    the requester's first (``Slot``). ``give_back``: the counted slot of a card whose write failed, never one left
+    uncounted. Neither raises (but a cancellation); each answers within a bound of its own, its book's lock held."""
+
+    async def take(self, requester: str, limit: int, window: float) -> Slot: ...
+
+    async def give_back(self, requester: str) -> None: ...
 
 
 def _aware(value: object) -> bool:
@@ -210,7 +245,7 @@ class Card:
     requester: str = ""
 
     def __post_init__(self) -> None:
-        if not isinstance(self.id, str) or not _CARD_ID.fullmatch(self.id):
+        if not isinstance(self.id, str) or not CARD_ID.fullmatch(self.id):
             raise ValueError("a card's id")
         _places(self.scope, self.destination, self.profile)
         if not isinstance(self.label, str) or not 0 < len(self.label) <= LABEL_CHARS:
@@ -331,6 +366,9 @@ class RefusedPart:
 # Whether a decider may approve one part of a card, given its tally (None where none is kept): the requesters' rule
 # (Latet Enterprise's ``ee.new_parts.may_approve``), read again right before anything is written.
 Allowed = Callable[[Card, NewPart, Tally | None], bool]
+# What the requesters' rule weighed of one part of a card that the decider approves, given its tally (None where none
+# is kept): what each approval keeps of it (``ApprovedPart.weighed``).
+Weighing = Callable[[Card, NewPart, Tally | None], Weighed]
 
 # What Task 9 gives ``decide``: of the parts it is given of a card (or of a refused part's record, when the dashboard
 # shows it), those no detector stops now, read with the requester's rules and vault as they are then (§3: when shown
@@ -695,7 +733,9 @@ class CardBook:
     """The cards of a backend (``state.protocols.PartsBackend``), the tallies of their parts and the refused parts'
     records, read once and kept in memory: on a computer this process alone writes them. Every method waits on the
     backend in its own thread, its steps serialised by one lock. ``clock``: the time cards are opened, refused and
-    approved at (aware); ``routing``: whom a scope's cards wait for, which also says who may decide them."""
+    approved at (aware); ``routing``: whom a scope's cards wait for, which also says who may decide them;
+    ``shared_hour``: the new cards each requester opened in the hour on every process that opens their cards (a
+    server's instances), weighed beside this book's own count (None: this book's alone, a computer's)."""
 
     def __init__(
         self,
@@ -704,11 +744,13 @@ class CardBook:
         clock: Callable[[], datetime],
         limits: CardLimits = DEFAULT_LIMITS,
         routing: Routing = default_routing,
+        shared_hour: SharedHour | None = None,
     ) -> None:
         self._backend = backend
         self._clock = clock
         self.limits = limits
         self._routing = routing
+        self._shared_hour = shared_hour
         self._lock = asyncio.Lock()
         self._loaded = False
         self._cards: dict[str, Card] = {}
@@ -791,7 +833,8 @@ class CardBook:
         self._loaded = True
 
     def _lasts(self, record: RefusedPart, now: datetime) -> bool:
-        return now < record.refused + timedelta(days=self.limits.refused_days)
+        """Whether ``record`` still refuses at ``now``: ``refused_days`` times 86,400 seconds from the refusal."""
+        return now.astimezone(UTC) < days_after(record.refused, self.limits.refused_days)
 
     def _drop_refused(self, key: _TallyKey) -> None:
         """A refused part's record gone from memory, and from the backend at the next write: at the write after the
@@ -803,8 +846,15 @@ class CardBook:
         elif pending.counter > 1:
             self._refused_gone[record.id] = replace(pending, counter=pending.counter - 1)
 
+    def _waits(self, card: Card, now: datetime) -> bool:
+        return card_waits(card, now, self.limits)
+
     def _expire(self, now: datetime) -> None:
-        """The refused parts' records past their days: gone at the next write."""
+        """The cards and the refused parts' records past their days: gone at the next write. A card past its days is
+        dropped as a requester's oldest card is (its tallies with it), approving nothing; every read leaves it out
+        until then."""
+        for card in [card for card in self._cards.values() if not self._waits(card, now)]:
+            self._end(card, "dropped")
         for key, record in list(self._refused.items()):
             if not self._lasts(record, now):
                 self._drop_refused(key)
@@ -909,10 +959,10 @@ class CardBook:
         ``destination`` and ``profile``, its agent or profile ``label``: ``("refused", id)`` when one of its parts has
         a refused part's record that lasts (the first, in the request's order); ``("waiting", id)`` when its exact set
         joins the card that waits for it, or opens one; ``("limit", cause)`` when no card could be opened, past
-        ``per_hour`` new cards of this requester (``hour``), or with the scope full and no card of the requester's own
-        to drop (``full``: never another requester's). ``examples``: the request's IDs and cache keys as sent, by part,
-        of which a card keeps one example per requester cut to its prefix (``cut_example``), shown to that requester
-        alone, and nothing else."""
+        ``per_hour`` new cards of this requester in the hour (``hour``: this book's own, and on a server every
+        instance's, ``shared_hour``), or with the scope full and no card of the requester's own to drop (``full``: never
+        another requester's). ``examples``: the request's IDs and cache keys as sent, by part, of which a card keeps one
+        example per requester cut to its prefix (``cut_example``), shown to that requester alone, and nothing else."""
         carried_parts = _carried_parts(parts)
         _places(scope, destination, profile)
         if not isinstance(requester, str) or not isinstance(label, str) or not 0 < len(label) <= LABEL_CHARS:
@@ -963,6 +1013,14 @@ class CardBook:
             if not theirs:
                 return "limit", "full"
             drop = theirs[0]
+        # The hour on every process last, once a card is sure to open here: a slot is taken for no card this book
+        # refuses on its own.
+        shared = self._shared_hour
+        slot: Slot = "uncounted"
+        if shared is not None:
+            slot = await shared.take(requester, self.limits.per_hour, _HOUR.total_seconds())
+            if slot == "past":
+                return "limit", "hour"
         new = card_id()
         while new in self._cards or new in self._ended:
             new = card_id()
@@ -973,7 +1031,12 @@ class CardBook:
         self._meet(card, requester, examples, parts)
         if drop is not None:  # after the new card holds its parts: a tally both hold stays
             self._end(drop, "dropped")
-        await self._write(now)
+        try:
+            await self._write(now)
+        except Exception:  # not opened: a slot counted is given back (a write cancelled may have been kept: it stays)
+            if shared is not None and slot == "counted":
+                await shared.give_back(requester)
+            raise
         self._written[card.id] = now
         self._openings.setdefault(requester, {})[card.id] = now
         return "waiting", card.id
@@ -991,7 +1054,8 @@ class CardBook:
             self.current_at = counter
 
     async def flush(self) -> None:
-        """The counts that wait in memory written now (the daemon's stop), and the records past their days gone."""
+        """The counts that wait in memory written now (the daemon's stop), and the cards and records past their days
+        gone."""
         async with self._lock:
             await self._ensure()
             now = self._now()
@@ -1008,7 +1072,7 @@ class CardBook:
         async with self._lock:
             await self._ensure()
             views: list[CardView] = []
-            for card in sorted(self._cards.values(), key=lambda card: (card.opened, card.id)):
+            for card in self._waiting_now():
                 seen: list[PartView] = []
                 for index, part in enumerate(card.parts):
                     tally = self._tallies.get(_tally_key(_where_of(card), part))
@@ -1054,18 +1118,26 @@ class CardBook:
                     )
             return views
 
+    def _waiting_now(self) -> list[Card]:
+        """The cards memory holds that still wait now, oldest first: one past its days, not dropped yet (its drop is
+        written where the records past their days go, ``_expire``), is in no read."""
+        now = self._now()
+        return sorted(
+            (card for card in self._cards.values() if self._waits(card, now)), key=lambda card: (card.opened, card.id)
+        )
+
     async def waiting(self) -> dict[str, Card]:
         """The cards that wait now, by id: what a view's parts are read again by (``NewParts.shown_cards``). A card is
         immutable, and a view's ``PartView.index`` names its part in ``Card.parts``."""
         async with self._lock:
             await self._ensure()
-            return dict(self._cards)
+            return {card.id: card for card in self._waiting_now()}
 
     async def count(self) -> int:
         """How many cards wait (`latet doctor`, through the daemon's health): a count, nothing of them."""
         async with self._lock:
             await self._ensure()
-            return len(self._cards)
+            return len(self._waiting_now())
 
     async def deciding(self) -> list[tuple[Card, tuple[Tally | None, ...]]]:
         """Every card that waits, oldest first, each with its parts' tallies in its parts' order (None where none is
@@ -1075,7 +1147,7 @@ class CardBook:
             await self._ensure()
             return [
                 (card, tuple(self._tallies.get(_tally_key(_where_of(card), part)) for part in card.parts))
-                for card in sorted(self._cards.values(), key=lambda card: (card.opened, card.id))
+                for card in self._waiting_now()
             ]
 
     @staticmethod
@@ -1228,6 +1300,7 @@ class CardBook:
         recheck: Recheck,
         allowed: Allowed | None = None,
         any_text: Sequence[int] | None = None,
+        weighing: Weighing | None = None,
     ) -> Decided:
         """Decide a card: approve or refuse its ``parts`` (indices of ``CardView.parts``; None, all of them). The card
         is decided either way, its sealed data gone; a part neither approved nor refused comes back on a card of its
@@ -1247,14 +1320,18 @@ class CardBook:
         them, and the requesters' rule weighs every requester of their field (``field_tally``: the approval reaches
         every value there; the cards that wait, the refused parts' records and the approvals kept there, Rulings R50
         and R51), whom the approval keeps as its requesters; the refused parts' records at that field go with it.
+        ``weighing``: what the requesters' rule weighed of a part approved, which its approval keeps with its requesters
+        (``ApprovedPart.weighed``); none given, an approval keeps none.
 
-        Raises ``CardStale`` when the card no longer waits (decided, dropped, unknown, or written meanwhile),
-        ``CardNotYours`` when ``decider`` and ``issuer`` are not whom it waits for (``NotWithoutOthers`` for an approval
-        of a part ``allowed`` refuses), ``ApprovalsFull`` past the scope's approvals, ``PartsChosen`` (a
-        ``ValueError``) for parts that are not the card's, ``AnyTextChosen`` (a ``ValueError``) for any text that is not
-        among them or not a new field's string, or given with a refusal: nothing is written then."""
+        Raises ``CardStale`` when the card no longer waits (decided, dropped, past its days, unknown, or written
+        meanwhile), ``CardNotYours`` when ``decider`` and ``issuer`` are not whom it waits for (``NotWithoutOthers``
+        for an approval of a part ``allowed`` refuses), ``ApprovalsFull`` past the scope's approvals, ``PartsChosen``
+        (a ``ValueError``) for parts that are not the card's, ``AnyTextChosen`` (a ``ValueError``) for any text that is
+        not among them or not a new field's string, or given with a refusal: nothing is written then."""
         async with self._lock:
             await self._ensure()
+            # A card past its days is decided by nobody, and the tallies a decision weighs are those of cards that wait.
+            self._expire(self._now())
             card = self._cards.get(card_id)
             if card is None:
                 raise CardStale()
@@ -1271,11 +1348,11 @@ class CardBook:
             clean = tuple(part for part in chosen if part.key() in passing)
         async with self._lock:
             await self._ensure()
+            now = self._now()
+            self._expire(now)  # first: a card whose days ended while its parts were read again is decided by nobody
             # The same card, read again or not (a reading between the two steps makes another object of it).
             if self._cards.get(card_id) != card:
                 raise CardStale()
-            now = self._now()
-            self._expire(now)
             made: list[ApprovedPart] = []
             used: list[str] = []
             existing, _ = await self._backend.load()  # what the other cards are settled by, too
@@ -1299,6 +1376,7 @@ class CardBook:
                         requesters=whose,
                         now=now,
                         existing=[*existing, *made],
+                        weighed=weighing(card, part, tally) if weighing is not None else None,
                     )
                     made += rows
                     used += [row.id for row in rows]

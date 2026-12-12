@@ -8,6 +8,17 @@ entries fetched by print, through a cache (``PrintCache``), and each of them is 
 it masks or restores anything (two words may share a print of sixty-four bits, once in trillions). The index holds
 prints alone: no word, no value, no entry's id.
 
+Beside the words' prints, it holds those of the vault's loose keys and of the words of persons' fakes (``vault_loose``,
+each row with its print, ``prints.loose_prints`` and ``part_print``: plan 2's Task 2), read, counted and caught up with
+them, so that a key or a word none of whose prints it holds is asked nothing (``PgVaultStore.loose_rows``,
+``part_words``). It answers for them only once built in a snapshot where every entry of a loose kind or a person had
+its rows (``loose_ready``): the rows of an entry kept before 0.18.0, made by the backfill later, are caught up by their
+count as every row is, but an index built before is not trusted for them until it is built again. A vault whose word
+rows fit the build's allowance and whose word and loose rows together do not keeps its words' index as 0.17 built it,
+the loose rows' prints left out (``holds_loose``), and asks PostgreSQL for its loose keys. A print is never
+taken out of it before it is built again: a fake's key retired keeps its fake row's print, and a key whose rows a
+forget deleted only costs a question that finds nothing.
+
 Built from PostgreSQL in one snapshot (``PrintIndex.build``): the identity's change counter, then whether every word row
 has its print (``PgVaultStore.prints_complete``: a vault kept by 0.10.0 gets them in the background, ``fill_prints``,
 and has no index meanwhile), then every print; its watermark is the counter it read. Kept current by the change counts
@@ -42,6 +53,7 @@ import numpy as np
 from psycopg.adapt import Buffer, Loader
 from psycopg.pq import Format
 
+from latet.engine.loose import LOOSE_VERSION
 from latet.server.prints import prints
 
 if TYPE_CHECKING:
@@ -98,20 +110,29 @@ _COUNTERS: Final = (
     "SELECT (SELECT counter FROM change_counters WHERE owner = %s),"
     " (SELECT counter FROM change_counters WHERE owner = %s)"
 )
-# How many print rows the build's snapshot holds, a LIMIT past the allowance at most: read in the same REPEATABLE READ
-# snapshot as the aggregate (``_PRINTS``), it is the number of rows the aggregate reads, so that a count within the
-# allowance bounds the aggregate before PostgreSQL makes it, and the build's memory is reserved for it before it is sent
-# (``build_bytes``). 0.2 s of the bench's million values (two million rows).
+# How many print rows the build's snapshot holds, the word rows' and the loose rows' (``vault_loose``, each with its
+# print), each count a LIMIT past the allowance at most: read in the same REPEATABLE READ snapshot as the aggregate
+# (``_PRINTS``, or ``_WORD_PRINTS`` where the loose rows do not fit beside the words), they are the number of rows the
+# aggregate reads, so that a count within the allowance bounds the aggregate before PostgreSQL makes it, and the
+# build's memory is reserved for it before it is sent (``build_bytes``). 0.2 s of the bench's million values (two
+# million word rows).
 _BUILD_ROWS: Final = (
-    "SELECT count(*) FROM (SELECT 1 FROM vault_words WHERE identity_id = %s AND print IS NOT NULL LIMIT %s) AS bounded"
+    "SELECT (SELECT count(*) FROM (SELECT 1 FROM vault_words WHERE identity_id = %s AND print IS NOT NULL LIMIT %s)"
+    " AS words), (SELECT count(*) FROM (SELECT 1 FROM vault_loose WHERE identity_id = %s LIMIT %s) AS loose)"
 )
-# Every print of the identity's word rows, in one value: each the eight bytes of a binary int8 (big-endian), one after
-# another, in no order, NULL when there is none. A row a print costs more to send and to read than the print itself: on
-# the bench's million values (two million rows), 1.2 s this way, 1.8 s as rows of a binary cursor, 3.5 s by a binary
-# COPY read a row at a time; PostgreSQL's own part is 0.2 s of it, a scan in parallel. Unbounded in SQL: its rows are
-# those ``_BUILD_ROWS`` counted, in the same snapshot (a LIMIT, or a CTE materialized to bound it, takes the scan out
-# of parallel: 0.67 s, against 0.22 s this way).
+# Every print of the identity's word rows and loose rows, in one value: each the eight bytes of a binary int8
+# (big-endian), one after another, in no order, NULL when there is none. A row a print costs more to send and to read
+# than the print itself: on the bench's million values (two million rows), 1.2 s this way, 1.8 s as rows of a binary
+# cursor, 3.5 s by a binary COPY read a row at a time; PostgreSQL's own part is 0.2 s of it, a scan in parallel.
+# Unbounded in SQL: its rows are those ``_BUILD_ROWS`` counted, in the same snapshot (a LIMIT, or a CTE materialized to
+# bound it, takes the scan out of parallel: 0.67 s, against 0.22 s this way).
 _PRINTS: Final = (
+    "SELECT string_agg(int8send(print), ''::bytea) FROM (SELECT print FROM vault_words WHERE identity_id = %s"
+    " AND print IS NOT NULL UNION ALL SELECT print FROM vault_loose WHERE identity_id = %s) AS printed"
+)
+# The words' prints alone, as 0.17 read them: a vault whose word rows fit the allowance and whose word and loose rows
+# together do not keeps its words' index (review 1's I2, Ruling P2-5), its loose keys asked of PostgreSQL.
+_WORD_PRINTS: Final = (
     "SELECT string_agg(int8send(print), ''::bytea) FROM vault_words WHERE identity_id = %s AND print IS NOT NULL"
 )
 # Whether a fake of the vault has a reading of its own (``vault.fake_reading``: a fake written in escapes, kept with
@@ -129,16 +150,20 @@ _READINGS_PLAN: Final = (
     "SET LOCAL enable_indexonlyscan = off",
     "SET LOCAL enable_seqscan = off",
 )
-# The counter, the count of forgets, and the rows stamped past the watermark and up to it (``vault_words_counted``),
-# their entries and prints (NULL for a row without one: its entry is named all the same), in one statement, so in one
-# snapshot: a change that stamps an entry's rows again (a rule, a fake given anew, a part of the backfill of the words
-# or of the prints) and commits after a counter read apart would carry them past that counter, and a watermark moved to
-# it would pass rows never read. One row of the counters and no entry when no row was stamped since; none when the
-# identity has no counter yet.
+# The counter, the count of forgets, and the rows stamped past the watermark and up to it, the word rows'
+# (``vault_words_counted``) and the loose rows' (``vault_loose_counted``), their entries (NULL for a retired loose key,
+# of no entry) and prints (NULL for a word row without one: its entry is named all the same), in one statement, so in
+# one snapshot: a change that stamps an entry's rows again (a rule, a fake given anew, a part of the backfill of the
+# words, of the prints or of the loose keys) and commits after a counter read apart would carry them past that counter,
+# and a watermark moved to it would pass rows never read. One row of the counters and no entry when no row was stamped
+# since; none when the identity has no counter yet. Each row says whether it is a loose row (its prints taken in only
+# by an index that holds the loose rows' prints, ``PrintIndex.holds_loose``).
 _SINCE: Final = (
-    "WITH c AS (SELECT counter FROM change_counters WHERE owner = %s)"
-    " SELECT c.counter, (SELECT counter FROM change_counters WHERE owner = %s), w.entity_id, w.print FROM c"
-    " LEFT JOIN vault_words w ON w.identity_id = %s AND w.counted > %s AND w.counted <= c.counter"
+    "WITH c AS (SELECT counter FROM change_counters WHERE owner = %s),"
+    " w AS (SELECT entity_id, print, counted, false AS loose FROM vault_words WHERE identity_id = %s AND counted > %s"
+    " UNION ALL SELECT entity_id, print, counted, true FROM vault_loose WHERE identity_id = %s AND counted > %s)"
+    " SELECT c.counter, (SELECT counter FROM change_counters WHERE owner = %s), w.entity_id, w.print, w.loose FROM c"
+    " LEFT JOIN w ON w.counted <= c.counter"
 )
 _NONE: Final = np.empty(0, dtype=np.int64)
 _NONE.flags.writeable = False
@@ -204,6 +229,12 @@ class PrintIndex:
         words' prints are made (``prints_of``)."""
         self.db, self.identity, self.key = db, identity_id, key
         self.ready = False  # built from a vault whose every word has its print; until then, its words are asked of SQL
+        # Built ready from a snapshot where every entry of a loose kind or a person had its loose rows
+        # (``PgVaultStore.loose_complete``'s count): until then, its loose keys and parts are asked of SQL, every one.
+        self.loose_ready = False
+        # Whether its build read the loose rows' prints beside the words' (they fitted the allowance beside them); one
+        # that holds the words alone (as 0.17 did, review 1's I2) takes in no loose print, and is never ``loose_ready``.
+        self.holds_loose = False
         self.watermark = 0  # the change count it holds every row up to
         self._held: tuple[np.ndarray, np.ndarray] = (_NONE, _NONE)  # the sorted array, and the side set, sorted too
         self._changing = threading.Lock()
@@ -237,17 +268,22 @@ class PrintIndex:
 
     def build(self) -> bool:
         """Read every print of the vault from PostgreSQL, in one snapshot (REPEATABLE READ): the change counter and the
-        count of forgets, then whether every word row has its print, then how many print rows there are (past
-        ``INDEX_BUILD_BYTES`` of them: IndexTooLarge, and the SQL lookup stays), the build's memory reserved for them
-        (``building_bytes``), then the prints, read straight into a native array and made distinct in place. True, and
-        ready, its watermark the counter read, when every row has one; False, and not ready, when a print is missing (a
-        vault kept by 0.10.0 whose prints are not all made yet): its words are asked of PostgreSQL meanwhile. Whether a
-        fake has a reading is not read here: the exact lookup of fakes stays on until ``check_readings`` says."""
-        # The store's own question (``PgVaultStore.prints_complete``), imported when a build asks it rather than with
-        # this module, which the store's may import.
-        from latet.server.vault import _PRINTLESS
+        count of forgets, then whether every word row has its print, then how many print rows there are, the words' and
+        the loose keys' (word rows past ``INDEX_BUILD_BYTES``: IndexTooLarge, and the SQL lookup stays; word rows within
+        it and loose rows past it beside them: the words' prints alone, as 0.17 read them, review 1's I2), the build's
+        memory reserved for them (``building_bytes``), then, where it reads the loose rows, whether every entry of a
+        loose kind or a person has its loose rows (``PgVaultStore.loose_complete``'s count), then the prints, read
+        straight into a native array and made distinct in place. True, and ready, its watermark the counter read, when
+        every word row has one, and ready for the loose keys (``loose_ready``) when it read their prints
+        (``holds_loose``) and every such entry has its rows; False, and not ready, when a print is missing (a vault kept
+        by 0.10.0 whose prints are not all made yet): its words are asked of PostgreSQL meanwhile. Whether a fake has a
+        reading is not read here: the exact lookup of fakes stays on until ``check_readings`` says."""
+        # The store's own questions (``PgVaultStore.prints_complete``, ``loose_complete``), imported when a build asks
+        # them rather than with this module, which the store's may import.
+        from latet.server.vault import _LOOSE_KINDS, _LOOSE_MISSING, _PRINTLESS
 
         found = held = None
+        holds = loose = False
         try:
             with self.db.apart() as conn, conn.transaction():  # libpq keeps its buffer as large as the aggregate
                 conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -257,14 +293,25 @@ class PrintIndex:
                 incomplete = printless is None or bool(printless[0])
                 if not incomplete:
                     room = INDEX_BUILD_BYTES // 8
-                    rows = _count(conn.execute(_BUILD_ROWS, (self.identity, room + 1)).fetchone())
-                    if rows > room:
+                    sizes = conn.execute(_BUILD_ROWS, (self.identity, room + 1, self.identity, room + 1)).fetchone()
+                    words, loose_rows = (_count(sizes), _count(sizes[1:])) if sizes is not None else (0, 0)
+                    if words > room:
                         raise IndexTooLarge("the index aggregate exceeds its build allowance")
+                    holds = words + loose_rows <= room  # else the words alone, its loose keys asked of SQL
+                    rows = words + loose_rows if holds else words
                     # The same snapshot as the aggregate: its rows are those counted. Reserved before it is made.
                     self.building_bytes = build_bytes(rows)
+                    if holds:
+                        missing = conn.execute(
+                            _LOOSE_MISSING, (self.identity, _LOOSE_KINDS, self.identity, LOOSE_VERSION)
+                        ).fetchone()
+                        loose = missing is not None and int(missing[0]) <= 0
+                    query, args = (
+                        (_PRINTS, (self.identity, self.identity)) if holds else (_WORD_PRINTS, (self.identity,))
+                    )
                     with conn.cursor(binary=True) as cursor:
                         cursor.adapters.register_loader("bytea", _Prints)
-                        row = cursor.execute(_PRINTS, (self.identity,)).fetchone()
+                        row = cursor.execute(query, args).fetchone()
                     found = row[0] if row is not None else None  # its libpq result let go with the cursor
                     if found is not None and found.size != rows:
                         raise RuntimeError("the build's snapshot read other rows than it counted")
@@ -272,7 +319,8 @@ class PrintIndex:
             # opposite order; a one-connection pool must work too.
             if incomplete:
                 with self._changing:
-                    self.ready, self.watermark, self._held = False, 0, (_NONE, _NONE)
+                    self.ready, self.loose_ready, self.holds_loose = False, False, False
+                    self.watermark, self._held = 0, (_NONE, _NONE)
                 return False
             held = _distinct(found) if found is not None and found.size else _NONE
             found = None
@@ -281,6 +329,8 @@ class PrintIndex:
                 self.watermark = counter
                 self.gone = gone
                 self.may_have_readings = True
+                self.holds_loose = holds
+                self.loose_ready = loose
                 self.ready = True
             return True
         finally:
@@ -378,14 +428,19 @@ class PrintIndex:
             if not self.ready or counter <= since:
                 return None
             with _reading(self.db) as conn:
-                args = (self.identity, gone_owner(self.identity), self.identity, since)
+                args = (self.identity, self.identity, since, self.identity, since, gone_owner(self.identity))
                 rows = conn.execute(_SINCE, args).fetchall()
             now = _count(rows[0]) if rows else 0
             if now <= since:  # a count told that the counter has not reached: nothing to read
                 return None
             gone = _count(rows[0][1:])
-            entities = {str(entity_id) for _, _, entity_id, _ in rows if entity_id is not None}
-            found = {int(printed) for _, _, _, printed in rows if printed is not None}
+            entities = {str(entity_id) for _, _, entity_id, _, _ in rows if entity_id is not None}
+            # A loose row's print taken in only where the build read the loose rows' prints (``holds_loose``).
+            found = {
+                int(printed)
+                for _, _, _, printed, loose in rows
+                if printed is not None and (self.holds_loose or not loose)
+            }
             # First of all, before the watermark moves: what changed told, and the cache told inside the telling.
             telling = named(entities if gone == self.gone else None) if named is not None else contextlib.nullcontext()
             with telling:

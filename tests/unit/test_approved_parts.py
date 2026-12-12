@@ -6,6 +6,7 @@ of them, sealed in the vault's database, every write moving its counter."""
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import re
 import sqlite3
@@ -14,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from latet.gateway import body_selectors, request_profiles
+from latet.gateway import approved_parts, body_selectors, request_profiles
 from latet.gateway.approved_parts import (
     APPROVAL_DAYS,
     COMPANY_APPROVALS_MOST,
@@ -25,6 +26,7 @@ from latet.gateway.approved_parts import (
     ApprovedPart,
     ApprovedParts,
     Destination,
+    Issuer,
     PartsAdmission,
     PartsScope,
     approval_id,
@@ -60,10 +62,11 @@ def _approve(
     scope=ME,
     destination=OPENAI,
     profile=PROFILE,
-    issuer="owner",
+    issuer: Issuer = "owner",
     requesters=("",),
     now=NOW,
     existing=(),
+    weighed=None,
 ):
     return approve_parts(
         parts,
@@ -75,13 +78,23 @@ def _approve(
         requesters=requesters,
         now=now,
         existing=existing,
+        weighed=weighed,
     )
 
 
-def _admits(rows, parts, *, requester="", destination=OPENAI, profile=PROFILE, now=NOW, **counts) -> PartsAdmission:
-    return ApprovedParts(rows, version=1).admits(
-        parts, requester=requester, destination=destination, profile=profile, now=now, **counts
-    )
+def _admits(
+    rows,
+    parts,
+    *,
+    requester="",
+    destination=OPENAI,
+    profile=PROFILE,
+    now=NOW,
+    own_counts: bool = True,
+    company_counts: bool = False,
+) -> PartsAdmission:
+    where = {"requester": requester, "destination": destination, "profile": profile, "now": now}
+    return ApprovedParts(rows, version=1).admits(parts, own_counts=own_counts, company_counts=company_counts, **where)
 
 
 def _value(shown: str, place: str = "/reasoning/effort") -> NewPart:
@@ -331,15 +344,19 @@ def test_who_issued_an_approval_decides_when_it_counts():
     alice = PartsScope("identity", "u_alice")
     [own] = _approve([EFFORT], scope=alice, issuer="person", requesters=("u_alice",))
     [by_security] = _approve([EFFORT], scope=alice, issuer="security", requesters=("u_alice",))
-    for counts, expected in (
-        ({"own_counts": False, "company_counts": True}, ()),
-        ({"own_counts": False, "company_counts": False}, (EFFORT,)),
-        ({"own_counts": True, "company_counts": False}, (EFFORT,)),
+    for own_counts, company_counts, expected in (
+        (False, True, ()),
+        (False, False, (EFFORT,)),
+        (True, False, (EFFORT,)),
     ):
-        assert _admits([by_security], [EFFORT], requester="u_alice", **counts).missing == expected
-        assert ApprovedParts([by_security], version=1).vetted(
+        counts = {"own_counts": own_counts, "company_counts": company_counts}
+        found = _admits(
+            [by_security], [EFFORT], requester="u_alice", own_counts=own_counts, company_counts=company_counts
+        )
+        vetted = ApprovedParts([by_security], version=1).vetted(
             [by_security.id], requester="u_alice", now=NOW, **counts
-        ) == (not expected)
+        )
+        assert found.missing == expected and vetted == (not expected)
     assert _admits([by_security], [EFFORT], requester="u_bob", company_counts=True).missing == (EFFORT,)
     # Named as the person's own, never as the company's: it is no approval for anyone else.
     assert _admits([by_security], [EFFORT], requester="u_alice", own_counts=False, company_counts=True) == (
@@ -352,9 +369,8 @@ def test_who_issued_an_approval_decides_when_it_counts():
     build = PartsScope("key", "k_build")
     [administration] = _approve([EFFORT], scope=build, issuer="administration", requesters=("k_build",))
     [controllers] = _approve([EFFORT], scope=build, issuer="controllers", requesters=("k_build",))
-    neither = {"own_counts": False, "company_counts": False}
-    assert _admits([administration], [EFFORT], requester="k_build", **neither).missing == ()
-    assert _admits([controllers], [EFFORT], requester="k_build", **neither).missing == (EFFORT,)
+    assert _admits([administration], [EFFORT], requester="k_build", own_counts=False).missing == ()
+    assert _admits([controllers], [EFFORT], requester="k_build", own_counts=False).missing == (EFFORT,)
     assert _admits([controllers], [EFFORT], requester="k_build", own_counts=False, company_counts=True).missing == ()
 
 
@@ -427,7 +443,7 @@ def test_each_part_needs_its_own_approval():
 # --- bounds ------------------------------------------------------------------------------------------------------
 
 
-def _many(count: int, *, scope=ME, issuer="owner", now=NOW) -> list[ApprovedPart]:
+def _many(count: int, *, scope=ME, issuer: Issuer = "owner", now=NOW) -> list[ApprovedPart]:
     rows: list[ApprovedPart] = []
     for index in range(count):
         rows += _approve([_value(f"v{index}")], scope=scope, issuer=issuer, existing=rows, now=now)
@@ -545,6 +561,95 @@ def test_a_record_reads_back_as_the_approval_it_was():
             from_record(broken)
 
 
+def test_an_approval_keeps_what_the_requesters_rule_weighed_sealed_with_it(monkeypatch):
+    """A company approval keeps what the requesters' rule weighed of its part (``Weighed``): whom each requester stood
+    for then, and the record's requesters, field rows and closed records, each with its people. Its record holds them
+    and reads them back; a record written before approvals kept them (none in it, or an earlier shape this version does
+    not read) reads back as one that kept none (None), and one that holds them in any other shape is not read. Past its
+    bounds an approval keeps only that it overflowed, never a list cut short."""
+    weighed = approved_parts.weighed_kept(
+        {"u_emily": {"u_emily"}, "k_billing": {"u_bob"}, "u_gone": set()},
+        {"u_emily": set(), "k_billing": {"u_mark", "u_bob"}},
+        {"k_nightly": {"u_mark"}},
+        {"u_rita": set()},
+    )
+    assert not weighed.overflowed and ("k_billing", frozenset({"u_bob"})) in weighed.people
+    [approval] = approve_parts(
+        [EFFORT], scope=COMPANY, destination=OPENAI, profile=PROFILE, issuer="security", approver="u_daniel",
+        requesters=("u_emily", "k_billing"), now=NOW, existing=(), weighed=weighed,
+    )  # fmt: skip
+    assert approval.weighed == weighed
+    record = json.loads(json.dumps(to_record(approval)))
+    assert record["weighed"]["met"] == [["u_emily", []], ["k_billing", ["u_bob", "u_mark"]]]
+    assert from_record(record) == approval
+    assert "u_mark" not in repr(weighed) and "k_billing" not in repr(approval)
+    [kept_none] = _approve([EFFORT], scope=COMPANY, issuer="security", requesters=("u_a",))
+    assert kept_none.weighed is None and "weighed" not in to_record(kept_none)
+    bare = {key: value for key, value in record.items() if key != "weighed"}
+    assert from_record(bare).weighed is None
+    earlier = bare | {"stood_behind": [["k_billing", ["u_bob"], ["u_mark"]]], "behind": [["k_billing", ["u_bob"]]]}
+    assert from_record(earlier).weighed is None
+    for broken in (
+        [], {**record["weighed"], "overflowed": "no"}, {**record["weighed"], "met": [["u_emily"]]},
+        {**record["weighed"], "people": [["u_emily", ["u_emily"]], ["u_emily", []]]},
+        {**record["weighed"], "fields": {"k_nightly": []}}, {**record["weighed"], "extra": []},
+        {**record["weighed"], "overflowed": True},
+    ):  # fmt: skip
+        with pytest.raises(ValueError, match="record"):
+            from_record({**record, "weighed": broken})
+    with pytest.raises(ValueError, match="weighed"):
+        dataclasses.replace(approval, weighed=record["weighed"])
+    monkeypatch.setattr(approved_parts, "WEIGHED_MOST", 5)
+    two, three = dict.fromkeys("ab", frozenset()), dict.fromkeys("abc", frozenset())
+    assert approved_parts.weighed_kept(two, two, {}, {}).overflowed is False  # 4 identities
+    assert approved_parts.weighed_kept(three, three, {}, {}) == approved_parts.Weighed(overflowed=True)  # 6
+    monkeypatch.setattr(approved_parts, "WEIGHED_PEOPLE_MOST", 2)
+    assert approved_parts.weighed_kept({"k": {"x", "y", "z"}}, {}, {}, {}).overflowed is True
+
+
+def test_what_an_approval_weighed_kept_apart_is_named_by_its_digest_alone():
+    """A store that keeps the inputs apart (the company's on a server) writes the record naming them by the SHA-256 of
+    their text and whether they overflowed (``WeighedApart``), which reads back as that alone, never as inputs; a later
+    write of such a row keeps nothing apart again. The inputs are taken back only from their very text: another text,
+    or one that overflowed otherwise than the record says, raises. A computer's store gives the inputs a row holds,
+    whole, and nothing for a row that names them kept apart (``weighed_held``: ``NotWeighed``)."""
+    weighed = approved_parts.weighed_kept({"u_emily": {"u_emily"}}, {"k_billing": {"u_bob"}}, {}, {})
+    [approval] = _approve([EFFORT], scope=COMPANY, issuer="security", requesters=("u_emily",), weighed=weighed)
+    apart, text = approved_parts.kept_apart(approval)
+    assert text is not None and text == approved_parts.weighed_text(weighed)
+    assert type(apart.weighed) is approved_parts.WeighedApart and not apart.weighed.overflowed
+    assert apart.weighed.digest == _sha(text)
+    record = json.loads(json.dumps(to_record(apart)))
+    assert record["weighed"] == {"sha256": apart.weighed.digest, "overflowed": False}
+    assert "u_bob" not in json.dumps(record) and apart.weighed.digest not in repr(apart.weighed)
+    assert from_record(record) == apart and approved_parts.renewable(apart)
+    assert approved_parts.kept_apart(apart) == (apart, None)  # a later write keeps nothing apart again
+    assert approved_parts.weighed_opened(text, apart.weighed) == weighed
+    other = approved_parts.weighed_text(approved_parts.weighed_kept({"u_emily": {"u_mark"}}, {}, {}, {}))
+    overflowed = approved_parts.weighed_text(approved_parts.Weighed(overflowed=True))
+    for wrong, named in (
+        (other, apart.weighed),
+        (text + " ", apart.weighed),
+        (overflowed, approved_parts.WeighedApart(_sha(overflowed))),
+        ("[]", approved_parts.WeighedApart(_sha("[]"))),
+        (json.dumps(record["weighed"]), approved_parts.WeighedApart(_sha(json.dumps(record["weighed"])))),
+    ):
+        with pytest.raises(ValueError, match="cannot be read"):
+            approved_parts.weighed_opened(wrong, named)
+    for broken in ({"sha256": "abc", "overflowed": False}, {"sha256": apart.weighed.digest, "overflowed": "no"}):
+        with pytest.raises(ValueError, match="record"):
+            from_record({**record, "weighed": broken})
+    assert approved_parts.weighed_held(approval) == weighed
+    for nothing in (apart, dataclasses.replace(approval, weighed=None),
+                    dataclasses.replace(approval, weighed=approved_parts.Weighed(overflowed=True))):  # fmt: skip
+        with pytest.raises(approved_parts.NotWeighed):
+            approved_parts.weighed_held(nothing)
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 # --- a computer's store -------------------------------------------------------------------------------------------
 
 
@@ -635,6 +740,108 @@ async def test_a_renewal_lasts_90_days_at_most_from_the_store_s_clock(store):
     [row], _ = await parts.load()
     assert row.granted == tomorrow and row.ends == tomorrow + timedelta(days=APPROVAL_DAYS)
     assert LocalParts(store)._clock().utcoffset() == timedelta(0)  # by default this computer's clock, in UTC
+
+
+async def _rechecked(record, parts):  # what a renewal never asks: every part passes
+    return parts
+
+
+async def test_the_security_team_renews_an_approval_in_use_alone(store):
+    """``NewParts.renew_for_everyone``, the security team's renewal of the company's approvals and of those it made for
+    one person alone: one in use is granted anew at the store's clock, for 90 days of elapsed seconds; one that ended,
+    was revoked, was declared or is suspended is refused (``NotRenewable``), nothing written, and so is one the index
+    holds in use where its write finds it otherwise (revoked or ended since); an id not held is False. A person's own
+    renewal and the security team's alike are refused for one revoked or declared, as the store's write finds it."""
+    from latet.gateway.declared_parts import Declared
+    from latet.gateway.parts_service import NewParts, NotRenewable, NotWeighed
+
+    later = NOW + timedelta(days=10)
+    clocks = {"index": later, "store": later}
+    backend = LocalParts(store, clock=lambda: clocks["store"])
+    parts = NewParts(backend, clock=lambda: clocks["index"], changed=lambda: None, recheck=_rechecked)
+    emily = PartsScope("identity", "u_emily")
+    security = {"issuer": "security", "requesters": ("u_emily",), "weighed": approved_parts.Weighed()}
+    [company] = _approve([EFFORT], scope=COMPANY, **security)
+    [hers] = _approve([_value("mega")], scope=emily, **security)
+    [ended] = _approve([_value("old")], scope=COMPANY, now=NOW - timedelta(days=APPROVAL_DAYS), **security)
+    [paused, revoked, declared, raced] = [_approve([_value(word)], scope=COMPANY, **security)[0]
+                                          for word in ("paused", "gone", "known", "raced")]  # fmt: skip
+    await backend.write_approvals([company, hers, ended, paused, revoked, declared, raced])
+    await backend.set_state(paused.id, "suspended")
+    await backend.set_state(revoked.id, "revoked")
+    await backend.declare([Declared(PROFILE, "openai", "value", "/reasoning/effort", "known", "0.17.1")], actor="test")
+    await parts.refresh()
+    for row in (company, hers):
+        assert await parts.renew_for_everyone(row.id, actor="u_mark") is True
+        renewed = parts.approved.get(row.id)
+        assert renewed is not None and renewed.granted == later and renewed.state == "active"
+        assert renewed.ends == later + timedelta(seconds=APPROVAL_DAYS * 86_400)
+    counter = (await backend.load())[1]
+    for row in (ended, paused, revoked, declared):
+        with pytest.raises(NotRenewable):
+            await parts.renew_for_everyone(row.id, actor="u_mark")
+    assert await parts.renew_for_everyone("a0000000000", actor="u_mark") is False
+    # The index read it in use; its write finds it revoked (another instance's, not read yet), or ended by then.
+    await backend.set_state(raced.id, "revoked")
+    with pytest.raises(NotRenewable):
+        await parts.renew_for_everyone(raced.id, actor="u_mark")
+    clocks["store"] = hers.granted + timedelta(days=APPROVAL_DAYS + 11)  # past the renewed end, by the store's clock
+    with pytest.raises(NotRenewable):
+        await parts.renew_for_everyone(hers.id, actor="u_mark")
+    for row in (revoked, declared):  # a person's own renewal: never one revoked or declared, as its write finds them
+        with pytest.raises(NotRenewable):
+            await backend.renew(row.id, clocks["store"] + timedelta(days=1))
+    # One that keeps nothing of how it was decided (made by 0.17.0 or earlier): renewed by nobody, as the index holds
+    # it and as its write finds it, nothing written.
+    [unweighed] = _approve([_value("old-shape")], scope=COMPANY, issuer="security", requesters=("u_emily",))
+    await backend.write_approvals([unweighed])
+    await parts.refresh()
+    clocks["store"] = clocks["index"] = later
+    counter = (await backend.load())[1]
+    with pytest.raises(NotWeighed):
+        await parts.renew_for_everyone(unweighed.id, actor="u_mark")
+    with pytest.raises(NotWeighed):
+        await backend.renew(unweighed.id, later + timedelta(days=1), active=True, weighed=True)
+    # Nor one whose kept inputs overflowed (it kept only that), as the index holds it and as its write finds it.
+    overflowed = approved_parts.Weighed(overflowed=True)
+    [past] = _approve(
+        [_value("past-bound")], scope=COMPANY, issuer="security", requesters=("u_emily",), weighed=overflowed
+    )
+    await backend.write_approvals([past])
+    await parts.refresh()
+    counter = (await backend.load())[1]
+    with pytest.raises(NotWeighed):
+        await parts.renew_for_everyone(past.id, actor="u_mark")
+    with pytest.raises(NotWeighed):
+        await backend.renew(past.id, later + timedelta(days=1), active=True, weighed=True)
+    assert (await backend.load())[1] == counter
+
+
+async def test_a_renewal_its_write_refuses_reads_the_approvals_again(store):
+    """A renewal whose write finds the approval revoked (another instance's revoke, not read yet) is refused, and the
+    approvals are read again all the same: the list shows it revoked at once, never in use until the next read."""
+    from latet.gateway.parts_service import NewParts, NotRenewable
+
+    backend = LocalParts(store, clock=lambda: NOW)
+    parts = NewParts(backend, clock=lambda: NOW, changed=lambda: None, recheck=_rechecked)
+    [own] = _approve([EFFORT])
+    [company] = _approve(
+        [_value("mega")], scope=COMPANY, issuer="security", requesters=("u_emily",), weighed=approved_parts.Weighed()
+    )
+    await backend.write_approvals([own, company])
+    await parts.refresh()
+    renewals = {
+        own.id: lambda: parts.renew(own.id, ""),
+        company.id: lambda: parts.renew_for_everyone(company.id, actor="u_mark"),
+    }
+    for approval, renewal in renewals.items():
+        await backend.set_state(approval, "revoked")
+        held = parts.approved.get(approval)
+        assert held is not None and held.state == "active"  # the index has not read it yet
+        with pytest.raises(NotRenewable):
+            await renewal()
+        held = parts.approved.get(approval)
+        assert held is not None and held.state == "revoked"
 
 
 def test_an_approval_granted_later_admits_nothing():

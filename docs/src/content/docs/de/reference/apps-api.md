@@ -43,7 +43,7 @@ Token und die Texte im Klartext über das Netz.
 | --- | --- | --- | --- |
 | Analysieren | `POST /_latet/apps/v1/scan` | `scan` | `{"texts": [...], "kind": "prose"}` |
 | Maskieren | `POST /_latet/apps/v1/mask` | `mask` | `{"texts": [...], "kind": "prose"}` |
-| Wiederherstellen | `POST /_latet/apps/v1/unmask` | `unmask` | `{"texts": [...]}` |
+| Wiederherstellen | `POST /_latet/apps/v1/unmask` | `unmask` | `{"texts": [...], "shown": [...], "check": true}` |
 | Vergessen | `POST /_latet/apps/v1/forget` | `forget` | `{"values": [...]}` |
 
 - `texts` ist eine Liste von 1 bis 1.000 Zeichenketten, die in derselben Reihenfolge beantwortet
@@ -54,8 +54,19 @@ Token und die Texte im Klartext über das Netz.
 - `kind` ist `prose` (Text, den Menschen geschrieben haben, der Standard) oder `data` (Logs,
   Datensätze, die Ausgabe eines Programms); siehe [Prosa und Daten](../../applications/#prosa-und-daten).
   `null` oder ein anderes Wort wird abgelehnt. Beim Wiederherstellen gibt es kein `kind`.
+- `shown`, das nur Wiederherstellen kennt und das weggelassen werden kann, ist eine Liste so lang wie
+  `texts`: für jeden Text der maskierte Text, den das Modell bekommen hat (eine Zeichenkette), oder
+  `null`, wo es keinen gibt. Lassen Sie den Schlüssel weg, wenn kein Text einen hat: `"shown": null`
+  wird abgelehnt. Eine leere Zeichenkette ist ein Eintrag wie jeder andere. Der Server liest einen
+  Eintrag nur auf die Ersatzwerte und die Wörter im Klartext hin, die er enthält, und gibt ihn nie
+  zurück, speichert und protokolliert ihn nie
+  ([die Antwort eines Modells](../../applications/#die-antwort-eines-modells)).
+- `check`, das nur Wiederherstellen kennt und das weggelassen werden kann, ist `true` oder `false`:
+  `true` prüft jeden Text (unten), wie `shown` es tut. Weggelassen oder `false` wird eine
+  Wiederherstellung ohne `shown` nur geprüft, wenn ein Administrator jede Wiederherstellung des
+  Schlüssels prüfen lässt (`latet server keys check-every-unmask`).
 - Der Body ist ein JSON-Objekt von höchstens `apps_request_mb` des Servers (8 MiB, wenn seine
-  Einstellungen nichts anderes festlegen, nie mehr als sein `max_request_mb`).
+  Einstellungen nichts anderes festlegen, nie mehr als sein `max_request_mb`), `shown` eingeschlossen.
 
 Analysieren und Wiederherstellen mit curl, das Token über die Standardeingabe übergeben wie beim
 [ersten Aufruf](../../applications/#ein-erster-aufruf), der maskiert; die Antworten stehen weiter unten:
@@ -102,12 +113,37 @@ zurückgegebenen Text stehen:
   Detektor, der einen Text nicht lesen konnte (etwa `ner`), oder `llm-review`.
 
 **Wiederherstellen** gibt jeden Text zurück, in dem jeder Ersatzwert aus dem Tresor des Schlüssels
-durch seinen Wert ersetzt ist, und wie viele verschiedene Werte es wiederhergestellt hat:
+durch seinen Wert ersetzt ist, und wie viele verschiedene Werte es wiederhergestellt hat. Eine nicht
+geprüfte Wiederherstellung antwortet nur das, wie Latet 0.17:
 
 ```json
 {"results": [{"text": "Bitte erstatten Sie die Bestellung von mario.rossi@acme.it auf IT60X0542811101000000123456.",
               "restored": 2}]}
 ```
+
+Eine geprüfte Wiederherstellung (`"check": true`, `shown` oder ein Schlüssel, der jede
+Wiederherstellung prüft) setzt auch die Ersatzwerte zurück, die das Modell in anderer Schreibweise
+geschrieben hat, wo das sicher ist, und sagt, wo noch ein Ersatzwert des Schlüssels stehen kann:
+
+```json
+{"results": [{"text": "Bitte erstatten Sie die Bestellung von mario.rossi@acme.it auf IT60X0542811101000000123456.",
+              "restored": 2, "restored_parts": 0, "unrestored": []}]}
+```
+
+- `restored_parts` zählt die Stellen, an denen ein Teil des Ersatzwerts einer Person allein zurückkam
+  (ein Vorname, ein Nachname, eine Initiale mit dem Nachnamen), jede Stelle gezählt; `restored` zählt
+  diese Person einmal.
+- `unrestored` listet die Stellen des zurückgegebenen Texts auf, an denen noch ein Ersatzwert des
+  Schlüssels stehen kann, nach ihrem Anfang geordnet, jede `{"type", "class", "start", "end",
+  "reason"}`: Typ und Klasse des Werts, für den der Ersatzwert stehen kann, und ein Grund unter
+  `ambiguous`, `name-part`, `digits`, `number`, `accents`, `translated` und `not-checked`
+  ([was jeder bedeutet](../../applications/#die-antwort-eines-modells)). Eine Stelle `not-checked`
+  umfasst den ganzen Text, mit leerem `type` und `class`. Eine leere Liste bedeutet, dass der ganze
+  Text geprüft und nichts gefunden wurde.
+- `shown_mismatch`, nur vorhanden, wenn es `true` ist: Der Text enthält einen Ersatzwert des
+  Schlüssels, den sein Eintrag in `shown` nicht enthält, und wurde wie ohne `shown` wiederhergestellt
+  und geprüft.
+- Ein Server vor Latet 0.18.0 liest weder `check` noch `shown` und liefert keines dieser Felder.
 
 **Vergessen** sagt, wie viele der Werte der Tresor des Schlüssels enthielt, die jetzt mit ihren
 Ersatzwerten verschwunden sind, und wie viele er nicht enthielt; jeder Wert zählt einmal:
@@ -140,7 +176,7 @@ beginnen mit `latet: `. Entscheiden Sie nach dem Status.
 
 | Status | Wann | Was tun |
 | --- | --- | --- |
-| 400 | Der Body ist kein JSON-Objekt mit `texts` als Liste von 1 bis 1.000 Zeichenketten und, für Analysieren und Maskieren, einer Art (`kind`) `prose` oder `data`; beim Vergessen mit `values` als Liste von 1 bis 1.000 Zeichenketten. | Den Aufruf korrigieren. |
+| 400 | Der Body ist kein JSON-Objekt mit `texts` als Liste von 1 bis 1.000 Zeichenketten und, für Analysieren und Maskieren, einer Art (`kind`) `prose` oder `data`, und für Wiederherstellen keinem `shown` oder einer Liste so lang wie `texts` aus Zeichenketten und null, und keinem `check` oder `true` oder `false`; beim Vergessen mit `values` als Liste von 1 bis 1.000 Zeichenketten. | Den Aufruf korrigieren. |
 | 401 | Kein Token, zwei `Authorization`-Header, ein anderes Schema oder ein Token, das der Server nicht kennt. | Das Token prüfen; ein neues anfordern. |
 | 403 | Dem Token fehlt die Berechtigung (`this token lacks the mask permission`), es ist das Token einer Person, oder eine Webseite hat die Anfrage gestellt. | Ein Token mit der Berechtigung verwenden. |
 | 404 | Ein anderer Pfad unter `/_latet/apps/v1/`. | |
@@ -182,9 +218,15 @@ beschreibt, wann).
 
 - **Das Administrationsprotokoll** erhält für jeden Wiederherstellungsaufruf, der beantwortet wird,
   einen Eintrag `apps.unmasked`, bevor die Antwort gesendet wird: die ID des Tokens, wie viele Texte
-  und wie viele Werte wiederhergestellt wurden (`{"token": "t_...", "texts": 3, "restored": 5}`),
-  und die Adresse des Clients. Nie ein Text oder ein Wert. Analysieren und Maskieren stehen nicht
-  darin. Lesen Sie die Einträge mit `latet server log --action apps.unmasked`. Jeder Aufruf zum
+  und wie viele Werte wiederhergestellt wurden (`{"token": "t_...", "texts": 3, "restored": 5}`), und
+  die Adresse des Clients. Der Eintrag einer geprüften Wiederherstellung sagt außerdem, wie viele Texte
+  mit einem Eintrag in `shown` kamen, wie viele Werte aus einer anderen Schreibweise wiederhergestellt
+  wurden (`loose`), wie oft ein Namensteil allein zurückkam (`restored_parts`), wie viele Stellen
+  `unrestored` aufgelistet hat, wie viele Texte `not-checked` waren und wie viele `shown_mismatch`
+  hatten (`{"token": "t_...", "texts": 3, "restored": 5, "shown": 3, "loose": 1, "restored_parts": 1,
+  "unrestored": 2, "not_checked": 0, "shown_mismatch": 0}`). Nie ein Text oder ein Wert. Analysieren
+  und Maskieren stehen nicht darin. Lesen Sie die Einträge mit
+  `latet server log --action apps.unmasked`. Jeder Aufruf zum
   Vergessen ist ein Eintrag `apps.forgotten`, geschrieben in derselben Transaktion wie das
   Vergessen: die ID des Tokens, wie viele Werte angefragt, vergessen und nicht gefunden wurden
   (`{"token": "t_...", "values": 2, "forgotten": 1, "unknown": 1}`), und die Adresse des Clients.

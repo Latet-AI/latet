@@ -346,14 +346,14 @@ def final_output_relay(request, monkeypatch):
     expansion = Restore("EXPAND", "x" * 2048, "expanded-id", False)
     ctx.text_restores.append(expansion)
     ctx.json_restores.append(expansion)
-    original = RestoreContext.json_text
+    original = RestoreContext.json_checked
 
     def observed(self, value):
         result = original(self, value)
-        completed_bytes.append(len(result.encode("utf-8")))
+        completed_bytes.append(len(result.text.encode("utf-8")))
         return result
 
-    monkeypatch.setattr(RestoreContext, "json_text", observed)
+    monkeypatch.setattr(RestoreContext, "json_checked", observed)
     mediator = _mediator(ner="off")
     if request.param == "sse":
         transform = SSETransform("responses", ctx, None, lambda rid: None, mediator=mediator)
@@ -370,7 +370,7 @@ def final_output_relay(request, monkeypatch):
     else:
         session = mediator.engine.session("final-output-budget")
         session.entity_ids.add("expanded-id")
-        monkeypatch.setattr(mediator, "restore_context", lambda session: ctx)
+        monkeypatch.setattr(mediator, "restore_context", lambda session, *_: ctx)
         rewriter = WSResponseRewriter(mediator, session)
         close = rewriter.close
 
@@ -457,7 +457,7 @@ async def test_cancellation_during_engine_finalization_cannot_repopulate_termina
         protocol, _context(lambda m, r: remembered.append((m, r))), None, lambda rid: None, mediator=mediator
     )
     raw = json.dumps({"pad": "x" * (70 * 1024), "owner": FAKE})
-    original = RestoreContext.json_text
+    original = RestoreContext.json_checked
     entered = asyncio.Event()
     released = threading.Event()
     worker_errors = []
@@ -484,7 +484,7 @@ async def test_cancellation_during_engine_finalization_cannot_repopulate_termina
             assert released.wait(5), "owned engine work was not released within its test bound"
         return original(self, value)
 
-    monkeypatch.setattr(RestoreContext, "json_text", unfinished)
+    monkeypatch.setattr(RestoreContext, "json_checked", unfinished)
 
     async def consume(packet):
         return b"".join([out async for out in transform.restored(packet)])

@@ -503,7 +503,12 @@ dos construcciones a la vez en cada instancia, la siguiente en cuanto termina un
 una vez cuando el índice de un espacio deja de usarse (`the vault index of <id> is not used (<why>):
 its lookups go to PostgreSQL until it is built again`) y una vez cuando vuelve a usarse. Una caja
 fuerte por encima de 16.777.216 huellas, unos ocho millones de valores, no tiene índice mientras dura
-su espacio: sus búsquedas van a PostgreSQL, y un espacio nuevo lo intenta una vez más. La caja fuerte
+su espacio: sus búsquedas van a PostgreSQL, y un espacio nuevo lo intenta una vez más. Desde Latet
+0.18.0 también las claves compactas de una caja fuerte tienen huellas, que cuentan en esas 16.777.216:
+un número de teléfono añade hasta cuatro, un IBAN o un número de tarjeta dos, una persona una por cada
+palabra de al menos 3 letras de su valor ficticio (dos o tres). Una caja fuerte cuyas palabras caben,
+pero no las palabras junto con las claves compactas, recibe un índice solo de sus palabras, y sus
+claves compactas se buscan en PostgreSQL. La caja fuerte
 de una persona guardada antes de Latet 0.10.0, cuyos valores aún no tienen palabras, se guarda entera
 en memoria, como antes, hasta que sus palabras y sus huellas se crean, una vez, en una instancia; el
 espacio de la persona construido después trabaja con PostgreSQL. La 0.11 no vuelve a generar las
@@ -574,6 +579,40 @@ antes a las personas: lo que envían sus agentes y Latet aún no conoce va al eq
 ([Aprobaciones centrales](../../enterprise/approvals/#nuevo-en-las-peticiones)). Para volver a una versión anterior a la
 0.16.0, restaura la copia hecha antes de la actualización, como para cualquier versión que cambia las tablas: guarda los
 ajustes como estaban antes del paso a `ask`, y una versión anterior sabe leerlos.
+
+**A la 0.18.0.** Las tablas de Latet 0.18.0 cambian. La migración 020 añade una tabla para las claves compactas de
+cada caja fuerte, la de una persona como la de una clave de API (los hashes con clave con los que
+[la respuesta de un modelo](../../applications/#la-respuesta-de-un-modelo) encuentra un valor ficticio en otro
+formato), y construye mientras se ejecuta un índice de las entradas de cada caja fuerte por tipo: unos 5 s para 2
+millones de entradas, de 10 a 25 s para 10 millones, de 1 a 2 minutos en discos lentos; la migración 021 añade a
+cada clave de API el ajuste `check_every_unmask`, desactivado
+([cada restauración de una clave, comprobada](../../applications/#cada-restauración-de-una-clave-comprobada));
+la migración 704 añade una columna donde cada aprobación de la empresa guarda, sellado y aparte de la aprobación, lo
+que su decisión examinó (lo lee una renovación, nunca una lectura de las aprobaciones), en todo servidor, con o sin
+licencia.
+Detén cada instancia, ejecuta una vez `latet server migrate` con la 0.18.0, y arráncalas todas con ella. Ninguna
+instancia de una versión
+anterior debe ejecutarse sobre las tablas nuevas (una que arrancó mientras se ejecutaba la migración, que
+`latet server migrate` nombra antes de salir con 1): espera a ese índice para guardar un valor nuevo, y después no
+escribe claves compactas para los valores que guarda ni retira ninguna para los valores ficticios que olvida o vuelve
+a dar, mientras que las instancias de la 0.18.0 dan por creadas todas las claves de una caja fuerte. Detenla, y
+arráncala con la 0.18.0. Tras el arranque, la primera instancia que construye un espacio crea las claves compactas de
+su caja fuerte en segundo plano, una vez, una instancia cada vez; hasta que estén creadas, cada texto que una
+restauración de esa clave comprueba recibe `not-checked`, sin ningún valor ficticio devuelto desde otro formato. Lo mismo vale para las conversaciones de un agente en ese espacio: hasta que
+las claves de su caja fuerte estén creadas, de cada respuesta de una conversación que contenga un valor
+ficticio de un número de teléfono, un IBAN, una tarjeta, un número de IVA o un documento de identidad se
+informa como `not-checked` (en el panel, en los eventos y en el SIEM), y se detiene con `leftovers: hold`.
+Una instancia crea las claves de sus cajas fuertes de una en una, las de una persona en espera antes que las de
+una clave de API en espera (una ya en marcha termina antes), así que en una actualización con muchas personas la espera es la de esa cola: fija un `hold`
+bloqueado (una política de Enterprise) cuando las primeras estén creadas, o cuenta con esas detenciones
+mientras tanto. Un
+valor ficticio retirado antes de la 0.18.0 (su valor olvidado, o el valor ficticio vuelto a dar) no tiene claves
+compactas, así que un valor ficticio sacado después puede tener sus mismas letras y cifras. Escrito como era, el valor
+ficticio antiguo nunca se restaura, porque su cadena sigue retirada; agrupado de otra forma, en un texto antiguo,
+podría volver como el valor del valor ficticio más reciente. Para ello hace falta un IBAN o un número de tarjeta con
+al menos 12 caracteres sacados al azar, cuyo valor ficticio más reciente tenga las mismas letras y cifras que el
+antiguo, con una probabilidad cercana a una entre 10<sup>12</sup>, o un valor ficticio más reciente contenido en el
+`shown` de la llamada: un número de teléfono nunca vuelve desde otro formato sin `shown`.
 
 **Una versión que declara algo aprobado antes** (su registro de cambios lo dice): sustituye todas las instancias a la
 vez. Una instancia de la versión anterior sigue considerando que esa parte hay que aprobarla, mientras que la nueva
@@ -785,7 +824,10 @@ Con la sincronización de términos de Latet Enterprise, pon una alerta en cada 
 instancia nunca cargó los términos sincronizados, o enmascara términos más antiguos que los del servidor.
 
 Cada restauración a través de la API para aplicaciones es una entrada `apps.unmasked` del registro de
-administración, con el token y cuántos valores restauró, y cada olvido una entrada `apps.forgotten`,
+administración, con el token, cuántos textos leyó y cuántos valores restauró, y para una restauración
+comprobada cuántos lugares enumeró donde puede haber quedado un valor ficticio (`unrestored`, con los
+textos `not-checked` entre ellos), y cada olvido una
+entrada `apps.forgotten`,
 con el token y cuántos valores quitó de la caja fuerte de la clave; el análisis y el enmascaramiento
 solo se
 cuentan en las métricas (`latet_apps_texts_total` y `latet_apps_values_total`, por operación, y las

@@ -160,10 +160,17 @@ export const approvalsApi = {
    *  `not-yours`, `not-routed`; 409 `stale`, `full`. */
   decideNewPart: (card: string, decision: { action: 'approve' | 'refuse'; parts?: number[]; any_text?: number[] }) =>
     send<{ ok: true; state: 'approved' | 'refused' | 'partly'; approvals: string[] }>('POST', at(`/approvals/new-parts/${part(card)}`), decision),
-  /** The security team's approvals, for everyone and for a person's own destination (403 `not-yours` to anyone else). */
-  companyApproved: (signal?: AbortSignal) => get<{ approved: CompanyApproval[] }>(at('/approvals/new-parts/approved'), signal),
+  /** The security team's approvals, for everyone and for a person's own destination (403 `not-yours` to anyone else),
+   *  and whether it renews them now (`renewable`: while the company's cards go to it). */
+  companyApproved: (signal?: AbortSignal) =>
+    get<{ approved: CompanyApproval[]; renewable: boolean }>(at('/approvals/new-parts/approved'), signal),
   /** An approval revoked for everyone, by the security team. */
   revokeCompanyApproval: (id: string) => send<{ ok: true }>('DELETE', at(`/approvals/new-parts/approved/${part(id)}`)),
+  /** An approval in use renewed for 90 days from now, by the security team, under the requesters' rule: 403
+   *  `requesters`, `not-routed`; 409 `stale` for one that ended, was revoked or is suspended, 409 `not-renewable` for
+   *  one that does not keep how it was decided (made by 0.17.0 or earlier, or met by too many people to keep it). */
+  renewCompanyApproval: (id: string) =>
+    send<{ ok: true; ends: string }>('POST', at(`/approvals/new-parts/approved/${part(id)}/renew`)),
 }
 
 /**

@@ -16,6 +16,252 @@ Cosa arriva dopo è nella [roadmap](../roadmap/): un rifiuto esplicito dalla mod
 strumenti MCP mascherati prima che Claude Code li legga, un installer firmato per Windows, i tuoi
 modelli dei nomi, altri agenti, e la documentazione in altre lingue.
 
+## 0.18.0 (2026-12-12)
+
+Latet 0.18.0 rimette a posto i valori fittizi che un modello ha riscritto, su ogni percorso, e segnala
+dove uno può essere rimasto. Un'applicazione scritta per la 0.17 (un nodo n8n della versione 1,
+`latet-client` 0.1.0) riceve il ripristino della 0.17, i valori fittizi così come erano stati dati e
+nulla di più, finché la sua chiave non controlla ogni ripristino
+(`latet server keys check-every-unmask`) o finché non passa a un client che chiede il controllo.
+
+- **I valori fittizi riscritti da un modello tornano, o vengono segnalati.** Un modello che ha ricevuto
+  valori fittizi non sempre li scrive come li ha ricevuti: raggruppa un IBAN in altro modo, toglie il
+  prefisso internazionale da un numero di telefono, chiama una persona solo per nome. Latet rimetteva
+  a posto un valore fittizio solo dove la risposta lo conteneva così come era stato dato, quindi gli
+  altri restavano nella risposta, dove un cliente o un file poteva riceverli: un valore sbagliato, mai
+  una fuga di dati, perché il valore reale non ha mai raggiunto il modello. Ora Latet rimette a posto
+  un valore fittizio così dove è sicuro farlo, nel formato scelto dal modello, nella conversazione di
+  un agente (attraverso il gateway e il plugin di Claude Code) e in un ripristino controllato dell'API
+  per le applicazioni, e segnala ogni punto dove un valore fittizio può essere ancora rimasto, con un
+  solo motivo (`ambiguous`, `name-part`, `digits`, `number`, `accents`, `translated` o
+  `not-checked`), mai con il testo che c'è. Tornano anche un nome o un cognome da solo, un'iniziale
+  con il cognome, e i codici e gli importi della modalità dati rigorosa, dove la conversazione, o lo
+  `shown` del ripristino, contiene quel valore fittizio. Che cosa non si vede: una parafrasi, un
+  soprannome, un numero scritto in lettere, un nome in un altro alfabeto, una città chiamata in
+  un'altra lingua fuori da una tabella di tre città, e un numero che il modello ha calcolato da valori
+  fittizi. Vedi [Ripristinare le risposte](../concepts/restoring-answers/), che ha la tabella di ogni
+  caso su ogni percorso.
+- **L'API per le applicazioni: un ripristino controllato, chiesto o impostato per una chiave.** Un
+  ripristino è controllato quando invia `"check": true` o `shown` (il testo mascherato che il modello
+  ha ricevuto per ogni testo), oppure quando la sua chiave controlla ogni ripristino; ogni altro viene
+  ripristinato esattamente come lo ripristinava la 0.17, alla stessa velocità, e restituisce solo il
+  suo testo e `restored`. Un ripristino controllato restituisce `unrestored` (i punti dove può essere
+  rimasto un valore fittizio), `restored_parts` (ogni punto dove una parte del nome di una persona è
+  tornata da sola) e, con `shown`, `shown_mismatch` (un testo che contiene un valore fittizio intero
+  che la sua voce non contiene, l'unico modo in cui si vede una voce sbagliata: ogni voce deve essere
+  il testo mascherato del proprio testo, altrimenti una risposta che chiama un cliente solo per nome
+  può ricevere il nome di un altro cliente). Senza `shown`, la maggior parte degli IBAN e dei numeri
+  di carta torna da un altro formato, un numero di telefono, una partita IVA o un documento mai, e un
+  nome solo intero. Un ripristino controllato richiede più tempo: con una chiave da 200.000 valori,
+  1.278 righe di log al secondo contro 2.775 per uno non controllato, e una chiamata di 100 risposte
+  con i loro prompt come `shown` in 362 ms. Una chiamata di 1.000 risposte ordinarie viene controllata
+  per intero, inviate da sole o con i loro prompt; oltre ciò che una chiamata consulta, i testi che
+  restano sono `not-checked`, mai quelli letti prima. `latet server keys check-every-unmask KEY on`
+  controlla ogni ripristino di una chiave senza cambiare l'applicazione, che continua a leggere solo il
+  testo e `restored`; `keys list` segna una chiave così, e `key.updated` registra la modifica.
+  `apps.unmasked` nel registro amministrativo aggiunge, per un ripristino controllato, i testi inviati
+  con `shown`, i valori ripristinati da un altro formato (`loose`), le parti di nomi ripristinate da
+  sole, i punti elencati, i testi `not-checked` e quelli con `shown_mismatch`. Vedi
+  [La risposta di un modello](../applications/#la-risposta-di-un-modello).
+- **Agenti: segnalato, e bloccato se lo scegli.** Nella conversazione di un agente, un punto dove può
+  essere rimasto un valore fittizio dà allo scambio la segnalazione *Valore fittizio forse rimasto*,
+  per cui **Live** filtra, e lo scambio segna ogni punto nella risposta con il suo motivo; il SIEM di
+  Latet Enterprise riceve i punti contati per motivo (`leftovers`) e un evento `leftover` per l'input di
+  uno strumento del plugin di Claude Code. Le regole sono pensate per ciò che scrivono gli agenti: le
+  ultime cifre di un valore fittizio vengono segnalate da sei, o da quattro per un numero di carta, un
+  IBAN o un numero di telefono della stessa richiesta dopo una maschera (`**** 4821`) o parole come
+  `che termina con`, nelle cinque lingue. Una risposta che Latet non ha potuto leggere, in una
+  conversazione che contiene un valore fittizio, viene segnalata `not-checked`, mai fatta passare per
+  pulita. La nuova regola `leftovers: hold` (il predefinito è `report`) ferma anche, prima che venga
+  eseguita, una chiamata a uno strumento con un punto o il cui controllo non è potuto avvenire, e una
+  risposta, o il resto di una, che Latet non ha potuto leggere: Claude Code con il plugin nega la
+  chiamata con le parole di Latet, e il modello le legge; Codex mostra il turno come fallito e non
+  riprova; gli altri protocolli chiudono la risposta con un errore che porta le parole. Le chiamate
+  della stessa risposta finite prima di quella bloccata hanno già raggiunto l'agente. La prosa non
+  viene mai bloccata. Si imposta nella pagina **Regole** della dashboard o in `config.yaml`, per un
+  progetto (il `latet.yaml` di un repository può solo bloccare), in un file di regole, e con Latet
+  Enterprise in una policy aziendale che la blocca. Vedi
+  [Bloccare una chiamata a uno strumento](../concepts/restoring-answers/#bloccare-una-chiamata-a-uno-strumento).
+- **Un numero nel JSON di una chiamata resta il valore fittizio, e viene segnalato.** Un valore
+  fittizio che il modello ha scritto come numero JSON negli argomenti di una chiamata a uno strumento
+  tornava come il suo valore attraverso il gateway, che poi rimandava quel valore in chiaro al
+  fornitore con la richiesta successiva, perché Latet riconosce una chiamata che torna solo dalle sue
+  stringhe. Un numero così ora resta il valore fittizio e viene segnalato (bloccato con `hold`), sul
+  gateway e nell'input di uno strumento di Claude Code, dove il plugin lo passava allo strumento senza
+  controllarlo. Uno strumento che riceve importi o numeri di telefono come numeri JSON riceve il valore
+  fittizio; un importo della modalità dati rigorosa torna ancora per il suo valore dentro una stringa.
+- **Una parola comune non viene più ripristinata come nome.** Una parte del valore fittizio di una
+  persona tornava ovunque comparisse come parola: con `Marco Rossi` mascherato come `Luca Gentile`, una
+  risposta che cominciava con `Gentile cliente` tornava `Rossi cliente`, e in una conversazione
+  `the Green button` poteva prendere un cognome reale. Una parte che è una parola comune delle cinque
+  lingue ora torna solo dentro il valore fittizio intero; da sola resta com'è scritta, segnalata
+  `name-part` dove quella persona è nel perimetro.
+- **Un nome che due persone hanno in comune resta il valore fittizio.** Dove due persone mostrate alla
+  conversazione di un agente hanno valori fittizi con una parte del nome in comune (due valori
+  fittizi di nome Marco), quella parte, usata da sola nella risposta del modello, tornava come il
+  nome di una delle due, quella che veniva prima. Ora resta come l'ha scritta il modello, e viene
+  segnalata `ambiguous`; ogni nome completo torna ancora.
+- **Il dominio di un indirizzo fittizio, scritto da solo, torna in una conversazione.** La
+  conversazione di un agente a cui era stato mostrato `marco.rossi@acme.it` lasciava il dominio del suo
+  valore fittizio, scritto da solo (`vedi margie-6e5a.example`), come valore fittizio, senza dire
+  nulla, dove l'API per le applicazioni rimetteva `acme.it`. Ora torna, attraverso il gateway e nel
+  plugin; dove l'archivio di un server non sa ancora dire quale dominio un indirizzo ha insegnato alla
+  cassaforte, le risposte di quella conversazione vengono segnalate `not-checked` finché non lo sa.
+- **Liste più ampie di nomi fittizi.** Il valore fittizio di una persona viene estratto da 753 nomi e
+  8.135 cognomi italiani (da Wikidata), e da 10.000 nomi e 10.000 cognomi inglesi (dalla Social
+  Security Administration statunitense e dal censimento statunitense del 2010), dove una cassaforte di
+  molte persone estraeva più volte gli stessi pochi nomi. Un nome che è una parola frequente, un mese o
+  un giorno della settimana delle cinque lingue, una parola tecnica comune, o un sostantivo o un
+  aggettivo delle cinque lingue viene escluso, così nessuna parte di un nuovo valore fittizio è una
+  parola comune. I valori fittizi che una cassaforte contiene restano. Le fonti sono citate in
+  `THIRD_PARTY_NOTICES.md`.
+- **Le persone del tutorial hanno nomi semplici**, gli stessi a ogni esecuzione e a ogni Ricomincia
+  (Laura Bennett, `laura.bennett@...`).
+- **`latet-client` 0.2.0 e i nodi n8n 1.1.0.** `latet.unmask(texts, shown=...)` chiede al server di
+  controllare ogni testo, invia i testi mascherati (`shown` sempre nominato), e `UnmaskResult` aggiunge
+  `unrestored`, una lista di `Unrestored(type, entity_class, start, end, reason)` (`None` da un server
+  precedente alla 0.18.0, che non controlla nulla), `restored_parts` e `shown_mismatch`.
+  `unmask_runnable` accetta `{"text": risposta, "shown": prompt}`, il prompt una stringa, il valore di
+  un template di prompt o un messaggio, e con `result=True` restituisce l'intero `UnmaskResult`
+  ([RAG](../applications/rag/)). Una mappa o un insieme dati come testi vengono rifiutati (`TypeError`),
+  perché il loro ordine non è quello dei risultati; `forget` accetta ancora un insieme, o le chiavi di
+  una mappa, come la 0.1.0. I nodi n8n aggiungono la versione 2
+  del nodo, che ogni nuovo nodo riceve: Unmask chiede il controllo, accetta un Masked Text e manda un
+  item che può contenere un valore fittizio a una seconda uscita, Needs Review, oppure lo segna, oppure
+  ferma il workflow (If a Fake May Be Left); rifiuta un Masked Text che legge un altro item
+  (`.first()`, `.last()`, qualsiasi `.all(` di un altro nodo) se One Masked Text for All Items non è attiva, manda a Needs Review gli item
+  con testi diversi che condividono uno stesso Masked Text (`sharedMaskedText`), conta le parti di nomi
+  ripristinate da sole (`restoredParts`, e A Name Used Alone per farle rivedere), e invia 100 item per
+  chiamata se Batch Size non è impostato. Unmask nella versione 2 del nodo richiede Latet 0.18.0 o
+  successivo; i nodi della versione 1 funzionano come prima, salvo la correzione di Continue On Fail,
+  che dà un item non riuscito con il solo `error` in ogni operazione ([n8n](../applications/n8n/), che
+  dice anche dove sono conservati i valori fittizi).
+- **Un server: le tabelle cambiano.** La migrazione 020 aggiunge una tabella per le chiavi compatte
+  delle casseforti, gli hash con chiave delle lettere e cifre di un valore fittizio e del suo valore,
+  del numero nazionale di un telefono e delle parole dei valori fittizi delle persone, ciascuno con la
+  sua impronta ([cosa conserva il server](../concepts/server/#cosa-conserva-il-server)), e costruisce
+  mentre gira un indice delle voci di ogni cassaforte per tipo: circa 5 s per 2 milioni di voci, da 10 a
+  25 s per 10 milioni, da 1 a 2 minuti su dischi lenti. La migrazione 021 aggiunge a ogni chiave API
+  l'impostazione `check_every_unmask`, spenta. La migrazione 704 aggiunge una colonna in cui ogni
+  approvazione dell'azienda conserva, sigillato e a parte dall'approvazione, ciò che la sua decisione
+  ha valutato: lo legge un rinnovo, mai una lettura delle approvazioni. Ogni server la applica, con o
+  senza licenza. Fai una copia del database con `pg_dump`, ferma ogni
+  istanza, esegui `latet server migrate` una volta con la 0.18.0 e avviale tutte con essa
+  ([Gestione del server](../concepts/server-operations/#aggiornare-e-aggiungere-istanze)): un'istanza
+  di una versione precedente non scrive le chiavi compatte dei valori che conserva, e non ritira
+  quelle dei valori fittizi che dimentica o rinnova. Dopo l'avvio, le chiavi compatte di ogni
+  cassaforte vengono create una volta, in background; finché quelle di una chiave non sono create,
+  ogni testo che il suo ripristino controlla riceve `not-checked`; e finché quelle di una cassaforte non
+  sono create, ogni risposta in una conversazione di un agente di quello spazio che contiene un valore
+  fittizio di un numero di telefono, di un IBAN, di una carta, di una partita IVA o di un documento
+  d'identità è segnalata `not-checked`, e fermata con `leftovers: hold`. Un'istanza le crea una
+  cassaforte alla volta, quella di una persona in attesa prima di quella di una chiave API in
+  attesa (una già avviata finisce prima): imposta un `hold`
+  bloccato quando le prime sono create, oppure aspettati questi stop nel frattempo. Le impronte delle
+  chiavi compatte
+  contano nelle 16.777.216 impronte di un indice (un numero di telefono fino a quattro, un IBAN o un
+  numero di carta due, una persona due o tre); una cassaforte le cui parole ci stanno e le cui chiavi
+  compatte no mantiene un indice delle sue parole, e cerca le sue chiavi compatte in PostgreSQL. Un
+  database che ha eseguito la migrazione 020 di una build del repository fatta prima di questa versione
+  va ricreato: quella migrazione è cambiata. Un valore fittizio ritirato prima della 0.18.0 (il suo
+  valore dimenticato, o il valore fittizio rinnovato) non ha chiavi compatte, quindi un valore fittizio
+  estratto dopo può avere le sue stesse lettere e cifre. Scritto com'era, il vecchio valore fittizio
+  non viene mai ripristinato; raggruppato in un altro modo, in un vecchio testo, potrebbe tornare come
+  il valore del valore fittizio più recente. Serve un IBAN o un numero di carta con almeno 12 caratteri
+  estratti il cui valore fittizio più recente li abbia uguali, con una probabilità vicina a una su
+  10<sup>12</sup>, oppure un valore fittizio più recente contenuto nello `shown` della chiamata: questo
+  è il rischio che resta.
+- **Quanto costa a un agente.** Ripristinare una risposta in streaming richiede quanto nella 0.17 (1,01
+  volte, una conversazione di 1.000 valori, 300 dei quali numeri di telefono, IBAN, numeri di carta e
+  documenti). Più lento: la prima volta che i valori fittizi di quei tipi di una conversazione vengono
+  giudicati, circa 15 ms per 300 nuovi, di cui circa 6 ms per leggere ogni numero di telefono una volta
+  in ogni processo; quando la cassaforte è cambiata tra una richiesta e la sua risposta, i ripristini
+  vengono ricostruiti, quindi lo streaming di quella risposta richiede 1,1 volte tanto, il ripristino
+  del plugin 1,45 volte, e il passo della richiesta che li prepara circa 30 ms in più a 1.000 valori.
+  Una conversazione di 1.000 valori tiene in memoria circa 3,9 MB di ripristini, al massimo per 16
+  conversazioni fuori da un server. Controllare ogni risposta per i punti dove può essere rimasto un
+  valore fittizio, cosa che avviene in modo predefinito, aggiunge circa 2,4 ms per ogni 10 KB di
+  risposta: con il controllo, una risposta in streaming richiede 1,26 volte il tempo della 0.17, e il
+  ripristino del plugin 2,25 volte.
+- **Il team di sicurezza rinnova le approvazioni dell'azienda, con Latet Enterprise.**
+  Un'approvazione di una novità dura 90 giorni, e nessuno poteva rinnovarla: all'ultimo giorno ogni
+  parte molto usata fermava tutti insieme finché non veniva decisa una nuova scheda. *Rinnova*, in
+  *Approvati dal team di sicurezza*, ora concede di nuovo un'approvazione in uso per 90 giorni da
+  quel momento, come si concede un'approvazione: da una persona del ruolo Sicurezza, con le
+  approvazioni centrali attive, e con la regola di chi l'ha chiesto. Il rinnovo passa due volte per
+  quella regola, e deve superarle entrambe: su ciò che l'approvazione ha conservato della sua
+  decisione (chi aveva inviato la parte e chi controllava allora ogni chiave API tra loro), e come
+  stanno le cose ora. Un'approvazione data dalla 0.17.0 o da una versione precedente non ne ha
+  conservato nulla, e nemmeno una la cui parte è stata inviata da circa mille persone o più: nessuno
+  la rinnova (`not-renewable`), e quando scade, la richiesta successiva che porta ciò che lasciava
+  passare apre una nuova scheda. L'elenco segna ogni approvazione che scade entro 7 giorni e dice
+  quante sono. Un rinnovo è nel registro amministrativo come `approval.new_part`, con la decisione
+  `renew`. Il rinnovo che una persona fa di una propria approvazione di una novità ora viene
+  rifiutato se nel frattempo l'approvazione è stata revocata, come quello del team di sicurezza:
+  prima prolungava l'approvazione revocata. Vedi [Approvazioni
+  centrali](../enterprise/approvals/#novità-nelle-richieste).
+- **Le chiavi che nessuno controlla contano insieme come una sola persona, con Latet Enterprise.**
+  Con le approvazioni centrali, una persona del team di sicurezza che ha inviato una novità la
+  approva per tutti solo se l'hanno inviata anche altre due persone. L'amministrazione poteva creare
+  chiavi API che nessuno controlla e distribuirne i token: una persona del team di sicurezza con i
+  token di due chiavi del genere contava come tre persone, e approvava da sola ciò che aveva
+  inviato. Le chiavi API che nessuno controlla ora né controllava quando hanno inviato la parte, e
+  le persone eliminate nel frattempo, ora contano tutte insieme come una sola altra persona, per
+  quante siano quelle che l'hanno inviata. Vedi [Chi può
+  decidere](../enterprise/approvals/#chi-può-decidere).
+- **Una scheda che nessuno decide finisce dopo 30 giorni.** Una scheda di una novità attendeva
+  finché qualcuno non la decideva o una più recente non la faceva uscire: una scheda dell'azienda
+  non decisa conservava il testo di chi l'aveva inviata, e uno dei 512 posti dell'azienda, molto
+  tempo dopo l'ultima richiesta che la portava, e su un computer `latet doctor` continuava ad
+  avvisare. Ora una scheda finisce da sola 30 giorni dopo la sua apertura, che sia di una persona,
+  di una chiave API o dell'azienda, e non approva nulla: la richiesta successiva che porta ciò che
+  conteneva apre una nuova scheda, una delle 12 dell'ora. Una scheda più vecchia di così finisce con
+  l'aggiornamento. I 30 giorni di una scheda, quelli di una parte rifiutata e quelli del registro di
+  chi ha inviato ogni novità si contano in tempo trascorso, così che nessuno finisca un'ora prima o
+  dopo quando cambia l'ora. Vedi [Approvare ciò che è
+  nuovo](../getting-started/upgrading-to-0-11/#approvare-ciò-che-è-nuovo).
+- **12 nuove schede all'ora su tutte le istanze di un server insieme.** Una persona o una chiave API
+  apre al massimo 12 nuove schede all'ora, ma ogni istanza di un server contava le proprie: schede
+  rifiutate su un'istanza, un riavvio o uno spazio chiuso perché inattivo permettevano di aprirne
+  altre 12 nella stessa ora. Ora il conteggio è uno solo per tutto il server, tenuto in Valkey sotto
+  un hash con chiave che non nomina nessuno. Quando Valkey non risponde entro mezzo secondo, ogni
+  istanza conta da sola per i 30 secondi successivi, come fanno i limiti sui tentativi di accesso.
+- **L'approvazione di una chiave API disattivata si revoca senza riattivare la chiave.** `latet
+  server new-parts revoke` rifiutava l'approvazione di una chiave disattivata finché la chiave non
+  veniva riattivata, e da quel momento l'approvazione lasciava passare le sue richieste finché non
+  veniva revocata. Ora la revoca mentre la chiave resta disattivata. Disattivare una chiave lascia
+  ancora le sue approvazioni come sono. Vedi [Amministrazione del
+  server](../reference/server-administration/#le-novità-di-una-chiave-api).
+- **Un gruppo che arriva da SCIM si indica con il suo ID, con Latet Enterprise.** Un token SCIM dà
+  ai suoi gruppi il nome che vuole, anche l'email o il nome di una persona. Un token che avesse
+  spostato altrove l'email di Alice poteva dare quel nome a un proprio gruppo, e `latet server roles
+  grant alice.rossi@acme.com admin` dava allora il ruolo a quel gruppo. `latet server roles` e
+  `latet server controllers` ora accettano un gruppo arrivato da SCIM solo con il suo ID (`latet
+  server groups list` lo mostra), e ne rifiutano il nome; un gruppo creato a mano o per le
+  impostazioni di accesso si indica ancora con il suo nome. Un nome che ha la forma dell'ID di una
+  persona (`u_…`) indica solo quella persona, e nessun gruppo può prenderlo: la modifica di SCIM
+  viene rifiutata, e così il salvataggio successivo di impostazioni di accesso che associano un
+  gruppo del provider a un gruppo del genere. Ogni `latet` precedente alla 0.18.0 trova un gruppo
+  del genere per nome sul computer dell'amministratore, dove il server non può rifiutarlo: aggiorna
+  `latet` sui computer da cui lo usano gli amministratori. Vedi [Accesso, gruppi e
+  ruoli](../enterprise/sign-in/#il-primo-amministratore).
+- **Il controllo quotidiano delle nuove versioni degli agenti apre issue.** Il controllo che ogni
+  giorno fa passare per Latet le ultime versioni di Claude Code e di Codex falliva allo stesso modo
+  per qualsiasi novità, e solo l'email di un'esecuzione fallita avvisava qualcuno. Ora divide ciò
+  che trova in tre: ciò che ferma una persona (un rifiuto, un agente andato in crash o bloccato e,
+  su una versione rilasciata, una novità che attende un'approvazione), ciò che il controllo non ha
+  potuto vedere, e le novità di una versione non ancora rilasciata; le prime due fanno fallire
+  l'esecuzione, le novità no. Oltre al corpo di ogni richiesta, ne legge il metodo, il percorso, i
+  parametri dell'URL e gli header, come fa il gateway. Un secondo job, che non esegue codice degli
+  agenti, apre una issue su GitHub con l'etichetta `agent-drift` per ogni famiglia di agenti che si
+  rompe, la commenta quando questo cambia e la chiude quando la famiglia torna a funzionare, e una
+  per le novità, ogni nuovo nome detto una volta; le nuove issue vanno all'account indicato dalla
+  variabile del repository `AGENT_DRIFT_ASSIGNEE`.
+- **I rilasci si costruiscono senza cache.** Il rilascio e il sito della documentazione non
+  ripristinano nessuna cache, e ogni azione del rilascio e del controllo quotidiano gira per il suo
+  commit, così che nulla di ciò che esegue il controllo quotidiano possa raggiungere ciò che
+  costruisce un rilascio.
+
 ## 0.17.0 (2026-12-06)
 
 - **Chi ha inviato una novità viene ricordato per 30 giorni, con Latet Enterprise.** Con le

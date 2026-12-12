@@ -537,15 +537,7 @@ class CentralApprovals:
             return "self"
         if not self.licensed():
             return "administration" if identity.kind == "key" else "self"
-        if self.changes_go_to(identity) == "security":
-            return "security"
-        try:
-            if self.company_decides(identity):
-                return "security"
-        except Exception as exc:  # the floor cannot be said: the security team decides, and nobody's own counts
-            if count := self._unrouted.due():
-                log.warning("the company's floor could not be read for new parts (%s)%s", type(exc).__name__,
-                            f" ({count} times since the line before)" if count > 1 else "")  # fmt: skip
+        if self.changes_go_to(identity) == "security" or self._floor_routes(identity):
             return "security"
         if identity.kind != "key":
             return "self"
@@ -557,6 +549,44 @@ class CentralApprovals:
                             f" ({count} times since the line before)" if count > 1 else "")  # fmt: skip
             return "administration"
         return "controllers" if controlled else "administration"
+
+    def parts_go_to_in(self, identity: IdentityRef | None) -> Callable[[Connection[Any]], PartsRoute]:
+        """``parts_go_to`` for a decision's write, in two steps. Called before the write, in a worker thread, it reads
+        the license now (this instance's copy, as ``parts_go_to`` reads it, which may read its row on a connection of
+        its own) and gives what weighs the rest in the write's transaction, given its connection: the settings and who
+        controls an API key read there, past every copy, so that a route moved since the decision weighed it (central
+        approvals turned on, a key's controller granted, while its parts were read again) decides nothing; nothing
+        there takes a second connection while that transaction holds one (the company's floor is this instance's, in
+        memory: one that cannot be said sends the cards to the security team). A read that fails there raises, and the
+        write is refused: never the administration's route, which ``parts_go_to`` gives a key whose controllers cannot
+        be read."""
+        from latet.ee.server import settings_in
+
+        licensed = bool(self.licensed())
+
+        def weighed(conn: Connection[Any]) -> PartsRoute:
+            if identity is None:
+                return "self"
+            if not licensed:
+                return "administration" if identity.kind == "key" else "self"
+            if settings_in(conn).approvals.changes == "security" or self._floor_routes(identity):
+                return "security"
+            if identity.kind != "key":
+                return "self"
+            return "controllers" if self.directory.controllers(identity.id, conn=conn) else "administration"
+
+        return weighed
+
+    def _floor_routes(self, identity: IdentityRef) -> bool:
+        """Whether the company's floor sends ``identity``'s cards of new parts to the security team (it decides on
+        request exceptions); a floor that cannot be said does, said once a minute in the log, by the error's type."""
+        try:
+            return bool(self.company_decides(identity))
+        except Exception as exc:  # the floor cannot be said: the security team decides, and nobody's own counts
+            if count := self._unrouted.due():
+                log.warning("the company's floor could not be read for new parts (%s)%s", type(exc).__name__,
+                            f" ({count} times since the line before)" if count > 1 else "")  # fmt: skip
+            return True
 
     def company_parts_apply(self) -> bool:
         """Whether the company's approvals of new parts apply now: with a license that lists approvals, valid, ending
@@ -604,13 +634,13 @@ class CentralApprovals:
 
     def _who(self, identity: IdentityRef | None, decides: Decides, asked_by: str | None) -> list[IdentityRef]:
         if decides == "security":
-            return self._kept("security", self._deciding)
+            return self._kept("security", self.deciding)
         if decides == "controllers" and identity is not None:
             others = [person for person in self.directory.controllers(identity.id) if person.id != asked_by]
             return others or self._kept("admins", lambda: self.directory.holding(Role.ADMIN))
         return []
 
-    def _deciding(self, conn: Connection[Any] | None = None) -> list[IdentityRef]:
+    def deciding(self, conn: Connection[Any] | None = None) -> list[IdentityRef]:
         """Who holds a role that allows ``approvals.decide`` (E3's ACTIONS: the security role)."""
         found = {person.id: person for role in ACTIONS[SECURITY] for person in self.directory.holding(role, conn=conn)}
         return list(found.values())
@@ -966,8 +996,8 @@ class CentralApprovals:
         if found is not None:
             if version is not None and batch_version(found.items) != version:
                 raise Changed("it was masked again since it was read: read it again, then decide")
-            approvals._masks(found, masks, in_text=True)  # a decider's masks: values the text holds (R45)
-            approvals._images(found, images)
+            approvals.checked_masks(found, masks, in_text=True)  # a decider's masks: values the text holds (R45)
+            approvals.checked_images(found, images)
 
     async def image(self, row: Row, item: int, sent: bool, run: Runner) -> tuple[str, str] | None:
         runtime = await self._runtime(row, run)

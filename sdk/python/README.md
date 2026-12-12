@@ -44,13 +44,77 @@ One text in, one result out; a list in, a list out. `kind` is `"prose"` (text pe
   answers. The same value gets the same fake in every call, on every instance of the server, for as long as the vault
   keeps it. When the server's local reviewer stops a text, `text` is `None` and `blocked` says why. `degraded` names
   what ran weaker on the call, if anything did.
-- `unmask(texts)` gives each text with every fake of the API key's vault replaced by its value, whichever call made it:
-  `UnmaskResult(text, restored)`. The server writes each unmask in its administration log.
+- `unmask(texts, shown=None)` gives each text with every fake of the API key's vault replaced by its value, whichever
+  call made it: `UnmaskResult(text, restored, unrestored, shown_mismatch, restored_parts)`. Every unmask asks the
+  server to check each text (`"check": true`), which takes longer than a plain restore. `shown` is the masked text the
+  model was given, and `unrestored` the places where a fake may still be (see below). The server writes each unmask in
+  its administration log.
 - `forget(values)` takes values out of the API key's vault: `ForgetResult(forgotten, unknown)`, how many the vault
-  held and how many it did not (see below).
+  held and how many it did not (see below). The values may be a set, or a mapping's keys: one result answers them all.
 
 `AsyncLatet` is the same with `await` (`async with AsyncLatet(url, token) as latet`, `await latet.mask(...)`), over
 `httpx.AsyncClient`.
+
+### Restoring a model's answer
+
+A model that was given masked text may write a fake in another layout (an IBAN in groups of four, a phone number
+without its country code) or only part of it (a person's first name). Pass the masked text the model was given as
+`shown`, and check `unrestored` before the answer goes on:
+
+```python
+masked = latet.mask("Call Mario Rossi at +39 347 123 4567 about the refund.")
+prompt = f"Write a short reply to this ticket: {masked.text}"
+answer = ask_the_model(prompt)
+
+found = latet.unmask(answer, shown=prompt)
+print(found.text)  # the reply, with the real name and number
+if found.unrestored is None:
+    print("a server before Latet 0.18.0: nothing was checked")
+else:
+    for place in found.unrestored:
+        print(place.type, place.start, place.end, place.reason)  # where a fake may still be, and why
+```
+
+`shown` is always named (`shown=`), so that an answer and its prompt cannot be swapped by mistake: that would give the
+prompt back restored. It is one text for every text of the call, when they all answer that one prompt, or, when `texts`
+is a list, a list as long as it with one entry for each, the prompt of its own answer (`None` where there is none).
+Each entry goes to the server in the same call as its text. The server reads it only for the fakes it holds and the
+words it holds in clear: it is never restored, answered, kept or written in the log. Those fakes are then in scope, so
+the other layouts of their values and a person's first name alone come back too, and a word the entry holds in clear
+(the agent's own name in its instructions) is not reported. Without `shown`, a fake in another layout comes back only
+where it cannot be another value's (most IBANs and card numbers in groups of four do, a phone number without its
+country code does not), and a part of a person's name is left as written.
+
+`unrestored` lists the places of the answered `text` where a fake of the vault may still be, each
+`Unrestored(type, entity_class, start, end, reason)` for `text[start:end]` (`entity_class` is the JSON's `class`, as in
+`Finding`), with one reason:
+
+- `ambiguous`: a fake in another layout that may be another value's, or no fake at all;
+- `name-part`: a word of a person's fake;
+- `digits`: the last digits of a fake that `shown` holds;
+- `number`: a number that `shown` holds as a value of strict data mode (on a key that masks every value of a JSON
+  document, a table or a text of kind `"data"`), rounded or cut (`9,975` or `9974` for `9974.76`); the same number in
+  another layout comes back;
+- `accents`: a word of a fake that `shown` holds, with other accents or none;
+- `translated`: a city that `shown` holds, by its name in another language;
+- `not-checked`: the text, or its `shown`, could not be read whole. One call may look up only so much in the vault,
+  reading its texts in order, each with its `shown` entry: the texts past that point are `not-checked`, those before
+  it are checked (see "Long lists" below, and send a long text in a call of its own). The place spans the whole text.
+
+Each place is left as the model wrote it. An empty list means the whole text was checked and nothing was found; look
+at the places of a non-empty one, or hold the text for review, before it reaches a person or another system. A server
+before Latet 0.18.0 does not check: `unrestored` is then `None`.
+
+`restored_parts` counts how many times a part of a person's fake came back alone (a first name, a surname, an initial
+with its surname), each place counted: "Dear Ada" and "thanks, Ada" in one answer are two, where `restored` counts that
+person once. It is not a count of values. Parts come back only for the persons whose fakes `shown` holds. It is `None`
+from a server before Latet 0.18.0.
+
+`shown_mismatch` is true when the text holds a fake that its `shown` does not: the `shown` given is not the masked text
+this answer came from (another item's prompt, the text in clear, an empty one). The text is then restored and checked
+as if no `shown` had been given. A wrong `shown` shows only so, where the text holds a whole fake that it does not: a
+text that holds none (a customer named by the first name alone) is read as if the model had been given the wrong
+`shown`, and a first name of another customer's fake can come back in it. Give each text the prompt of its own answer.
 
 ### Forgetting values
 
@@ -84,7 +148,15 @@ with `scan` or `mask` can: give it only to what needs it.
 A list goes to the server in calls of at most `max_texts` texts (1000) and `max_bytes` bytes of JSON (8 MiB); a text
 larger than `max_bytes` goes alone, and the server answers 413 if it is past its own limit. Every text is checked and
 written before the first call: a text that cannot be written as UTF-8 (a lone surrogate, as a log read with
-`errors="surrogateescape"` can hold) is a `ValueError` naming its place, and nothing is sent.
+`errors="surrogateescape"` can hold) is a `ValueError` naming its place, and nothing is sent. A mapping or a set is not
+a list of texts (its order is not the results'), and is a `TypeError`; `forget`, whose one result does not depend on the
+order, takes either (a mapping's keys).
+
+An unmask is checked, and one call of it looks up only so much in the vault (`not-checked` above). On Latet's own
+measurements every text was checked in a call of 500 log lines, and in a call of 1,000 replies of about 115 words, sent
+alone or each with its prompt as `shown`; longer or more varied texts, and longer prompts, leave room for fewer. When
+`not-checked` places come back, unmask those texts again with a client whose `max_texts` is smaller
+(`Latet(url, token, max_texts=100)`): the texts before them were checked.
 
 The calls of one list are sent one after the other, in order. The texts of one call are masked together: a value that a
 text of the call teaches the server is masked in the other texts of the call too. A value that only a later call
@@ -149,6 +221,39 @@ model can tell that they speak of the same person. `unmask_runnable` takes a cha
 and gives its text back restored. `mask_runnable` and `unmask_runnable` are plain runnables: use them as nodes of a
 LangGraph graph as well. With an `AsyncLatet` the transformer has `atransform_documents` and the runnables
 `ainvoke`. Only a document's text is masked, not its metadata.
+
+`unmask_runnable` also takes a mapping `{"text": answer, "shown": masked prompt}`, and passes the prompt to `unmask` as
+`shown` (see "Restoring a model's answer" above). The prompt is a text, a prompt template's value (`PromptValue`, sent
+as its `to_string()`) or a message. Here `shown` is the masked question; when the model is given more (the retrieved
+documents in a prompt), pass the whole prompt it was given:
+
+```python
+from langchain_core.runnables import RunnableParallel, RunnablePassthrough
+
+chain = (
+    mask_runnable(latet)
+    | RunnableParallel(text=RunnableLambda(ask_the_model), shown=RunnablePassthrough())
+    | unmask_runnable(latet)
+)
+```
+
+The runnable gives the restored text alone. `unmask_runnable(latet, result=True)` gives the whole `UnmaskResult`,
+with `unrestored`, `shown_mismatch` and `restored_parts`, for a chain that looks at where a fake may still be before
+the answer goes on. With a prompt template and a chat model (`model`), pass the template's value as `shown`:
+
+```python
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+
+prompt = ChatPromptTemplate.from_messages([("human", "Write a short reply to this ticket: {ticket}")])
+chain = (
+    {"ticket": mask_runnable(latet)}
+    | prompt
+    | RunnableParallel(text=model | StrOutputParser(), shown=RunnablePassthrough())
+    | unmask_runnable(latet, result=True)
+)
+found = chain.invoke(ticket)  # an UnmaskResult: check found.unrestored before the reply goes on
+```
 
 ## License
 

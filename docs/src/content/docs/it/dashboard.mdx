@@ -63,6 +63,7 @@ prompt), quanti valori sono stati mascherati, e segnalazioni come *Bloccata*, *N
 [protezione dai dump](../concepts/production-data/#la-protezione-dai-dump)), *Dalla cronologia* (una
 conversazione iniziata prima che Latet fosse attivo: vedi
 [Risoluzione dei problemi](../troubleshooting/#ogni-richiesta-di-una-conversazione-viene-bloccata)),
+*Valore fittizio forse rimasto* (vedi [Ripristinare le risposte](../concepts/restoring-answers/)),
 *Revisione della modalità auto* o *Percorso sconosciuto*.
 
 ### Dettaglio della richiesta
@@ -91,6 +92,12 @@ applicano a *Questo progetto* (l'opzione predefinita) o a *Ovunque*. Sotto, la r
 modello come l'ha scritta e come l'ha ricevuta il tuo agente, chiamate agli strumenti comprese.
 Le credenziali negli header non vengono mai registrate.
 
+Dove il modello ha scritto qualcosa che può essere un valore fittizio in un'altra forma, che Latet ha
+lasciato com'era invece di tirare a indovinare il valore reale, una nota sopra la risposta dice in
+quanti punti e per quali motivi, e ogni punto è segnato in entrambi i riquadri della risposta, con il
+suo motivo: fai clic su uno per leggere che cosa significa
+([ripristinare le risposte](../concepts/restoring-answers/#nella-dashboard)).
+
 In modalità client (Claude Code), il plugin maschera il testo prima che il daemon lo veda: il daemon
 registra la richiesta esattamente come è uscita, e ricostruisce gli originali dalla cassaforte
 perché tu possa confrontarli.
@@ -98,6 +105,8 @@ perché tu possa confrontarli.
 <Screenshot name="exchange" alt="Uno scambio: ogni blocco della richiesta com'è su questo computer, accanto a ciò che è stato inviato al modello, con ogni valore mascherato evidenziato" caption="Uno scambio: l'originale a sinistra, ciò che ha ricevuto il modello a destra." />
 
 <Screenshot name="inspector" alt="Un valore mascherato su cui si è fatto clic: il suo tipo, la regola che l'ha trovato, il valore reale, e Maschera sempre o Non sensibile per questo progetto o ovunque" caption="Fai clic su un valore mascherato: cos'è, quale regola l'ha trovato, e cosa farne." />
+
+<Screenshot name="leftover" alt="La risposta di uno scambio con una nota che dice che in un punto potrebbe essere rimasto un valore fittizio, per il motivo Ultime cifre, e quel punto segnato nella risposta come l'ha scritta il modello e come l'ha ricevuta l'agente" caption="Un valore fittizio forse rimasto: la nota sopra la risposta, e il punto segnato con il suo motivo." />
 
 ### Dopo l'invio
 
@@ -342,7 +351,9 @@ cui riconoscere i numeri identificativi, i tuoi termini personalizzati e i tuoi
 [riconoscitori](../concepts/custom-recognizers/) (con un pannello *Provalo*), valori consentiti e
 criteri, [dati di produzione](../concepts/production-data/) (modalità dati rigorosa, regole di
 campo, protezione dai dump, [immagini](../concepts/images/) e riconoscimento del testo, e come vengono
-letti i [nuovi membri delle richieste](../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori)), il
+letti i [nuovi membri delle richieste](../getting-started/upgrading-to-0-11/#nuovi-membri-e-nuovi-valori), e se
+una [chiamata a uno strumento in cui potrebbe essere rimasto un valore fittizio](../concepts/restoring-answers/#bloccare-una-chiamata-a-uno-strumento)
+viene bloccata), il
 [revisore locale](../concepts/llm-review/) (con le tue indicazioni, le sue istruzioni mostrate in
 sola lettura così come vengono inviate, *Provalo* su un esempio o su un tuo testo, e
 *Bozza da una descrizione* per i riconoscitori), il rilevamento locale dei nomi, cosa può ricevere

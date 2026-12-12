@@ -125,8 +125,12 @@ print(support.unmask(line).text)
 
 Per trovare tutte le righe di un cliente, maschera il suo indirizzo con un token che può mascherare e
 cerca il valore fittizio nel servizio di log. Ogni ripristino viene scritto nel registro
-amministrativo del server, con il token e quanti valori ha ripristinato;
-`latet server log --action apps.unmasked` li elenca.
+amministrativo del server, con il token, quanti valori ha ripristinato e quanti punti ha elencato dove
+può essere rimasto un valore fittizio; `latet server log --action apps.unmasked` li elenca. Una riga
+copiata dal servizio di log contiene i suoi valori fittizi così come sono stati mascherati, quindi il
+suo `unrestored` è quasi sempre vuoto; un punto elencato lì (una parola che è parte del valore fittizio
+di una persona, un numero che può essere un valore fittizio in un altro formato) dice dove guardare
+([la risposta di un modello](../#la-risposta-di-un-modello)).
 
 ## Quanto è veloce, e quante istanze
 

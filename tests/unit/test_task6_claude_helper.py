@@ -462,6 +462,52 @@ def test_helper_refuses_who_decides_in_a_shape_the_server_never_answers(helper_b
     assert helper_bound.sent == [("mask", _MASK)]
 
 
+_INPUT = {**_SESSION, "items": ["owned-masked"], "json": False, "model": True}
+_HELD = {"items": ["owned-masked"], "restored": 0, "leftovers": {"ambiguous": 1}}
+
+
+def test_helper_passes_on_a_tool_input_held(helper_bound, monkeypatch):
+    """The rule "hold" (plan 2's Task 12a): the reasons a tool call's input is held for reach the plugin, which denies
+    the call."""
+    monkeypatch.setitem(_RESPONSES, "rehydrate", {**_HELD, "held": ["ambiguous", "not-checked"]})
+    code, result = helper_bound.invoke(helper_bound.envelope("rehydrate", _INPUT))
+    assert code == 0 and result["response"]["held"] == ["ambiguous", "not-checked"]
+
+
+def test_helper_passes_on_a_tool_inputs_numbers(helper_bound, monkeypatch):
+    """A tool input's numbers (plan 2's Task 13, defect D3), each as the hook wrote it and whether it is the model's
+    digits, reach the server to be checked; a hold for one of them reaches the plugin."""
+    given = {**_INPUT, "numbers": ["393136976854", "6011555544443333000"], "exact": [True, False]}
+    monkeypatch.setitem(_RESPONSES, "rehydrate", {**_HELD, "held": ["ambiguous"]})
+    code, result = helper_bound.invoke(helper_bound.envelope("rehydrate", given))
+    assert code == 0 and result["response"]["held"] == ["ambiguous"]
+    assert helper_bound.sent == [("rehydrate", given)]
+
+
+@pytest.mark.parametrize(
+    "numbers",
+    [
+        {"numbers": "393136976854"},
+        {"numbers": [393136976854]},
+        {"numbers": ["1"], "exact": [1]},
+        {"numbers": ["1"], "exact": [True, True]},
+        {"exact": [True]},
+    ],
+    ids=str,
+)
+def test_helper_refuses_numbers_in_a_shape_the_hook_never_sends(helper_bound, numbers):
+    code, result = helper_bound.invoke(helper_bound.envelope("rehydrate", {**_INPUT, **numbers}))
+    assert code == 2 and result == {"v": 1, "ok": False, "code": "bad_input"}
+    assert helper_bound.sent == []
+
+
+@pytest.mark.parametrize("held", [[], "ambiguous", [7], ["Mario Rossi"], None], ids=str)
+def test_helper_refuses_a_hold_in_a_shape_the_server_never_answers(helper_bound, monkeypatch, held):
+    monkeypatch.setitem(_RESPONSES, "rehydrate", {**_HELD, "held": held})
+    code, result = helper_bound.invoke(helper_bound.envelope("rehydrate", _INPUT))
+    assert code == 2 and result == {"v": 1, "ok": False, "code": "response"}
+
+
 def test_helper_complete_stdout_depth_includes_the_protocol_envelope(helper_bound, monkeypatch):
     def reply(nesting):
         extra = None

@@ -135,4 +135,23 @@ describe('Company approvals in the mock', () => {
     const unrouted = await loadedAs('?mock-server&mock-sign-in&mock-license=server')
     expect(unrouted.routeEe('DELETE', '/ee/license', undefined)).toMatchObject({ state: 'none', removed: true })
   })
+
+  it("renews the security team's approval in use for 90 days, one that ends within 7 days among them", async () => {
+    const { routeEe } = await loadedAs(SECURITY)
+    const listed = () => routeEe('GET', '/ee/approvals/new-parts/approved', undefined) as {
+      approved: { id: string; state: string; ends: string }[]
+      renewable: boolean
+    }
+    const before = listed()
+    expect(before.renewable).toBe(true)
+    const soon = before.approved.find((one) => Date.parse(one.ends) - Date.now() < 7 * 86_400_000)
+    expect(soon?.state).toBe('active')
+    const done = routeEe('POST', `/ee/approvals/new-parts/approved/${soon?.id}/renew`, undefined) as { ok: true; ends: string }
+    expect(Date.parse(done.ends) - Date.now()).toBeGreaterThan(89 * 86_400_000)
+    expect(listed().approved.find((one) => one.id === soon?.id)?.ends).toBe(done.ends)
+    expect(refusal(() => routeEe('POST', '/ee/approvals/new-parts/approved/a0000000000/renew', undefined))).toMatchObject({ status: 404 })
+    routeEe('DELETE', `/ee/approvals/new-parts/approved/${soon?.id}`, undefined)
+    const revoked = refusal(() => routeEe('POST', `/ee/approvals/new-parts/approved/${soon?.id}/renew`, undefined))
+    expect(revoked).toMatchObject({ status: 409, body: { code: 'stale' } })
+  })
 })

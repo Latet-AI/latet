@@ -65,6 +65,7 @@ de prompts), cuántos valores se enmascararon, e indicadores como *Bloqueada*, *
 [protección contra volcados](../concepts/production-data/#la-protección-contra-volcados)), *Del historial* (una
 conversación que empezó antes de que Latet estuviera activo: consulta
 [Solución de problemas](../troubleshooting/#se-bloquean-todas-las-peticiones-de-una-conversación)),
+*Puede quedar un valor ficticio* (consulta [Restaurar las respuestas](../concepts/restoring-answers/)),
 *Revisión del modo automático* o *Ruta desconocida*.
 
 ### Detalle de la petición
@@ -93,6 +94,11 @@ intercambio de un [proyecto](../concepts/projects/), estas opciones se aplican a
 y tal como la recibió tu agente, incluidas las llamadas a herramientas. Las credenciales de las
 cabeceras nunca se registran.
 
+Donde el modelo escribió algo que puede ser un valor ficticio en otra forma, que Latet dejó como estaba
+en lugar de adivinar el valor real, una nota encima de la respuesta dice en cuántos puntos y por qué
+motivos, y cada punto está marcado en los dos paneles de la respuesta, con su motivo: haz clic en uno
+para leer qué significa ([restaurar las respuestas](../concepts/restoring-answers/#en-el-panel)).
+
 En modo cliente (Claude Code), el plugin enmascara el texto antes de que lo vea el daemon: el daemon
 registra la petición exactamente como salió, y reconstruye los originales a partir de la caja fuerte
 para que puedas compararlos.
@@ -100,6 +106,8 @@ para que puedas compararlos.
 <Screenshot name="exchange" alt="Un intercambio: cada bloque de la petición tal como está en este equipo, junto a lo que se envió al modelo, con todos los valores enmascarados resaltados" caption="Un intercambio: el original a la izquierda, lo que recibió el modelo a la derecha." />
 
 <Screenshot name="inspector" alt="Un valor enmascarado tras hacer clic en él: su tipo, la regla que lo encontró, el valor real, y Enmascarar siempre o No sensible para este proyecto o en todas partes" caption="Haz clic en un valor enmascarado: qué es, qué regla lo encontró y qué hacer con él." />
+
+<Screenshot name="leftover" alt="La respuesta de un intercambio con una nota que dice que en un punto puede quedar un valor ficticio, por el motivo Últimos dígitos, y ese punto marcado en la respuesta tal como la escribió el modelo y tal como la recibió el agente" caption="Puede quedar un valor ficticio: la nota encima de la respuesta, y el punto marcado con su motivo." />
 
 ### Después del envío
 
@@ -340,7 +348,8 @@ países cuyos números de identificación reconocer, tus términos personalizado
 permitidos y las políticas, los [datos de producción](../concepts/production-data/) (modo de datos
 estricto, reglas de campo, la protección contra volcados, las [imágenes](../concepts/images/) y el
 reconocimiento de texto, y cómo se leen los
-[nuevos miembros de las peticiones](../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores)),
+[nuevos miembros de las peticiones](../getting-started/upgrading-to-0-11/#nuevos-miembros-y-valores),
+y si se retiene una [llamada a una herramienta en la que puede quedar un valor ficticio](../concepts/restoring-answers/#retener-una-llamada-a-una-herramienta)),
 el [revisor local](../concepts/llm-review/) (con tus indicaciones, sus
 propias instrucciones mostradas en solo lectura tal como se envían, *Probarlo* con un ejemplo o con
 un texto tuyo, y *Borrador a partir de una descripción* para los reconocedores), la detección de

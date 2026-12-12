@@ -258,10 +258,12 @@ dashboard through Latet's local interface: see [Security](../../security/#out-of
 Cards are bounded, so that an agent that sends something new in every request cannot fill the page:
 16 of your cards wait at once, the oldest leaving when another opens, and you open 12 new ones an hour
 at most; with Latet Enterprise, the company holds 512, and while they are full your oldest leaves even
-before you hold 16. Past these bounds the request is refused, and its agent is told why: past the
+before you hold 16. A card nobody decides ends by itself 30 days after it opened, however many requests
+joined it since, and approves nothing: the next request that carries what it held opens a new card,
+one of the hour's 12. Past these bounds the request is refused, and its agent is told why: past the
 hour's 12, *Too many new things have been held for review in the last hour*, so retry in an hour,
 since deciding the cards that wait does not lift it; with the company's cards full of other people's,
-*Too many new things are waiting*, until some are decided; with more than 64 new things in one
+*Too many new things are waiting*, until some are decided or end; with more than 64 new things in one
 request, *One request can hold at most 64 new things for review*, so split the work into smaller
 requests. `latet doctor` says how many cards wait, with a warning while one does.
 
@@ -598,7 +600,7 @@ all: a change to `config.yaml` would then apply without waiting for your approva
 put back the copy the upgrade to 0.11 took, which holds both files as they were before it:
 `latet upgrade --to` offers it as it goes back (it is in the data folder, in
 `backups/before-<version>-<time>`, named after the version installed, for example
-`before-0.17.0-…`). Without that copy (0.11 installed by the installer, which takes
+`before-0.18.0-…`). Without that copy (0.11 installed by the installer, which takes
 none), take the key out of both files before you go back: the `request_profile:` lines in
 `config.yaml`, and each `"request_profile": "…"` member in `config.reviewed.json`, keeping it valid
 JSON.

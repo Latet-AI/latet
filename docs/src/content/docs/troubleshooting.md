@@ -283,10 +283,11 @@ longer stopped for it ([Approving what is new](../getting-started/upgrading-to-0
   new field whose value changes with each request reaches it soon: approve any text there on its
   card ([Approving what is new](../getting-started/upgrading-to-0-11/#approving-what-is-new)). *Too
   many new things are waiting*: the company's 512 cards were all waiting and none of them its
-  requester's (Latet Enterprise); retry once some are decided. *One request can hold at most 64 new
-  things for review*: it carried more than 64 new things at once; split the work into smaller
-  requests. Below these bounds a new card opens: once the requester already holds 16, their oldest
-  leaves, and while the company's 512 are full, their oldest leaves even under 16.
+  requester's (Latet Enterprise); retry once some are decided or end, since a card nobody decides
+  ends 30 days after it opened. *One request can hold at most 64 new things for review*: it carried
+  more than 64 new things at once; split the work into smaller requests. Below these bounds a new
+  card opens: once the requester already holds 16, their oldest leaves, and while the company's 512
+  are full, their oldest leaves even under 16.
 
 Something a detector finds in what is new refuses the request in every mode, with the final check's
 words, and no approval can let it through. To have new things pass once checked, as before 0.16.0,

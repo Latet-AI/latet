@@ -148,6 +148,7 @@ policies: {EMAIL: redact}
 - `ner`: solo `auto`;
 - `data`: solo `strict`; `images`: solo meno immagini, `mask` poi `block`; `ocr`: solo `auto`;
   `dump_guard`: solo più basso (vedi [Dati di produzione](../production-data/));
+- `leftovers`: solo `hold` (vedi [Bloccare una chiamata a uno strumento](../restoring-answers/#bloccare-una-chiamata-a-uno-strumento));
 - `llm_review`: off, poi background, poi inline, quando il revisore è attivo (vedi
   [Revisore locale](../llm-review/#in-un-progetto)).
 
@@ -212,7 +213,10 @@ considera [attendibile](#attendibili-e-dichiarati) il progetto:
 - regole per i segreti disattivate;
 - un profilo o un criterio più debole di quello globale;
 - campi lasciati in chiaro nella modalità dati rigorosa, la modalità dati rigorosa disattivata
-  (`data: normal`), immagini inviate, la protezione dai dump alzata o disattivata.
+  (`data: normal`), immagini inviate, la protezione dai dump alzata o disattivata;
+- chiamate a strumenti in cui potrebbe essere rimasto un valore fittizio segnalate dove la regola
+  globale le blocca (`leftovers: report`, vedi
+  [Bloccare una chiamata a uno strumento](../restoring-answers/#bloccare-una-chiamata-a-uno-strumento)).
 
 Il testo nelle immagini non letto lì (`ocr: off`) ferma ogni richiesta con un'immagine nel progetto.
 

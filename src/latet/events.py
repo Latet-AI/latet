@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any, Final
 
 EVENT_TYPES: Final = (
-    "exchange", "stopped", "approval", "change", "policy", "sync", "sign-in", "license", "admin", "apps",
+    "exchange", "stopped", "approval", "change", "policy", "sync", "sign-in", "license", "admin", "apps", "leftover",
 )  # fmt: skip
 EVENT_VERSION: Final = 1
 # Every field an event has, with its value when not given (masked: {} once made).
@@ -30,6 +30,9 @@ _DEFAULTS: Final[Mapping[str, Any]] = {
     "by": None,  # who decided (E5): an identity
     "rule": None,
     "chain": None,  # an admin event's place in the administration log's chain (E4)
+    # An exchange's places in its answer where a fake may be left, by reason code ({} once made): ``guard.Reason``'s
+    # codes, `not-checked` for a block that could not be checked (plan 2's Task 10b). Additive: the version stays 1.
+    "leftovers": None,
 }
 _CODE: Final = re.compile(r"[a-z0-9][a-z0-9._:-]{0,79}")
 CODE: Final = _CODE  # what a code is: E4's check of every kept event takes the same (M10)
@@ -42,6 +45,7 @@ _CHAIN: Final = "an event's chain is {prev, hash}: the administration log's hash
 # path, nor a line of something else.
 _NOT_IN_A_NAME: Final = frozenset(["/", chr(0x5C), chr(0x7F), *map(chr, range(0x20))])
 _MASKED: Final = "an event's masked counts values by type: {TYPE: count}"
+_LEFTOVERS: Final = "an event's leftovers counts places by reason: {code: count}"
 
 
 def make_event(type: str, *, clock: Callable[[], float] = time.time, **fields: Any) -> dict[str, Any]:
@@ -58,6 +62,9 @@ def make_event(type: str, *, clock: Callable[[], float] = time.time, **fields: A
     if event["masked"] is not None and not isinstance(event["masked"], Mapping):
         raise ValueError(_MASKED)
     event["masked"] = dict(event["masked"] or {})
+    if event["leftovers"] is not None and not isinstance(event["leftovers"], Mapping):
+        raise ValueError(_LEFTOVERS)
+    event["leftovers"] = dict(event["leftovers"] or {})
     _check(event)
     return event
 
@@ -80,6 +87,8 @@ def _check(event: dict[str, Any]) -> None:
         raise ValueError("an event's project is a name of 200 characters at most, never a path")
     if not all(_count(n) and isinstance(k, str) and _TYPE.fullmatch(k) for k, n in event["masked"].items()):
         raise ValueError(_MASKED)
+    if not all(_count(n) and isinstance(k, str) and _CODE.fullmatch(k) for k, n in event["leftovers"].items()):
+        raise ValueError(_LEFTOVERS)
     if not _count(event["stopped"]):
         raise ValueError("an event's stopped is a count")
     chain = event["chain"]
@@ -107,9 +116,11 @@ FIELDS: Final[tuple[str, ...]] = tuple(make_event("exchange", clock=lambda: 0.0)
 # previews such as `EMAIL[21]`). In the order `stop_code` tries them: the flags and the path of a plugin's stop, the
 # reasons Latet worded for one cause (a leak found in the same request does not hide them), then `leak`, whose flag a
 # request carries whatever stopped it, and the flag of unread content. `settings-changed` (0.11.1's) comes before the
-# auto mode reviewer's flag, which a reviewer's request carries whatever stopped it, and before AWS signing.
+# auto mode reviewer's flag, which a reviewer's request carries whatever stopped it, and before AWS signing. `leftover`
+# (0.18.0's rule "hold": an answer stopped at a tool call where a fake may be left, or a tool call the plugin denied so)
+# comes before AWS signing too: an answer stopped carries the flag of an error.
 STOP_CODES: Final = (
-    "route-bypass", "outbound-tool", "history", "live-reviewer", "local-reviewer", "settings-changed",
+    "route-bypass", "outbound-tool", "history", "live-reviewer", "local-reviewer", "settings-changed", "leftover",
     "auto-mode-review", "aws-signing", "unreadable", "not-messages", "masking-failed", "unread-request", "too-large",
     "leak", "unread", "other",
 )  # fmt: skip
@@ -152,6 +163,9 @@ _UNCOVERED_CODES: Final = frozenset({"proof-incomplete", "proof-foreign", "evide
 _SETTINGS_CHANGED: Final = "settings-changed"
 # A value in clear in a request's header or query parameter (the final check's, or a profile's safe text): a leak.
 _SENSITIVE: Final = "envelope-sensitive"
+# An answer the rule "hold" stopped at a tool call, or a tool call the Claude Code plugin denied so (plan 2's Task 12a):
+# its code (`gateway.outcome.BLOCK_CODES`).
+_HELD: Final = "leftover-held"
 # The errors a request the transport refused to send is recorded with (``gateway/forward.py``: after an AWS attempt
 # it keeps no refusal code of its own): its coverage limit, and evidence that expired.
 _UNSENT_ERRORS: Final = frozenset({"coverage-limit", "opaque-expired"})
@@ -211,6 +225,18 @@ def _masked_counts(counts: Mapping[Any, Any] | None) -> dict[str, int]:
     return out
 
 
+def _leftover_counts(counts: Any) -> dict[str, int]:
+    """An exchange's places where a fake may be left, by reason, as its event counts them (``Recorder``'s summary,
+    ``leftovers``): each reason as it is when it is a code, `other` when it is not (never copied), and none that is not
+    a count above 0. It never raises: the exchange's event is made all the same."""
+    out: dict[str, int] = {}
+    for reason, n in counts.items() if isinstance(counts, Mapping) else ():
+        if _count(n) and n > 0:
+            code = reason if isinstance(reason, str) and _CODE.fullmatch(reason) else "other"
+            out[code] = out.get(code, 0) + n
+    return out
+
+
 def stop_code(summary: Mapping[str, Any]) -> str:
     """Why the request a recorder's ``summary`` describes was stopped: read from its flags, its path, the start of the
     reason Latet wrote for it and the code of its refusal (``block_code``, Latet 0.11's), which are Latet's own."""
@@ -231,6 +257,7 @@ def stop_code(summary: Mapping[str, Any]) -> str:
         ("live-reviewer", reason.startswith("Latet did not send this request:")),
         ("local-reviewer", reason.startswith("the local reviewer")),
         ("settings-changed", code == _SETTINGS_CHANGED),
+        ("leftover", code == _HELD),
         ("auto-mode-review", "auto-mode-review" in flags),
         # Signed, with an error: its AWS login, unless Latet refused it for a code of its own (above, ``uncovered``).
         ("aws-signing", bool(summary.get("signed")) and "error" in flags and not uncovered and not sensitive),
@@ -247,9 +274,26 @@ def stop_code(summary: Mapping[str, Any]) -> str:
 
 def exchange_event(summary: Mapping[str, Any], identity: str | None = None, kind: str | None = None) -> dict[str, Any]:
     """The event of one exchange (``summary``, as the recorder makes it): the values masked in it as the Stats page
-    counts them (once in a conversation), its agent and project, why Latet stopped it, and the identity it was sent for
-    (a person or an API key, on a server). Its time is the exchange's. The summary's free texts (session, path, host,
-    model, reason) are read, never copied."""
+    counts them (once in a conversation), its agent and project, why Latet stopped it, the places in its answer where a
+    fake may be left by reason (``leftovers``), and the identity it was sent for (a person or an API key, on a server).
+    Its time is the exchange's. The summary's free texts (session, path, host, model, reason) are read, never copied.
+
+    A tool input the Claude Code plugin restored with a place where a fake may be left (``tool_input``) is no request:
+    its event is a `leftover` one (`outcome` `tool-input`), with its counts and nothing masked or stopped, which no
+    report counts among the requests (review 1 of plan 2's Task 10b, I1). One the plugin denied under the rule "hold"
+    is a tool call stopped, as one the plugin stops for an outbound tool is: a `stopped` event for `leftover`."""
+    if summary.get("tool_input") and "blocked" not in (summary.get("flags") or []):
+        at = float(summary["ts"])
+        return make_event(
+            "leftover",
+            clock=lambda: at,
+            identity=identity,
+            kind=kind if identity is not None else None,
+            agent=code_of(summary.get("agent")),
+            project=name_of((summary.get("project") or {}).get("name")),
+            outcome="tool-input",
+            leftovers=_leftover_counts(summary.get("leftovers")),
+        )
     stopped = "blocked" in (summary.get("flags") or [])
     masked = _masked_counts(summary.get("new_by_type"))
     if stopped:
@@ -267,6 +311,7 @@ def exchange_event(summary: Mapping[str, Any], identity: str | None = None, kind
         masked=masked,
         stopped=int(stopped),
         reason=reason,
+        leftovers=_leftover_counts(summary.get("leftovers")),
     )
 
 

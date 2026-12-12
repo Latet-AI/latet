@@ -286,14 +286,18 @@ Les cartes sont bornées, pour qu'un agent qui envoie quelque chose de nouveau d
 puisse pas remplir la page : 16 de vos cartes attendent à la fois, la plus ancienne s'en allant
 quand une autre s'ouvre, et vous en ouvrez 12 nouvelles par heure au plus ; avec Latet Enterprise,
 l'entreprise en garde 512, et tant qu'elles sont pleines, votre carte la plus ancienne s'en va même
-avant que vous en ayez 16. Au-delà de ces bornes, la requête est refusée, et son agent apprend
-pourquoi : au-delà des 12 de l'heure, *Trop de nouveautés ont été mises en attente au cours de la
-dernière heure*, réessayez donc dans une heure, car décider des cartes en attente ne lève pas cette
-limite ; quand les cartes de l'entreprise sont pleines de celles d'autres personnes, *Trop de
-nouveautés attendent*, jusqu'à ce que certaines soient décidées ; avec plus de 64 nouveautés dans
-une seule requête, *Une requête peut porter au plus 64 nouveautés*, répartissez donc le travail en
-requêtes plus petites. `latet doctor` dit combien de cartes attendent, avec un avertissement tant
-qu'une attend.
+avant que vous en ayez 16. Une carte dont personne ne décide prend fin d'elle-même 30 jours après
+son ouverture, quel que soit le nombre de requêtes qui l'ont rejointe depuis, et n'approuve rien :
+la requête suivante qui porte ce qu'elle contenait ouvre une nouvelle carte, l'une des 12 de
+l'heure. Au-delà de ces bornes, la requête est refusée, et son agent apprend pourquoi : au-delà des
+12 de l'heure, *Too many new things have been held for review in the last hour* (Trop de nouveautés
+ont été mises en attente au cours de la dernière heure), réessayez donc dans une heure, car décider
+des cartes en attente ne lève pas cette limite ; quand les cartes de l'entreprise sont pleines de
+celles d'autres personnes, *Too many new things are waiting* (Trop de nouveautés attendent), jusqu'à
+ce que certaines soient décidées ou prennent fin ; avec plus de 64 nouveautés dans une seule
+requête, *One request can hold at most 64 new things for review* (Une requête peut porter au plus 64
+nouveautés), répartissez donc le travail en requêtes plus petites. `latet doctor` dit combien de
+cartes attendent, avec un avertissement tant qu'une attend.
 
 Sur un serveur Latet, chaque personne décide les cartes de ses propres requêtes dans son tableau de
 bord. Avec Latet Enterprise et les [approbations
@@ -656,7 +660,7 @@ s'appliquerait alors sans attendre votre approbation. Si vous en avez choisi un,
 que la mise à jour vers la 0.11 a faite, qui contient les deux fichiers tels qu'ils étaient avant :
 `latet upgrade --to` la propose en revenant en arrière (elle se trouve dans le dossier de données,
 dans `backups/before-<version>-<heure>`, dont le nom reprend la version installée, par exemple
-`before-0.17.0-…`). Sans cette copie (la 0.11 installée par le script
+`before-0.18.0-…`). Sans cette copie (la 0.11 installée par le script
 d'installation, qui n'en fait aucune), retirez la clé des deux fichiers avant de revenir en arrière :
 les lignes `request_profile:` de `config.yaml`, et chaque membre `"request_profile": "…"` de
 `config.reviewed.json`, en le laissant en JSON valide.

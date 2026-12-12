@@ -24,6 +24,36 @@ export function collectStrings(value: unknown, skipTopLevel: ReadonlySet<string>
   return out
 }
 
+export type NumberLeaf = { text: string; exact: boolean }
+
+/**
+ * Every number inside a JSON value, skipping the given top-level keys, as its JSON text (``String(value)``) and whether
+ * that text is the model's own digits: a whole number past 2^53 may have been rounded when Claude Code read the model's
+ * JSON, and a fraction of more than 15 significant digits too. The daemon checks them for fakes the model wrote as
+ * numbers (a phone, a card), and never puts one back: the hook masks a tool input's strings alone.
+ */
+export function numberLeaves(value: unknown, skipTopLevel: ReadonlySet<string> = new Set()): NumberLeaf[] {
+  const out: NumberLeaf[] = []
+  const walk = (v: unknown, depth: number): void => {
+    if (typeof v === 'number') {
+      if (!Number.isFinite(v)) return
+      const text = String(v)
+      const digits = text.replace(/^-/, '').replace(/[eE].*$/, '').replace('.', '').replace(/^0+/, '')
+      const exact = Number.isInteger(v) ? Number.isSafeInteger(v) : !/[eE]/.test(text) && digits.length <= 15
+      out.push({ text, exact })
+    } else if (Array.isArray(v)) {
+      v.forEach((x) => walk(x, depth + 1))
+    } else if (v !== null && typeof v === 'object') {
+      for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+        if (depth === 0 && skipTopLevel.has(k)) continue
+        walk(x, depth + 1)
+      }
+    }
+  }
+  walk(value, 0)
+  return out
+}
+
 /** A copy of ``value`` with the strings at ``leaves`` replaced by ``replacements`` (same order). */
 export function replaceStrings<T>(value: T, leaves: StringLeaf[], replacements: string[]): T {
   const copy = structuredClone(value) as unknown as Record<PathKey, unknown>

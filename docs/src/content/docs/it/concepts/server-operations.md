@@ -490,7 +490,12 @@ alla volta su ogni istanza, la successiva appena una finisce. Il log segnala una
 uno spazio smette di essere usato (`the vault index of <id> is not used (<why>): its lookups go to
 PostgreSQL until it is built again`) e una volta quando viene usato di nuovo. Una cassaforte oltre
 16.777.216 impronte, circa otto milioni di valori, non ha indice finché il suo spazio dura: le sue
-ricerche vanno a PostgreSQL, e un nuovo spazio ci riprova una volta. La cassaforte di una persona
+ricerche vanno a PostgreSQL, e un nuovo spazio ci riprova una volta. Da Latet 0.18.0 anche le chiavi
+compatte di una cassaforte hanno impronte, che contano in quelle 16.777.216: un numero di telefono ne
+aggiunge fino a quattro, un IBAN o un numero di carta due, una persona una per ogni parola di almeno 3
+lettere del suo valore fittizio (due o tre). Una cassaforte le cui parole ci stanno, ma non le parole
+insieme alle chiavi compatte, riceve un indice delle sole parole, e le sue chiavi compatte vengono
+cercate in PostgreSQL. La cassaforte di una persona
 conservata prima di Latet 0.10.0, i cui valori non hanno ancora parole, viene tenuta intera in
 memoria, come prima, finché le sue parole e le sue impronte non vengono create, una volta, su
 un'istanza; lo spazio della persona costruito dopo lavora su PostgreSQL. La 0.11 non rifà le parole
@@ -563,6 +568,39 @@ team di sicurezza, valori compresi ([Approvazioni centrali](../../enterprise/app
 tornare a una versione precedente alla 0.16.0, ripristina la copia fatta prima dell'aggiornamento, come per ogni
 versione che cambia le tabelle: contiene le impostazioni com'erano prima del passaggio ad `ask`, e una versione
 precedente le sa leggere.
+
+**Alla 0.18.0.** La 0.18.0 cambia le tabelle. La migrazione 020 aggiunge una tabella per le chiavi compatte di
+ogni cassaforte, di una persona come di una chiave API (gli hash con chiave con cui
+[la risposta di un modello](../../applications/#la-risposta-di-un-modello) trova un valore fittizio in un altro
+formato), e costruisce mentre gira un indice delle voci di ogni cassaforte per tipo: circa 5 s per 2 milioni di
+voci, da 10 a 25 s per 10 milioni, da 1 a 2 minuti su dischi lenti; la migrazione 021 aggiunge a ogni
+chiave API l'impostazione `check_every_unmask`, spenta
+([ogni ripristino di una chiave, controllato](../../applications/#ogni-ripristino-di-una-chiave-controllato));
+la migrazione 704 aggiunge una colonna in cui ogni approvazione dell'azienda conserva, sigillato e a parte
+dall'approvazione, ciò che la sua decisione ha valutato (lo legge un rinnovo, mai una lettura delle approvazioni),
+su ogni server, con o senza licenza. Ferma ogni istanza, esegui una volta `latet server migrate` con la 0.18.0, e avviale tutte con essa.
+Nessuna istanza di una versione precedente deve
+girare sulle nuove tabelle (una che si è avviata mentre la migrazione girava, che `latet server migrate` nomina
+prima di uscire con 1): aspetta quell'indice per salvare un valore nuovo, poi non scrive le chiavi compatte dei
+valori che conserva e non ritira quelle dei valori fittizi che dimentica o rinnova, mentre le istanze della 0.18.0
+considerano le chiavi di una cassaforte tutte create. Fermala, e riavviala con la 0.18.0. Dopo
+l'avvio, la prima istanza che costruisce uno spazio crea le chiavi compatte della sua cassaforte in background, una
+volta, un'istanza alla volta; finché non sono create, ogni testo che un ripristino di quella chiave controlla
+riceve `not-checked`, senza alcun valore fittizio rimesso a posto da un altro formato. Lo stesso vale per le conversazioni di un agente in quello spazio: finché
+le chiavi della sua cassaforte non sono create, ogni risposta in una conversazione che contiene un valore
+fittizio di un numero di telefono, di un IBAN, di una carta, di una partita IVA o di un documento d'identità è
+segnalata `not-checked` (nella dashboard, negli eventi e nel SIEM), e fermata con `leftovers: hold`.
+Un'istanza crea le chiavi delle sue casseforti una alla volta, quelle di una persona in attesa prima di quelle di
+una chiave API in attesa (una già avviata finisce prima), quindi in un aggiornamento con molte persone l'attesa è quella della coda: imposta un `hold`
+bloccato (una policy di Enterprise) quando le prime sono create, oppure aspettati questi stop nel frattempo.
+Un valore fittizio ritirato
+prima della 0.18.0 (il suo valore dimenticato, o il valore fittizio rinnovato) non ha chiavi compatte, quindi un
+valore fittizio estratto dopo può avere le sue stesse lettere e cifre. Scritto com'era, il vecchio valore fittizio
+non viene mai ripristinato, perché la sua stringa resta ritirata; raggruppato in un altro modo, in un vecchio
+testo, potrebbe tornare come il valore del valore fittizio più recente. Serve un IBAN o un numero di carta con
+almeno 12 caratteri estratti, il cui valore fittizio più recente abbia le stesse lettere e cifre del vecchio, con
+una probabilità vicina a una su 10<sup>12</sup>, oppure un valore fittizio più recente contenuto nello `shown`
+della chiamata: un numero di telefono non torna mai da un altro formato senza `shown`.
 
 **Una versione che dichiara qualcosa approvato prima** (il suo registro delle modifiche lo dice): sostituisci tutte le
 istanze insieme. Un'istanza della versione precedente considera ancora una parte del genere da approvare, mentre la
@@ -770,9 +808,11 @@ Con la sincronizzazione dei termini di Latet Enterprise, imposta un avviso per o
 quell'istanza non ha mai caricato i termini sincronizzati, o ne maschera di più vecchi di quelli che ha il server.
 
 Ogni ripristino attraverso l'API per le applicazioni è una voce `apps.unmasked` del registro
-amministrativo, con il token e quanti valori ha ripristinato, e ogni oblio una voce `apps.forgotten`,
-con il token e quanti valori ha tolto dalla cassaforte della chiave; analisi e mascheramento sono
-contati solo nelle metriche (`latet_apps_texts_total` e `latet_apps_values_total`, per operazione, e le
+amministrativo, con il token, quanti testi ha letto e quanti valori ha ripristinato, e per un
+ripristino controllato quanti punti ha elencato dove può essere rimasto un valore fittizio
+(`unrestored`, con i testi `not-checked` tra questi), e ogni oblio una voce
+`apps.forgotten`, con il token e quanti valori ha tolto dalla cassaforte della chiave; analisi e
+mascheramento sono contati solo nelle metriche (`latet_apps_texts_total` e `latet_apps_values_total`, per operazione, e le
 richieste come `latet_http_requests_total{kind="apps"}`), senza un'etichetta per la chiave
 ([che cosa registra il server](../../reference/apps-api/#che-cosa-registra-il-server)).
 

@@ -139,6 +139,34 @@ ficticio que retiró (el de un valor olvidado, o uno sustituido), para que ning�
 reciba: muestra cuántos valores ficticios se retiraron, nunca cuáles.
 Valkey usa nombres derivados con clave, datos sensibles cifrados y mensajes de coordinación firmados.
 
+Desde Latet 0.18.0, cada caja fuerte guarda además claves compactas, con las que una restauración
+comprobada y la conversación de un agente encuentran un valor ficticio que un modelo escribió en otro
+formato ([restaurar las respuestas](../restoring-answers/)). Para cada entrada de un número de
+teléfono, un IBAN, un número de tarjeta, un número de IVA o un documento de identidad nacional: los
+hashes con clave de las letras y cifras de su valor ficticio y de su valor, en orden, y del número
+nacional de un teléfono, sin prefijo internacional, cada uno donde contiene una cifra; la fila de un
+valor ficticio guarda también el hash con clave de las letras y cifras de su valor, para que dos
+entradas de un mismo valor en dos formatos se lean como una. Para cada persona: el hash con clave de
+cada palabra de al menos 3 letras del valor ficticio, nunca del valor. Cada tipo de clave (de un valor
+ficticio o de un valor, de un número entero o nacional, de una parte de un nombre) se calcula bajo una
+etiqueta propia, así que dos tipos nunca dan el mismo hash. Un valor ficticio que deja su entrada (su
+valor olvidado, o el valor ficticio dado de nuevo) conserva sus claves como filas retiradas, sin
+entrada, para que ningún valor ficticio nuevo las tome. Una entrada cuyas claves no pueden calcularse
+(una que no se abre, una persona cuyo valor ficticio no tiene ninguna palabra de al menos 3 letras, un
+valor ficticio y un valor solo de letras) tiene una fila que ninguna clave da, para que el recuento de
+las entradas con sus claves creadas pueda estar completo. Estas filas no contienen ningún valor ni
+ningún valor ficticio. Cada una tiene su huella, como la fila de una palabra, la de su tipo, con el
+número del cambio que la escribió por última vez: las instancias guardan las huellas en memoria y solo
+preguntan a PostgreSQL por una clave que tiene una. De las filas, quien lee la base de datos aprende,
+dentro de una identidad, qué entradas contienen un mismo número escrito en formatos distintos, cosa que
+los hashes de sus palabras no muestran; qué valores ficticios de personas tienen en común un nombre o
+un apellido; cuántas claves tiene cada entrada, y de
+qué tipos, ya que el tipo de cada fila está en claro (una clave de un valor del tipo
+`value-national` dice que su número de teléfono real se escribió con `+` o `00`); cuántos valores ficticios se retiraron con las suyas;
+y, por los números de cambio, qué filas cambiaron y en qué orden. Las huellas no muestran más que los
+hashes. Como con las palabras, los hashes y las huellas se calculan con una clave propia de la
+identidad: los del mismo número son distintos en otra identidad.
+
 El cifrado en reposo no oculta los originales al servidor en ejecución ni a su operador.
 Las vistas autorizadas del panel reciben los originales en el navegador. Un administrador
 puede emitir el código de un solo uso de una persona y usarlo para acceder a su panel;

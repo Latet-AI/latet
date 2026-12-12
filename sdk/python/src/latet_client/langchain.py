@@ -7,26 +7,29 @@ question and restore an answer, for a chain or a node of a LangGraph graph.
     chain = mask_runnable(latet) | model | StrOutputParser() | unmask_runnable(latet)
 
 A chat model answers a message (``AIMessage``): ``StrOutputParser`` (``langchain_core.output_parsers``) gives its text,
-and ``unmask_runnable`` takes the message too, and gives its text back restored.
+and ``unmask_runnable`` takes the message too, and gives its text back restored. It also takes a mapping
+``{"text": answer, "shown": masked prompt}``, the masked text the model was given as the unmask's ``shown`` (a text, a
+prompt template's value or a message). ``unmask_runnable(latet, result=True)`` gives the whole ``UnmaskResult``.
 
 Only a document's text is masked: its metadata is kept as it is, and holds ``latet_counts``, how many values of each
 type were masked in the text."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal, overload
 
 try:
     from langchain_core.documents import BaseDocumentTransformer, Document
     from langchain_core.messages import BaseMessage
+    from langchain_core.prompt_values import PromptValue
     from langchain_core.runnables import Runnable, RunnableLambda
 except ImportError as exc:  # pragma: no cover - the message is the point
     raise ImportError('latet_client.langchain needs LangChain\'s core: pip install "latet-client[langchain]"') from exc
 
 from .client import AsyncLatet, Kind, Latet
 from .errors import Blocked
-from .results import MaskResult
+from .results import MaskResult, UnmaskResult
 
 __all__ = ["Blocked", "LatetMasker", "mask_runnable", "unmask_runnable"]
 
@@ -101,28 +104,87 @@ def mask_runnable(client: Latet | AsyncLatet, *, kind: Kind = "prose") -> Runnab
     return RunnableLambda(mask, name="latet_mask")
 
 
+Answer = str | BaseMessage | Mapping[str, Any]  # what unmask_runnable takes: a model's answer, alone or with its shown
+_NOT_A_TEXT = "unmask_runnable takes a message whose content is a text: put StrOutputParser() before it"
+_WRONG = (
+    'unmask_runnable takes a text, a chat model\'s message, or a mapping {"text": answer, "shown": the masked text the'
+    " model was given (a text, a prompt template's value or a message), or None}"
+)
+
+
 def _text(answer: str | BaseMessage) -> str:
     """The text of a model's answer: a text as it is, a chat model's message (``AIMessage``) by its content, which must
     be a text (a message of several parts, an image's, raises TypeError)."""
     if isinstance(answer, BaseMessage):
         if not isinstance(answer.content, str):
-            raise TypeError("unmask_runnable takes a message whose content is a text: put StrOutputParser() before it")
+            raise TypeError(_NOT_A_TEXT)
         return answer.content
     return answer
 
 
-def unmask_runnable(client: Latet | AsyncLatet) -> Runnable[str | BaseMessage, str]:
+def _shown(shown: object) -> str | None:
+    """A mapping's ``shown`` as the text the model was given: a text or None as it is, a prompt template's value
+    (``PromptValue``) as ``to_string`` writes it (a chat prompt's messages each on a line of its own), a message by its
+    content, which must be a text; anything else raises TypeError."""
+    if shown is None or isinstance(shown, str):
+        return shown
+    if isinstance(shown, PromptValue):
+        return shown.to_string()
+    if isinstance(shown, BaseMessage):
+        return _text(shown)
+    raise TypeError(_WRONG)
+
+
+def _asked(answer: Answer) -> tuple[str, str | None]:
+    """The text of a model's answer and the masked text the model was given (``shown``): a text or a chat model's
+    message alone has none; a mapping ``{"text": answer, "shown": masked text or None}`` gives both (its other keys are
+    left; its shown as ``_shown`` reads it), and one without a text, or whose shown is none of those, raises
+    TypeError."""
+    if not isinstance(answer, Mapping):
+        return _text(answer), None
+    if "text" not in answer:
+        raise TypeError(_WRONG)
+    return _text(answer["text"]), _shown(answer.get("shown"))
+
+
+@overload
+def unmask_runnable(client: Latet | AsyncLatet, *, result: Literal[False] = ...) -> Runnable[Answer, str]: ...
+@overload
+def unmask_runnable(client: Latet | AsyncLatet, *, result: Literal[True]) -> Runnable[Answer, UnmaskResult]: ...
+@overload
+def unmask_runnable(
+    client: Latet | AsyncLatet, *, result: bool
+) -> Runnable[Answer, str] | Runnable[Answer, UnmaskResult]: ...
+def unmask_runnable(
+    client: Latet | AsyncLatet, *, result: bool = False
+) -> Runnable[Answer, str] | Runnable[Answer, UnmaskResult]:
     """A runnable from a text to the same text with every fake of the API key's vault replaced by its value, for the
-    answer of a model that was shown fakes: a text, or a chat model's message, whose text it gives back restored. With
-    an :class:`AsyncLatet` it can only be awaited (``ainvoke``)."""
+    answer of a model that was shown fakes: a text, or a chat model's message, whose text it gives back restored; or a
+    mapping ``{"text": answer, "shown": what the model was given}``, which puts the fakes of ``shown`` in scope (see
+    :meth:`Latet.unmask`): a text, a prompt template's value (``PromptValue``, as ``to_string`` writes it) or a
+    message. It gives the text alone; with ``result=True``, the whole :class:`UnmaskResult` (``unrestored``,
+    ``shown_mismatch``, ``restored_parts``), for a chain that looks where a fake may still be before the answer goes
+    on. With an :class:`AsyncLatet` it can only be awaited (``ainvoke``)."""
     if isinstance(client, AsyncLatet):
 
-        async def aunmask(answer: str | BaseMessage) -> str:
-            return (await client.unmask(_text(answer))).text
+        async def aunmasked(answer: Answer) -> UnmaskResult:
+            text, shown = _asked(answer)
+            return await client.unmask(text, shown=shown)
 
+        async def aunmask(answer: Answer) -> str:
+            return (await aunmasked(answer)).text
+
+        if result:
+            return RunnableLambda(aunmasked, name="latet_unmask")
         return RunnableLambda(aunmask, name="latet_unmask")
 
-    def unmask(answer: str | BaseMessage) -> str:
-        return client.unmask(_text(answer)).text
+    def unmasked(answer: Answer) -> UnmaskResult:
+        text, shown = _asked(answer)
+        return client.unmask(text, shown=shown)
 
+    def unmask(answer: Answer) -> str:
+        return unmasked(answer).text
+
+    if result:
+        return RunnableLambda(unmasked, name="latet_unmask")
     return RunnableLambda(unmask, name="latet_unmask")

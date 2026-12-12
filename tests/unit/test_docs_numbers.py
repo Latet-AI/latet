@@ -195,6 +195,30 @@ TEXT = Counter(
         48,
         # database_pool's default (settings.py).
         10,
+        # Latet 0.18.0's checked unmask (plan 2 of the leftover fakes, Task 13, section 5 of its report): a key of
+        # 200,000 values, the first table's lines in calls of 500 and its documents, the release before (the merge
+        # base) and the branch alternated in three rounds, medians of three. Not checked: 2,775 lines a second, a call
+        # 178 ms, a document 32 ms (before: 2,970, 166, 32); checked: 1,278, 376 ms, 47 ms; 100 replies of about 115
+        # words with their prompts as shown, 362 ms (before, not checked: 69 ms); a mask call of 100 new IBANs, 900 ms
+        # (before: 672).
+        200_000,
+        2775,
+        500,
+        178,
+        32,
+        2970,
+        166,
+        32,
+        1278,
+        376,
+        47,
+        100,
+        115,
+        362,
+        69,
+        100,
+        900,
+        672,
     ]
 )
 

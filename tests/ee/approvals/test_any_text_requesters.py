@@ -21,6 +21,13 @@ from ...conftest import ROOT_KEY
 from ...unit.test_any_text import CHATGPT_AT, CODEX_PROFILE, T0, _member
 
 
+def people(tally: Any) -> dict[str, frozenset[str]]:
+    """Whom each requester of ``tally`` stands for, as the deciders' routes name them (``NewPartsApi._people``): every
+    requester here is a person, who stands for themselves. Unnamed, they would stand for nobody, and count together as
+    one other."""
+    return {} if tally is None else {one: frozenset({one}) for one in tally.requesters}
+
+
 async def test_the_requesters_rule_weighs_every_value_of_a_field_decided_as_any_text(tmp_path):
     """Review I1 (Ruling R50): an approval of any text reaches every value at its field, so the requesters' rule weighs
     whoever met that field with any value, not only the value on the card decided. Mark met the field with one value,
@@ -45,7 +52,7 @@ async def test_the_requesters_rule_weighs_every_value_of_a_field_decided_as_any_
 
         def allowed(card: Any, part: Any, tally: Any) -> bool:
             seen.append(None if tally is None else set(tally.requesters))
-            return may_approve("u_mark", tally, frozenset())
+            return may_approve("u_mark", tally, frozenset(), people(tally))
 
         decide = partial(book.decide, approve=True, parts=None, decider="u_mark", issuer="security", recheck=clean,
                          allowed=allowed)  # fmt: skip
@@ -94,7 +101,7 @@ async def test_the_field_s_requesters_count_its_refused_records_and_its_approval
         def allowed(decider: str) -> Any:
             def weighed(card: Any, part: Any, tally: Any) -> bool:
                 seen.append(set(tally.requesters) if tally is not None else set())
-                return may_approve(decider, tally, frozenset())
+                return may_approve(decider, tally, frozenset(), people(tally))
 
             return weighed
 
@@ -141,7 +148,7 @@ async def test_a_decider_who_met_the_field_approves_its_value_by_the_value_s_own
 
         decided = await book.decide(
             emilys, approve=True, parts=None, decider="u_mark", issuer="security", recheck=clean,
-            allowed=lambda card, part, tally: may_approve("u_mark", tally, frozenset()),
+            allowed=lambda card, part, tally: may_approve("u_mark", tally, frozenset(), people(tally)),
         )  # fmt: skip
         assert decided.state == "approved"
     finally:

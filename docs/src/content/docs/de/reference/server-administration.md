@@ -178,9 +178,11 @@ sagt *a new field, a text*) für jeden Text dort frei: Von da an geht jeder Text
 Stelle sendet, jeder Wert weiterhin von jedem Detektor gelesen; die Freigabe bewahrt keinen Wert auf, und sie wird als
 *any text* aufgeführt. `approved` listet die Freigaben der Schlüssel auf, die neueste zuerst, mit ihrem Zustand (`in
 use`, oder `now known to Latet`, sobald eine Version von Latet den Teil kennt), und `revoke` hebt eine sofort auf, auf
-jeder Instanz. Entscheiden und Widerrufen lehnen einen Agenten ab, und beides steht im Administrationsprotokoll
-(`approval.new_part`, `approval.new_part.revoked`). Mit einer Lizenz, die `approvals` enthält, schickt ein Schlüssel,
-den Personen steuern, seine Karten an diese, und unter zentralen Freigaben an das Sicherheitsteam.
+jeder Instanz. Wird ein Schlüssel deaktiviert, bleiben seine Freigaben, wie sie sind, und `revoke` funktioniert auch
+bei einem deaktivierten Schlüssel, ohne ihn wieder zu aktivieren. Entscheiden und Widerrufen lehnen einen Agenten ab,
+und beides steht im Administrationsprotokoll (`approval.new_part`, `approval.new_part.revoked`). Mit einer Lizenz, die
+`approvals` enthält, schickt ein Schlüssel, den Personen steuern, seine Karten an diese, und unter zentralen Freigaben
+an das Sicherheitsteam.
 
 ## Das Administrationsprotokoll lesen
 
@@ -232,9 +234,14 @@ höchstens einmal pro Stunde für jede entscheidende Person und jede Karte.
 Die Tokens eines API-Schlüssels werden mit ihrer ID genannt, nie mit ihrem Geheimnis oder ihrem Namen:
 `token.added` nennt das neue Token und seine Berechtigungen, `key.rotated` das Token, das bleibt
 (`token`), und das, das es ersetzt hat (`replaced`), und `key.updated` eine Änderung wie die
-Tresorgrenze des Schlüssels (`vault_limit`). `apps.unmasked` ist eine Wiederherstellung über die
-[API für Anwendungen](../apps-api/): das Token, wie viele Texte und wie viele Werte sie
-wiederhergestellt hat, nie ein Text oder ein Wert. `--action apps.unmasked` listet auf, wer wann
+Tresorgrenze des Schlüssels (`vault_limit`) oder ob er jede Wiederherstellung prüft
+(`check_every_unmask`, `true` oder `false`), mit den geänderten Feldern (`fields`). `apps.unmasked`
+ist eine Wiederherstellung über die [API für Anwendungen](../apps-api/): das Token, wie viele Texte und
+wie viele Werte sie wiederhergestellt hat, und bei einer geprüften Wiederherstellung außerdem, wie
+viele Texte mit `shown` kamen, Werte aus einer anderen Schreibweise wiederhergestellt wurden
+(`loose`), Namensteile allein zurückkamen (`restored_parts`), Stellen in `unrestored` aufgelistet
+wurden, Texte `not-checked` waren und Texte `shown_mismatch` hatten; nie ein Text oder ein Wert.
+`--action apps.unmasked` listet auf, wer wann
 wiederhergestellt hat. `key.forgotten` und `apps.forgotten` sind Werte, die aus dem Tresor eines
 API-Schlüssels entfernt wurden, mit `keys forget` und über die API für Anwendungen: wie viele Werte
 angefragt, vergessen und nicht gefunden wurden, bei der API auch das Token, nie ein Wert.

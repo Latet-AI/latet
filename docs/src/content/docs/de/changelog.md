@@ -17,6 +17,262 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.18.0 (2026-12-12)
+
+Latet 0.18.0 setzt die Ersatzwerte zurück, die ein Modell umgeschrieben hat, auf jedem Weg, und meldet,
+wo einer übrig sein kann. Eine für 0.17 geschriebene Anwendung (ein n8n-Node der Version 1,
+`latet-client` 0.1.0) bekommt das Wiederherstellen von 0.17, die Ersatzwerte so, wie sie ausgegeben
+wurden, und nicht mehr, bis ihr Schlüssel jede Wiederherstellung prüft
+(`latet server keys check-every-unmask`) oder sie zu einem Client wechselt, der die Prüfung verlangt.
+
+- **Ersatzwerte, die ein Modell umgeschrieben hat, kommen zurück oder werden gemeldet.** Ein Modell,
+  das Ersatzwerte bekommen hat, schreibt sie nicht immer so, wie es sie bekommen hat: Es gruppiert eine
+  IBAN anders, lässt bei einer Telefonnummer die Landesvorwahl weg, nennt eine Person nur beim
+  Vornamen. Latet setzte einen Ersatzwert nur dort zurück, wo die Antwort ihn so enthielt, wie er
+  ausgegeben wurde, also blieben die anderen in der Antwort, wo ein Kunde oder eine Datei sie bekommen
+  konnte: ein falscher Wert, nie ein Datenleck, denn der echte Wert hat das Modell nie erreicht. Latet
+  setzt einen solchen Ersatzwert jetzt zurück, wo das sicher ist, in der Schreibweise, die das Modell
+  gewählt hat, in der Unterhaltung eines Agenten (über das Gateway und das Plugin für Claude Code) und
+  in einer geprüften Wiederherstellung der API für Anwendungen, und meldet jede Stelle, an der noch ein
+  Ersatzwert übrig sein kann, mit einem einzigen Grund (`ambiguous`, `name-part`, `digits`, `number`,
+  `accents`, `translated` oder `not-checked`), nie mit dem Text dort. Auch ein Vor- oder Nachname
+  allein, eine Initiale mit dem Nachnamen und die Codes und Beträge des strikten Datenmodus kommen
+  zurück, wo die Unterhaltung oder das `shown` der Wiederherstellung diesen Ersatzwert enthält. Was
+  nicht erkannt wird: eine Umschreibung, ein Spitzname, eine Zahl in Worten, ein Name in einem anderen
+  Alphabet, eine Stadt, die außerhalb einer Tabelle von drei Städten in einer anderen Sprache genannt
+  wird, und eine Zahl, die das Modell aus Ersatzwerten berechnet hat. Siehe
+  [Antworten wiederherstellen](../concepts/restoring-answers/) mit der Tabelle jedes Falls auf jedem
+  Weg.
+- **Die API für Anwendungen: eine geprüfte Wiederherstellung, verlangt oder für einen Schlüssel
+  eingestellt.** Eine Wiederherstellung wird geprüft, wenn sie `"check": true` oder `shown` sendet (den
+  maskierten Text, den das Modell für jeden Text bekommen hat), oder wenn ihr Schlüssel jede
+  Wiederherstellung prüft; jede andere wird genau so wiederhergestellt wie unter 0.17, im selben Tempo,
+  und liefert nur ihren Text und `restored`. Eine geprüfte Wiederherstellung liefert `unrestored` (die
+  Stellen, an denen ein Ersatzwert übrig sein kann), `restored_parts` (jede Stelle, an der ein Teil des
+  Namens einer Person allein zurückkam) und, mit `shown`, `shown_mismatch` (ein Text, der einen ganzen
+  Ersatzwert enthält, den sein Eintrag nicht enthält, die einzige Art, wie ein falscher Eintrag sichtbar
+  wird: Jeder Eintrag muss der maskierte Text seines eigenen Texts sein, sonst kann eine Antwort, die
+  einen Kunden nur beim Vornamen nennt, den Vornamen eines anderen Kunden zurückbekommen). Ohne `shown`
+  kommen die meisten IBANs und Kartennummern aus einer anderen Schreibweise zurück, eine Telefonnummer,
+  eine Umsatzsteuer-Identifikationsnummer oder eine Ausweisnummer nie, und ein Name nur als Ganzes.
+  Eine geprüfte Wiederherstellung dauert länger: Mit einem Schlüssel von 200.000 Werten 1.278 Logzeilen
+  pro Sekunde gegenüber 2.775 bei einer nicht geprüften, und ein Aufruf mit 100 Antworten mit ihren
+  Prompts als `shown` in 362 ms. Ein Aufruf mit 1.000 gewöhnlichen Antworten wird ganz geprüft, allein
+  gesendet oder mit ihren Prompts; jenseits dessen, was ein Aufruf nachschlägt, sind die übrigen Texte
+  `not-checked`, nie die vorher gelesenen. `latet server keys check-every-unmask KEY on` prüft jede
+  Wiederherstellung eines Schlüssels ohne Änderung an der Anwendung, die weiterhin nur den Text und
+  `restored` liest; `keys list` kennzeichnet einen solchen Schlüssel, und `key.updated` hält die Änderung
+  fest. `apps.unmasked` im Administrationsprotokoll zählt bei einer geprüften Wiederherstellung
+  zusätzlich die mit `shown` gesendeten Texte, die aus einer anderen Schreibweise wiederhergestellten
+  Werte (`loose`), die allein wiederhergestellten Namensteile, die aufgelisteten Stellen, die Texte
+  `not-checked` und die mit `shown_mismatch`. Siehe
+  [Die Antwort eines Modells](../applications/#die-antwort-eines-modells).
+- **Agenten: gemeldet, und angehalten, wenn Sie es wollen.** In der Unterhaltung eines Agenten gibt
+  eine Stelle, an der ein Ersatzwert übrig sein kann, dem Austausch die Markierung *Ersatzwert
+  möglicherweise übrig*, nach der **Live** filtert, und der Austausch markiert jede Stelle in der
+  Antwort mit ihrem Grund; das SIEM von Latet Enterprise erhält die Stellen nach Grund gezählt
+  (`leftovers`) und ein Ereignis `leftover` für eine Tool-Eingabe des Plugins für Claude Code. Die
+  Regeln sind auf das zugeschnitten, was Agenten schreiben: Die letzten Ziffern eines Ersatzwerts werden
+  ab sechs gemeldet, oder ab vier für eine Kartennummer, eine IBAN oder eine Telefonnummer derselben
+  Anfrage nach einer Maske (`**** 4821`) oder nach Wörtern wie `endet auf`, in den fünf Sprachen. Eine
+  Antwort, die Latet nicht lesen konnte, in einer Unterhaltung mit einem Ersatzwert, wird als
+  `not-checked` gemeldet, nie als sauber durchgelassen. Die neue Regel `leftovers: hold` (Voreinstellung
+  `report`) hält außerdem, bevor er ausgeführt wird, einen Tool-Aufruf mit einer Stelle oder mit
+  einer Prüfung an, die nicht laufen konnte, und eine Antwort oder ihren Rest, die Latet nicht lesen
+  konnte: Claude Code mit dem Plugin verweigert den Aufruf mit den Worten von Latet, und das Modell
+  liest sie; Codex zeigt die Runde als fehlgeschlagen und versucht es nicht erneut; die anderen
+  Protokolle beenden die Antwort mit einem Fehler, der die Worte trägt. Aufrufe derselben Antwort, die
+  vor dem angehaltenen endeten, haben den Agenten bereits erreicht. Fließtext wird nie angehalten. Sie
+  wird auf der Seite **Regeln** des Dashboards oder in `config.yaml` eingestellt, für ein Projekt (die
+  `latet.yaml` eines Repositorys kann nur anhalten), in einer Regeldatei und mit Latet Enterprise in
+  einer Unternehmensvorgabe, die sie sperrt. Siehe
+  [Einen Tool-Aufruf anhalten](../concepts/restoring-answers/#einen-tool-aufruf-anhalten).
+- **Eine Zahl im JSON eines Tool-Aufrufs bleibt der Ersatzwert und wird gemeldet.** Ein Ersatzwert,
+  den das Modell als JSON-Zahl in die Argumente eines Tool-Aufrufs geschrieben hat, kam über das
+  Gateway als sein Wert zurück, und das Gateway schickte diesen Wert mit der nächsten Anfrage im
+  Klartext an den Anbieter zurück, denn Latet erkennt einen zurückkommenden Tool-Aufruf nur an seinen
+  Zeichenketten. Eine solche Zahl bleibt jetzt der Ersatzwert und wird gemeldet (mit `hold`
+  angehalten), am Gateway und in einer Tool-Eingabe von Claude Code, wo das Plugin sie ungeprüft an
+  das Tool weitergab. Ein Tool, das Beträge oder Telefonnummern als JSON-Zahlen nimmt, bekommt
+  den Ersatzwert; ein Betrag des strikten Datenmodus kommt innerhalb einer Zeichenkette weiterhin über
+  seinen Wert zurück.
+- **Ein gewöhnliches Wort wird nicht mehr als Name wiederhergestellt.** Ein Teil des Ersatzwerts einer
+  Person kam überall zurück, wo er als Wort stand: Mit `Marco Rossi`, maskiert als `Luca Gentile`, kam
+  eine Antwort, die mit `Gentile cliente` begann, als `Rossi cliente` zurück, und in einer Unterhaltung
+  konnte `the Green button` einen echten Nachnamen bekommen. Ein Teil, der ein gewöhnliches Wort der
+  fünf Sprachen ist, kommt jetzt nur innerhalb des ganzen Ersatzwerts zurück; allein bleibt er, wie er
+  geschrieben ist, als `name-part` gemeldet, wo diese Person im Umfang ist.
+- **Ein Vorname, den zwei Personen gemeinsam haben, bleibt der Ersatzwert.** Wo zwei Personen, die der
+  Unterhaltung eines Agenten gezeigt wurden, Ersatzwerte mit einem gemeinsamen Namensteil haben (zwei
+  Ersatzwerte namens Marco), kam dieser Teil, allein in der Antwort des Modells verwendet, als einer der
+  beiden zurück, der zuerst kam. Jetzt bleibt er, wie das Modell ihn geschrieben hat, und wird als
+  `ambiguous` gemeldet; jeder vollständige Name kommt weiterhin zurück.
+- **Die Domain einer erfundenen Adresse, allein geschrieben, kommt in einer Unterhaltung zurück.** Die
+  Unterhaltung eines Agenten, der `marco.rossi@acme.it` gezeigt wurde, ließ die Domain ihres
+  Ersatzwerts, allein geschrieben (`siehe margie-6e5a.example`), als Ersatzwert stehen, ohne etwas zu
+  sagen, wo die API für Anwendungen `acme.it` zurücksetzte. Jetzt kommt sie zurück, über das Gateway und
+  im Plugin; wo der Speicher eines Servers noch nicht sagen kann, welche Domain eine Adresse dem Tresor
+  beigebracht hat, werden die Antworten dieser Unterhaltung als `not-checked` gemeldet, bis er es kann.
+- **Größere Listen erfundener Namen.** Der Ersatzwert einer Person wird aus 753 italienischen Vornamen
+  und 8.135 italienischen Nachnamen (aus Wikidata) und aus 10.000 englischen Vornamen und 10.000
+  Nachnamen (von der US Social Security Administration und aus dem US-Zensus 2010) gezogen, wo ein
+  Tresor mit vielen Personen immer wieder dieselben wenigen Namen zog. Ein Name, der ein häufiges Wort,
+  ein Monat oder ein Wochentag der fünf Sprachen, ein gängiges technisches Wort oder ein Substantiv oder
+  Adjektiv der fünf Sprachen ist, bleibt draußen, sodass kein Teil eines neuen Ersatzwerts ein
+  gewöhnliches Wort ist. Die Ersatzwerte, die ein Tresor enthält, bleiben. Die Quellen sind in
+  `THIRD_PARTY_NOTICES.md` genannt.
+- **Die Personen des Tutorials haben einfache Namen**, bei jedem Durchlauf und bei jedem Neu beginnen
+  dieselben (Laura Bennett, `laura.bennett@...`).
+- **`latet-client` 0.2.0 und die n8n-Nodes 1.1.0.** `latet.unmask(texts, shown=...)` verlangt vom
+  Server die Prüfung jedes Texts, sendet die maskierten Texte (`shown` immer benannt), und
+  `UnmaskResult` bekommt `unrestored`, eine Liste von `Unrestored(type, entity_class, start, end,
+  reason)` (`None` von einem Server vor 0.18.0, der nichts prüft), `restored_parts` und
+  `shown_mismatch`. `unmask_runnable` nimmt `{"text": Antwort, "shown": Prompt}`, der Prompt eine
+  Zeichenkette, der Wert einer Prompt-Vorlage oder eine Nachricht, und gibt mit `result=True` das ganze
+  `UnmaskResult` zurück ([RAG](../applications/rag/)). Eine Zuordnung oder eine Menge als Texte wird
+  abgelehnt (`TypeError`), denn ihre Reihenfolge ist nicht die der Ergebnisse; `forget` nimmt weiterhin
+  eine Menge oder die Schlüssel einer Zuordnung, wie 0.1.0. Die
+  n8n-Nodes bekommen die Node-Version 2, die jeder neue Node erhält: Unmask verlangt die Prüfung, nimmt
+  einen Masked Text und schickt ein Item, das einen Ersatzwert enthalten kann, an einen zweiten Ausgang,
+  Needs Review, oder markiert es, oder hält den Workflow an (If a Fake May Be Left); es lehnt einen
+  Masked Text ab, der ein anderes Item liest (`.first()`, `.last()`, jedes `.all(` eines anderen Nodes), außer One Masked Text for All
+  Items ist eingeschaltet, schickt Items mit verschiedenen Texten, die einen Masked Text teilen, an
+  Needs Review (`sharedMaskedText`), zählt die allein wiederhergestellten Namensteile (`restoredParts`,
+  und A Name Used Alone, um sie prüfen zu lassen) und sendet 100 Items pro Aufruf, wenn Batch Size
+  nicht gesetzt ist. Unmask in der Node-Version 2 braucht Latet 0.18.0 oder später; Nodes der Version 1
+  arbeiten wie bisher, bis auf die Korrektur von Continue On Fail, die ein fehlgeschlagenes Item in
+  jeder Operation nur mit `error` weitergibt ([n8n](../applications/n8n/), wo auch steht, wo die
+  Ersatzwerte aufbewahrt werden).
+- **Ein Server: Die Tabellen ändern sich.** Migration 020 fügt eine Tabelle für die kompakten Schlüssel
+  der Tresore hinzu, die schlüsselabhängigen Hashes der Buchstaben und Ziffern eines Ersatzwerts und
+  seines Werts, der nationalen Nummer einer Telefonnummer und der Wörter der Ersatzwerte von Personen,
+  jeder mit seinem Fingerabdruck ([was der Server speichert](../concepts/server/#was-der-server-speichert)),
+  und baut beim Laufen einen Index der Einträge jedes Tresors nach Typ auf: etwa 5 s für 2 Millionen
+  Einträge, 10 bis 25 s für 10 Millionen, 1 bis 2 Minuten auf langsamen Festplatten. Migration 021 gibt
+  jedem API-Schlüssel die Einstellung `check_every_unmask`, ausgeschaltet. Migration 704 fügt eine
+  Spalte hinzu, in der jede Freigabe des Unternehmens versiegelt und getrennt von der Freigabe
+  festhält, was ihre Entscheidung geprüft hat: Eine Verlängerung liest es, ein Lesen der Freigaben
+  nie. Jeder Server wendet sie an, mit oder ohne Lizenz. Erstellen Sie mit `pg_dump`
+  eine Kopie der Datenbank, halten Sie jede Instanz an, führen Sie `latet server migrate` einmal mit
+  0.18.0 aus und starten Sie alle damit
+  ([Serverbetrieb](../concepts/server-operations/#aktualisieren-und-instanzen-hinzufügen)): Eine
+  Instanz einer früheren Version schreibt keine kompakten Schlüssel für die Werte, die sie speichert,
+  und legt keine für die Ersatzwerte still, die sie vergisst oder neu vergibt. Nach dem Start werden die
+  kompakten Schlüssel jedes Tresors einmal im Hintergrund erstellt; bis die eines Schlüssels erstellt
+  sind, wird jeder Text, den seine Wiederherstellung prüft, mit `not-checked` beantwortet; und bis die
+  eines Tresors erstellt sind, wird jede Antwort in einer Unterhaltung eines Agenten dieses Bereichs,
+  die einen Ersatzwert einer Telefonnummer, einer IBAN, einer Karte, einer USt-IdNr. oder einer
+  Ausweisnummer enthält, als `not-checked` gemeldet und mit `leftovers: hold` angehalten. Eine Instanz
+  erstellt sie Tresor für Tresor, den einer wartenden Person vor dem eines wartenden API-Schlüssels (ein
+  schon laufender Auftrag endet zuerst): Setzen Sie ein
+  gesperrtes `hold` erst, wenn die ersten erstellt sind, oder rechnen Sie bis dahin mit solchen Stopps.
+  Die
+  Fingerabdrücke der kompakten Schlüssel zählen in den 16.777.216 Fingerabdrücken eines Index mit (eine
+  Telefonnummer bis zu vier, eine IBAN oder eine Kartennummer zwei, eine Person zwei oder drei); ein
+  Tresor, dessen Wörter passen und dessen kompakte Schlüssel nicht, behält einen Index seiner Wörter und
+  schlägt seine kompakten Schlüssel in PostgreSQL nach. Eine Datenbank, die die Migration 020 aus einem
+  vor dieser Version erstellten Build des Repositorys ausgeführt hat, muss neu angelegt werden: Diese
+  Migration hat sich geändert. Ein vor 0.18.0 stillgelegter Ersatzwert (sein Wert vergessen oder der
+  Ersatzwert neu vergeben) hat keine kompakten Schlüssel, ein später gezogener Ersatzwert kann also
+  dieselben Buchstaben und Ziffern haben. So geschrieben, wie er war, wird der alte Ersatzwert nie
+  wiederhergestellt; anders gegliedert, in einem alten Text, könnte er als der Wert des neueren
+  Ersatzwerts zurückkommen. Dazu braucht es eine IBAN oder eine Kartennummer mit mindestens 12 gezogenen
+  Zeichen, deren neuerer Ersatzwert sie gemeinsam hat, mit einer Wahrscheinlichkeit von etwa eins zu
+  10<sup>12</sup>, oder einen neueren Ersatzwert, den das `shown` des Aufrufs enthält: Das ist das
+  Risiko, das bleibt.
+- **Was es einen Agenten kostet.** Eine gestreamte Antwort wiederherzustellen dauert so lange wie unter
+  0.17 (1,01-mal, eine Unterhaltung mit 1.000 Werten, davon 300 Telefonnummern, IBANs, Kartennummern
+  und Ausweisnummern). Langsamer: das erste Beurteilen der Ersatzwerte dieser Arten einer Unterhaltung,
+  etwa 15 ms für 300 neue, davon etwa 6 ms, um jede Telefonnummer einmal pro Prozess zu lesen; wenn
+  sich der Tresor zwischen einer Anfrage und ihrer Antwort geändert hat, werden die Wiederherstellungen
+  neu erstellt, sodass der Stream dieser Antwort 1,1-mal so lange dauert, das Wiederherstellen des
+  Plugins 1,45-mal, und der Schritt der Anfrage, der sie erstellt, etwa 30 ms länger bei 1.000 Werten.
+  Eine Unterhaltung mit 1.000 Werten hält etwa 3,9 MB an Wiederherstellungen im Speicher, außerhalb
+  eines Servers für höchstens 16 Unterhaltungen. Jede Antwort auf Stellen zu prüfen, an denen ein
+  Ersatzwert übrig sein kann, was standardmäßig geschieht, kostet etwa 2,4 ms für je 10 KB der Antwort:
+  Mit der Prüfung dauert eine gestreamte Antwort 1,26-mal so lange wie unter 0.17, das Wiederherstellen
+  des Plugins 2,25-mal.
+- **Das Sicherheitsteam verlängert die Freigaben des Unternehmens, mit Latet Enterprise.** Eine
+  Freigabe für etwas Neues gilt 90 Tage, und niemand konnte sie verlängern: An ihrem letzten Tag
+  hielt jeder viel genutzte Teil alle auf einmal an, bis über eine neue Karte entschieden war.
+  *Verlängern* unter *Vom Sicherheitsteam freigegeben* erteilt eine geltende Freigabe jetzt ab
+  diesem Zeitpunkt erneut für 90 Tage, so wie eine Freigabe erteilt wird: durch eine Person der
+  Rolle Sicherheit, solange zentrale Freigaben eingeschaltet sind, und nach der Regel für
+  Anfragende. Eine Verlängerung wird zweimal nach dieser Regel geprüft und muss beide Prüfungen
+  bestehen: anhand dessen, was die Freigabe von ihrer Entscheidung festhält (wer den Teil gesendet
+  hatte und wer jeden API-Schlüssel darunter damals steuerte), und so, wie die Dinge jetzt stehen.
+  Eine Freigabe, die 0.17.0 oder früher erteilt hat, hält davon nichts fest, ebenso wenig eine,
+  deren Teil etwa tausend Personen oder mehr gesendet haben: Niemand verlängert sie
+  (`not-renewable`), und sobald sie endet, öffnet die nächste Anfrage, die enthält, was sie
+  durchließ, eine neue Karte. Die Liste markiert jede Freigabe, die innerhalb von 7 Tagen endet, und
+  sagt, wie viele es sind. Eine Verlängerung steht im Administrationsprotokoll als
+  `approval.new_part` mit der Entscheidung `renew`. Verlängert eine Person ihre eigene Freigabe für
+  etwas Neues, wird das jetzt abgelehnt, wenn die Freigabe inzwischen widerrufen wurde, wie beim
+  Sicherheitsteam: Vorher verlängerte es die widerrufene Freigabe. Siehe [Zentrale
+  Freigaben](../enterprise/approvals/#neu-in-anfragen).
+- **Schlüssel, die niemand steuert, zählen zusammen als eine Person, mit Latet Enterprise.** Unter
+  zentralen Freigaben gibt jemand aus dem Sicherheitsteam, der einen neuen Teil gesendet hat, ihn
+  nur dann für alle frei, wenn ihn auch zwei andere Personen gesendet haben. Die Administration
+  konnte API-Schlüssel anlegen, die niemand steuert, und ihre Tokens weitergeben: Jemand aus dem
+  Sicherheitsteam mit den Tokens zweier solcher Schlüssel zählte als drei Personen und gab allein
+  frei, was er selbst gesendet hatte. API-Schlüssel, die jetzt niemand steuert und auch niemand
+  steuerte, als sie den Teil sendeten, und inzwischen gelöschte Personen zählen jetzt alle zusammen
+  als eine einzige weitere Person, wie viele von ihnen ihn auch gesendet haben. Siehe [Wer
+  entscheiden darf](../enterprise/approvals/#wer-entscheiden-darf).
+- **Eine Karte, über die niemand entscheidet, endet nach 30 Tagen.** Eine Karte für etwas Neues
+  wartete, bis jemand über sie entschied oder eine neuere sie verdrängte: Eine unentschiedene Karte
+  des Unternehmens behielt den Text der anfragenden Person und einen der 512 Plätze des Unternehmens
+  noch lange nach der letzten Anfrage, die sie enthielt, und auf einem Rechner warnte `latet doctor`
+  weiter. Jetzt endet eine Karte von selbst 30 Tage nach ihrer Öffnung, ob sie einer Person, einem
+  API-Schlüssel oder dem Unternehmen gehört, und gibt nichts frei: Die nächste Anfrage, die enthält,
+  was sie festhielt, öffnet eine neue Karte, eine der 12 der Stunde. Eine ältere Karte endet mit dem
+  Upgrade. Die 30 Tage einer Karte, die eines abgelehnten Teils und die der Aufzeichnung, wer
+  welchen neuen Teil gesendet hat, werden als verstrichene Zeit gezählt, sodass keine bei der
+  Zeitumstellung eine Stunde zu früh oder zu spät endet. Siehe [Freigeben, was neu
+  ist](../getting-started/upgrading-to-0-11/#freigeben-was-neu-ist).
+- **12 neue Karten pro Stunde auf allen Instanzen eines Servers zusammen.** Eine Person oder ein
+  API-Schlüssel öffnet höchstens 12 neue Karten pro Stunde, doch jede Instanz eines Servers zählte
+  für sich: Auf einer Instanz abgelehnte Karten, ein Neustart oder ein Bereich, der im Leerlauf
+  geschlossen wurde, ließen in derselben Stunde 12 weitere zu. Jetzt gibt es eine einzige Zählung
+  für den ganzen Server, in Valkey unter einem schlüsselabhängigen Hash, der niemanden nennt.
+  Antwortet Valkey nicht innerhalb einer halben Sekunde, zählt jede Instanz für die nächsten 30
+  Sekunden für sich, wie es die Grenzen für Anmeldeversuche tun.
+- **Die Freigabe eines deaktivierten API-Schlüssels wird widerrufen, ohne den Schlüssel zu
+  aktivieren.** `latet server new-parts revoke` lehnte die Freigabe eines deaktivierten Schlüssels
+  ab, bis der Schlüssel wieder aktiviert war, und ab diesem Moment ließ die Freigabe seine Anfragen
+  durch, bis sie widerrufen wurde. Jetzt widerruft es sie, während der Schlüssel deaktiviert bleibt.
+  Einen Schlüssel zu deaktivieren lässt seine Freigaben weiterhin, wie sie sind. Siehe
+  [Serveradministration](../reference/server-administration/#neues-in-den-anfragen-eines-api-schlüssels).
+- **Eine Gruppe, die SCIM überträgt, wird mit ihrer ID angegeben, mit Latet Enterprise.** Ein
+  SCIM-Token benennt seine Gruppen, wie es will, auch nach der E-Mail-Adresse oder dem Namen einer
+  Person. Eines, das Alices E-Mail-Adresse woandershin verschoben hatte, konnte eine eigene Gruppe
+  danach benennen, und `latet server roles grant alice.rossi@acme.com admin` gab die Rolle dann
+  dieser Gruppe. `latet server roles` und `latet server controllers` nehmen eine von SCIM
+  übertragene Gruppe jetzt nur mit ihrer ID an (`latet server groups list` zeigt sie) und lehnen
+  ihren Namen ab; eine von Hand oder für die Anmeldeeinstellungen angelegte Gruppe wird weiter mit
+  ihrem Namen angegeben. Ein Name in der Form der ID einer Person (`u_…`) bezeichnet nur diese
+  Person, und keine Gruppe darf ihn tragen: Die Änderung von SCIM wird abgelehnt, ebenso das nächste
+  Speichern von Anmeldeeinstellungen, die eine Gruppe des Anbieters einer solchen Gruppe zuordnen.
+  Jedes `latet` vor 0.18.0 findet eine solche Gruppe schon auf dem Rechner der Administration über
+  ihren Namen, wo der Server das nicht ablehnen kann: Aktualisieren Sie `latet` auf den Rechnern,
+  von denen aus die Administration es verwendet. Siehe [Anmeldung, Gruppen und
+  Rollen](../enterprise/sign-in/#der-erste-administrator).
+- **Die tägliche Prüfung neuer Agentenversionen eröffnet Issues.** Die Prüfung, die jeden Tag die
+  neuesten Versionen von Claude Code und Codex durch Latet laufen lässt, schlug bei allem Neuen
+  gleich fehl, und nur die E-Mail über einen fehlgeschlagenen Lauf sagte es jemandem. Jetzt teilt
+  sie, was sie findet, in drei Klassen: was eine Person aufhält (eine Ablehnung, ein Agent, der
+  abgestürzt ist oder hängt, und auf einer veröffentlichten Version etwas Neues, das auf eine
+  Freigabe wartet), was die Prüfung nicht sehen konnte, und Neues einer noch nicht veröffentlichten
+  Version; die ersten beiden lassen den Lauf fehlschlagen, Neues nicht. Neben dem Body jeder Anfrage
+  liest sie auch Methode, Pfad, URL-Parameter und Header, wie das Gateway. Ein zweiter Job, der
+  keinen Code der Agenten ausführt, eröffnet für jede Agentenfamilie, die bricht, ein GitHub-Issue
+  mit dem Label `agent-drift`, kommentiert es, wenn sich das ändert, und schließt es, sobald die
+  Familie wieder funktioniert, und eines für Neues, jeden neuen Namen einmal; neue Issues werden dem
+  Konto zugewiesen, das die Repository-Variable `AGENT_DRIFT_ASSIGNEE` nennt.
+- **Releases werden ohne Cache gebaut.** Das Release und die Dokumentationsseite stellen keinen
+  Cache wieder her, und jede Action des Releases und der täglichen Prüfung läuft über ihren Commit,
+  damit nichts, was die tägliche Prüfung ausführt, das erreichen kann, was ein Release baut.
+
 ## 0.17.0 (2026-12-06)
 
 - **Wer einen neuen Teil gesendet hat, wird 30 Tage lang festgehalten, mit Latet Enterprise.** Mit

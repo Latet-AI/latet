@@ -1,7 +1,8 @@
 """`latet server approvals show|set|reopen` (Latet Enterprise, E5; reopen from 0.17.0): who decides on what lowers
 protection on this server, and the record of who met each company field reopened for a person or an API key whose
 record closed or reached a bound, through its administration API with an administration token (E0c's `admin_call`,
-which refuses an agent's change). What the server said is printed escaped (E3's ``_said``); a refusal of the server,
+which refuses an agent's change, read from latet.cli.server at each call as latet.ee.cli reads it, never kept from when
+this module was first imported). What the server said is printed escaped (E3's ``escaped``); a refusal of the server,
 and a server that cannot be reached or named, exit 2."""
 
 from __future__ import annotations
@@ -12,8 +13,9 @@ from typing import Annotated, Any
 
 import typer
 
-from latet.cli.server import _not_secret, admin_call, server_app
-from latet.ee.server_cli import _said
+from latet.cli import server as cli_server
+from latet.cli.server import not_secret, server_app
+from latet.ee.server_cli import escaped
 from latet.server.client import ServerError
 from latet.server.connection import NotConnected
 
@@ -35,9 +37,9 @@ class Decider(StrEnum):
 
 def _answer(method: str, body: dict[str, Any] | None, refused: str, path: str = PATH) -> dict[str, Any]:
     try:
-        answer = admin_call(method, path, body)
+        answer = cli_server.admin_call(method, path, body)
     except (ServerError, NotConnected) as exc:
-        typer.secho(f"{refused}: {_said(str(exc.message))}.", fg="red", err=True)
+        typer.secho(f"{refused}: {escaped(str(exc.message))}.", fg="red", err=True)
         raise typer.Exit(2) from None
     return answer if isinstance(answer, dict) else {}
 
@@ -100,7 +102,7 @@ def server_approvals_set(
     answer = _answer("PUT", chosen, "Not changed")
     _print(_approvals(answer))
     for problem in _problems(answer):  # as `latet server policy set` says its own
-        typer.secho(_said(problem), fg="yellow")
+        typer.secho(escaped(problem), fg="yellow")
     if live_review is Decider.SECURITY:  # R46: people learn of it at their first text otherwise
         typer.echo(
             "Tell people first: the security team now sees each text their Live Reviewer holds. A person can turn "
@@ -149,17 +151,17 @@ def server_approvals_reopen(
     """Reopen the record of who met each company field for a person or an API key whose record closed or reached a
     bound: a closed record ends within 25 hours, and the bounds count anew from now. Each reopen is kept in the
     server's administration log."""
-    _not_secret(person_or_key)
+    not_secret(person_or_key)
     answer = _answer("POST", {"requester": person_or_key}, "Not reopened", REOPEN)
     whom = _whom(answer.get("requester"), person_or_key)
     if answer.get("reopened") is not True:
-        typer.echo(_said(f"Nothing to reopen for {whom}: its record is not closed, and neither bound is reached."))
+        typer.echo(escaped(f"Nothing to reopen for {whom}: its record is not closed, and neither bound is reached."))
         return
     if answer.get("until") is None:
-        typer.echo(_said(f"Reopened the record of {whom}. It was not closed."))
+        typer.echo(escaped(f"Reopened the record of {whom}. It was not closed."))
     else:
         typer.echo(
-            _said(
+            escaped(
                 f"Reopened the record of {whom}. Its closed record, which was to end on {_moment(answer['until'])}, "
                 "now ends within 25 hours: until then it still counts as having met every part."
             )

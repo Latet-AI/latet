@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from latet.gateway.model_ids import BEDROCK_GEOGRAPHIES
-from latet.gateway.new_members import _RESOURCE_ID
+from latet.gateway.new_members import RESOURCE_ID
 
 PartKind = Literal["member", "value", "id", "cache-key", "model"]
 # A leaf's JSON kind; an empty object or array is a leaf of its own (Ruling R15), so that a member that is or holds one
@@ -65,7 +65,7 @@ def word_like(value: str) -> bool:
 
 
 # The prefixes of stored resources' ids and of their neighbours: an id with one is never a shape, so that an approved
-# shape never admits a resource the provider looks up. Separate from new_members._RESOURCE_ID, which leaves common
+# shape never admits a resource the provider looks up. Separate from new_members.RESOURCE_ID, which leaves common
 # words out, and read whatever the separator (file- and file_ alike).
 DENIED_PREFIXES = frozenset(
     {
@@ -126,7 +126,7 @@ def id_shape(value: str, *, bare: bool = False) -> str | None:
     """The shape of an id or a cache key outside the known forms (``at_<uuid>``, ``ctc_<hex:32>``, ``x-<alnum:24>``):
     what an approval names, never one id. None for a value with no such shape, a prefix in ``DENIED_PREFIXES``, or a
     stored resource's id as new_members reads one. ``bare`` (a cache key): a tail alone is a shape too (``<uuid>``)."""
-    if len(value) > _ID_CHARS or _RESOURCE_ID.search(value):
+    if len(value) > _ID_CHARS or RESOURCE_ID.search(value):
         return None
     found = _PREFIXED.fullmatch(value)
     if found is not None:
@@ -173,7 +173,7 @@ def new_model(protocol: str, family: str, value: str) -> bool:
     """Whether a body's model the vocabulary does not hold is a new model: a name of the family its protocol reads
     (model_ids.body_model's choice: Gemini's on the Gemini destination, Claude's on Anthropic's protocol, OpenAI's
     otherwise), on OpenRouter after one of its vendors with that vendor's own family (``google/gemini-...``)."""
-    if len(value) > MODEL_CHARS or _RESOURCE_ID.search(value):
+    if len(value) > MODEL_CHARS or RESOURCE_ID.search(value):
         return False
     if family == "openrouter":
         vendor, slash, name = value.partition("/")
@@ -221,7 +221,7 @@ def new_path_model(kind: str, value: str) -> bool:
     (Gemini on either API), ``anthropic`` or ``openai`` (as a body's), ``bedrock`` and ``vertex`` (Claude), never
     ``bedrock-profile``."""
     grammar = _PATH_MODELS[kind]
-    return len(value) <= _PATH_CHARS and not _RESOURCE_ID.search(value) and grammar(value)
+    return len(value) <= _PATH_CHARS and not RESOURCE_ID.search(value) and grammar(value)
 
 
 def canonical_place(path: Sequence[str | int], *, frame: bool = False) -> str:

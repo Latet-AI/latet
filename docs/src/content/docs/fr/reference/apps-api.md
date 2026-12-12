@@ -43,7 +43,7 @@ textes circulent en clair.
 | --- | --- | --- | --- |
 | Analyse | `POST /_latet/apps/v1/scan` | `scan` | `{"texts": [...], "kind": "prose"}` |
 | Masquage | `POST /_latet/apps/v1/mask` | `mask` | `{"texts": [...], "kind": "prose"}` |
-| Restauration | `POST /_latet/apps/v1/unmask` | `unmask` | `{"texts": [...]}` |
+| Restauration | `POST /_latet/apps/v1/unmask` | `unmask` | `{"texts": [...], "shown": [...], "check": true}` |
 | Oubli | `POST /_latet/apps/v1/forget` | `forget` | `{"values": [...]}` |
 
 - `texts` est une liste de 1 à 1 000 chaînes, et la réponse suit le même ordre. Un texte vide
@@ -53,8 +53,18 @@ textes circulent en clair.
 - `kind` vaut `prose` (du texte écrit par des personnes, par défaut) ou `data` (journaux,
   enregistrements, la sortie d'un programme) ; voir [prose et données](../../applications/#prose-et-données).
   `null` ou un autre mot est refusé. La restauration ne prend pas de `kind`.
+- `shown`, que seule la restauration prend et qui peut être omis, est une liste aussi longue que
+  `texts` : pour chaque texte, le texte masqué que le modèle a reçu (une chaîne), ou `null` là où il
+  n'y en a pas. Omettez la clé quand aucun texte n'en a : `"shown": null` est refusé. Une chaîne vide
+  est une entrée comme une autre. Le serveur ne lit une entrée que pour les valeurs factices et les
+  mots en clair qu'elle contient, et ne la rend, ne la garde ni ne la journalise jamais
+  ([la réponse d'un modèle](../../applications/#la-réponse-dun-modèle)).
+- `check`, que seule la restauration prend et qui peut être omis, vaut `true` ou `false` : `true`
+  vérifie chaque texte (plus bas), comme le fait `shown`. Omis ou `false`, une restauration sans
+  `shown` n'est vérifiée que si un administrateur fait vérifier chaque restauration de la clé
+  (`latet server keys check-every-unmask`).
 - Le corps est un objet JSON d'au plus `apps_request_mb` du serveur (8 Mio si ses réglages ne disent
-  pas autre chose, jamais plus que son `max_request_mb`).
+  pas autre chose, jamais plus que son `max_request_mb`), `shown` compris.
 
 L'analyse et la restauration avec curl, le jeton passé sur l'entrée standard comme dans
 [le premier appel](../../applications/#un-premier-appel), qui masque ; leurs réponses sont plus bas :
@@ -100,12 +110,36 @@ renvoyé :
   ce qui était concerné : un détecteur qui n'a pas pu lire un texte (comme `ner`) ou `llm-review`.
 
 **La restauration** donne chaque texte où chaque valeur factice du coffre-fort de la clé est remplacée
-par sa valeur, et combien de valeurs différentes elle a restaurées :
+par sa valeur, et combien de valeurs différentes elle a restaurées. Une restauration non vérifiée ne
+répond que cela, comme Latet 0.17 :
 
 ```json
 {"results": [{"text": "Remboursez la commande de mario.rossi@acme.it sur IT60X0542811101000000123456, merci.",
               "restored": 2}]}
 ```
+
+Une restauration vérifiée (`"check": true`, `shown`, ou une clé qui vérifie chaque restauration) remet
+aussi en place les valeurs factices que le modèle a écrites dans une autre présentation là où c'est
+sûr, et dit où une valeur factice de la clé peut encore se trouver :
+
+```json
+{"results": [{"text": "Remboursez la commande de mario.rossi@acme.it sur IT60X0542811101000000123456, merci.",
+              "restored": 2, "restored_parts": 0, "unrestored": []}]}
+```
+
+- `restored_parts` compte les endroits où une partie de la valeur factice d'une personne est revenue
+  seule (un prénom, un nom, une initiale avec le nom), chaque endroit compté ; `restored` compte cette
+  personne une fois.
+- `unrestored` liste les endroits du texte rendu où une valeur factice de la clé peut encore se
+  trouver, triés par leur début, chacun `{"type", "class", "start", "end", "reason"}` : le type et la
+  classe de la valeur que la valeur factice peut représenter, et un motif parmi `ambiguous`,
+  `name-part`, `digits`, `number`, `accents`, `translated` et `not-checked`
+  ([ce que chacune signifie](../../applications/#la-réponse-dun-modèle)). Un endroit `not-checked`
+  couvre tout le texte, avec `type` et `class` vides. Une liste vide signifie que tout le texte a été
+  vérifié et que rien n'a été trouvé.
+- `shown_mismatch`, présent seulement quand il vaut `true` : le texte contient une valeur factice de
+  la clé que son entrée de `shown` ne contient pas, et il a été restauré et vérifié comme sans `shown`.
+- Un serveur antérieur à Latet 0.18.0 ne lit ni `check` ni `shown`, et ne rend aucun de ces champs.
 
 **L'oubli** dit combien des valeurs le coffre-fort de la clé contenait, parties maintenant avec leurs
 valeurs factices, et combien il ne contenait pas, chaque valeur comptée une fois :
@@ -138,7 +172,7 @@ jamais un texte envoyé, et les refus de l'entrée du serveur (authentification,
 
 | Statut | Quand | Que faire |
 | --- | --- | --- |
-| 400 | Le corps n'est pas un objet JSON avec `texts` une liste de 1 à 1 000 chaînes et, pour l'analyse et le masquage, un `kind` qui vaut `prose` ou `data` ; pour l'oubli, avec `values` une liste de 1 à 1 000 chaînes. | Corriger l'appel. |
+| 400 | Le corps n'est pas un objet JSON avec `texts` une liste de 1 à 1 000 chaînes et, pour l'analyse et le masquage, un `kind` qui vaut `prose` ou `data`, et pour la restauration aucun `shown` ou une liste aussi longue que `texts` de chaînes et de null, et aucun `check` ou `true` ou `false` ; pour l'oubli, avec `values` une liste de 1 à 1 000 chaînes. | Corriger l'appel. |
 | 401 | Pas de jeton, deux en-têtes `Authorization`, un autre schéma, ou un jeton que le serveur ne connaît pas. | Vérifier le jeton ; en demander un nouveau. |
 | 403 | Il manque la permission au jeton (`this token lacks the mask permission`), c'est le jeton d'une personne, ou une page web a fait la requête. | Utiliser un jeton qui a la permission. |
 | 404 | Un autre chemin sous `/_latet/apps/v1/`. | |
@@ -181,6 +215,11 @@ quand).
 - **Le journal d'administration** reçoit une entrée `apps.unmasked` par appel de restauration auquel
   le serveur répond, avant l'envoi de la réponse : l'identifiant du jeton, le nombre de textes et de
   valeurs restaurés (`{"token": "t_...", "texts": 3, "restored": 5}`), et l'adresse du client.
+  L'entrée d'une restauration vérifiée dit aussi le nombre de textes venus avec une entrée de `shown`,
+  de valeurs restaurées depuis une autre présentation (`loose`), de parties de noms revenues seules
+  (`restored_parts`), d'endroits listés dans `unrestored`, de textes `not-checked` et de textes avec
+  `shown_mismatch` (`{"token": "t_...", "texts": 3, "restored": 5, "shown": 3, "loose": 1,
+  "restored_parts": 1, "unrestored": 2, "not_checked": 0, "shown_mismatch": 0}`).
   Jamais un texte ni une valeur. L'analyse et le masquage n'y figurent pas. Lisez ces entrées avec
   `latet server log --action apps.unmasked`. Chaque appel d'oubli est une entrée `apps.forgotten`,
   écrite dans la même transaction que l'oubli : l'identifiant du jeton, le nombre de valeurs

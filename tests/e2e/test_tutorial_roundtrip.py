@@ -27,6 +27,7 @@ from latet.gateway.app import create_app
 from latet.runtime import Runtime, make_runtime
 from latet.tutorial.agent import parse, send
 from latet.tutorial.chapters import Capture, Turn
+from latet.tutorial.fakes import chosen
 from latet.tutorial.model import PretendModel, PretendUpstream
 from latet.tutorial.sandbox import BASE, ROOT_KEY
 
@@ -47,7 +48,7 @@ CARD = "4242 4242 4242 4242"  # Stripe's test card
 TERM = "Project Falcon"  # added in the Rules as the editor adds it: type CUSTOM
 GOLDEN = {
     KEY: ("gitleaks:generic-api-key", "GENERIC_API_KEY", "SECRET", "bwA4uuUToTJNTS2hQMon3Q5drSi0tqN0u6ZlNbyA"),
-    EMAIL: ("pii:email", "EMAIL", "PII", "emily.adams@proseware-4795.example"),
+    EMAIL: ("pii:email", "EMAIL", "PII", "anna.walsh@proseware-4795.example"),
     "acme.com": ("pii:email", "DOMAIN", "PII", "proseware-4795.example"),  # an email brings its domain along
     PHONE: ("pii:phone", "PHONE", "PII", "+44 28 9578 4573"),
     CARD: ("pii:credit-card", "CREDIT_CARD", "PII", "4365 0952 1057 8408"),
@@ -79,9 +80,11 @@ WRITE = Turn.model_validate(
 
 def _runtime(root: Path, port: int, **settings: Any) -> Runtime:
     """A runtime with the sandbox's base settings and its fixed key (the same fakes for everyone, at every run),
-    its files in ``root``."""
+    its files in ``root``, and the plain names the chapters show for their people and addresses."""
     config = Config.model_validate({**BASE, "port": port, **settings})
-    return make_runtime(config, data=root / "data", config_file=root / "config.yaml", root_key=ROOT_KEY)
+    rt = make_runtime(config, data=root / "data", config_file=root / "config.yaml", root_key=ROOT_KEY)
+    rt.built.vault.chosen = chosen  # the plain names the chapters show, as ``Sandbox.create`` gives its vault
+    return rt
 
 
 def _sandbox(rt: Runtime, model: PretendModel) -> None:

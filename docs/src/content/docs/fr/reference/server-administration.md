@@ -176,10 +176,11 @@ chaque `--part` ; une approbation ne laisse passer que cette clé, pendant 90 jo
 indique *a new field, a text*) pour tout texte : dès lors, tout texte que la clé envoie à cet emplacement passe, chaque
 valeur toujours lue par chaque détecteur ; l'approbation ne garde aucune valeur, et elle est listée comme *any text*.
 `approved` liste les approbations des clés, la plus récente d'abord, avec leur état (`in use`, ou `now known to Latet`
-quand une version de Latet connaît la partie), et `revoke` en retire une aussitôt, sur chaque instance. Décider et
-révoquer refusent un agent, et chacune de ces actions figure dans le journal d'administration (`approval.new_part`,
-`approval.new_part.revoked`). Avec une licence qui inclut `approvals`, une clé que des personnes contrôlent envoie ses
-cartes à ces personnes, et sous les approbations centralisées à l'équipe de sécurité.
+quand une version de Latet connaît la partie), et `revoke` en retire une aussitôt, sur chaque instance. Désactiver une
+clé laisse ses approbations telles quelles, et `revoke` fonctionne aussi sur une clé désactivée, sans la réactiver.
+Décider et révoquer refusent un agent, et chacune de ces actions figure dans le journal d'administration
+(`approval.new_part`, `approval.new_part.revoked`). Avec une licence qui inclut `approvals`, une clé que des personnes
+contrôlent envoie ses cartes à ces personnes, et sous les approbations centralisées à l'équipe de sécurité.
 
 ## Lire le journal d'administration
 
@@ -229,9 +230,14 @@ route, une fois par heure au plus pour chaque personne qui décide et chaque car
 Les jetons d'une clé d'API sont nommés par leur identifiant, jamais par leur secret ni par leur nom :
 `token.added` donne le nouveau jeton et ses permissions, `key.rotated` le jeton qui reste (`token`) et
 celui qu'il a remplacé (`replaced`), et `key.updated` un changement comme la limite du coffre-fort de
-la clé (`vault_limit`). `apps.unmasked` est une restauration par
+la clé (`vault_limit`) ou le fait qu'elle vérifie chaque restauration (`check_every_unmask`, `true` ou
+`false`), avec les champs qu'il a changés (`fields`). `apps.unmasked` est une restauration par
 l'[API pour les applications](../apps-api/) : le jeton, le nombre de textes et le nombre de valeurs
-restaurés, jamais un texte ni une valeur. `--action apps.unmasked` liste qui a restauré, et quand.
+restaurés, et pour une restauration vérifiée aussi le nombre de textes venus avec `shown`, de valeurs
+restaurées depuis une autre présentation (`loose`), de parties de noms revenues seules
+(`restored_parts`), d'endroits listés dans `unrestored`, de textes `not-checked` et de textes avec
+`shown_mismatch` ; jamais un texte ni une valeur. `--action apps.unmasked` liste qui a restauré, et
+quand.
 `key.forgotten` et `apps.forgotten` sont des valeurs retirées du coffre-fort d'une clé d'API, par
 `keys forget` et par l'API pour les applications : le nombre de valeurs demandées, oubliées et absentes,
 et pour l'API le jeton, jamais une valeur.

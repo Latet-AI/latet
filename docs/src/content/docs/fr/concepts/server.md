@@ -142,6 +142,34 @@ valeurs factices ont été retirées, jamais lesquelles.
 Valkey utilise des noms dérivés avec une clé, des données sensibles chiffrées et des messages de
 coordination signés.
 
+Depuis Latet 0.18.0, chaque coffre-fort garde aussi des clés compactes, par lesquelles une restauration
+vérifiée et la conversation d'un agent trouvent une valeur factice qu'un modèle a écrite dans une autre
+présentation ([restaurer les réponses](../restoring-answers/)). Pour chaque entrée d'un numéro de
+téléphone, d'un IBAN, d'un numéro de carte, d'un numéro de TVA ou d'un numéro d'identité national : les
+hachages à clé des lettres et chiffres de sa valeur factice et de sa valeur, dans l'ordre, et du numéro
+national d'un téléphone, sans indicatif international, chacun là où il contient un chiffre ; la ligne
+d'une valeur factice garde aussi le hachage à clé des lettres et chiffres de sa valeur, pour que deux
+entrées d'une même valeur dans deux présentations se lisent comme une seule. Pour chaque personne : le
+hachage à clé de chaque mot d'au moins 3 lettres de la valeur factice, jamais de la valeur. Chaque sorte
+de clé (d'une valeur factice ou d'une valeur, d'un numéro entier ou national, d'une partie de nom) est
+hachée sous un libellé qui lui est propre, si bien que deux sortes ne donnent jamais le même hachage.
+Une valeur factice qui quitte son entrée (sa valeur oubliée, ou la valeur factice redonnée) garde ses
+clés comme lignes retirées, sans entrée, pour qu'aucune nouvelle valeur factice ne les prenne. Une
+entrée dont les clés ne peuvent pas être calculées (une qui ne s'ouvre pas, une personne dont la valeur
+factice n'a pas de mot d'au moins 3 lettres, une valeur factice et une valeur faites de lettres seules)
+a une ligne qu'aucune clé ne donne, pour que le décompte des entrées dont les clés sont créées puisse
+être complet. Ces lignes ne contiennent ni valeur ni valeur factice. Chacune a son empreinte, comme la
+ligne d'un mot, celle de sa sorte, avec le numéro de la modification qui l'a écrite en dernier : les
+instances gardent les empreintes en mémoire et n'interrogent PostgreSQL que pour une clé qui en a une.
+Quelqu'un qui lit la base de données apprend de ces lignes, au sein d'une identité, quelles entrées
+contiennent un même numéro écrit dans des présentations différentes, ce que les hachages de leurs mots
+ne montrent pas ; quelles valeurs factices de personnes ont un prénom ou un nom en commun ; combien de
+clés a chaque entrée, et de quelles sortes, puisque la sorte de chaque ligne est en clair (une clé d'une
+valeur de la sorte `value-national` dit que son vrai numéro de téléphone était écrit avec `+` ou `00`) ; combien de valeurs factices ont été retirées avec les leurs ; et, par les
+numéros de modification, quelles lignes ont changé et dans quel ordre. Les empreintes n'en montrent pas
+plus que les hachages. Comme pour les mots, les hachages et les empreintes sont calculés avec une clé
+propre à l'identité : ceux du même numéro sont différents pour une autre identité.
+
 Le chiffrement au repos ne cache pas les originaux au serveur en fonctionnement ni à
 son opérateur. Les vues autorisées du tableau de bord reçoivent les originaux dans le
 navigateur. Un administrateur peut émettre le code d'inscription d'une personne et

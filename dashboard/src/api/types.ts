@@ -71,6 +71,13 @@ export interface ExchangeSummary {
   /** Values masked in this request, by the module that found them. Missing in older records. */
   by_module?: Partial<Record<Module, number>>
   restored: number
+  /**
+   * The places of its answer where a fake may be left, by the guard's reason (`ambiguous`, `name-part`, `digits`,
+   * `number`, `accents`, `translated`, `not-checked` for a part that could not be checked; `other` for a reason the
+   * history does not know). Counted whatever the history keeps; the detail places those it can. Missing in older
+   * records.
+   */
+  leftovers?: Record<string, number>
   flags: string[]
   verified: boolean
   /**
@@ -109,6 +116,11 @@ export interface ExchangeSummary {
  * the provider acts on; `ask` stops the request until you approve what is new; `refuse` refuses it, as Latet did before,
  * a member of text alone on a request it only checks (Claude Code, Bedrock, Vertex) included. */
 export type UnknownMembers = 'check' | 'ask' | 'refuse'
+
+/** What an agent's tool call where a fake may be left gets (`leftovers` in your settings, the rule hold): `report`
+ * lets it run and marks the place on the exchange; `hold` stops it before it runs, and an answer, or the rest of one,
+ * that Latet could not read to check. */
+export type Leftovers = 'report' | 'hold'
 
 /** What a request's launch was decided as: its launch key verified; a session Latet launched whose key it could not
  * verify (decided as claimed); the Claude Code plugin's binding of a hand-configured Claude Code; anything else. */
@@ -358,12 +370,31 @@ export interface Slot {
 
 export type Header = [string, string]
 
+/**
+ * A place of an answer where a fake may be left (the guard's): the type and class of the value it may stand for ("" where
+ * none is known), and why. Never its text: it is in the answer, which the page reads.
+ */
+export interface LeftoverPlace {
+  type: string
+  class: string
+  reason: string
+  /** Offsets in the text as the model wrote it. */
+  masked_start: number
+  masked_end: number
+  /** Offsets of the same place in the text as your agent got it. */
+  start: number
+  end: number
+}
+
 export interface ToolCall {
+  /** "" where the record does not know it (a tool's input the Claude Code plugin restored). */
   name: string
   args_masked: string
   args_restored: string
   /** masked_* offsets in args_masked, start/end in args_restored. Missing in older records. */
   spans?: Replacement[]
+  /** Where a fake may be left in its arguments. Missing where there is none, and in older records. */
+  leftovers?: LeftoverPlace[]
 }
 
 export interface ExchangeResponse {
@@ -373,6 +404,8 @@ export interface ExchangeResponse {
   /** masked_* offsets in text_masked, start/end in text_restored. Missing in older records. */
   text_spans?: Replacement[]
   tool_calls: ToolCall[]
+  /** Where a fake may be left in its text. Missing where there is none, and in older records. */
+  leftovers?: LeftoverPlace[]
 }
 
 export interface Leak {
@@ -775,6 +808,9 @@ export interface ConfigView {
    * refused: your own value, what a save sends back; a company's policy that locks `ask` or `refuse` raises it in use
    * (`Locks.unknownMembers`). Missing from an older daemon. */
   unknown_members?: UnknownMembers
+  /** What a tool call where a fake may be left gets: your own value, what a save sends back; a company's policy that
+   * locks `hold` raises it in use (`Locks.leftovers`). Missing from an older daemon. */
+  leftovers?: Leftovers
   /** Reading the text in images, once the models are installed. */
   ocr: OcrMode
   /** Read-only: the text recognition models, as `ner_status` for the name model. */
@@ -1069,6 +1105,8 @@ export interface ProjectSettings {
   /** A project, and its repository's file, may only ask about or refuse new request members (`check` is your
    * settings' alone). */
   unknown_members?: 'ask' | 'refuse' | null
+  /** What a tool call where a fake may be left gets there; a repository file may only hold. */
+  leftovers?: Leftovers | null
   llm_review?: ReviewMode | null
 }
 
@@ -1148,6 +1186,8 @@ export interface ProjectDetail extends ProjectSummary {
     images: ImagesMode
     /** How a member no request profile names yet is read there, every layer together. Missing from an older daemon. */
     unknown_members?: UnknownMembers
+    /** What a tool call where a fake may be left gets there, every layer together. Missing from an older daemon. */
+    leftovers?: Leftovers
     llm_review: ReviewMode
   }
   /** The project's recognizers as loaded (empty: the global rules apply as they are). */

@@ -284,14 +284,19 @@ Latet öffnen: siehe [Sicherheit](../../security/#außerhalb-des-geltungsbereich
 Karten sind begrenzt, damit ein Agent, der in jeder Anfrage etwas Neues sendet, die Seite nicht
 füllen kann: 16 Ihrer Karten warten gleichzeitig, die älteste verschwindet, wenn sich eine weitere
 öffnet, und Sie öffnen höchstens 12 neue pro Stunde; mit Latet Enterprise hält das Unternehmen 512,
-und solange diese voll sind, verschwindet Ihre älteste Karte schon, bevor Sie 16 haben. Jenseits
-dieser Grenzen wird die Anfrage abgelehnt, und ihr Agent erfährt, warum: über die 12 der Stunde
-hinaus *In der letzten Stunde wurden zu viele neue Dinge zur Prüfung zurückgehalten*, versuchen Sie
-es also in einer Stunde erneut, denn über die wartenden Karten zu entscheiden, hebt diese Grenze
-nicht auf; wenn die Karten des Unternehmens voll mit denen anderer Personen sind, *Zu viele neue
-Dinge warten*, bis über einige entschieden ist; bei mehr als 64 neuen Dingen in einer Anfrage *Eine
-Anfrage kann höchstens 64 neue Dinge zur Prüfung enthalten*, teilen Sie die Arbeit also auf kleinere
-Anfragen auf. `latet doctor` nennt, wie viele Karten warten, mit einer Warnung, solange eine wartet.
+und solange diese voll sind, verschwindet Ihre älteste Karte schon, bevor Sie 16 haben. Eine Karte,
+über die niemand entscheidet, endet von selbst 30 Tage nach ihrer Öffnung, wie viele Anfragen sich
+ihr seitdem auch angeschlossen haben, und gibt nichts frei: Die nächste Anfrage, die dieselben
+neuen Dinge enthält, öffnet eine neue Karte, eine der 12 der Stunde. Jenseits dieser Grenzen wird
+die Anfrage abgelehnt, und ihr Agent erfährt, warum: über die 12 der Stunde hinaus *Too many new
+things have been held for review in the last hour* (In der letzten Stunde wurden zu viele neue
+Dinge zur Prüfung zurückgehalten), versuchen Sie es also in einer Stunde erneut, denn über die
+wartenden Karten zu entscheiden, hebt diese Grenze nicht auf; wenn die Karten des Unternehmens voll
+mit denen anderer Personen sind, *Too many new things are waiting* (Zu viele neue Dinge warten),
+bis über einige entschieden ist oder sie enden; bei mehr als 64 neuen Dingen in einer Anfrage *One
+request can hold at most 64 new things for review* (Eine Anfrage kann höchstens 64 neue Dinge zur
+Prüfung enthalten), teilen Sie die Arbeit also auf kleinere Anfragen auf. `latet doctor` nennt, wie
+viele Karten warten, mit einer Warnung, solange eine wartet.
 
 Auf einem Latet-Server entscheidet jede Person die Karten ihrer eigenen Anfragen in ihrem Dashboard.
 Mit Latet Enterprise und [zentralen Freigaben](../../enterprise/approvals/#neu-in-anfragen) entscheidet
@@ -655,7 +660,7 @@ gäbe es keine freigegebenen Einstellungen: Eine Änderung an `config.yaml` wür
 Ihre Freigabe zu warten. Wenn Sie eines gewählt haben, spielen Sie die Kopie zurück, die das Upgrade
 auf 0.11 angelegt hat und die beide Dateien so enthält, wie sie vorher waren: `latet upgrade --to`
 bietet sie beim Zurückgehen an (sie liegt im Datenordner unter `backups/before-<Version>-<Zeit>`,
-benannt nach der installierten Version, zum Beispiel `before-0.17.0-…`). Ohne
+benannt nach der installierten Version, zum Beispiel `before-0.18.0-…`). Ohne
 diese Kopie (0.11 mit dem Installationsskript installiert, das keine anlegt) entfernen Sie den
 Schlüssel vor dem Zurückgehen aus beiden Dateien: die Zeilen `request_profile:` aus `config.yaml` und
 jedes Element `"request_profile": "…"` aus `config.reviewed.json`, sodass die Datei gültiges JSON bleibt.

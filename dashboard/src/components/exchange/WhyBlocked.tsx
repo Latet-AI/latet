@@ -6,6 +6,7 @@ import type { AutoModeReview, ExchangeDetail } from '../../api/types'
 import { tk } from '../../i18n'
 import {
   explainBlock,
+  heldUnread,
   outboundTools,
   outboundValues,
   waitedForTeam,
@@ -17,6 +18,7 @@ import {
   type PartsLimit,
 } from '../../lib/blocks'
 import { BLOCK_DOCS, LIVE_DOCS } from '../../lib/docsPlaces'
+import { LEFTOVER_LABEL } from '../../lib/leftovers'
 import { DocsWhyLink } from '../DocsLinks'
 import { flagDetail, REVIEW_DETAIL_LABEL } from '../../lib/labels'
 import { useFormat } from '../../lib/useFormat'
@@ -36,6 +38,7 @@ const RULES_AT: Partial<Record<BlockKind, string>> = {
   imagesMask: ANCHORS.profile,
   localReviewer: ANCHORS.reviewer,
   live: ANCHORS.live,
+  held: ANCHORS.data,
 }
 
 // `unmarked`: what to do when the page cannot mark the values in the request (the history keeps no texts).
@@ -100,12 +103,27 @@ const COPY: Record<
     todo: tk('exchange.why.toolInput.todo'),
     unmarked: tk('exchange.why.toolInput.todoUnmarked'),
   },
+  held: {
+    title: tk('exchange.why.held.title'),
+    happened: tk('exchange.why.held.happened'),
+    meant: tk('exchange.why.held.meant'),
+    todo: tk('exchange.why.held.todo'),
+  },
   other: {
     title: tk('exchange.why.other.title'),
     happened: tk('exchange.why.other.happened'),
     meant: tk('exchange.why.other.meant'),
     todo: tk('exchange.why.other.todo'),
   },
+}
+
+// An answer the rule hold stopped because Latet could not read it, or a tool call of it, whole to check it: no fake was
+// seen, so neither a tool call that holds one nor places to look at.
+const HELD_UNREAD_COPY = {
+  title: tk('exchange.why.heldUnread.title'),
+  happened: tk('exchange.why.heldUnread.happened'),
+  meant: tk('exchange.why.heldUnread.meant'),
+  todo: tk('exchange.why.heldUnread.todo'),
 }
 
 // A text your company's security team approved, withheld as it left: masked then, it was not what they approved
@@ -264,13 +282,19 @@ function WhyCard({ why, leakTypes }: { why: BlockExplanation; leakTypes: string[
   // the agent gave up on, where your texts go now).
   const team = waitedForTeam(why, me?.edition?.approvals?.live_review === 'security')
   const live = team ? LIVE_TEAM_COPY : LIVE_COPY
-  const copy = why.kind === 'live' ? live[why.live ?? 'rejected'] : COPY[why.kind as Exclude<BlockKind, 'live' | 'outbound' | 'newParts'>]
+  const copy =
+    why.kind === 'live'
+      ? live[why.live ?? 'rejected']
+      : heldUnread(why)
+        ? HELD_UNREAD_COPY
+        : COPY[why.kind as Exclude<BlockKind, 'live' | 'outbound' | 'newParts'>]
   const values = {
     details: fmt.list(why.details.map((d) => t(REVIEW_DETAIL_LABEL[d]))),
     others: fmt.list(why.others),
     types: fmt.list(leakTypes),
     what: fmt.list(why.uninspected.map((d) => flagDetail({ key: 'uninspected', detail: d, raw: d }, t))),
     reason: why.given ?? t('common.none'),
+    reasons: fmt.list(why.held.map((reason) => t(LEFTOVER_LABEL[reason]))),
   }
   // Values that stopped the request are marked in it, to click: Not sensitive is there. Without the texts, in Rules.
   const unmarked = !why.marked && 'unmarked' in copy ? copy.unmarked : undefined

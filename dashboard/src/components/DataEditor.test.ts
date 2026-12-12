@@ -28,6 +28,24 @@ function newMembers(value: DataDraft, atLeast: 'ask' | 'refuse' | null = null): 
   return group
 }
 
+/** The selector of what a tool call where a fake may be left gets, in the global layer, `held` by the company's lock. */
+function leftovers(value: DataDraft, held = false): string {
+  const html = renderToStaticMarkup(h(DataEditor, { value, set: () => undefined, layer: 'global', leftoversHeld: held }))
+  const group = html.slice(html.indexOf(`aria-label="${i18n.t('data.leftovers.title')}"`))
+  expect(group).not.toBe(html)
+  return group
+}
+
+/** The ways a tool call where a fake may be left is treated, in the order a selector offers them. */
+function treated(group: string): string[] {
+  return [...group.matchAll(/<input[^>]*value="(report|hold)"/g)].map((match) => match[1] ?? '')
+}
+
+/** The way a selector has chosen. */
+function treatedAs(group: string): string | undefined {
+  return (/<input[^>]*value="(report|hold)"[^>]*checked=""/.exec(group) ?? /<input[^>]*checked=""[^>]*value="(report|hold)"/.exec(group))?.[1]
+}
+
 /** The values a selector offers, in order. */
 function offered(group: string): string[] {
   return [...group.matchAll(/<input[^>]*value="(check|ask|refuse)"/g)].map((match) => match[1] ?? '')
@@ -82,6 +100,28 @@ describe('DataEditor', () => {
     expect(chosen(newMembers({ ...draft, unknown_members: 'ask' }, 'refuse'))).toBe('refuse')
     expect(chosen(newMembers({ ...draft, unknown_members: 'check' }, 'ask'))).toBe('ask')
     expect(chosen(newMembers({ ...draft }, 'ask'))).toBe('ask')
+  })
+
+  it('shows what a tool call where a fake may be left gets in your settings, report by default, and in no project layer', () => {
+    expect(treatedAs(leftovers(draft))).toBe('report') // an older daemon says nothing of it: the default
+    for (const mode of ['report', 'hold'] as const) {
+      const group = leftovers({ ...draft, leftovers: mode })
+      expect(treatedAs(group)).toBe(mode)
+      expect(treated(group)).toEqual(['report', 'hold'])
+      expect(group).toContain(t('data.leftovers.report'))
+      expect(group).toContain(t('data.leftovers.hold'))
+    }
+    expect(headings('global')).toContain(t('data.leftovers.title'))
+    expect(headings('personal')).not.toContain(t('data.leftovers.title'))
+    expect(headings('repo')).not.toContain(t('data.leftovers.title'))
+  })
+
+  it('offers hold alone, chosen, where the company locks it, your own report as it is (Latet Enterprise)', () => {
+    for (const mode of ['report', 'hold'] as const) {
+      const group = leftovers({ ...draft, leftovers: mode }, true)
+      expect(treated(group)).toEqual(['hold'])
+      expect(treatedAs(group)).toBe('hold')
+    }
   })
 
   it('lets a repository file add files and web addresses, never choose the tools', () => {

@@ -148,6 +148,7 @@ policies: {EMAIL: redact}
 - `data` : seulement `strict` ; `images` : seulement moins d'images, `mask` puis `block` ; `ocr` :
   seulement `auto` ; `dump_guard` : seulement plus bas (voir
   [Données de production](../production-data/)) ;
+- `leftovers` : seulement `hold` (voir [Bloquer un appel d'outil](../restoring-answers/#bloquer-un-appel-doutil)) ;
 - `llm_review` : off, puis background, puis inline, quand le relecteur est activé (voir
   [Relecteur local](../llm-review/#dans-un-projet)).
 
@@ -213,7 +214,9 @@ Latet considère le projet comme [de confiance](#de-confiance-et-déclarés) :
 - les règles de secrets désactivées ;
 - un profil ou une politique plus faible que le réglage global ;
 - des champs laissés en clair en mode données strict, le mode données strict désactivé
-  (`data: normal`), des images envoyées, le garde-fou anti-extraction relevé ou désactivé.
+  (`data: normal`), des images envoyées, le garde-fou anti-extraction relevé ou désactivé ;
+- des appels d'outils où une valeur factice a pu rester signalés là où la règle globale les bloque
+  (`leftovers: report`, voir [Bloquer un appel d'outil](../restoring-answers/#bloquer-un-appel-doutil)).
 
 Quand le texte des images n'y est pas lu (`ocr: off`), toute requête du projet qui porte une image
 est arrêtée.

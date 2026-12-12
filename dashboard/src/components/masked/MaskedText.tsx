@@ -1,6 +1,7 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CLASS_TONE, isJudgement } from '../../lib/labels'
+import { LEFTOVER_LABEL } from '../../lib/leftovers'
 import { lineCount, offsetAfterLines, splitByRanges } from '../../lib/spans'
 import { useInspector } from './Inspector'
 import type { TextMark } from './types'
@@ -35,6 +36,9 @@ export function markStyle(mark: TextMark, side?: MarkTone): { className: string;
   if (gone) classes.push('mask-gone')
   // A value that stopped the request was masked by nothing: a box in the color of a stop, not a bar.
   if (info.stopped) return { className: [...classes, 'mask-stopped'].join(' '), tone: 'crit' }
+  // A place of an answer where a fake may be left: nothing was put back there, so a dotted line in the color of a
+  // warning, whichever pane shows it.
+  if (info.leftover) return { className: [...classes, 'mask-leftover'].join(' '), tone: 'warn' }
   if (side && !redactedMarker && !gone) classes.push(TONE_CLASSES[side])
   return { className: classes.join(' '), tone: CLASS_TONE[info.cls] ?? 'neutral' }
 }
@@ -109,12 +113,14 @@ export function MaskedText({
                 className={style.className}
                 data-tone={style.tone}
                 data-category={info.cls}
-                data-dashed={isJudgement(info.cls) ? '' : undefined}
+                data-dashed={isJudgement(info.cls) && !info.leftover ? '' : undefined}
                 data-pair={info.pair}
                 aria-label={
-                  info.stopped
-                    ? t('masked.stoppedLabel', { type: info.type, value: segment.text })
-                    : t('masked.valueLabel', { type: info.type, value: segment.text })
+                  info.leftover
+                    ? t('masked.leftoverLabel', { reason: t(LEFTOVER_LABEL[info.leftover]), value: segment.text })
+                    : info.stopped
+                      ? t('masked.stoppedLabel', { type: info.type, value: segment.text })
+                      : t('masked.valueLabel', { type: info.type, value: segment.text })
                 }
                 onMouseEnter={(event) => inspector?.hover(event.currentTarget, info)}
                 onMouseLeave={() => inspector?.leave()}
@@ -129,6 +135,12 @@ export function MaskedText({
                 <sup className="fn" aria-hidden="true">
                   {info.footnote}
                 </sup>
+              )}
+              {/* Where a fake may be left in what your agent got: its reason beside it, in words (its name says it too). */}
+              {info.leftover && info.side === 'agent' && (
+                <span className="leftover-tag" aria-hidden="true">
+                  {t(LEFTOVER_LABEL[info.leftover])}
+                </span>
               )}
             </span>
           )

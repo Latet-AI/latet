@@ -85,6 +85,46 @@ VENDORED: tuple[dict[str, str], ...] = (
     },
 )
 
+# Hand-maintained: the data sources of the fake-name lists (`src/latet/engine/surrogates/data/name_lists.py`, built by
+# `scripts/build_name_lists.py`; the same notice in `src/latet/engine/surrogates/data/README.md`).
+DATA_SOURCES: tuple[dict[str, str], ...] = (
+    {
+        "name": "Wikidata",
+        "url": "https://www.wikidata.org/wiki/Wikidata:Licensing",
+        "license": "CC0-1.0",
+        "usage": (
+            "Italian first names, with their sex, and surnames, counted from the people of Italian citizenship born "
+            "from 1930 (the queries and their results in `scripts/name_lists/`); and the nouns and adjectives of its "
+            "lexemes in five languages, which leave the surnames that are dictionary words out of the lists "
+            "(`scripts/name_lists/dictionary_surnames.csv`)."
+        ),
+    },
+    {
+        "name": "U.S. Social Security Administration, baby names",
+        "url": "https://www.ssa.gov/oact/babynames/limits.html",
+        "license": "CC0-1.0 (as published on data.gov); a work of the U.S. government",
+        "usage": "English first names, with their sex, from the national data of the births of 1950 to 2005.",
+    },
+    {
+        "name": "U.S. Census Bureau, 2010 Census surnames",
+        "url": "https://www.census.gov/topics/population/genealogy/data/2010_surnames.html",
+        "license": "Public domain (a work of the U.S. government, 17 U.S.C. 105)",
+        "usage": "English surnames, as the Census Bureau gives them.",
+    },
+    {
+        "name": "wordfreq",
+        "url": "https://github.com/rspeer/wordfreq",
+        "license": "Apache-2.0 (code), CC-BY-SA-4.0 (data)",
+        "usage": (
+            "Read at build time only, never shipped: the names among the 30,000 most frequent words of English, "
+            "Italian, German, French and Spanish are left out of the lists. wordfreq (Robyn Speer, 2022, "
+            "https://doi.org/10.5281/zenodo.7199437) credits Google Books Ngrams, the Leeds Internet Corpus, "
+            "Wikipedia, ParaCrawl, OPUS OpenSubtitles 2018 (OpenSubtitles) and the SUBTLEX lists of Marc Brysbaert "
+            "et al., which are freely available data."
+        ),
+    },
+)
+
 # npm projects: (directory, include transitive production dependencies).
 # The dashboard bundle ships inside the wheel, so every runtime package it pulls in is
 # redistributed. The docs site is build tooling that is not distributed with Latet.
@@ -193,6 +233,24 @@ def vendored_section() -> list[str]:
             f"- Usage: {item['usage']}",
             "",
             _fence(_normalize(path.read_text(encoding="utf-8"))),
+        ]
+    return out
+
+
+def data_section() -> list[str]:
+    out = [
+        "## Data sources",
+        "",
+        "Public data the fake-name lists are built from (`scripts/build_name_lists.py`).",
+    ]
+    for item in DATA_SOURCES:
+        out += [
+            "",
+            f"### {item['name']}",
+            "",
+            f"- Source: {_link(item['url'])}",
+            f"- License: {item['license']}",
+            f"- Usage: {item['usage']}",
         ]
     return out
 
@@ -693,7 +751,16 @@ def render() -> str:
         "```",
         "",
     ]
-    body = [*vendored_section(), "", *runtime_image_section(), "", *python_sections(), *npm_sections()]
+    body = [
+        *vendored_section(),
+        "",
+        *data_section(),
+        "",
+        *runtime_image_section(),
+        "",
+        *python_sections(),
+        *npm_sections(),
+    ]
     return "\n".join(header + body).rstrip("\n") + "\n"
 
 

@@ -10,7 +10,7 @@ import { ClearHistoryButton } from '../components/ClearHistory'
 import { LiveReviewSwitch } from '../components/LiveReviewEditor'
 import { CommandLine, EmptyState, ErrorState, errorText, Loading, PageHeader } from '../components/ui'
 import { LaunchBadge } from '../components/exchange/CoverageList'
-import { inWords } from '../lib/blocks'
+import { inWords, isHeld } from '../lib/blocks'
 import { launchOf, showsVerified } from '../lib/coverage'
 import { CMD_CLAUDE, CMD_CODEX } from '../lib/commands'
 import { hasFlag } from '../lib/flags'
@@ -487,7 +487,7 @@ export function ExchangeTable({ rows, fresh, showSession = false }: { rows: Exch
                 )}
               </td>
               <td className="w-[150px] min-w-[130px]">
-                <FlagList flags={x.flags} verified={showsVerified(x)} reason={inWords(x.block_reason)} />
+                <FlagList flags={x.flags} verified={showsVerified(x)} reason={inWords(x.block_reason)} held={isHeld(x)} />
                 {launchOf(x) === 'launched-key-missing' && (
                   <span className="mt-1 flex">
                     <LaunchBadge launch={launchOf(x)!} />

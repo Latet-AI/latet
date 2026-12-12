@@ -57,23 +57,37 @@ of the change that wrote the row last (``counted``). A print says nothing a keye
 of one role. A vault kept by 0.10.0 gets its prints once, in the background, on one instance at a time
 (``fill_prints``), a print written only beside the word whose keyed hash is the row's.
 
+Beside the words, ``vault_loose`` (migration 020, notes/leftover-fakes-design.md section 1) keeps the loose keys of the
+entries of a kind people regroup (``engine.loose.LOOSE_TYPES``: a fake's and a value's letters and digits in order, a
+phone's national number) and the words of persons' fakes, as the vault in memory reads them (``engine.vault``), each a
+keyed hash under a label of its kind (``loose_hash``) with its print (``prints.loose_prints`` in its kind's slot, a
+word's ``part_print``) and the count of the change that wrote it last (``counted``), as a word row has: written with
+the entry, in its transaction; a fake's retired, of no entry, when the fake leaves its entry (forgotten, or given anew),
+as ``_RETIRED`` keeps its string, with its fake row's print; asked by key (``loose_rows``, ``part_words``); made once,
+in the background, for the entries kept before (``backfill_loose``), when a count says some lack them
+(``loose_complete``). The index of prints holds theirs beside the words' (``latet.server.index``): where it can answer
+for them (``_loose_index``), PostgreSQL is asked only for the keys and words one of whose prints it holds
+(``loose_present``), the rows deciding the answer (the revision of 2026-12-09, item 4c).
+
 A change the other instances must hear of (a value kept, the rule of one, a value forgotten) bumps the identity's change
 counter (``change_counters``) in its own transaction, and is told once committed, with that count: ``changed(kind,
 entity_id, counter)``, kind ``entity``, ``rule`` or ``forgotten``. The statement that moves the count stamps the word
-rows of the entries it counts with it, and a part of the backfill of the words or of the prints moves it once and is
-told as ``words`` (no entry's): an instance's index of prints catches up by the rows counted past what it read. An
-instance that missed a change finds it by the counter.
+rows and the loose rows of the entries it counts with it (and the retired loose rows its transaction wrote), and a part
+of the backfill of the words, of the prints or of the loose keys moves it once and is told as ``words`` (no entry's):
+an instance's index of prints catches up by the rows counted past what it read. An instance that missed a change finds
+it by the counter.
 An applications call keeps its new values together (``together``, Ruling T10i): in one transaction, the counter
 moved once, last, by as many as they are, and each told once they are committed, with a count of its own. A few calls
 of an instance at once (``Database.together``, Ruling 10b-R2); past them, a call keeps each value at once.
 
 Who calls (``latet.state.VaultStore``): ``save_entity`` and ``save_rule`` the threads that mask, inside the vault's
 lock. A new value costs seven round trips to PostgreSQL (its transaction, the entry, its two strings, its two words,
-the count), the last a commit that waits for PostgreSQL's disk, and its announcement; the space's other new values wait
-for it. In an applications call, its savepoint, the entry, its strings and its words (one round trip each), and the
-call's one commit. A rule is kept at once, in a transaction of its own. ``load_review`` and ``save_review`` are called
-on the event loop too, and there each waits for PostgreSQL: accepted on a server for now; they write no row of the
-vault, which a call's transaction holds. ``forget_entity`` runs in the dashboard's work threads, and waits for a row
+the count), eight with its loose keys (a value of a kind people regroup, a person), the last a commit that waits for
+PostgreSQL's disk, and its announcement; the space's other new values wait for it. In an applications call, its
+savepoint, the entry, its strings, its words and its loose keys (one round trip each), and the call's one commit. A
+rule is kept at once, in a transaction of its own. ``load_review`` and ``save_review`` are called on the event loop
+too, and there each waits for PostgreSQL: accepted on a server for now; they write no row of the vault, which a call's
+transaction holds. ``forget_entity`` runs in the dashboard's work threads, and waits for a row
 another transaction holds ``FORGET_LOCK_SECONDS`` at most (review 10b's M2). The pool bounds the wait for a connection
 (ten seconds) and for a new one (``connect_timeout``); a PostgreSQL that stops answering on a connection already open
 holds the loop until the network gives up."""
@@ -101,14 +115,25 @@ from psycopg import sql
 
 from latet.engine import modules
 from latet.engine.anchors import ANCHORS_VERSION, EDGE
+from latet.engine.detectors.pii import DEFAULT_PHONE_REGIONS
 from latet.engine.known import LET_GO
 from latet.engine.lookup import LookupBudget, TooMany
+from latet.engine.loose import LOOSE_TYPES, LOOSE_VERSION, loose_key
 from latet.engine.response_guard import latet_key
 from latet.engine.stored import WORKING_VALUES, edges_of, held_glued, word_of
 from latet.engine.types import EntityClass
-from latet.engine.vault import Entity, EntryGone, FakeTaken, MaskingError, fake_reading
+from latet.engine.vault import (
+    Entity,
+    EntryGone,
+    FakeTaken,
+    MaskingError,
+    as_read,
+    fake_parts,
+    fake_reading,
+    loose_keys,
+)
 from latet.server.index import BUILD_TURNS, IndexTooLarge, PrintCache, PrintIndex, _reading, gone_owner
-from latet.server.prints import SLOT, print_key, prints
+from latet.server.prints import LOOSE_SLOT, SLOT, loose_prints, part_print, print_key, prints
 from latet.server.sealing import DERIVE, Sealer, derived
 
 if TYPE_CHECKING:
@@ -550,15 +575,123 @@ _OLD_FAKE: Final = (
 # a call kept together (``_Together``: the count of the last of them, the others' the ones before it, in the order they
 # were kept): its row stays locked until the change commits, so the counts follow the order the changes are kept in,
 # and the change waits for nothing after it. The same statement writes that count into the word rows of the entries it
-# counts (``counted``, the plan's S3), in one round trip as the count alone took: an instance whose index of prints
-# read the count before them catches up with them by it (``latet.server.index``), whether or not it heard the change.
+# counts (``counted``, the plan's S3), and into their loose rows and the retired ones the transaction wrote (their keys,
+# of no entry: plan 2's Task 2), in one round trip as the count alone took: an instance whose index of prints read the
+# count before them catches up with them by it (``latet.server.index``), whether or not it heard the change.
 _COUNT: Final = (
     "WITH c AS (INSERT INTO change_counters (owner, counter) VALUES (%s, %s)"
     " ON CONFLICT (owner) DO UPDATE SET counter = change_counters.counter + EXCLUDED.counter RETURNING counter),"
     " s AS (UPDATE vault_words SET counted = (SELECT counter FROM c)"
-    " WHERE identity_id = %s AND entity_id = ANY(%s::text[]))"
+    " WHERE identity_id = %s AND entity_id = ANY(%s::text[])),"
+    " l AS (UPDATE vault_loose SET counted = (SELECT counter FROM c)"
+    " WHERE identity_id = %s AND entity_id = ANY(%s::text[])),"
+    " r AS (UPDATE vault_loose SET counted = (SELECT counter FROM c)"
+    " WHERE identity_id = %s AND entity_id IS NULL AND key = ANY(%s::bytea[]))"
     " SELECT counter FROM c"
 )
+
+# --- the loose keys (``vault_loose``, migration 020; notes/leftover-fakes-design.md section 1) -----------------------
+# The kinds a key is hashed under (``loose_hash``): a fake's full key and national number, a value's, a word of a
+# person's fake. A retired key keeps its fake row's hash: ``retired-full`` is found under ``fake-full``'s.
+LOOSE_FAMILIES: Final = ("fake-full", "fake-national", "value-full", "value-national", "fake-part")
+_KEY_FAMILIES: Final = LOOSE_FAMILIES[:4]  # those ``loose_rows`` asks a key under
+_FAKE_KEYS: Final = ("fake-full", "fake-national")  # the kinds of a fake's keys, retired when it leaves its entry
+_HASHED_AS: Final = {"retired-full": "fake-full", "retired-national": "fake-national"}
+# The kinds whose entries are read for their keys (``backfill_loose``): those of a loose key, and persons, whose fakes'
+# words are kept. A phone's national number reads its country from its own `+` or `00` (``loose.national_key``): the
+# regions are not read, and the store holds none of a space's own.
+_LOOSE_KINDS: Final = sorted(LOOSE_TYPES | {"PERSON"})
+_FAKE_TYPES: Final = sorted(LOOSE_TYPES)  # those whose fakes have keys to retire
+_REGIONS: Final = DEFAULT_PHONE_REGIONS
+# An entry's rows (``_loose_kept``), written in its transaction (``save_entity``, ``replace_fake``) or by the backfill,
+# each with the entry it is of and its print: none written twice. The entries written, row by row. Each transaction
+# that writes one stamps it with its count (``_COUNT``), so that every row reaches each instance's index.
+_LOOSE: Final = (
+    "INSERT INTO vault_loose (identity_id, entity_id, kind, key, value_key, version, print)"
+    " SELECT %s, r.entity_id, r.kind, r.key, r.value_key, %s, r.print"
+    " FROM unnest(%s::text[], %s::text[], %s::bytea[], %s::bytea[], %s::int8[])"
+    " AS r (entity_id, kind, key, value_key, print)"
+    " ON CONFLICT DO NOTHING RETURNING entity_id"
+)
+# The keys of the fakes of entries that leave (``forget_entity``, ``forget_values``, ``replace_fake``), their entries
+# held (FOR UPDATE) and retired before the entries' delete takes their live rows (Ruling R3): a row of no entry each,
+# under its fake row's hash, version and print, written once whichever of the entries of one value in two layouts
+# (their fakes share their keys) retires it first, all in one statement in the order of their kinds and keys, so that
+# two forgets of one key wait for each other in one order. An UPDATE of the live rows in place would make two rows of
+# one key one retired row, which the unique index refuses. But the keys a fake given anew has as well (one value's
+# digits in another layout: ``replace_fake``'s), which stay the entry's, as the vault in memory keeps them
+# (``Vault._retire_loose``). And, in the same statement, the keys of those of the entries with no live row of their
+# fake's keys (kept before the table was, the backfill not run on them yet, or by an instance of an older Latet), as
+# each entry makes them (``_KEYLESS_FAKES``, ``_retire_loose``), under the current version, with their prints. The keys
+# of the rows written, which the transaction's count stamps (``_COUNT``): an index that never held a print of such a
+# key (one an older Latet wrote no row of) takes it in by that count.
+_LOOSE_RETIRED: Final = (
+    "INSERT INTO vault_loose (identity_id, entity_id, kind, key, value_key, version, print)"
+    " SELECT identity_id, NULL::text, 'retired-' || split_part(kind, '-', 2), key, NULL::bytea, version, print"
+    " FROM vault_loose WHERE identity_id = %s AND entity_id = ANY(%s) AND kind IN ('fake-full', 'fake-national')"
+    " AND key <> ALL(%s::bytea[])"
+    " UNION ALL SELECT %s, NULL::text, r.kind, r.key, NULL::bytea, %s::smallint, r.print"
+    " FROM unnest(%s::text[], %s::bytea[], %s::int8[]) AS r (kind, key, print) ORDER BY 3, 4"
+    " ON CONFLICT DO NOTHING RETURNING key"
+)
+# An entry held for its forget, as ``forget_values`` holds its entries (``_HOLDING_VALUES``): rows another transaction
+# writes for it meanwhile (a backfill's, a fake given anew) are waited for, and retired with the others.
+_HOLDING: Final = "SELECT id FROM vault_entities WHERE identity_id = %s AND id = %s FOR UPDATE"
+# The entries of ``LOOSE_TYPES`` among those held with no live row of their fake's keys of the current version (or a
+# later one): opened, their keys made as they make them (``_retire_loose``).
+_KEYLESS_FAKES: Final = (
+    _SELECT  # noqa: S608 - built from this module's constants alone
+    + " AND id = ANY(%s) AND etype = ANY(%s) AND NOT EXISTS (SELECT 1 FROM vault_loose l"
+    " WHERE l.identity_id = vault_entities.identity_id AND l.entity_id = vault_entities.id"
+    " AND l.kind IN ('fake-full', 'fake-national') AND l.version >= %s) ORDER BY seq"
+)
+# Then its fake's rows go, its value's stay, and the entry's rows are written again (``_LOOSE``).
+_LOOSE_FAKE_GONE: Final = (
+    "DELETE FROM vault_loose WHERE identity_id = %s AND entity_id = %s"
+    " AND kind IN ('fake-full', 'fake-national', 'fake-part')"
+)
+# The rows of the keys asked, through their index: every family's hashes of each key at once (``loose_rows``).
+_LOOSE_BY_KEYS: Final = (
+    "SELECT key, entity_id, kind, value_key FROM vault_loose WHERE identity_id = %s AND key = ANY(%s)"
+    " AND kind <> 'fake-part'"
+)
+_PARTS_BY_KEYS: Final = "SELECT key FROM vault_loose WHERE identity_id = %s AND key = ANY(%s) AND kind = 'fake-part'"
+# The fakes retired as written (``retired_strings``: ``_RETIRED``, ``_OLD_FAKE``), by their strings' keyed hashes.
+_RETIRED_STRINGS: Final = "SELECT key FROM vault_strings WHERE identity_id = %s AND key = ANY(%s) AND role = 'retired'"
+# The entries of a loose kind or persons with no row of the current version (or a later one), a part at a time after
+# the one read last: ``_SELECT``'s columns, then ``seq`` and the keyed hash of their fake (``_HELD``).
+_LOOSELESS: Final = (
+    "SELECT id, etype, eclass, original, surrogate, counter, created, rule, decoded, seq, surrogate_key"
+    " FROM vault_entities e WHERE identity_id = %s AND seq > %s AND etype = ANY(%s)"
+    " AND NOT EXISTS (SELECT 1 FROM vault_loose l WHERE l.identity_id = e.identity_id AND l.entity_id = e.id"
+    " AND l.version >= %s) ORDER BY seq LIMIT %s"
+)
+# Their live rows of an older version, gone before theirs are written: a retired row stays as it is.
+_LOOSE_OLDER: Final = "DELETE FROM vault_loose WHERE identity_id = %s AND entity_id = ANY(%s) AND version < %s"
+# How many entries of a loose kind or persons have no row of the current version (or a later one) (``loose_complete``,
+# Ruling R22): two counts, each through an index (``vault_entities_type``, ``vault_loose_entity``; the second answered
+# by the index alone, the first too once its table's pages are vacuumed), as ``_MISSING`` judges the words; none when
+# every such entry has one, each having one row at least (the row of an entry with no key, or that does not open,
+# too). Only an entry of those kinds has rows.
+_LOOSE_MISSING: Final = (
+    "SELECT (SELECT COUNT(*) FROM vault_entities WHERE identity_id = %s AND etype = ANY(%s))"
+    " - (SELECT COUNT(DISTINCT entity_id) FROM vault_loose WHERE identity_id = %s AND entity_id IS NOT NULL"
+    " AND version >= %s)"
+)
+# A row an entry has (``_loose_of``): its kind, its keyed hash, for a fake's key its value's key's hash, and its print.
+_LooseKept = tuple[str, bytes, bytes | None, int]
+
+
+@dataclass(frozen=True, slots=True)
+class LooseRow:
+    """A row of ``vault_loose`` a key finds (``PgVaultStore.loose_rows``): its entry (None: a retired fake's key), its
+    kind (``fake-full``, ``fake-national``, ``value-full``, ``value-national``, ``retired-full``,
+    ``retired-national``) and, for a fake's key, the keyed hash of its value's full key (``loose_hash(loose_key(value),
+    "value-full")``; None for the others, and for a value of no key)."""
+
+    entity_id: str | None
+    kind: str
+    value_hash: bytes | None
 
 
 class VaultFull(MaskingError):
@@ -750,6 +883,9 @@ class PgVaultStore:
         self._prints = print_key(root_key)  # the key of its words' prints (``latet.server.prints``)
         self._jobs = jobs
         self._changed = changed or (lambda _kind, _entity, _counter: None)
+        # The count of the last change this store made (``_count``, kept before its transaction commits): its index
+        # answers for the loose keys only once it caught up past it (``_loose_index``).
+        self._written = 0
         self._unreadable: set[str] = set()  # the entries met that do not open, by id
         self.unreadable = 0  # how many: `latet doctor` says so
         self.limit = limit
@@ -783,6 +919,10 @@ class PgVaultStore:
         self._named_ids = 0  # the ids the log holds
         self._named_bytes = 0  # what it weighs (``index_bytes``)
         self._named_lock = threading.Lock()
+        # Whether every entry of a loose kind or a person had its rows in ``vault_loose`` when last judged
+        # (``loose_complete``): until then, its loose keys are not all known (``backfill_loose`` makes them, in the
+        # fills' thread of a server's spaces). The values kept here keep it true.
+        self.loose_ready = False
 
     @property
     def freshness(self) -> tuple[int, int]:
@@ -1107,6 +1247,7 @@ class PgVaultStore:
         )  # fmt: skip
         (value_word, value_print), (fake_word, fake_print) = self._words(e)
         edged = self._edges(e, "original") + self._edges(e, "surrogate")
+        loose = self._loose_kept(e)
         counter, kept, generation = 0, None, self.generation
         fake = (self.identity, self._sealer.keyed(e.surrogate), e.id, self._generations, self.generation)
         with self._transaction(together) as conn:
@@ -1125,13 +1266,15 @@ class PgVaultStore:
                 self._read_as(conn, e)
                 # A value equal to a fake given before is real: kept and masked under a fake of its own.
                 conn.execute(_VALUE, (self.identity, self._sealer.keyed(e.original), e.id))
-                conn.execute(
-                    _WORDS,
-                    (
-                        self.identity, e.id, value_word, ANCHORS_VERSION, value_print,
-                        self.identity, e.id, fake_word, ANCHORS_VERSION, fake_print,
-                    ),
+                worded = (
+                    self.identity, e.id, value_word, ANCHORS_VERSION, value_print,
+                    self.identity, e.id, fake_word, ANCHORS_VERSION, fake_print,
                 )  # fmt: skip
+                if loose:  # its loose keys with its words, in one statement (one round trip fewer for a new value,
+                    # plan 2's Task 3b), the rows of each as each alone writes them
+                    conn.execute(f"WITH loose AS ({_LOOSE}) {_WORDS}", (*self._loose_args({e.id: loose}), *worded))
+                else:
+                    conn.execute(_WORDS, worded)
                 if edged:
                     roles, words, printed = zip(*edged, strict=True)
                     edges = (self.identity, e.id, ANCHORS_VERSION, list(roles), list(words), list(printed))
@@ -1201,7 +1344,10 @@ class PgVaultStore:
         kept so; the entry as another instance changed it first. Raises FakeTaken when the new fake is a string the
         vault knows, a value's, a fake's or a fake retired; EntryGone when the entry is
         gone, or no longer opens (written by hand, moved from another key): the vault then knows the value no more.
-        The new fake's anchor word takes the old one's place in the entry's words, and its edges the old one's."""
+        The new fake's anchor word takes the old one's place in the entry's words, and its edges the old one's. The old
+        fake's loose keys are retired (those its rows hold, and those it has, for an entry whose rows the backfill has
+        not made yet), but for those the new one has as well (one value's digits in another layout), which stay the
+        entry's as the vault in memory keeps them; then the entry's rows are its new fake's and its value's."""
         sealed = self._sealer.seal(new.surrogate.encode(), self._aad(old.id, "surrogate", old.etype, old.eclass))
         row = (
             sealed, self._sealer.keyed(f"surrogate\x00{new.surrogate}"), new.counter,
@@ -1211,6 +1357,8 @@ class PgVaultStore:
         fake = word_of(drawn, "surrogate")
         fake_word, fake_print = self._word("surrogate", fake), self._print("surrogate", fake)
         edged = self._edges(drawn, "surrogate")
+        loose = self._loose_kept(replace(drawn, id=old.id))
+        staying = [key for kind, key, _, _ in loose if kind in _FAKE_KEYS]
         try:
             with self.db.transaction() as conn:
                 if not conn.execute(_FAKE, (self.identity, self._sealer.keyed(new.surrogate), old.id)).rowcount:
@@ -1229,8 +1377,12 @@ class PgVaultStore:
                 gone = [old.surrogate] + [read for read in (fake_reading(old),) if read is not None]
                 for was in map(self._sealer.keyed, gone):
                     conn.execute(_OLD_FAKE, (self.identity, was, old.id))
+                retired = self._retire_loose(conn, [old.id], staying=staying, made=self._retired_of(old))
+                conn.execute(_LOOSE_FAKE_GONE, (self.identity, old.id))
+                if loose:
+                    conn.execute(_LOOSE, self._loose_args({old.id: loose}))
                 self._read_as(conn, replace(new, id=old.id))
-                counter = self._count(conn, [old.id])
+                counter = self._count(conn, [old.id], retired=retired)
         except _Changed:
             try:
                 now = self.load_entity(old.id)
@@ -1243,14 +1395,19 @@ class PgVaultStore:
         return None
 
     def forget_entity(self, entity_id: str) -> None:
-        """Forget a value, its fake, its strings and its words (which the entry's foreign key takes with it), and tell
-        it. Its fake's strings are retired (``_RETIRED``), never another value's; one that is another entry's value as
-        well (that value was equal to its fake) keeps naming it. A row another transaction holds (a call keeping its
+        """Forget a value, its fake, its strings, its words and its loose keys (which the entry's foreign key takes with
+        it), and tell it. Its fake's strings are retired (``_RETIRED``), never another value's; one that is another
+        entry's value as well (that value was equal to its fake) keeps naming it. Its fake's loose keys are retired too
+        (``_retire_loose``), before the entry goes, which is held first (``_HOLDING``), as ``forget_values`` holds its
+        entries: rows another transaction writes for it meanwhile (a backfill's, a fake given anew) are waited for and
+        retired, never deleted unretired by the entry's foreign key. A row another transaction holds (a call keeping its
         values together, whose new value is this one's fake) is waited for ``FORGET_LOCK_SECONDS`` at most (review
         10b's M2): past them nothing is forgotten, and it raises (OperationalError), to be tried again."""
         with self.db.transaction() as conn:
             conn.execute("SELECT set_config('lock_timeout', %s, true)", (f"{FORGET_LOCK_SECONDS * 1000:.0f}",))
+            held = conn.execute(_HOLDING, (self.identity, entity_id)).fetchone() is not None
             conn.execute(_RETIRED, (self.identity, [entity_id]))
+            retired = self._retire_loose(conn, [entity_id]) if held else []
             conn.execute(_NO_LONGER_ALSO, (self.identity, [entity_id]))
             conn.execute(_STRINGS_GONE, (self.identity, [entity_id]))
             done = conn.execute(
@@ -1258,7 +1415,8 @@ class PgVaultStore:
             ).rowcount
             if done:  # its rows went with it: they name nothing to a catch-up, this count does
                 conn.execute(_GONE, (gone_owner(self.identity),))
-            counter = self._count(conn, [entity_id])  # its rows gone with it: none stamped
+            # Its rows gone with it: none stamped, but the retired keys its fake left.
+            counter = self._count(conn, [entity_id], retired=retired)
         self._moved_by(-done)
         self._changed("forgotten", entity_id, counter)
 
@@ -1279,9 +1437,9 @@ class PgVaultStore:
         application's with ``forget``): each found exactly as it is given, by its keyed hash as ``by_original`` finds
         it (another case, another written form is another value, which the vault keeps as an entry of its own), and
         deleted with everything that names it, as ``forget_entity`` deletes it (its strings, its fake's retired, never
-        another value's; its words and edges, by the foreign key), and with the local
-        reviewer's remembered answers that found one of the values asked, whether the vault held it or not: found by
-        the keyed hashes each answer is kept with, through their index, none of them opened (review 11b's I2), the
+        another value's, and its fake's loose keys; its words, edges and loose keys, by the foreign key), and with the
+        local reviewer's remembered answers that found one of the values asked, whether the vault held it or not: found
+        by the keyed hashes each answer is kept with, through their index, none of them opened (review 11b's I2), the
         answers kept before those hashes were given theirs first (``index_answers``, outside the transaction). The ids
         forgotten, oldest first, how many of the values asked (each counted once) the vault does not hold, and the
         generation new fakes are drawn in from then on (``Forgotten``).
@@ -1306,8 +1464,10 @@ class PgVaultStore:
                 first(conn)
             conn.execute("SELECT set_config('lock_timeout', %s, true)", (f"{FORGET_LOCK_SECONDS * 1000:.0f}",))
             ids = [str(row[0]) for row in conn.execute(_HOLDING_VALUES, (self.identity, hashed))] if hashed else []
+            retired: list[bytes] = []
             if ids:
                 conn.execute(_RETIRED, (self.identity, ids))
+                retired = self._retire_loose(conn, ids)
                 conn.execute(_NO_LONGER_ALSO, (self.identity, ids))
                 conn.execute(_STRINGS_GONE, (self.identity, ids))
                 conn.execute(_ENTRIES_GONE, (self.identity, ids))
@@ -1322,7 +1482,8 @@ class PgVaultStore:
                 moved = conn.execute(_NEXT_GENERATION, (self._generations,)).fetchone()
                 assert moved is not None  # RETURNING gives the row it counted
                 generation = int(moved[0])
-                changes = self._count(conn, ids, len(ids))  # their rows gone with them: none stamped
+                # Their rows gone with them: none stamped, but the retired keys their fakes left.
+                changes = self._count(conn, ids, len(ids), retired=retired)
             conn.execute("SET LOCAL lock_timeout TO DEFAULT")  # what ``last`` waits for is its own (the log's chain)
             if last is not None:
                 last(conn, len(ids), len(asked) - len(ids))
@@ -1376,12 +1537,18 @@ class PgVaultStore:
             after = bytes(rows[-1][0])
             time.sleep(LET_GO)  # more may follow: the event loop takes its turn first
 
-    def _count(self, conn: Connection[Any], entity_ids: list[str], by: int = 1) -> int:
-        """Move the identity's change counter by ``by`` in ``conn``'s transaction, and stamp the word rows of
-        ``entity_ids`` with the count it reaches (``_COUNT``): the count the change (the last of ``by``) is told
-        with."""
-        row = conn.execute(_COUNT, (self.identity, by, self.identity, entity_ids)).fetchone()
+    def _count(self, conn: Connection[Any], entity_ids: list[str], by: int = 1, retired: Iterable[bytes] = ()) -> int:
+        """Move the identity's change counter by ``by`` in ``conn``'s transaction, and stamp the word rows and the
+        loose rows of ``entity_ids``, and the retired loose rows of the keys ``retired`` (``_retire_loose``'s), with
+        the count it reaches (``_COUNT``): the count the change (the last of ``by``) is told with. That count is kept
+        (``_written``) before the transaction commits, so that no other thread of this store reads the loose keys
+        through an index that has not caught up past it, its rows committed (review 1's minor 3); one rolled back only
+        keeps the index off them until the counter passes that count again."""
+        args = (self.identity, by, self.identity, entity_ids, self.identity, entity_ids, self.identity, list(retired))
+        row = conn.execute(_COUNT, args).fetchone()
         assert row is not None  # RETURNING gives the row it counted
+        with self._counting:
+            self._written = max(self._written, int(row[0]))
         return int(row[0])
 
     # --- an API key's vault, read as it is needed (latet.state.protocols.KeyVaultStore) ---------------
@@ -1794,7 +1961,10 @@ class PgVaultStore:
             raise _too_many()
         return found
 
-    def _bounded_words(self, asked: tuple[Role, ...], wanted: set[str], budget: LookupBudget) -> list[Entity]:
+    def _usable_index(self) -> PrintIndex | None:
+        """The vault's index where a lookup may read it rather than PostgreSQL: ready, not behind the change counter
+        this store read (``current``), and not inside this thread's own transaction (``together``), whose rows no index
+        holds. None elsewhere."""
         index, joined = self.index, self._joined()
         if (
             index is not None
@@ -1802,6 +1972,12 @@ class PgVaultStore:
             and index.watermark >= self._counter_seen
             and (joined is None or joined.conn is None)
         ):
+            return index
+        return None
+
+    def _bounded_words(self, asked: tuple[Role, ...], wanted: set[str], budget: LookupBudget) -> list[Entity]:
+        index = self._usable_index()
+        if index is not None:
             return self._indexed_words(index, asked, wanted, budget)
         roles = [name for r in asked for name in (r, f"{r}-head", f"{r}-tail")]
         found: dict[str, Entity] = {}
@@ -2101,6 +2277,307 @@ class PgVaultStore:
             self._cut_field_names(self._field_names_cut(rows))
             after = rows[-1][9]
             time.sleep(LET_GO)  # the event loop takes its turn between two parts
+
+    # --- the loose keys (``vault_loose``, migration 020; notes/leftover-fakes-design.md section 1) -------------------
+
+    def loose_hash(self, key: str, kind: str) -> bytes:
+        """The keyed hash ``vault_loose`` keeps of ``key`` as a key of ``kind`` (one of ``LOOSE_FAMILIES``): the first
+        half of its keyed pair (``Sealer.keyed_pair``) under the label of its kind, so that a value's key and a fake's,
+        a full key and a national number, a part of a person's fake, are never one hash (review M3). A retired key is
+        kept under its fake kind's hash. Raises ValueError for another kind."""
+        if kind not in LOOSE_FAMILIES:
+            raise ValueError(f"a loose key's kind is one of {', '.join(LOOSE_FAMILIES)}")
+        return self._sealer.keyed_pair(f"loose-{kind}\x00{key}")[0]
+
+    def _loose_of(self, e: Entity) -> list[_LooseKept]:
+        """The keys of ``e`` as the vault in memory reads them (``engine.vault``: ``as_read``, ``loose_keys``,
+        ``fake_parts``), each with its kind, its hash (``loose_hash``), for a fake's key the hash of its value's full
+        key (None for a value of no key, which no other value is then one with), and its print (``prints.loose_prints``
+        in its kind's slot, a part's ``part_print``): for an entry of ``LOOSE_TYPES``, its fake's keys, then its
+        value's; for a person, the words of its fake, sorted; none for another kind."""
+        if e.etype == "PERSON":
+            return [
+                ("fake-part", self.loose_hash(part, "fake-part"), None, part_print(self._prints, part))
+                for part in sorted(fake_parts(e))
+            ]
+        if e.etype not in LOOSE_TYPES:
+            return []
+        fake, value = as_read(e)
+        own = loose_key(value)
+        value_key = self.loose_hash(own, "value-full") if own else None
+        found: list[_LooseKept] = []
+        for read, side, its_value in ((fake, "fake", value_key), (value, "value", None)):
+            for key, kind in loose_keys(e.etype, read, _REGIONS):
+                family = f"{side}-{kind}"
+                printed = loose_prints(self._prints, key)[LOOSE_SLOT[family]]
+                found.append((family, self.loose_hash(key, family), its_value, printed))
+        return found
+
+    def _loose_kept(self, e: Entity) -> list[_LooseKept]:
+        """The rows ``vault_loose`` keeps of ``e`` (``_loose_of``), or, for an entry of a loose kind or a person with
+        no key, the row that says so (``_unkeyed``). None for an entry of another kind."""
+        if e.etype != "PERSON" and e.etype not in LOOSE_TYPES:
+            return []
+        return self._loose_of(e) or [self._unkeyed(e.id)]
+
+    def _unkeyed(self, entity_id: str) -> _LooseKept:
+        """The row of an entry of a loose kind or a person that has no key (a person whose fake has no word of 3
+        letters, `Li Wu`; an entry that does not open), so that the vault's count says its keys all made
+        (``loose_complete``) and the backfill does not read it again: of the kind ``fake-part``, hashed under a label
+        no word's is, with the entry's id (no two of them one hash), which no lookup finds; its print a part's of a
+        string no word is (it holds a NUL), which no lookup asks for."""
+        hashed = self._sealer.keyed_pair(f"loose-unkeyed\x00{entity_id}")[0]
+        return ("fake-part", hashed, None, part_print(self._prints, f"\x00{entity_id}"))
+
+    def _retired_of(self, e: Entity) -> list[tuple[str, bytes, int]]:
+        """The rows ``e``'s fake's keys become once it leaves its entry: each its retired kind, its hash and its
+        print, its fake row's."""
+        return [
+            (f"retired-{kind.removeprefix('fake-')}", key, printed)
+            for kind, key, _, printed in self._loose_of(e)
+            if kind in _FAKE_KEYS
+        ]
+
+    def _retire_loose(
+        self,
+        conn: Connection[Any],
+        ids: list[str],
+        *,
+        staying: Iterable[bytes] = (),
+        made: Iterable[tuple[str, bytes, int]] | None = None,
+    ) -> list[bytes]:
+        """The loose keys of the fakes of the entries ``ids``, held in ``conn``'s transaction, which leave them,
+        retired in one statement (``_LOOSE_RETIRED``): their live rows', and the keys those of them with no live row of
+        their fake's keys make, each opened (``_KEYLESS_FAKES``; one that does not open retires none); or, with
+        ``made``, the keys given (``replace_fake``'s old fake's, its entry holding the new one already). Never those of
+        ``staying`` (a fake given anew that shares them). The keys of the retired rows written, for the transaction's
+        count to stamp (``_count``)."""
+        keep = sorted(set(staying))
+        retired = set(made) if made is not None else set()
+        if made is None:
+            for row in conn.execute(_KEYLESS_FAKES, (self.identity, ids, _FAKE_TYPES, LOOSE_VERSION)).fetchall():
+                with contextlib.suppress(UnreadableEntry):  # its keys cannot be known
+                    retired.update(self._retired_of(self._opened(row)))
+        given = sorted(row for row in retired if row[1] not in keep)
+        kinds, keys, printed = [kind for kind, _, _ in given], [key for _, key, _ in given], [p for _, _, p in given]
+        args = (self.identity, ids, keep, self.identity, LOOSE_VERSION, kinds, keys, printed)
+        return [bytes(row[0]) for row in conn.execute(_LOOSE_RETIRED, args).fetchall()]
+
+    def _loose_args(self, rows: dict[str, list[_LooseKept]]) -> tuple[Any, ...]:
+        """``_LOOSE``'s arguments for the rows of each entry of ``rows``, in their order."""
+        ids: list[str] = []
+        kinds: list[str] = []
+        keys: list[bytes] = []
+        values: list[bytes | None] = []
+        printed: list[int] = []
+        for entity_id, its in rows.items():
+            for kind, key, value, its_print in its:
+                ids.append(entity_id)
+                kinds.append(kind)
+                keys.append(key)
+                values.append(value)
+                printed.append(its_print)
+        return (self.identity, LOOSE_VERSION, ids, kinds, keys, values, printed)
+
+    def loose_rows(self, keys: Iterable[str], *, fresh: bool = False) -> dict[str, list[LooseRow]]:
+        """The rows each of ``keys`` (a loose key, ``loose.loose_key``, or a phone's national number) finds, by the key:
+        a fake's whose key it is (``fake-full``, ``fake-national``, with its value's key's hash), a value's
+        (``value-full``, ``value-national``), a fake's retired (``retired-full``, ``retired-national``), sorted by their
+        kind and their entry; a key no row has is not answered. Every family's hash of every key in one statement,
+        ``WORDS_AT_ONCE`` hashes at a time, through this thread's connection (a call keeping its values together finds
+        its own). A part of a person's fake is no key (``part_words``). Where the vault's index can answer for the loose
+        keys (``_loose_index``), only the keys one of whose prints it holds are asked (``loose_present``): a key with
+        none has no row, and is not answered, as PostgreSQL would not answer it. ``fresh``: every key asked, the rows as
+        PostgreSQL has them now, never as of the index's last catch-up: what a fake being drawn is checked against
+        (``StoredVault._loose_taken``, review 1's I1), which no retry undoes once kept and no unique index of the
+        database refuses (a key is unique by its kind alone)."""
+        asked = {key for key in keys if key}
+        index = None if fresh else self._loose_index()
+        if index is not None:
+            asked = self._held_keys(index, asked)
+        by_hash: dict[tuple[str, bytes], str] = {}
+        for key in asked:
+            for family in _KEY_FAMILIES:
+                by_hash[family, self.loose_hash(key, family)] = key
+        hashes = sorted({hashed for _, hashed in by_hash})
+        found: dict[str, list[LooseRow]] = {}
+        if not hashes:
+            return found
+        with self._connection() as conn:
+            for start in range(0, len(hashes), WORDS_AT_ONCE):
+                part = hashes[start : start + WORDS_AT_ONCE]
+                for hashed, entity_id, kind, value in conn.execute(_LOOSE_BY_KEYS, (self.identity, part)).fetchall():
+                    kind = str(kind)
+                    key = by_hash.get((_HASHED_AS.get(kind, kind), bytes(hashed)))
+                    if key is not None:  # else a row of another family with that hash: none in practice
+                        row = LooseRow(entity_id, kind, bytes(value) if value is not None else None)
+                        found.setdefault(key, []).append(row)
+        for rows in found.values():
+            rows.sort(key=lambda row: (row.kind, row.entity_id or ""))
+        return found
+
+    def _loose_index(self) -> PrintIndex | None:
+        """The vault's index where it may answer for the loose keys and the parts of persons' fakes: where a words'
+        lookup reads it (``_usable_index``: ready, not behind the counter this store read, not inside this thread's own
+        transaction, whose rows no index holds), built in a snapshot where every entry had its loose keys
+        (``PrintIndex.loose_ready``: the rows of one kept before them, made later, are no row it was built from), and
+        caught up past every change this store made (``_written``, a condition of the read path alone, kept as a
+        defence since a draw asks PostgreSQL in any case: a value this store kept is read through PostgreSQL until its
+        index has caught up past it, where a words' lookup finds it in the vault's memory). None elsewhere: every key
+        is asked of PostgreSQL."""
+        index = self._usable_index()
+        if index is None or not index.loose_ready or index.watermark < self._written:
+            return None
+        return index
+
+    def _held_keys(self, index: PrintIndex, keys: set[str]) -> set[str]:
+        """Those of ``keys`` one of whose four prints (``prints.loose_prints``) ``index`` holds."""
+        ordered = sorted(keys)
+        if not ordered:
+            return set()
+        held = index.present([slot for key in ordered for slot in loose_prints(self._prints, key)])
+        return {key for key, any_held in zip(ordered, held.reshape(-1, 4).any(axis=1), strict=True) if any_held}
+
+    def _held_parts(self, index: PrintIndex, words: set[str]) -> set[str]:
+        """Those of ``words`` whose print as a word of a person's fake (``prints.part_print``, casefolded) ``index``
+        holds."""
+        ordered = sorted(words)
+        if not ordered:
+            return set()
+        held = index.present([part_print(self._prints, word.casefold()) for word in ordered])
+        return {word for word, its in zip(ordered, held, strict=True) if its}
+
+    def loose_present(self, keys: Iterable[str], words: Iterable[str]) -> tuple[set[str], set[str]] | None:
+        """Those of ``keys`` (loose keys) and ``words`` (words a text writes, read as ``part_words`` reads them) that
+        ``loose_rows`` and ``part_words`` would ask PostgreSQL for now: those one of whose prints the vault's index
+        holds (``_loose_index``). The others have no row, and are answered none. None where the index cannot answer for
+        them: every one is asked. In memory alone: what a call counts in its budget before it asks (``engine.stored``:
+        the keys and words asked of the store, plan 2's Task 2)."""
+        index = self._loose_index()
+        if index is None:
+            return None
+        return self._held_keys(index, {key for key in keys if key}), self._held_parts(index, set(words))
+
+    def loose_values_present(self, keys: Iterable[str]) -> set[str] | None:
+        """Those of ``keys`` (loose keys) one of whose prints as a value's key (``value-full``, ``value-national``:
+        ``LOOSE_SLOT``) the vault's index holds (``_loose_index``): what a conversation's loose fakes judged before are
+        checked again by at each request (``StoredVault.loose_judged``, plan 2's Task 9a), in memory alone, so that
+        PostgreSQL is asked only for a key a value kept since may have taken (a print can only remove a question, never
+        an answer). A fake's own row holds the print of its fake slots, never these. None where the index cannot answer
+        for them: every one is asked."""
+        index = self._loose_index()
+        if index is None:
+            return None
+        ordered = sorted({key for key in keys if key})
+        if not ordered:
+            return set()
+        slots = (LOOSE_SLOT["value-full"], LOOSE_SLOT["value-national"])
+        printed = [loose_prints(self._prints, key) for key in ordered]
+        held = index.present([four[slot] for four in printed for slot in slots])
+        return {key for key, any_held in zip(ordered, held.reshape(-1, 2).any(axis=1), strict=True) if any_held}
+
+    def part_words(self, words: Iterable[str]) -> set[str]:
+        """Those of ``words`` that are, casefolded, a word of a person's fake the vault keeps (``fake_parts``: `Luca`
+        and `luca` of `Luca De Ferri`), as given; in one statement, ``WORDS_AT_ONCE`` hashes at a time. Where the
+        vault's index can answer for them (``_loose_index``), only the words whose print it holds are asked."""
+        given = set(words)
+        index = self._loose_index()
+        if index is not None:
+            given = self._held_parts(index, given)
+        asked: dict[bytes, list[str]] = {}
+        for word in given:
+            asked.setdefault(self.loose_hash(word.casefold(), "fake-part"), []).append(word)
+        hashes = sorted(asked)
+        found: set[str] = set()
+        if not hashes:
+            return found
+        with self._connection() as conn:
+            for start in range(0, len(hashes), WORDS_AT_ONCE):
+                part = hashes[start : start + WORDS_AT_ONCE]
+                for (hashed,) in conn.execute(_PARTS_BY_KEYS, (self.identity, part)).fetchall():
+                    found.update(asked.get(bytes(hashed), ()))
+        return found
+
+    def retired_strings(self, runs: Iterable[str]) -> set[str]:
+        """Those of ``runs`` that are, as written, a fake the vault retired (``_RETIRED``, ``_OLD_FAKE``: forgotten, or
+        given anew), by their strings' keyed hashes (``vault_strings``, role ``retired``): what a fake retired before
+        its loose keys were kept is known by (Ruling R19, ``Vault.retired_as_written``). In one statement,
+        ``WORDS_AT_ONCE`` runs at a time."""
+        asked = {self._sealer.keyed(run): run for run in set(runs)}
+        hashes = sorted(asked)
+        found: set[str] = set()
+        if not hashes:
+            return found
+        with self._connection() as conn:
+            for start in range(0, len(hashes), WORDS_AT_ONCE):
+                part = hashes[start : start + WORDS_AT_ONCE]
+                found.update(asked[bytes(row[0])] for row in conn.execute(_RETIRED_STRINGS, (self.identity, part)))
+        return found
+
+    def backfill_loose(self) -> int:
+        """Make the rows of ``vault_loose`` of the entries of a loose kind or persons that have none of the current
+        version (``LOOSE_VERSION``) or a later one: kept before the table was, by an instance of an older Latet
+        meanwhile, or made with the keys of an older version (whose live rows go first; a retired one stays as it is).
+        How many entries got a key. ``ROWS_AT_ONCE`` at a time, in the order of ``seq`` from the part read last, each
+        opened in memory alone, the GIL let go between two parts, and stopped at the next part once its space closes.
+        Each part's entries are held while their rows are written (``_HELD``), and an entry is written only while its
+        fake is the one read (one given anew meanwhile was written by that change, ``replace_fake``; one forgotten is
+        left out). Safe to run on every start and on several instances at once: a row there is left as it is, and an
+        entry with no key gets the row that says so (``_unkeyed``), as does an entry that does not open (counted in
+        ``unreadable``), as ``backfill_words`` gives it NULL words of the current version: the vault's count then says
+        its keys all made (``loose_complete``, Ruling R22), and no later run reads it again. A part that wrote a row
+        moves the identity's count once, its entries' rows stamped with it (``_COUNT``), and tells it as `words` once
+        committed, as a part of the words' backfill does: each instance's index of prints takes its rows in by that
+        count (plan 2's Task 2), even those of an entry an older Latet kept after the index was built. A space runs it
+        in the fills' thread of a server's spaces when its count says a key is missing (``spaces._make_loose``), never
+        at its build: a vault kept before 0.18.0 has all its entries of those kinds read once, minutes for a vault of
+        millions."""
+        filled, after = 0, 0
+        while not self._closed.is_set():
+            with self.db.connection() as conn:
+                args = (self.identity, after, _LOOSE_KINDS, LOOSE_VERSION, ROWS_AT_ONCE)
+                rows = conn.execute(_LOOSELESS, args).fetchall()
+            if not rows:
+                break
+            made: dict[str, tuple[bytes, list[_LooseKept]]] = {}
+            keyed: set[str] = set()
+            for row in rows:
+                try:
+                    found = self._loose_of(self._opened(row))
+                except UnreadableEntry:  # its keys cannot be known: the row that says it has none
+                    found = []
+                if found:
+                    keyed.add(row[0])
+                made[row[0]] = (bytes(row[10]), found or [self._unkeyed(row[0])])
+            added: set[str] = set()
+            counter = 0
+            if made:
+                with self.db.transaction() as conn:
+                    held = {str(r[0]): bytes(r[2]) for r in conn.execute(_HELD, (self.identity, list(made)))}
+                    written = {e: its for e, (fake, its) in made.items() if held.get(e) == fake}
+                    if written:
+                        conn.execute(_LOOSE_OLDER, (self.identity, list(written), LOOSE_VERSION))
+                        added = {str(r[0]) for r in conn.execute(_LOOSE, self._loose_args(written)).fetchall()}
+                    if added:  # rows written: counted, last, as a change is
+                        counter = self._count(conn, sorted(added))
+            if counter:
+                self._changed("words", None, counter)
+            filled += len(added & keyed)
+            if len(rows) < ROWS_AT_ONCE:
+                break
+            after = rows[-1][9]
+            time.sleep(LET_GO)  # the event loop takes its turn between two parts
+        return filled
+
+    def loose_complete(self) -> bool:
+        """Whether every entry of a loose kind or a person has its rows of the current version in ``vault_loose`` (or
+        a later one's), by two counts through indexes (``_LOOSE_MISSING``, Ruling R22), never an entry opened: kept as
+        ``loose_ready`` and answered. What a space's build asks (``runtime._key_vault``, ``runtime._person_vault``),
+        and the fills' thread before it walks the vault (``spaces._make_loose``)."""
+        with self.db.connection() as conn:
+            row = conn.execute(_LOOSE_MISSING, (self.identity, _LOOSE_KINDS, self.identity, LOOSE_VERSION)).fetchone()
+        self.loose_ready = row is not None and int(row[0]) <= 0
+        return self.loose_ready
 
     # --- the prints of the words (latet.server.prints, the server performance plan's Task 5) -----------
 

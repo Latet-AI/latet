@@ -3,11 +3,13 @@ change's count (``PgVaultStore._count``) in the same function (Task 8's fix roun
 index of prints catches up by the rows counted past its watermark (``PrintIndex.catch_up``), its cache drops what
 those rows name, and a vault confirms its memory by those names alone (``StoredVault.resync(only=...)``). A writer
 that moved no count, or stamped no row of the entry it wrote, would leave that entry stale in all three until the next
-build or whole resync. The guard reads Latet's sources (``src/latet``, so that a package added later, as the Enterprise
-edition's, is read too): each statement that inserts into or updates ``vault_entities`` or ``vault_words``, or deletes
-from ``vault_words``, written in a function or in a module constant a function names, must sit in a function that calls
-``_count``, or be one of the writes listed with the reason no reader's answer changes. Deletions of entries have a
-guard of their own (``test_vault_forgets_counted``: the count of forgets)."""
+build or whole resync; a loose row an index never took in would leave a key unasked, its rows unread (plan 2's Task 2:
+the loose keys' prints). The guard reads Latet's sources (``src/latet``, so that a package added later, as the
+Enterprise edition's, is read too): each statement that inserts into or updates ``vault_entities``, ``vault_words`` or
+``vault_loose``, or deletes from ``vault_words``, written in a function or in a module constant a function names, must
+sit in a function that calls ``_count``, or be one of the writes listed with the reason no reader's answer changes (a
+loose row deleted only leaves a print that finds nothing). Deletions of entries have a guard of their own
+(``test_vault_forgets_counted``: the count of forgets)."""
 
 import ast
 import re
@@ -15,7 +17,7 @@ from pathlib import Path
 
 SOURCES = Path(__file__).resolve().parents[2] / "src" / "latet"
 WRITES = re.compile(
-    r"\b(?:(?:INSERT\s+INTO|UPDATE|MERGE\s+INTO|COPY)\s+(?:ONLY\s+)?vault_(?:entities|words)"
+    r"\b(?:(?:INSERT\s+INTO|UPDATE|MERGE\s+INTO|COPY)\s+(?:ONLY\s+)?vault_(?:entities|words|loose)"
     r"|DELETE\s+FROM\s+(?:ONLY\s+)?vault_words)\b",
     re.IGNORECASE,
 )
@@ -26,6 +28,9 @@ WITHOUT_COUNT = {
     # A rule kept with a field's name in it, rewritten to the form every reader makes of it as it opens the entry
     # (``modules.kept``): no answer of any reader changes, so nothing is to be told.
     ("vault.py", "_cut_field_names"),
+    # The retired keys a forget or a fake given anew leaves: its callers' count stamps them (the keys it returns,
+    # ``_count(..., retired=...)``), in the same transaction.
+    ("vault.py", "_retire_loose"),
 }
 
 
@@ -90,7 +95,8 @@ def test_every_write_of_a_vaults_rows_stamps_them_with_its_count():
         unstamped += [f"{path.relative_to(SOURCES).as_posix()}:{name}" for name in _unstamped(source, path.name)]
     assert not unstamped, f"writes a vault's rows without stamping them with the change's count: {unstamped}"
     # Not vacuous: the writers known today are found, and every one listed is still a writer.
-    assert {"save_entity", "save_rule", "replace_fake", "_fill", "_fill_prints"} <= set(found["server/vault.py"])
+    writers = {"save_entity", "save_rule", "replace_fake", "_fill", "_fill_prints", "backfill_loose"}
+    assert writers <= set(found["server/vault.py"])
     assert {name for module, name in WITHOUT_COUNT} <= set(found["server/vault.py"])
 
 

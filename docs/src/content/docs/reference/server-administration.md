@@ -165,9 +165,11 @@ list says *a new field, a text*) for any text there: from then on whatever text 
 that place passes, each value still read by every detector; the approval keeps no value, and is
 listed as *any text*. `approved` lists the keys' approvals, newest first, with their state (`in
 use`, or `now known to Latet` once a release of Latet knows the part), and `revoke` takes one away
-at once, on every instance. Deciding and revoking refuse an agent, and each is in the administration
-log (`approval.new_part`, `approval.new_part.revoked`). With a license that lists `approvals`, a key
-that people control sends its cards to them, and under central approvals to the security team.
+at once, on every instance. Disabling a key leaves its approvals as they are, and `revoke` works on a
+disabled key too, without enabling it again. Deciding and revoking refuse an agent, and each is in
+the administration log (`approval.new_part`, `approval.new_part.revoked`). With a license that lists
+`approvals`, a key that people control sends its cards to them, and under central approvals to the
+security team.
 
 ## Reading the administration log
 
@@ -216,11 +218,15 @@ route, once an hour at most for each decider and card.
 
 An API key's tokens are named by their id, never by their secret or their name: `token.added` gives
 the new token and its permissions, `key.rotated` the token that stands (`token`) and the one it
-replaced (`replaced`), and `key.updated` a change such as the key's vault limit (`vault_limit`).
-`apps.unmasked` is an unmask through the [applications API](../apps-api/): the token, how many texts
-and how many values it restored, never a text or a value. `--action apps.unmasked` lists who
-unmasked, and when. `key.forgotten` and `apps.forgotten` are values taken out of an API key's vault,
-by `keys forget` and through the applications API: how many values were asked, forgotten and not in
+replaced (`replaced`), and `key.updated` a change such as the key's vault limit (`vault_limit`) or
+whether it checks every unmask (`check_every_unmask`, `true` or `false`), with the fields it changed
+(`fields`). `apps.unmasked` is an unmask through the [applications API](../apps-api/): the token, how
+many texts and how many values it restored, and for a checked unmask also how many texts came with
+`shown`, values were restored from another layout (`loose`), parts of names came back alone
+(`restored_parts`), places were listed in `unrestored`, texts were `not-checked` and texts had
+`shown_mismatch`; never a text or a value. `--action apps.unmasked` lists who unmasked, and when.
+`key.forgotten` and `apps.forgotten` are values taken out of an API key's vault, by `keys forget` and
+through the applications API: how many values were asked, forgotten and not in
 the vault, and for the API the token, never a value.
 
 To resume, pass the printed log cursor with `--cursor` and exactly the same original filters.

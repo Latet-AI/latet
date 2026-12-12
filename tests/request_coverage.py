@@ -543,7 +543,7 @@ class EngineSeam:
     """The engine's ``hold``, ``renew``, ``reacquire`` and ``release`` counted where the gateway calls them; the calls
     of ``Engine.restores`` (``restores.<source>``); and each renew the vault itself is asked for (a vault that renews:
     ``StoredVault``), ``vault.renew.<source>``, by who asked: the renew timer (``Engine.renew``), or the restores of
-    the response transforms, of ``Recorder._snapshot`` or of ``Bridge._rehydrate`` (re-review M2). A restores that
+    the response transforms, of ``Recorder._snapshot`` or of ``Bridge._restored`` (re-review M2). A restores that
     renews no more is seen. Wraps one engine's methods and its vault's ``renew`` (instances' attributes), never a
     class."""
 
@@ -853,16 +853,18 @@ def common_patches(ws_url: str, clock: RenewClock) -> Iterator[None]:
     restores counted as its own."""
     from latet.gateway import app as gateway_app
 
-    rehydrate = Bridge._rehydrate
+    # Every restore of the bridge's endpoint goes through ``_restored`` (``_rehydrated`` answers the plugin with it,
+    # ``_rehydrate`` gives it without the hold): tagged there, whichever of them the endpoint calls.
+    restored = Bridge._restored
 
     def tagged(self: Bridge, data: dict[str, Any]) -> Any:
         with _source("bridge"):
-            return rehydrate(self, data)
+            return restored(self, data)
 
     with (
         patched(gateway_app, "DEFAULT_UPSTREAMS", local_upstreams(ws_url)),
         patched(forward, "asyncio", clock.module),
-        patched(Bridge, "_rehydrate", tagged),
+        patched(Bridge, "_restored", tagged),
     ):
         yield
 

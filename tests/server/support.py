@@ -14,7 +14,9 @@ import shutil
 import tempfile
 import time
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
+from typing import Any
 
 import psycopg
 
@@ -121,3 +123,68 @@ def scanned_once(keys: Iterable[bytes], most: int) -> set[bytes]:
         if len(found) >= most:
             break
     return found
+
+
+def zone_changed_lately(conn: Any) -> str:
+    """A time zone for a session, in PostgreSQL's POSIX form, whose clocks went forward an hour at 02:00 fifteen days
+    before the database's day (from UTC+1 to UTC+2) and go back a hundred days after it: every window of 30 or 31 days
+    that ends now crosses that change, whatever the date, so that an interval counted in days in the session's zone
+    (``interval '30 days'``) ends an hour off the elapsed seconds. Read on ``conn``, set on none."""
+    [(today,)] = conn.execute("SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date").fetchall()
+
+    def day(of: date) -> int:  # POSIX's zero-based day of the year, a leap day counted
+        return (of - date(of.year, 1, 1)).days
+
+    return f"ZZA-1ZZB,{day(today - timedelta(days=15))}/2,{day(today + timedelta(days=100))}/2"
+
+
+def in_zone(conn: Any, zone: str) -> None:
+    """``zone`` set for the rest of ``conn``'s transaction (``set_config``'s local form: gone at its end), checked to
+    put the window of 31 days that ends now across an hour's change."""
+    conn.execute("SELECT set_config('TimeZone', %s, true)", (zone,))
+    [(gap,)] = conn.execute(
+        "SELECT extract(timezone FROM clock_timestamp())"
+        " - extract(timezone FROM clock_timestamp() - make_interval(secs => 2678400.0))"
+    ).fetchall()
+    assert gap == 3600, gap
+
+
+class Zoned:
+    """``db`` whose every connection and transaction it gives reads its session's time zone as ``zone``, for that
+    transaction alone (the server pins no zone: a database's or a role's is what its sessions read)."""
+
+    def __init__(self, db: Database, zone: str) -> None:
+        self.db, self.zone = db, zone
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[Any]:
+        with self.db.transaction() as conn:
+            in_zone(conn, self.zone)
+            yield conn
+
+    connection = transaction
+
+
+class Forward(tzinfo):
+    """A zone whose clocks go forward an hour at ``change`` (UTC+1 before, UTC+2 after), past or to come, given as
+    psycopg gives the database's time in a session's zone with daylight saving time (a ``ZoneInfo``): days added to a
+    time given in it are added in its wall time. psycopg gives a POSIX zone it does not know (``zone_changed_lately``'s)
+    in UTC, so a test of what Python adds stands in for the session's zone with this one."""
+
+    def __init__(self, change: datetime) -> None:
+        self.change = change.astimezone(UTC).replace(tzinfo=None)
+
+    def utcoffset(self, dt: datetime | None) -> timedelta:
+        if dt is None or dt.replace(tzinfo=None) - timedelta(hours=1) < self.change:
+            return timedelta(hours=1)
+        return timedelta(hours=2)
+
+    def dst(self, dt: datetime | None) -> timedelta:
+        return self.utcoffset(dt) - timedelta(hours=1)
+
+    def tzname(self, dt: datetime | None) -> str:
+        return "ZZB" if self.dst(dt) else "ZZA"
+
+    def fromutc(self, dt: datetime) -> datetime:
+        utc = dt.replace(tzinfo=None)
+        return (utc + (timedelta(hours=1) if utc < self.change else timedelta(hours=2))).replace(tzinfo=self)

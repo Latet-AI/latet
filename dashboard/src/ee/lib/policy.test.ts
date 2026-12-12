@@ -96,6 +96,23 @@ describe('new request members', () => {
   })
 })
 
+describe('tool calls where a fake may be left', () => {
+  it('a policy that says leftovers: hold locks it, said under the production data, in every language', async () => {
+    const locks = locksOf(view(floor({ latet_rules: 1, leftovers: 'hold' })))!
+    expect(locks.leftovers).toBe(true)
+    expect(lockLines(locks).data).toEqual([{ key: 'ee.policy.lock.leftovers' }])
+    await inEveryLanguage('ee.policy.lock.leftovers')
+  })
+
+  it('one that says report, or nothing of it, locks nothing', () => {
+    for (const rules of [{ latet_rules: 1, leftovers: 'report' as const }, { latet_rules: 1, profile: 'max' as const }]) {
+      const locks = locksOf(view(floor(rules)))!
+      expect(locks.leftovers).toBe(false)
+      expect((lockLines(locks).data ?? []).map((line) => line.key)).not.toContain('ee.policy.lock.leftovers')
+    }
+  })
+})
+
 /** `key` in every language, written in each (never English left in another). */
 async function inEveryLanguage(key: string): Promise<void> {
   try {

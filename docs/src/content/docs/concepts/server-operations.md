@@ -466,7 +466,10 @@ another, otherwise 10, 20 and 30 seconds after each try and then once a minute, 
 instance, the next starting as one ends. The log says once when a space's index stops being used (`the vault
 index of <id> is not used (<why>): its lookups go to PostgreSQL until it is built again`) and once when it is
 used again. A vault past 16,777,216 prints, about eight million values, gets no index while its space lasts: its
-lookups go to PostgreSQL, and a new space of it tries once again. A person's vault kept before Latet 0.10.0,
+lookups go to PostgreSQL, and a new space of it tries once again. Since Latet 0.18.0 a vault's loose keys have prints
+too, which count in those 16,777,216: a phone number adds up to four, an IBAN or a card number two, a person one for
+each word of 3 letters or more of its fake (two or three). A vault whose words fit and whose words and loose keys do
+not gets an index of its words alone, and its loose keys are looked up in PostgreSQL. A person's vault kept before Latet 0.10.0,
 whose values have no words yet, is held whole in memory, as before, until its words and prints are made, once,
 on one instance; the person's space built after that works from PostgreSQL. 0.11 does not make any key's words
 again ([upgrading a server](../../applications/#upgrading-a-server)).
@@ -535,6 +538,35 @@ goes to the security team, values included
 ([Central approvals](../../enterprise/approvals/#new-in-requests)). To go back below 0.16.0, restore the
 copy taken before the upgrade, as for any release whose tables change. That copy holds the settings as
 they were before the move to `ask`, and an earlier release reads them.
+
+**To 0.18.0.** Latet 0.18.0's tables change. Migration 020 adds a table for the loose keys of every
+vault, a person's and an API key's (the keyed hashes by which
+[a model's answer](../../applications/#a-models-answer) finds a fake in another layout), and builds as
+it runs an index of each vault's entries by type: about 5 s for 2 million entries, 10 to 25 s for 10
+million, 1 to 2 minutes on slow disks; migration 021 adds each API key's setting `check_every_unmask`,
+off ([every unmask of a key, checked](../../applications/#every-unmask-of-a-key-checked)); migration 704 adds a
+column where each company approval keeps, sealed and apart from the approval, what its decision weighed (a renewal
+reads it, a read of the approvals never does), on every server, with or without a license. Stop every
+instance, run `latet server migrate` once with 0.18.0, and start them all with it. No instance of an earlier release may run on the new tables (one
+that came alive while the migration ran, which `latet server migrate` names before it exits 1): it
+waits for that index to save a new value, then writes no loose keys for the values it keeps and
+retires none for the fakes it forgets or gives anew, while the instances of 0.18.0 take a vault's
+keys as all made. Stop it, and start it with 0.18.0. After the start, the first instance that
+builds a space makes its vault's loose keys in the background, once, one instance at a time; until
+they are made, every text an unmask of that key checks is answered `not-checked`, with no fake
+restored from another layout. The same holds for an agent's conversations in that space: until its vault's
+keys are made, every answer in a conversation that holds a fake of a phone number, an IBAN, a card, a VAT
+number or an ID is reported `not-checked` (in the dashboard, the events and the SIEM), and stopped under
+`leftovers: hold`. An instance makes its vaults' keys one at a time, a waiting person's before a waiting API key's (one already under
+way ends first), so on an
+upgrade of many people the wait is that queue's: set a locked `hold` (an Enterprise policy) once the first
+are made, or expect such stops meanwhile. A fake retired before 0.18.0 (its value forgotten, or the fake given
+anew) has no loose keys, so a fake drawn later may share its letters and digits. Written as it was,
+the old fake is never restored, as its string stays retired; regrouped, in an old text, it could come
+back as the value of the newer fake. That takes an IBAN or a card number of 12 drawn characters or
+more, whose newer fake shares the old one's letters and digits with a chance near one in
+10<sup>12</sup>, or a newer fake that the call's `shown` holds: a phone number never comes back from
+another layout without `shown`.
 
 **A release that declares something approved before** (its changelog says so): replace every instance
 together. An instance of the older release still holds such a part for an approval, while the newer one
@@ -732,8 +764,11 @@ With Latet Enterprise's term sync, alert on each instance whose `latet_terms_mas
 synced terms, or masks older ones than the server holds.
 
 Every unmask through the applications API is an `apps.unmasked` entry of the administration log, with
-the token and how many values it restored, and every forget an `apps.forgotten` entry, with the token
-and how many values it took out of the key's vault; scan and mask are counted in the metrics only
+the token, how many texts it read and how many values it restored, and for a checked unmask how many
+places it listed where a fake may be left (`unrestored`, with the texts `not-checked` among them),
+and every forget an `apps.forgotten` entry,
+with the token and how many values it took out of the key's vault; scan and mask are counted in the
+metrics only
 (`latet_apps_texts_total` and `latet_apps_values_total`, by operation, and the requests as
 `latet_http_requests_total{kind="apps"}`), with no label for the key
 ([what the server records](../../reference/apps-api/#what-the-server-records)).

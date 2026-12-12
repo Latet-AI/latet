@@ -20,13 +20,14 @@ from ..test_upgrade_010 import _catalog
 
 TABLE = "latet.ee.migrations:500_approvals"  # the record's table: E5's hundred, after E4's 401_siem
 ENTERPRISE = "latet.ee.migrations:"
-# each later part's, in order (E6, 0.16.0, 0.17.0)
+# each later part's, in order (E6, 0.16.0, 0.17.0, 0.18.0)
 AFTER_E5 = (
     f"{ENTERPRISE}600_terms",
     f"{ENTERPRISE}700_new_parts",
     f"{ENTERPRISE}701_new_part_met",
     f"{ENTERPRISE}702_new_part_met_field",
     f"{ENTERPRISE}703_new_part_met_reopened",
+    f"{ENTERPRISE}704_approved_parts_weighed",
 )
 MARK = IdentityRef("u_markellisa", "Mark Ellis", "person")
 Asker = tuple[str, str, Literal["person", "key"]]  # whose space a row waits in: its id, name and kind

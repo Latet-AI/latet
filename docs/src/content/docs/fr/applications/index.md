@@ -65,7 +65,9 @@ printf 'Authorization: Bearer %s' "$(cat shop.key)" | curl -sS -H @- \
 ainsi le jeton n'apparaît pas dans la ligne de commande de curl, où d'autres utilisateurs de la
 machine pourraient le lire. Les valeurs factices sont celles de la clé : une autre clé, ou un autre
 serveur, en donne d'autres. Avec un jeton qui peut restaurer, le même texte envoyé à
-`/_latet/apps/v1/unmask` revient tel qu'il était, avec `"restored": 2`.
+`/_latet/apps/v1/unmask` revient tel qu'il était, avec `"restored": 2` ; envoyé avec
+`"check": true`, la réponse dit en plus, par un `unrestored` vide, qu'il n'y reste aucune valeur
+factice ([la réponse d'un modèle](#la-réponse-dun-modèle)).
 
 ## Clés d'API et jetons
 
@@ -99,7 +101,8 @@ avant. Aucun d'eux ne peut oublier : `forget` se donne à un jeton à part
 Le premier jeton de la clé a aussi une adresse pour les modèles, la
 [passerelle](../getting-started/server/#donner-une-clé-dapi-à-un-programme), et sert par elle les
 agents de la clé : `keys tokens` le signale par `serves agents (has an address)`, pour qu'il ne soit
-pas révoqué à la place d'un jeton ajouté avec les mêmes permissions. Un jeton créé avec `keys add-token` n'a pas d'adresse, quelles que soient ses
+pas révoqué à la place d'un jeton ajouté avec les mêmes permissions. Un jeton créé avec
+`keys add-token` n'a pas d'adresse, quelles que soient ses
 permissions, `--mask --unmask` compris : la passerelle et le bridge du plugin le refusent (403), et il
 appelle uniquement l'API pour les applications.
 
@@ -179,22 +182,231 @@ masqué par l'API puis envoyé à un modèle par la passerelle de Latet y est ma
 réponse du modèle revient avec les valeurs factices de l'API. C'est pourquoi une application RAG
 envoie le texte masqué directement au modèle et restaure la réponse par l'API ([RAG](rag/)).
 
+## La réponse d'un modèle
+
+La restauration remet en place une valeur factice là où le texte la contient telle qu'elle a été
+donnée, en majuscules ou en minuscules aussi, ou encodée dans un lien. Un modèle ne la réécrit pas
+toujours ainsi : il peut regrouper un IBAN par quatre, retirer l'indicatif international d'un numéro de
+téléphone, appeler une personne par son seul prénom, ou écrire le nom d'une ville dans sa propre
+langue. Une telle valeur factice n'est pas une fuite, puisque la vraie valeur n'a jamais atteint le
+modèle, mais laissée dans la réponse, elle donne à une personne ou à un fichier une valeur fausse : un
+client salué par le prénom de la valeur factice, un IBAN factice dans des instructions de paiement.
+
+Depuis Latet 0.18.0, une restauration peut être **vérifiée** : elle remet alors en place une telle
+valeur factice là où c'est sûr, dans la présentation que le modèle a choisie, et liste les endroits où
+une valeur factice peut encore se trouver. Une restauration est vérifiée quand elle envoie
+`"check": true` ou `shown` (ci-dessous), ou quand un administrateur fait vérifier chaque restauration
+de sa clé ([plus bas](#chaque-restauration-dune-clé-vérifiée)) ; toute autre est restaurée comme le
+faisait Latet 0.17, chaque résultat avec son texte et `restored` seulement, à la même vitesse. Une
+restauration vérifiée prend plus de temps : environ le double pour des lignes de journal
+([à quelle vitesse](#à-quelle-vitesse)).
+[Restaurer les réponses](../concepts/restoring-answers/#ce-qui-revient-ce-qui-est-signalé-ce-qui-nest-pas-détecté)
+donne le tableau de ce qui revient, de ce qui est listé et de ce qui n'est pas détecté, ici et dans
+les conversations des agents.
+
+Envoyez à côté des textes, dans `shown`, le texte masqué que le modèle a reçu pour chacun :
+
+```sh
+printf 'Authorization: Bearer %s' "$(cat support.token)" | curl -sS -H @- \
+  -H "Content-Type: application/json" \
+  -d '{"texts": ["Fait : le remboursement de tommaso.gallo@margie-6e5a.example part sur IT17 F394 5471 0873 2035 6678 487.",
+                 "Nous vous rappellerons au 351 555 0123."],
+       "shown": ["Remboursez la commande de tommaso.gallo@margie-6e5a.example sur IT17F3945471087320356678487, merci.",
+                 null]}' \
+  https://latet.acme.lan/_latet/apps/v1/unmask
+```
+
+```json
+{"results": [{"text": "Fait : le remboursement de mario.rossi@acme.it part sur IT60 X054 2811 1010 0000 0123 456.",
+              "restored": 2, "restored_parts": 0, "unrestored": []},
+             {"text": "Nous vous rappellerons au 351 555 0123.", "restored": 0, "restored_parts": 0,
+              "unrestored": [{"type": "PHONE", "class": "pii", "start": 26, "end": 38, "reason": "ambiguous"}]}]}
+```
+
+L'IBAN revient dans les groupes de quatre du modèle. Le numéro de téléphone du second texte, écrit sans
+indicatif international et envoyé sans texte masqué, peut être une valeur factice de la clé comme
+n'importe quel autre numéro : il reste tel qu'il est écrit, et son endroit est listé.
+
+**Ce qui revient d'une autre présentation.** Les valeurs factices des numéros de téléphone, des IBAN, des
+numéros de carte, des numéros de TVA et des numéros d'identité nationaux, écrites avec leurs lettres et
+leurs chiffres dans l'ordre (la clé compacte de la valeur factice) mais avec une autre casse ou d'autres
+séparateurs (espaces, tirets, points, barres obliques et parenthèses, un ou deux entre deux caractères,
+jamais un saut de ligne), et un numéro de téléphone aussi sans indicatif international. La valeur
+revient dans la présentation et la casse du modèle. Une valeur factice ne revient ainsi que si tout ceci
+est vrai, et elle est listée comme `ambiguous` sinon :
+
+- `shown` la contient, et au moins 8 de ses lettres et chiffres ont été tirés au hasard (ceux que Latet
+  garde de la valeur, comme l'indicatif international et le premier chiffre d'un numéro de téléphone,
+  ou qu'il calcule, comme les chiffres de contrôle, ne comptent pas) ; ou, là où `shown` ne la contient
+  pas, c'est un IBAN ou un numéro de carte avec au moins 12 caractères tirés, écrit avec toutes ses lettres et tous ses
+  chiffres : la plupart des IBAN et des numéros de carte, pas un IBAN de 15 caractères ni un numéro de
+  carte de 13 chiffres, et jamais un numéro de téléphone, un numéro de TVA ou un numéro d'identité. Une
+  suite de chiffres qui n'est à personne (un numéro de commande, une date) peut égaler par hasard les
+  chiffres d'une valeur factice courte, et reviendrait sinon comme le vrai numéro d'un autre client ;
+- sa clé compacte est celle des valeurs factices d'une seule valeur du coffre-fort de la clé (un même
+  numéro rencontré sous deux présentations compte pour un), et non celle d'une valeur que le coffre-fort
+  connaît ou d'une valeur factice qu'il a retirée ;
+- la suite ne contient aucune valeur que le coffre-fort connaît, de quelque type que ce soit, et a
+  autant de lettres et de chiffres que la valeur ;
+- aucune lettre ni aucun chiffre ne lui est collé, et aucun nombre ne la prolonge par-delà un séparateur
+  (`347 555 1234 99` est un numéro plus long).
+
+Avec `shown`, une personne dont il contient la valeur factice revient aussi par une partie du nom d'au
+moins 3 lettres écrite seule (`Bonjour Luca,` pour la valeur factice `Luca Ferri` donne le vrai
+prénom), avec le génitif anglais `'s`, sous la forme `Ferri, Luca`, ou après une initiale (`L. Ferri`
+donne la vraie initiale et le vrai nom). Une partie qui est un mot ordinaire ne revient jamais seule :
+avec la valeur factice `Luca Gentile`, `Gentile cliente` reste tel qu'il est écrit et, avec `shown`,
+est listé `name-part`. Sans `shown`, un nom ne revient qu'entier, car une partie seule peut être un mot
+ordinaire ou le nom d'une autre personne. Une partie que deux personnes de `shown` ont en commun, ou un
+numéro que deux valeurs revendiquent, n'est pas restaurée. Une formule devant un nom (`M.`, `Mme`,
+`Cher`) n'est jamais listée.
+
+**Mode données strict.** Sur une clé dont les règles masquent chaque valeur des documents JSON, des
+tableaux et des textes `data` ([mode données strict](../concepts/production-data/#mode-données-strict)),
+un code d'au moins 8 lettres et chiffres que `shown` contient revient aussi regroupé autrement, comme
+un IBAN, et un montant d'au moins 4 chiffres que `shown` contient revient par sa valeur quand le modèle
+l'a écrit avec d'autres séparateurs (`9.974,76` pour `9974.76`), dans la présentation du modèle. Le même
+montant arrondi ou tronqué (`9,975` ou `9974`) est listé `number` ; un montant de 3 chiffres ou moins
+n'est ni restauré ni listé.
+
+Une valeur factice sans chiffre n'a pas de clé compacte : une valeur sans chiffre dans un champ
+auquel vous donnez l'un de ces types (une colonne `iban` qui dit `PAIEMENT DIFFÉRÉ`, avec
+`{name: iban, type: IBAN}`) reçoit une valeur factice faite de lettres seules, qui ne revient que
+telle qu'elle a été donnée, et dans une autre présentation reste telle qu'elle est écrite, sans être
+listée.
+
+**Ce qui peut rester : `unrestored`.** Chaque résultat liste les endroits du texte rendu où une valeur
+factice de la clé peut encore se trouver, triés par leur début : `{"type", "class", "start", "end",
+"reason"}`, en points de code de ce texte. `type` et `class` sont ceux de la valeur que la valeur
+factice peut représenter, vides là où aucune n'est connue. Le texte à cet endroit n'est jamais donné, et
+chaque endroit a un seul motif :
+
+| Motif | Ce que c'est | Sans `shown` |
+| --- | --- | --- |
+| `ambiguous` | Une valeur factice dans une autre présentation qui n'est pas restaurée, car elle peut être celle d'une autre valeur ou ne pas être une valeur factice (un numéro de téléphone sans `shown`, un numéro que deux valeurs partagent), ou une partie d'un nom que deux personnes de `shown` ont en commun. | Listé |
+| `name-part` | Un mot d'au moins 3 lettres qui est une partie de la valeur factice d'une personne, non restauré. Avec `shown`, un mot que `shown` contient en clair n'est pas listé. | Listé pour les mots des valeurs factices de personnes, sauf un mot en minuscules et un mot ordinaire |
+| `digits` | Les 4 derniers chiffres ou plus d'une valeur factice que `shown` contient, sans le reste (`carte se terminant par 4821`). | Non vérifié |
+| `number` | Un montant du mode données strict que `shown` contient, d'au moins 4 chiffres, écrit arrondi ou tronqué (`9,975` ou `9974` pour `9974.76`). | Non vérifié |
+| `accents` | Un mot d'une valeur factice que `shown` contient, écrit avec d'autres accents ou sans (`Nicolo` pour `Nicolò`). | Non vérifié |
+| `translated` | Une ville de `shown` écrite sous son nom dans une autre langue (`Lucques` pour `Lucca`). | Non vérifié |
+| `not-checked` | Le texte, ou son entrée de `shown`, n'a pas pu être lu en entier : l'endroit couvre tout le texte rendu, avec `type` et `class` vides. | Listé |
+
+Un `unrestored` vide signifie que tout le texte a été vérifié et que rien n'a été trouvé. Chaque endroit
+reste tel que le modèle l'a écrit : faites lire un texte qui a des endroits par une personne avant qu'il
+n'atteigne un client ou un fichier.
+
+**`not-checked`.** Un appel ne consulte le coffre-fort de la clé que jusqu'à une certaine limite, et un
+texte lu en partie n'est jamais donné pour vérifié. Ses textes sont lus dans leur ordre, chacun suivi
+de son entrée de `shown`, et de leurs lettres et chiffres seules les suites qui contiennent un chiffre
+sont recherchées, car toute clé compacte en contient un. Un texte et son entrée de `shown` comptent
+ensemble. Un appel de 1 000 réponses ordinaires (environ 115 mots, chacune avec un montant, une date,
+une référence et un IBAN) est vérifié en entier, envoyées seules ou chacune avec son prompt comme
+`shown` (des instructions, les mêmes pour chaque texte ou propres à chacun, puis le message d'un client
+aussi long que la réponse). Des textes et des prompts plus longs ou plus variés en donnent moins.
+Au-delà de ce que l'appel consulte, un texte et tous ceux qui le suivent sont `not-checked`, restaurés
+sans aucune valeur factice remise en place depuis une autre présentation ; les textes lus avant
+restent vérifiés. Envoyez un texte très long dans un appel à lui seul, et envoyez moins de textes par
+appel quand des endroits `not-checked` reviennent. Une vérification qui a échoué rend `not-checked`
+chaque texte de l'appel, tout comme des textes si nombreux ou si longs que les
+recherches de l'appel sur les valeurs factices telles qu'elles ont été données dépassent leurs
+limites ; et il en va de même de chaque texte juste après la mise à jour vers la 0.18.0, tant que le
+serveur n'a pas créé les nouvelles clés du coffre-fort ([mettre à jour un serveur](#mettre-à-jour-un-serveur)).
+
+**`shown`.** Une liste aussi longue que `texts` : pour chaque texte, le texte masqué que le modèle a
+reçu, son prompt, ou `null` là où il n'y en a pas. Omettez la clé quand aucun texte n'en a :
+`"shown": null` est refusé (400). Une chaîne vide est une entrée comme une autre. `shown` compte dans la
+limite du corps de l'appel. Latet ne lit une entrée que pour les valeurs factices qu'elle contient
+telles qu'elles ont été données et pour les mots qu'elle contient en clair : rien d'elle n'est
+restauré, rendu, gardé ni journalisé. `shown` ajoute des restaurations et des vérifications pour les
+valeurs factices qu'il contient : chaque texte est toujours restauré à partir de tout le coffre-fort et
+vérifié, que `shown` soit donné ou non. Sans lui, un numéro de
+téléphone dans une autre présentation est listé au lieu d'être restauré, et dans un coffre-fort de
+nombreuses personnes la plupart des prénoms courants sont une partie d'une valeur factice, si bien
+qu'une réponse qui nomme quelqu'un, par exemple un membre du support qui signe d'un prénom, reçoit un
+endroit `name-part`. Avec lui, les mots qu'il contient en clair, comme ce prénom dans les instructions
+du modèle, ne sont pas listés.
+
+**Une entrée du même texte.** Chaque entrée doit être le texte masqué que le modèle a reçu pour ce
+texte-là. Une entrée erronée n'est repérée, comme `shown_mismatch` (ci-dessous), que là où la réponse
+contient une valeur factice entière de la clé que l'entrée ne contient pas. Une réponse qui n'en
+contient aucune, par exemple une qui appelle le client par son seul prénom, est lue comme si le modèle
+avait reçu l'entrée erronée : un prénom, ou un numéro dans une autre présentation, de la valeur factice
+d'un autre client peut y revenir comme la vraie valeur de ce client, et un mot que l'entrée erronée
+contient en clair n'est pas listé.
+
+**`shown_mismatch`.** Un résultat dit `"shown_mismatch": true` quand son texte contient une valeur
+factice entière de la clé que son entrée de `shown` ne contient pas : l'entrée n'est pas le texte masqué
+dont vient cette réponse (celui d'un autre élément, le texte en clair, une entrée vide). Là où il est
+signalé, le texte est restauré et vérifié comme sans `shown`, si bien que les parties des noms d'un
+autre texte n'y arrivent jamais. Un texte sans valeur factice et une entrée sans valeur factice
+correspondent : un ticket sans données personnelles n'est pas signalé. Sinon le champ est absent.
+
+**`restored_parts`.** Un résultat vérifié compte aussi les endroits où une partie de la valeur factice
+d'une personne est revenue seule (un prénom, un nom, une initiale avec le nom) : `Bonjour Luca` et
+`merci, Luca` dans un même texte en font deux, là où `restored` compte cette personne une fois. Une
+partie ne revient seule que pour les personnes de `shown` : une application qui veut faire lire une
+telle réponse par une personne d'abord l'envoie en revue quand le nombre dépasse 0, comme le fait
+l'option *A Name Used Alone* du nœud n8n.
+
+**Demandez au modèle de garder les valeurs telles quelles.** Latet n'ajoute rien au prompt d'un modèle.
+Une ligne comme celle-ci, dans votre propre prompt, laisse moins de valeurs factices à restaurer ou à
+lister :
+
+```text
+Recopie les noms, numéros, adresses e-mail et IBAN exactement comme ils sont écrits ; ne les reformate pas et ne les traduis pas.
+```
+
+`latet-client` 0.2.0 demande la vérification à chaque restauration, envoie `shown` et lit ces champs
+([RAG](rag/)), et les nœuds n8n de la version 2 font de même et envoient un élément qui peut contenir
+une valeur factice vers une sortie Needs Review ([n8n](n8n/)). Un serveur antérieur à Latet 0.18.0 ne
+rend ni `unrestored`, ni `restored_parts`, ni `shown_mismatch`.
+
+### Chaque restauration d'une clé, vérifiée
+
+Une application écrite pour Latet 0.17, comme un nœud n8n de la version 1 ou `latet-client` 0.1.0,
+n'envoie ni `check` ni `shown` : sa restauration n'est pas vérifiée, donc une valeur factice que le
+modèle a réécrite reste dans le texte, sans que rien ne le dise. Un administrateur peut faire vérifier
+chaque restauration de sa clé, sans changer l'application :
+
+```sh
+latet server --server https://latet.acme.lan keys check-every-unmask "Shop" on
+```
+
+Chaque restauration de la clé restaure alors comme le fait `"check": true`, et rend `unrestored` ; un
+client plus ancien lit le texte et `restored`, et laisse les autres champs de côté, si bien qu'un
+endroit où une valeur factice peut rester passe sans que personne le voie. Préférez un client qui les
+lit : servez-vous de ce réglage le temps de passer à un tel client. `off` le retire. `keys list`
+signale une telle clé par `checks every unmask`, chaque instance applique le changement en quelques
+secondes, et le journal d'administration l'inscrit (`key.updated`, avec `check_every_unmask`).
+
 ## Qui peut apprendre quoi
 
 **La restauration** donne les vraies valeurs des valeurs factices de la clé, quel que soit l'appel ou la
 conversation de la clé qui les a créées, même celles de l'an dernier. Elle n'atteint ni les valeurs
 factices d'une autre clé ni celles d'une personne : le texte qui n'est pas une valeur factice de la clé
-reste tel quel. Le nom d'une personne ne revient qu'entier : une de ses parties seule (un prénom) peut
-être un mot ordinaire, ou le nom d'une autre personne, et reste tel quel. Chaque restauration est
-inscrite dans le journal d'administration avant l'envoi de sa réponse (`apps.unmasked`, avec le jeton,
-le nombre de textes et le nombre de valeurs ; jamais un texte ni une valeur), et un journal qui ne peut
-pas l'inscrire refuse l'appel (503). Le premier jeton de la clé, qui peut analyser, masquer et
+reste tel quel. Le nom d'une personne ne revient qu'entier, ou par une partie là où le `shown` de
+l'appel contient la valeur factice de cette personne : une de ses parties seule (un prénom) peut être
+un mot ordinaire, ou le nom d'une autre personne. Chaque restauration est inscrite dans le journal
+d'administration avant l'envoi de sa réponse (`apps.unmasked`, avec le jeton et des nombres : les
+textes et les valeurs restaurées, et pour une restauration vérifiée les textes envoyés avec `shown`,
+les valeurs restaurées depuis une autre présentation, les parties de noms restaurées seules, les
+endroits listés dans `unrestored`, les textes `not-checked` et ceux avec `shown_mismatch` ; jamais un
+texte ni une valeur), et un journal qui ne peut pas l'inscrire refuse
+l'appel (503). Le premier jeton de la clé, qui peut analyser, masquer et
 restaurer, sert aussi des agents par la passerelle : les originaux sont remis en place dans leurs réponses
 comme pour tout agent, sans entrée du journal d'administration à chaque remise en place. Un jeton créé avec
 `keys add-token` ne le fait jamais : chacune de ses restaurations est une entrée `apps.unmasked`.
 Donnez `unmask` aux outils des
 personnes qui peuvent voir les vraies données, et lisez le journal avec
 `latet server log --action apps.unmasked`.
+
+**Ce que révèle `unrestored`.** Un jeton qui ne peut que restaurer y apprend quels mots d'un texte sont
+une partie de la valeur factice d'une personne de la clé (`name-part`), et qu'un numéro peut être une de
+ses valeurs factices dans une autre présentation (`ambiguous`) : jamais laquelle, ni pourquoi elle n'a
+pas été restaurée, car chaque endroit a un seul motif et rien de plus. C'est peu à côté de ce que le
+même jeton peut déjà faire : restaurer une liste de valeurs factices devinées et voir lesquelles
+reviennent. `shown` ne lui donne rien de plus : les parties d'un nom qu'il fait revenir, le jeton les
+obtient en restaurant le nom entier.
 
 **Le masquage aussi révèle quelque chose.** Avec un jeton qui peut masquer et un accès aux journaux
 masqués, quelqu'un peut confirmer une supposition : masquer `mario.rossi@acme.it` et chercher sa
@@ -234,7 +446,11 @@ valeur factice, et PostgreSQL n'est pas interrogé pour lui. Les valeurs et les 
 les mots en ont une sont lues dans PostgreSQL, toutes celles de l'appel en une fois, et chacune est
 déchiffrée et comparée au texte avant de masquer ou de restaurer quoi que ce soit, car deux mots
 peuvent avoir la même empreinte. Ni les empreintes ni l'index des mots dans PostgreSQL ne
-contiennent un mot en clair. Avant chaque appel, l'instance lit dans PostgreSQL le
+contiennent un mot en clair. Depuis Latet 0.18.0, les empreintes contiennent aussi les clés compactes
+du coffre-fort, par lesquelles une restauration vérifiée trouve une valeur factice dans une autre
+présentation ([la réponse d'un modèle](#la-réponse-dun-modèle)) : une suite sans empreinte n'est celle
+d'aucune entrée, et PostgreSQL n'est interrogé que pour les autres. Avant chaque appel, l'instance lit
+dans PostgreSQL le
 compteur de modifications de la clé et reprend ce que les autres instances ont gardé ou oublié
 depuis : une valeur gardée sur une instance avant le début d'un appel est donc trouvée par cet appel
 sur n'importe quelle autre, même quand le message qui l'annonçait s'est perdu. Une clé qui a peu de
@@ -287,7 +503,8 @@ chaque instance.
 validation qui n'atteint pas PostgreSQL) ne conserve aucune de ses nouvelles valeurs quand il tenait
 pour elles l'une des transactions de l'instance, trois à la fois avec le `database_pool` par défaut :
 l'espace de la clé les oublie. Quand ces transactions étaient toutes prises, l'appel a conservé chaque nouvelle
-valeur au fur et à mesure, et celles-ci restent dans le coffre-fort de la clé. Une erreur après le masquage, dans la relecture locale ou en préparant la
+valeur au fur et à mesure, et celles-ci restent dans le coffre-fort de la clé. Une erreur après le
+masquage, dans la relecture locale ou en préparant la
 réponse, survient après la validation : les nouvelles valeurs de l'appel restent aussi. Masquer à
 nouveau les textes est sans risque dans tous les cas : une valeur que le coffre-fort a conservée garde
 sa valeur factice, et une valeur qu'il a oubliée en reçoit de nouveau une. Un agent de la même clé qui
@@ -308,9 +525,16 @@ restauration ultérieure ne remplacera.
   coffre-fort est construit jusqu'à 16 777 216 empreintes, environ huit millions de valeurs du type
   que mesure [à quelle vitesse](#à-quelle-vitesse) : au-delà, aucun index n'est construit tant que
   l'espace de la clé dure, et ses appels cherchent leurs mots dans PostgreSQL seul, plus lentement.
+  Depuis Latet 0.18.0, les clés compactes y comptent aussi : un numéro de téléphone ajoute jusqu'à
+  quatre empreintes, un IBAN ou un numéro de carte deux, une personne une pour chaque mot d'au moins 3
+  lettres de sa valeur factice (deux ou trois). Un coffre-fort dont les mots tiennent, mais pas les mots
+  avec les clés compactes, reçoit un index de ses seuls mots, et ses clés compactes sont cherchées dans
+  PostgreSQL.
 - **Un appel** prend au plus 1 000 textes et l'`apps_request_mb` du serveur (8 Mio si ses réglages ne
-  disent pas autre chose, jamais plus que son `max_request_mb`) : un appel attend en mémoire le thread
-  de la clé, et `latet-client` découpe une liste plus longue en appels de 8 Mio au plus. Les textes dont les mots nomment plus de 100 000 valeurs ou valeurs factices
+  disent pas autre chose, jamais plus que son `max_request_mb` ; le `shown` d'une restauration y
+  compte) : un appel attend en mémoire le thread
+  de la clé, et `latet-client` découpe une liste plus longue en appels de 8 Mio au plus. Les textes
+  dont les mots nomment plus de 100 000 valeurs ou valeurs factices
   du coffre-fort sont refusés en entier avec 422, en mots fixes qui ne nomment aucune valeur : rien
   de l'appel n'est masqué ni restauré, envoyez donc moins de textes par appel. Un 503 est autre
   chose : un stockage du serveur (PostgreSQL, Valkey) n'a pas répondu, ou les réglages de la clé
@@ -360,11 +584,25 @@ d'une clé](#le-coffre-fort-dune-clé)), qui occupent environ 15 Mo pour un mill
 appels de la clé cherchent leurs mots dans PostgreSQL seul : lors d'une mesure antérieure avec Latet 0.11,
 empreintes désactivées, la clé de 200 000 valeurs a masqué 494 lignes par seconde et en a restauré 1 382. Chaque
 appel lit d'abord le compteur de modifications de la clé, 0,51 ms en médiane, et reprend ce qui a changé depuis
-: 1,87 ms pour une nouvelle valeur et 2,11 ms pour 100, en médiane aussi.
+: 1,87 ms pour une nouvelle valeur et 2,11 ms pour 100, en médiane aussi. Depuis Latet 0.18.0, l'index contient
+aussi les empreintes des clés compactes du coffre-fort ([limites](#limites)), qu'un coffre-fort d'adresses comme
+celui-ci n'a pas : un coffre-fort de numéros de téléphone ou d'IBAN occupe davantage.
 
 Dans un appel de textes déjà masqués, seuls les nouveaux sont relus, mais chacun des autres est
 encore cherché et comparé à ce que la clé a masqué : 500 textes déjà masqués et un nouveau ont pris
 168 ms, le nouveau seul 6,1 ms (médianes de trois exécutions).
+
+Une restauration vérifiée ([la réponse d'un modèle](#la-réponse-dun-modèle)) lit davantage que les
+valeurs factices telles qu'elles ont été données. Mesuré avec Latet 0.18.0 sur la même machine, avec
+une clé de 200 000 valeurs, les lignes et les documents décrits plus haut, face à la version
+précédente, en trois tours (médianes de trois) : une restauration non vérifiée a donné 2 775 lignes
+par seconde, un appel de 500 lignes en 178 ms et un document en 32 ms (la version précédente : 2 970,
+166 et 32) ; vérifiée, 1 278 lignes par seconde, 376 ms et 47 ms. Un appel de 100 réponses d'environ
+115 mots, chacune avec son prompt comme `shown`, a pris 362 ms, là où la version précédente restaurait
+les mêmes réponses en 69 ms. Un appel de masquage qui garde 100 nouveaux IBAN a pris 900 ms, contre
+672 : chaque nouvelle valeur factice d'un numéro de téléphone, d'un IBAN, d'un numéro de carte, d'un
+numéro de TVA ou d'un numéro d'identité est vérifiée dans PostgreSQL au moment où elle est tirée, pour
+qu'elle ne prenne jamais la clé compacte d'une autre entrée.
 
 Sur une machine Linux, les workers s'additionnent. Mesuré dans Docker sur la même machine (une
 machine virtuelle Linux de 20 processeurs et 16 Go, PostgreSQL 18.6 et Valkey 9.1.2 dans des
@@ -440,3 +678,17 @@ tables, une valeur qu'écrit une instance plus ancienne est trouvée par les plu
 qu'elles la gardent en mémoire, mais pas dans PostgreSQL avant que l'espace de la clé soit
 reconstruit. Quand l'API pour les applications est utilisée, arrêtez chaque instance plus ancienne
 avant que les nouvelles démarrent, même quand les tables ne changent pas.
+
+Latet 0.18.0 change aussi les tables : la migration 020 ajoute une table pour les clés compactes des
+coffres-forts (celles par lesquelles [la réponse d'un modèle](#la-réponse-dun-modèle) trouve une valeur
+factice dans une autre présentation) et un index des entrées de chaque coffre-fort par type, qu'elle
+construit en s'exécutant : environ 5 s pour 2 millions d'entrées, 10 à 25 s pour 10 millions, 1 à 2
+minutes sur des disques lents ; la migration 021 ajoute à chaque clé d'API le réglage
+`check_every_unmask`, désactivé. Arrêtez chaque instance, exécutez `latet server migrate` une fois avec la
+0.18.0, puis démarrez-les toutes avec elle
+([mettre à jour](../concepts/server-operations/#mettre-à-jour-et-ajouter-des-instances)). La première
+instance qui construit l'espace d'une clé crée ensuite les clés compactes de son coffre-fort en arrière-plan,
+une fois. Tant qu'elles ne sont pas créées, chaque texte qu'une restauration de cette clé vérifie reçoit
+`not-checked`, sans aucune valeur factice remise en place depuis une autre présentation, et une
+restauration non vérifiée fonctionne comme avant : pendant ce temps, un workflow n8n avec Unmask dans
+la version 2 du nœud envoie ses éléments vers Needs Review.

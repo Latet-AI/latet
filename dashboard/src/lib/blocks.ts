@@ -1,8 +1,9 @@
 // Why a request was stopped, in the terms the exchange page explains it: what happened, what it
 // meant for you, and what you can do.
 
-import type { ExchangeDetail, Leak, ReviewDetail, Slot } from '../api/types'
+import type { ExchangeDetail, ExchangeSummary, Leak, ReviewDetail, Slot } from '../api/types'
 import { isBlocked, parseFlags } from './flags'
+import { LEFTOVER_REASONS, leftoverReason, type LeftoverReason } from './leftovers'
 
 export type BlockKind =
   | 'review' // Claude Code's auto mode reviewer would have received identity details or a secret
@@ -17,6 +18,7 @@ export type BlockKind =
   | 'toolInput' // a value in clear in a tool's parameter schema or input examples, which nothing masks in Claude Code
   | 'outbound' // a tool that runs outside this computer would have got a stand-in
   | 'newParts' // it carried something Latet does not know yet: waiting for approval, refused, or no card opened
+  | 'held' // the rule hold stopped the answer at a tool call where a fake may be left: the request went, masked
   | 'other' // Latet could not handle it (an unreadable body, masking failed)
 
 /** How a wait in the Live Reviewer ended; `changed`: approved by your company's security team, then withheld as it
@@ -66,6 +68,23 @@ export interface BlockExplanation {
   given: string | null
   /** The values that stopped the request are marked in its blocks: the page can point at them. */
   marked: boolean
+  /** The rule hold: the reasons of the places in the answer it stopped, in the reasons' order (`leftovers`). */
+  held: LeftoverReason[]
+}
+
+// The code of an exchange the rule hold stopped at a tool call (gateway/forward.py, bridge/api.py: HELD_CODE).
+export const HELD_CODE = 'leftover-held'
+
+/** Whether the rule hold stopped this exchange because Latet could not read its answer, or a tool call of it, whole
+ * to check it: its only places are `not-checked`, so no fake was seen in it (the same block code). */
+export function heldUnread(why: Pick<BlockExplanation, 'kind' | 'held'>): boolean {
+  return why.kind === 'held' && why.held.length > 0 && why.held.every((reason) => reason === 'not-checked')
+}
+
+/** Whether the rule hold stopped this exchange: an answer at a tool call, or a tool's input the plugin denied. The
+ * request went, masked: nothing about it was stopped. By its code, which the summary keeps whatever the history. */
+export function isHeld(summary: Pick<ExchangeSummary, 'block_reason'>): boolean {
+  return summary.block_reason === HELD_CODE
 }
 
 const DETAIL_ORDER: ReviewDetail[] = ['user_name', 'paths', 'host_name', 'git_author']
@@ -131,6 +150,12 @@ export function givenReason(detail: ExchangeDetail): string | null {
   return inWords(detail.sensitive?.block_reason) ?? inWords(detail.block_reason) ?? inWords(detail.summary.block_reason)
 }
 
+/** The reasons of the places counted in an exchange's answer (`leftovers`), each once, in the reasons' order. */
+function heldReasons(summary: Pick<ExchangeSummary, 'leftovers'>): LeftoverReason[] {
+  const found = new Set(Object.keys(summary.leftovers ?? {}).map(leftoverReason))
+  return LEFTOVER_REASONS.filter((reason) => found.has(reason))
+}
+
 /** Why the request of this exchange was stopped; null when it was not. */
 export function explainBlock(detail: ExchangeDetail): BlockExplanation | null {
   const { summary, leaks } = detail
@@ -152,12 +177,14 @@ export function explainBlock(detail: ExchangeDetail): BlockExplanation | null {
     partsLimit: null,
     given,
     marked: stoppedValues(leaks).some((value) => shown.has(value.block)),
+    held: heldReasons(summary),
   }
   const plugin = summary.transport === 'plugin'
   // By its code, never its words: the summary keeps the code, and the agent's words say nothing the page needs.
   const parts = (summary.block_reason && PARTS_CODES[summary.block_reason]) || null
   let kind: BlockKind
-  if (outboundTools(summary.flags).length > 0) kind = 'outbound'
+  if (isHeld(summary)) kind = 'held'
+  else if (outboundTools(summary.flags).length > 0) kind = 'outbound'
   else if (parts) kind = 'newParts'
   else if (leaks.length === 0 && uninspected.length > 0)
     kind = reason.includes('images: block') ? 'imagesSetting' : reason.includes('images: mask') ? 'imagesMask' : 'uninspected'

@@ -107,6 +107,34 @@ def test_a_group_is_never_named_as_another_groups_id_and_a_name_taken_is_not_quo
     assert people.group(payments.id) == payments and people.group("g_abcdefghij") is None
 
 
+def test_a_group_is_never_named_as_a_persons_id(cluster):
+    """The branch security review's Low 3: a body's subject shaped like an identity's id names a person alone, so a
+    group of that name would be one nobody can name by it; no group takes such a name, made, renamed, by hand, through
+    SCIM or for a sign-in (``group_name``), whatever its case."""
+    people = cluster.people
+    alice, _code = cluster.server.identities.add_person("Alice Rossi", "alice.rossi@acme.com")
+    payments = people.add_group("Payments", actor=BY_HAND)
+    for name in (alice.id, alice.id.upper(), "u_abcdefghij"):
+        with pytest.raises(ValueError, match="shaped like a group's id or a person's id"):
+            people.add_group(name, actor=BY_HAND)
+        with pytest.raises(ValueError, match="shaped like a group's id or a person's id"):
+            people.add_group(name, source="scim", actor="scim:s_tests")
+        with pytest.raises(ValueError, match="shaped like a group's id or a person's id"):
+            people.update_group(payments.id, name, None, actor=BY_HAND)
+    assert people.group(payments.id) == payments and [group.id for group in people.groups()] == [payments.id]
+    assert people.add_group("u_abcdefghijk", actor=BY_HAND).name == "u_abcdefghijk"  # longer than an id: a name
+
+
+def test_a_sign_in_mapping_saved_before_a_persons_id_was_refused_still_applies(cluster):
+    """A mapping saved before a group's name shaped like a person's id was refused still reads
+    (``settings.mapping_problem`` refuses it at its next save, never at a read): its sign-ins make and join that group
+    as before, which a subject shaped like that id never names (``people_api.subject_of``: the person alone)."""
+    people, emily = cluster.people, _emily(cluster)
+    people.apply_claims(emily.id, ["payments-leads"], {"payments-leads": "u_abcdefghij"})
+    [made] = people.groups_of(emily.id)
+    assert (made.name, made.source) == ("u_abcdefghij", "oidc")
+
+
 def test_a_member_is_a_person_of_a_group_of_this_server(cluster):
     people, emily = cluster.people, _emily(cluster)
     key, _secret = cluster.server.identities.add_key("Billing CI")

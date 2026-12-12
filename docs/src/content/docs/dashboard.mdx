@@ -61,7 +61,8 @@ flags such as *Blocked*, *Not inspected* (a request an earlier version sent with
 *Project claimed*, *Image: masked*, *Withheld* (the
 [dump guard](../concepts/production-data/#the-dump-guard)), *From the history* (a conversation that
 began before Latet was on: see [Troubleshooting](../troubleshooting/#every-request-of-a-conversation-is-blocked)),
-*Auto mode review* or *Unknown route*.
+*Fake may be left* (see [Restoring answers](../concepts/restoring-answers/)), *Auto mode review* or
+*Unknown route*.
 
 ### Request detail
 
@@ -86,12 +87,19 @@ exchange of a [project](../concepts/projects/), these apply to *This project* (t
 wrote it and as your agent received it, tool calls included. Credentials in headers are never
 recorded.
 
+Where the model wrote something that may be a fake in another form, which Latet left as written
+rather than guess the real value, a note above the answer says in how many places and for which
+reasons, and each place is marked in both panes of the answer, with its reason: click one to read
+what it means ([restoring answers](../concepts/restoring-answers/#in-the-dashboard)).
+
 In client mode (Claude Code), the plugin masks text before the daemon sees it: the daemon records
 the request exactly as it left, and rebuilds the originals from the vault for you to compare.
 
 <Screenshot name="exchange" alt="One exchange: each block of the request as it is on this machine, next to what was sent to the model, with every masked value highlighted" caption="An exchange: the original on the left, what the model received on the right." />
 
 <Screenshot name="inspector" alt="A masked value clicked: its type, the rule that found it, the real value, and Always mask or Not sensitive for this project or everywhere" caption="Click a masked value: what it is, which rule found it, and what to do about it." />
+
+<Screenshot name="leftover" alt="An exchange's answer with a note that a fake may be left in one place, for the reason Last digits, and that place marked in the answer as the model wrote it and as the agent got it" caption="A fake may be left: the note above the answer, and the place marked with its reason." />
 
 ### After sending
 
@@ -310,7 +318,9 @@ countries whose ID numbers to recognise, your custom terms and
 [recognizers](../concepts/custom-recognizers/) (with a *Try it* panel), allow lists and policies,
 [production data](../concepts/production-data/) (strict data mode, field rules, the dump guard,
 [images](../concepts/images/) and text recognition, and how
-[new request members](../getting-started/upgrading-to-0-11/#new-members-and-values) are read), the [local reviewer](../concepts/llm-review/) (with your guidance, its own
+[new request members](../getting-started/upgrading-to-0-11/#new-members-and-values) are read, and
+whether a [tool call where a fake may be left](../concepts/restoring-answers/#hold-a-tool-call) is
+held), the [local reviewer](../concepts/llm-review/) (with your guidance, its own
 instructions shown read-only as they are sent, *Try it* on a sample or a text of yours, and *Draft
 from a description* for recognizers), local name detection, what Claude Code's
 [auto mode reviewer](../agents/claude-code/) may

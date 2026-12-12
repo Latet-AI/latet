@@ -217,7 +217,10 @@ Berechtigungen es auch hat, und ruft nur die API für Anwendungen auf, wo jedes 
 Administrationsprotokoll steht. Sobald ein Schlüssel mehrere Tokens hat, braucht
 `keys rotate` die Option `--token` mit der ID, die `keys tokens` auflistet, und
 `keys tokens "Billing CI" --revoke TOKEN_ID` stoppt eines. `keys limit "Billing CI" 1000000` gibt dem
-Tresor des Schlüssels eine eigene Grenze, über oder unter dem `vault_limit` des Servers.
+Tresor des Schlüssels eine eigene Grenze, über oder unter dem `vault_limit` des Servers, und
+`keys check-every-unmask "Billing CI" on` lässt jede Wiederherstellung des Schlüssels prüfen, für eine
+für Latet 0.17 geschriebene Anwendung
+([jede Wiederherstellung eines Schlüssels, geprüft](../../applications/#jede-wiederherstellung-eines-schlüssels-geprüft)).
 
 ## Gemeinsame Einstellungen und Regeln von API-Schlüsseln festlegen
 

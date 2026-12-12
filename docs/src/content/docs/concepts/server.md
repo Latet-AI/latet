@@ -125,6 +125,29 @@ Every vault keeps the keyed hash of each fake it retired (a forgotten value's, o
 that no other value is given it: it shows how many fakes were retired, never which. Valkey uses keyed names, encrypted sensitive payloads and signed
 coordination messages.
 
+Since Latet 0.18.0 every vault also keeps loose keys, by which a checked unmask and an agent's
+conversation find a fake that a model wrote in another layout
+([restoring answers](../restoring-answers/)). For each entry of a phone number, an IBAN, a card
+number, a VAT number or a national ID: the keyed hashes of the letters and digits of its fake and of
+its value, in order, and of a phone number's national number, without its country code, each where
+it holds a digit; a fake's row also keeps the keyed hash of its value's letters and digits, so that
+two entries of one value in two layouts read as one. For each person: the keyed hash of each word of
+3 letters or more of the fake, never of the value. Each kind of key (a fake's or a value's, a whole
+number or a national one, a part of a name) is hashed under a label of its own, so two kinds never
+give one hash. A fake that leaves its entry (its value forgotten, or the fake given anew) keeps its
+keys as retired rows of no entry, so that no new fake takes them. An entry whose keys cannot be made
+(one that does not open, a person whose fake has no word of 3 letters or more, a fake and a value of
+letters alone) has one row that no key gives, so that the count of the entries whose keys are made
+can be complete. These rows hold no value and no fake. Each has its print, as a word's row has, under
+a key of its own kind, with the count of the change that wrote it last: the instances hold the prints
+in memory and ask PostgreSQL only for a key that has one. From the rows a database reader learns,
+within one identity, which entries hold one number written in different layouts, which the hashes
+of their words do not show; which persons' fakes share a first or a last name; how many keys each
+entry has, and of which kinds, as each row's kind is in clear (a value's key of kind
+`value-national` says its real phone number was written with `+` or `00`); how many fakes were retired with theirs; and from the counts, which rows changed and in
+what order. The prints show no more than the hashes do. As with the words, the hashes and the prints
+are made with a key of the identity's own: another identity's of the same number differ.
+
 Encryption at rest does not hide originals from the running server or its operator.
 Authorized dashboard views receive originals in the browser. An administrator can issue
 a person's enrollment code and use it to access that person's dashboard; this operation

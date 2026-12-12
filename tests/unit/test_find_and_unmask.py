@@ -10,7 +10,7 @@ from latet.engine import pipeline
 from latet.engine.build import build, build_masker
 from latet.engine.masker import MaskReport
 from latet.engine.pipeline import Engine, Scope, Session
-from latet.engine.rehydrate import restores_for
+from latet.engine.rehydrate import StreamRehydrator, restore_text, restores_for
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, Vault
 from latet.gateway.mediate import LiveItem, Mediator
@@ -147,16 +147,16 @@ def test_unmask_restores_no_name_part(engine):
         etype="PERSON",
         eclass=EntityClass.NER,
         original="Mario Rossi",
-        surrogate="Laura Bianchi",
+        surrogate="Laura Rinaldi",
         counter=0,
         created=0.0,
         rule="ner",
     )
     engine.vault.learn(person)
-    assert "Bianchi" in {r.pattern for r in restores_for([person])}  # a conversation shown the name restores its parts
-    assert "Bianchi" not in {r.pattern for r in restores_for([person], parts=False)}
-    assert engine.unmask("Bianchi called") == ("Bianchi called", 0)
-    assert engine.unmask("Laura Bianchi called, LAURA BIANCHI too") == ("Mario Rossi called, MARIO ROSSI too", 1)
+    assert "Rinaldi" in {r.pattern for r in restores_for([person])}  # a conversation shown the name restores its parts
+    assert "Rinaldi" not in {r.pattern for r in restores_for([person], parts=False)}
+    assert engine.unmask("Rinaldi called") == ("Rinaldi called", 0)
+    assert engine.unmask("Laura Rinaldi called, LAURA RINALDI too") == ("Mario Rossi called, MARIO ROSSI too", 1)
 
 
 def test_unmask_restores_a_one_word_name_as_it_was_given_only(engine):
@@ -177,6 +177,77 @@ def test_unmask_restores_a_one_word_name_as_it_was_given_only(engine):
     assert {r.pattern for r in restores_for([person])} == {"Anna", "ANNA", "anna"}
     assert {r.pattern for r in restores_for([person], parts=False)} == {"Anna"}
     assert engine.unmask("Anna called; anna and ANNA did not") == ("Mario called; anna and ANNA did not", 1)
+
+
+def test_a_first_name_two_people_share_stays_as_the_fake(engine):
+    """Design §1, "One pass, conflicts refused": a conversation shown two persons whose fakes share the first name
+    `Paolo` restores the name alone to neither (it once became the first's), and each full name to its own."""
+    people = [
+        Entity(
+            id=engine.vault.entity_id("PERSON", original),
+            etype="PERSON",
+            eclass=EntityClass.NER,
+            original=original,
+            surrogate=fake,
+            counter=0,
+            created=0.0,
+            rule="ner",
+        )
+        for original, fake in (("Mario Rossi", "Paolo Rizzo"), ("Luca Bianchi", "Paolo Zorzi"))
+    ]
+    for person in people:
+        engine.vault.learn(person)
+    session = Session("s", kept=False)
+    engine.show(session, [person.id for person in people])
+    for json_mode in (False, True):
+        restores = engine.restores(session, json_mode)
+        assert restore_text("Ciao Paolo", restores) == ("Ciao Paolo", [])
+        assert restore_text("Paolo Rizzo e Paolo Zorzi", restores) == (
+            "Mario Rossi e Luca Bianchi",
+            [people[0].id, people[1].id],
+        )
+        assert restore_text("Rizzo e Zorzi", restores)[0] == "Rossi e Bianchi"  # the parts no one else claims
+
+
+def test_ordinary_word_never_restored_as_a_name(engine):
+    """Review Focus 1 (design revision item 13): a conversation shown a person whose fake holds an ordinary word
+    (`Green`, `Gentile`) leaves that word as the model wrote it, where it once became the real surname; the whole fake,
+    and a part that is no ordinary word, come back as before. The gateway and the plugin restore so
+    (``Engine.restores``)."""
+    people = [
+        Entity(
+            id=engine.vault.entity_id("PERSON", original),
+            etype="PERSON",
+            eclass=EntityClass.NER,
+            original=original,
+            surrogate=fake,
+            counter=0,
+            created=0.0,
+            rule="ner",
+        )
+        for original, fake in (("John Smith", "Oliver Green"), ("Marco Rossi", "Luca Gentile"))
+    ]
+    for person in people:
+        engine.vault.learn(person)
+    session = Session("s", kept=False)
+    engine.show(session, [person.id for person in people])
+    for json_mode in (False, True):
+        restores = engine.restores(session, json_mode)
+        assert restore_text("Click the Green button", restores) == ("Click the Green button", [])
+        assert restore_text("Gentile cliente, la pratica di Luca Gentile", restores)[0] == (
+            "Gentile cliente, la pratica di Marco Rossi"
+        )
+        assert restore_text("Oliver Green wrote it. Thanks, Oliver", restores)[0] == "John Smith wrote it. Thanks, John"
+    # Streamed, as the gateway restores an answer: the same at every cut, and a character at a time.
+    restores = engine.restores(session, False)
+    text = "Click the Green button, Oliver Green. Gentile cliente"
+    restored = "Click the Green button, John Smith. Gentile cliente"
+    for cut in range(len(text) + 1):
+        stream = StreamRehydrator(restores)
+        assert stream.feed(text[:cut]) + stream.feed(text[cut:]) + stream.flush() == restored, cut
+    stream = StreamRehydrator(restores)
+    assert "".join(stream.feed(c) for c in text) + stream.flush() == restored
+    assert stream.restored == [people[0].id]
 
 
 def test_a_session_not_kept_writes_no_conversation(engine, monkeypatch):

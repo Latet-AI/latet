@@ -233,7 +233,7 @@ function ResponsePart({ detail }: { detail: ExchangeDetail }) {
   return (
     <>
       <p className="text-meta text-ink-3">{t('tutorial.shown.response')}</p>
-      <ResponseView response={detail.response} known={known} footnotes mode={detail.summary.mode} />
+      <ResponseView response={detail.response} known={known} footnotes mode={detail.summary.mode} leftovers={detail.summary.leftovers} />
     </>
   )
 }

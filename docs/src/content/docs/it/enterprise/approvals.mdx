@@ -115,10 +115,10 @@ Con `--changes security`, disattivarlo riduce la protezione, quindi anche questo
   testo; approvare spetta al team di sicurezza.
 - **Un salvataggio nella dashboard** che riduce la protezione non si applica: attende come le altre modifiche, e la
   pagina lo dice, con le impostazioni in uso nel modulo.
-- **In Claude Code,** la riga di stato dice *waiting for your company's security team to approve it*, e un messaggio
-  dice una volta per sessione chi esamina i testi, o che per ora nessuno può decidere. Non serve nessuna dashboard
-  aperta. Gli agenti che passano dagli indirizzi del server attendono allo stesso modo, e a Claude Code che lavora con il
-  token di una chiave API viene detto lo stesso.
+- **In Claude Code,** la riga di stato dice *waiting for your company's security team to approve it* (in attesa che il
+  team di sicurezza della tua azienda lo approvi), e un messaggio dice una volta per sessione chi esamina i testi, o che
+  per ora nessuno può decidere. Non serve nessuna dashboard aperta. Gli agenti che passano dagli indirizzi del server
+  attendono allo stesso modo, e a Claude Code che lavora con il token di una chiave API viene detto lo stesso.
 
 Quando il team di sicurezza decide su una modifica, la dashboard della persona dice chi l'ha approvata, o chi non l'ha
 approvata. Una modifica approvata dopo che le impostazioni della persona sono cambiate viene scartata (*stale*), come
@@ -189,18 +189,18 @@ sotto *Novità nelle richieste*, e una sola approvazione vale per tutti:
   sicurezza, e la sua approvazione fa passare solo quella persona; un'approvazione aziendale non vale mai per una
   destinazione propria di una persona, nemmeno con lo stesso nome.
 - **Cosa vede ogni persona.** La sua scheda e il suo scambio dicono *In attesa del team di sicurezza della tua azienda*,
-  e al suo agente viene detto *Your security team reviews them; you can retry once they approve.* In **Agenti
-  protetti**, un'approvazione aziendale è elencata con il tipo, la posizione e la destinazione, e il valore, come la
-  posizione di un campo nuovo, solo dove lo hanno portato le sue richieste. *Rifiuta per me* la rifiuta solo per quella
-  persona: le sue richieste che la portano tornano allora ad attendere il team di sicurezza. Solo il team di sicurezza
-  la revoca per tutti.
+  e al suo agente viene detto *Your security team reviews them; you can retry once they approve.* (Il tuo team di
+  sicurezza le esamina; puoi riprovare quando le avrà approvate.) In **Agenti protetti**, un'approvazione aziendale è
+  elencata con il tipo, la posizione e la destinazione, e il valore, come la posizione di un campo nuovo, solo dove lo
+  hanno portato le sue richieste. *Rifiuta per me* la rifiuta solo per quella persona: le sue richieste che la portano
+  tornano allora ad attendere il team di sicurezza. Solo il team di sicurezza la revoca per tutti.
 - **Chiavi API.** Con le approvazioni centrali, le richieste di una chiave API si uniscono alle schede dell'azienda.
   Senza, con una licenza che elenca `approvals`, le schede di una chiave che alcune persone controllano vanno a quelle
   persone, e quelle di una chiave che nessun altro controlla all'amministrazione del server, che le decide con `latet
   server new-parts`; senza una licenza del genere, le schede di ogni chiave vanno all'amministrazione. In ogni caso
   un'approvazione fa passare solo quella chiave, e si decide in base a tipi, posizioni e conteggi.
 
-<Screenshot name="company-new-parts" alt="Approvazioni aziendali, Novità nelle richieste: una scheda per tutti di richieste verso chatgpt con i valori mostrati, un nuovo valore xhigh in /reasoning/effort e un nuovo campo che contiene plain, ciascuno visto da 14 persone in 52 richieste, il campo anche con Approva qualsiasi testo qui; una scheda con un nuovo modello i cui valori non sono mostrati, che anche chi decide ha inviato; e sotto le approvazioni del team di sicurezza, una di un nuovo campo per qualsiasi testo, con Revoca" caption="Novità nelle richieste in Approvazioni aziendali: una sola approvazione per ogni persona e chiave API." />
+<Screenshot name="company-new-parts" alt="Approvazioni aziendali, Novità nelle richieste: una scheda per tutti di richieste verso chatgpt con i valori mostrati, un nuovo valore xhigh in /reasoning/effort e un nuovo campo che contiene plain, ciascuno visto da 14 persone in 52 richieste, il campo anche con Approva qualsiasi testo qui; una scheda con un nuovo modello i cui valori non sono mostrati, che anche chi decide ha inviato; e sotto le approvazioni del team di sicurezza, una di un nuovo campo per qualsiasi testo, con Revoca e Rinnova, e un avviso che una scade entro 7 giorni" caption="Novità nelle richieste in Approvazioni aziendali: una sola approvazione per ogni persona e chiave API." />
 
 ### Chi può decidere
 
@@ -224,11 +224,15 @@ registrata, perché tutti possono inviarla. Per una chiave API, il registro cons
 sue richieste hanno portato la parte. Per chi la controllava allora, la chiave resta sua quando decide, anche dopo che
 ha smesso di controllarla o se la chiave viene eliminata: ha inviato la parte tramite quella chiave, e tramite essa
 nessuno conta come una delle altre due persone che gli servono. Per chiunque altro decida, la chiave conta tra le altre
-persone come chi la controlla ora o, se nessuno la controlla più, come chi la controllava allora, e come sé stessa se
-allora non la controllava nessuno; se nessuno la controlla ora e la scheda conta quell'invio, di cui il registro tiene
-solo il campo della parte, o solo un registro chiuso (più sotto), conta una volta come sé stessa, a meno che qualcuno
-che la controllava allora non sia già contato, di persona o tramite un'altra chiave. Per qualsiasi testo conta chiunque
-il registro tenga per un valore di quel campo. Il registro non contiene valori né nomi di campi, solo i loro hash con
+persone come chi la controlla ora o, se nessuno la controlla più, come chi la controllava allora. Le chiavi che nessuno
+controlla ora né controllava allora, e le persone eliminate nel frattempo, contano tutte insieme come una sola altra
+persona, per quante siano: così chi ha i token di più chiavi che nessuno controlla non può, con quelle, fare da solo le
+veci delle altre due persone. Una persona eliminata nel frattempo resta fuori da quel gruppo se la conta già una chiave
+che controllava quando le richieste della chiave hanno portato la parte: lei e la chiave contano come quell'unica
+persona. Se nessuno controlla ora una chiave e la scheda conta il suo invio, di cui il registro tiene solo il campo
+della parte, o solo un registro chiuso (più sotto), la chiave entra in quel gruppo, a meno che qualcuno che la
+controllava allora non sia già contato, di persona o tramite un'altra chiave. Per qualsiasi testo conta chiunque il
+registro tenga per un valore di quel campo. Il registro non contiene valori né nomi di campi, solo i loro hash con
 chiave, e nessuno lo vede: lo legge solo la regola.
 
 Chi, con le sue richieste, invia più di 1.024 novità diverse in 30 giorni viene contato, per ognuna che invia oltre
@@ -297,10 +301,23 @@ persona che porta per la prima volta una parte rifiutata dopo il rifiuto, o che 
 scheda conserva, vengono rifiutate anch'esse per il resto di quei 30 giorni, senza nulla elencato sotto i suoi
 *Rifiutati*; le parole dette al suo agente dicono comunque che l'ha rifiutata il team di sicurezza. Sotto le schede,
 *Approvati dal team di sicurezza* elenca le approvazioni dell'azienda: cosa lascia passare ciascuna, dove, per chi,
-quante persone l'hanno rifiutata per sé, e il suo stato, ognuna per 90 giorni al massimo: da questo elenco non si
-rinnova, e una volta scaduta, la richiesta successiva che la porta apre una nuova scheda. *Revoca* ne ferma una subito
-per tutti quelli a cui si applicava, su ogni istanza, dalla richiesta e dal frame successivi, anche con le approvazioni
-centrali disattivate. L'azienda ha al massimo 512 approvazioni, e 512 schede attendono alla volta.
+quante persone l'hanno rifiutata per sé, e il suo stato, ognuna per 90 giorni al massimo. *Rinnova* concede di nuovo
+un'approvazione in uso per 90 giorni da quel momento, come si concede un'approvazione: da una persona del ruolo
+Sicurezza, con le approvazioni centrali attive, e con la regola di chi l'ha chiesto, che conta chi l'approvazione ha
+conservato e chi compare nel registro di chi ha inviato ogni novità ([Chi può decidere](#chi-può-decidere)); l'elenco
+dice quali scadono entro 7 giorni.
+Il rinnovo passa due volte per quella regola, e deve superarle entrambe: come l'ha applicata la decisione, su ciò che
+l'approvazione ne ha conservato (chi aveva inviato la parte e chi controllava allora ogni chiave API tra loro), e come
+stanno le cose ora; nessuno rinnova un'approvazione la cui parte è stata inviata da così tante persone (circa mille o
+più) che non ha potuto conservare tutto questo. Un'approvazione data da Latet 0.17.0 o da una versione precedente non ne
+conserva nulla e non si rinnova: scade, e la richiesta successiva che porta ciò che lasciava passare apre una nuova
+scheda. Un'approvazione scaduta, revocata o sospesa non si rinnova: la richiesta successiva che porta ciò che lasciava
+passare apre una nuova scheda. *Revoca* ne ferma una subito per tutti quelli a cui si applicava, su ogni istanza, dalla
+richiesta e dal frame successivi, anche con le approvazioni centrali disattivate. L'azienda ha al massimo 512
+approvazioni, e 512 schede attendono alla volta. Una scheda che nessuno decide finisce da sola 30 giorni dopo la sua
+apertura, senza approvare nulla: la richiesta successiva che porta ciò che conteneva apre una nuova scheda, e chi ha
+inviato quelle novità negli ultimi 30 giorni conta ancora tra chi le ha chieste, grazie al registro di chi ha inviato
+ogni novità ([Chi può decidere](#chi-può-decidere)).
 
 Accanto a un campo nuovo il cui valore è un testo, *Approva qualsiasi testo qui* approva qualsiasi testo in quella
 posizione, per tutti (sulla destinazione propria di una persona, per quella persona; sulla scheda di una chiave API,
@@ -337,15 +354,15 @@ centrali smettono di valere.
 
 Le schede delle novità seguono gli stessi stati. Quando la licenza scade o viene sospesa, il team di sicurezza continua
 a deciderle, e le approvazioni dell'azienda e quelle di chi controlla una chiave API continuano a valere. Quando una
-prova finisce, nessuno le decide: attendono, nessun valore si apre, e le approvazioni dell'azienda e di chi controlla le
-chiavi smettono di valere, mostrate come sospese, e smettono di valere anche finché il file della licenza non si può
-usare (modificato o illeggibile), fino a quando non viene sistemato. Quando la licenza viene rimossa, o non elenca più
-le approvazioni, le schede tornano a ogni persona, quelle di una chiave API all'amministrazione, e quelle approvazioni
-smettono di valere. Se le approvazioni centrali vengono disattivate con la licenza ancora valida (`--changes self`), le
-schede dell'azienda in attesa vengono scartate, e la richiesta successiva di ogni persona apre una scheda sua; le
-approvazioni dell'azienda continuano a valere finché non vengono revocate, cosa che il team di sicurezza può ancora
-fare, o scadono. Finché le schede di una persona vanno al team di sicurezza, un'approvazione che quella persona aveva
-dato prima per sé non fa passare nulla.
+prova finisce, nessuno le decide: attendono, ognuna fino alla fine dei suoi 30 giorni, nessun valore si apre, e le
+approvazioni dell'azienda e di chi controlla le chiavi smettono di valere, mostrate come sospese, e smettono di valere
+anche finché il file della licenza non si può usare (modificato o illeggibile), fino a quando non viene sistemato.
+Quando la licenza viene rimossa, o non elenca più le approvazioni, le schede tornano a ogni persona, quelle di una
+chiave API all'amministrazione, e quelle approvazioni smettono di valere. Se le approvazioni centrali vengono
+disattivate con la licenza ancora valida (`--changes self`), le schede dell'azienda in attesa vengono scartate, e la
+richiesta successiva di ogni persona apre una scheda sua; le approvazioni dell'azienda continuano a valere finché non
+vengono revocate, cosa che il team di sicurezza può ancora fare, o scadono. Finché le schede di una persona vanno al
+team di sicurezza, un'approvazione che quella persona aveva dato prima per sé non fa passare nulla.
 
 Diverso è il caso di un'eccezione di richiesta finché la licenza elenca ancora le regole bloccate e le direttive
 dicono `exceptions: company`: quando la licenza non elenca più le approvazioni, un'eccezione chiesta di nuovo resta in

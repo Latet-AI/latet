@@ -137,6 +137,34 @@ l'hash con chiave di ogni valore fittizio che ha ritirato (quello di un valore d
 così che nessun altro valore lo riceva: mostra quanti valori fittizi sono stati ritirati, mai quali. Valkey usa
 nomi derivati con chiave, payload sensibili cifrati e messaggi di coordinamento firmati.
 
+Da Latet 0.18.0 ogni cassaforte conserva anche le chiavi compatte, con cui un ripristino controllato e la
+conversazione di un agente trovano un valore fittizio che un modello ha scritto in un altro formato
+([ripristinare le risposte](../restoring-answers/)). Per ogni voce di un numero di telefono, un IBAN, un
+numero di carta, una partita IVA o un documento d'identità nazionale: gli hash con chiave delle lettere e
+cifre del suo valore fittizio e del suo valore, in ordine, e del numero nazionale di un telefono, senza
+prefisso internazionale, ciascuno dove contiene una cifra; la riga di un valore fittizio conserva anche
+l'hash con chiave delle lettere e cifre del suo valore, così che due voci di uno stesso valore in due
+formati si leggano come una. Per ogni persona: l'hash con chiave di ogni parola di almeno 3 lettere del
+valore fittizio, mai del valore. Ogni tipo di chiave (di un valore fittizio o di un valore, di un numero
+intero o nazionale, di una parte di nome) è calcolato sotto un'etichetta propria, così due tipi non danno
+mai lo stesso hash. Un valore fittizio che lascia la sua voce (il suo valore dimenticato, o il valore
+fittizio rinnovato) conserva le sue chiavi come righe ritirate, di nessuna voce, così che nessun nuovo
+valore fittizio le prenda. Una voce di cui non si possono calcolare le chiavi (una che non si apre, una
+persona il cui valore fittizio non ha parole di almeno 3 lettere, un valore fittizio e un valore di sole
+lettere) ha una riga che nessuna chiave dà, così che il conteggio delle voci con le chiavi calcolate
+possa essere completo. Queste righe non contengono alcun valore né valore fittizio. Ognuna ha la sua
+impronta, come la riga di una parola, quella del suo tipo, con il numero della modifica che l'ha scritta
+per ultima: le istanze tengono le impronte in memoria e chiedono a PostgreSQL solo una chiave che ne ha
+una. Dalle righe chi legge il database impara, dentro un'identità, quali voci contengono uno stesso
+numero scritto in formati diversi, cosa che gli hash delle loro parole non mostrano; quali valori
+fittizi di persone hanno in comune un nome o un cognome; quante chiavi ha ogni voce, e di
+quali tipi, perché il tipo di ogni riga è in chiaro (una chiave di un valore del tipo
+`value-national` dice che il suo numero di telefono reale era scritto con `+` o `00`); quanti valori
+fittizi sono stati ritirati con le loro; e dai numeri delle modifiche, quali righe sono cambiate e in
+che ordine. Le impronte non mostrano più di quanto mostrino gli hash. Come per le parole, gli hash e le
+impronte sono calcolati con una chiave propria dell'identità: quelli dello stesso numero di un'altra
+identità sono diversi.
+
 La cifratura dei dati archiviati non nasconde gli originali al server in esecuzione né
 al suo operatore. Le viste autorizzate della dashboard ricevono gli originali nel browser.
 Un amministratore può emettere il codice di registrazione di una persona e usarlo per

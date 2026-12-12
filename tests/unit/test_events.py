@@ -3,10 +3,10 @@ the shape of each field, so a text cannot go where a code or an id goes."""
 
 import pytest
 
-from latet.events import EVENT_TYPES, make_event
+from latet.events import EVENT_TYPES, EVENT_VERSION, exchange_event, make_event
 
 FIELDS = {"v", "id", "ts", "type", "identity", "kind", "group", "agent", "project", "masked", "stopped", "reason"}
-FIELDS |= {"outcome", "by", "rule", "chain"}
+FIELDS |= {"outcome", "by", "rule", "chain", "leftovers"}
 
 
 def test_an_event_has_the_schemas_fields_and_its_time_in_utc():
@@ -23,6 +23,7 @@ def test_an_event_has_the_schemas_fields_and_its_time_in_utc():
 def test_the_types_are_the_schemas():
     assert EVENT_TYPES == (
         "exchange", "stopped", "approval", "change", "policy", "sync", "sign-in", "license", "admin", "apps",
+        "leftover",  # plan 2's Task 10b: a tool input the Claude Code plugin restored with a place, no request
     )  # fmt: skip
 
 
@@ -92,3 +93,30 @@ def test_a_projects_name_may_hold_spaces_and_letters_of_any_language():
 def test_ids_kinds_and_counts_have_their_shapes(field, value):
     with pytest.raises(ValueError, match=f"an event's {field}"):
         make_event("stopped", **{field: value})
+
+
+def test_leftovers_count_the_places_of_an_answer_by_reason_and_are_empty_by_default():
+    """Plan 2's Task 10b: the places in an answer where a fake may be left, counted by reason code; additive, so the
+    schema's version stays 1."""
+    assert EVENT_VERSION == 1 and make_event("exchange")["leftovers"] == {}
+    counts = {"ambiguous": 2, "not-checked": 1}
+    event = make_event("exchange", leftovers=counts)
+    assert event["leftovers"] == counts and event["leftovers"] is not counts  # a copy
+
+
+@pytest.mark.parametrize(
+    "leftovers", [{"Ettore Zanardi": 1}, {"ambiguous": -1}, {"ambiguous": "2"}, {"ambiguous": True}, ["ambiguous"]]
+)
+def test_leftovers_are_codes_and_counts_never_a_text(leftovers):
+    with pytest.raises(ValueError, match="an event's leftovers counts places by reason"):
+        make_event("exchange", leftovers=leftovers)
+
+
+def test_an_exchanges_event_carries_its_summarys_leftovers():
+    summary = {"ts": 1793697164.0, "flags": ["leftover"], "leftovers": {"ambiguous": 2, "digits": 0}}
+    assert exchange_event(summary)["leftovers"] == {"ambiguous": 2}  # the zeros left out
+    assert exchange_event({"ts": 1793697164.0})["leftovers"] == {}
+    # What is not a reason code is never copied, its places counted as `other`; a count that is none is left out: an
+    # exchange's event is made all the same (one an exchange, always).
+    odd = exchange_event({"ts": 1793697164.0, "leftovers": {"Ettore Zanardi": 1, "number": "x", "digits": 1}})
+    assert odd["leftovers"] == {"other": 1, "digits": 1}

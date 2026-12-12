@@ -146,6 +146,7 @@ from latet.server.master import MasterKey, check_master_key
 from latet.server.metrics import Metrics
 from latet.server.settings import APPS_API, SERVER_API, ServerSettings, read_secret_file
 from latet.server.shared import SharedSettings, StaleSettings
+from latet.server.space_parts import ValkeyHour
 from latet.server.spaces import IdentityUnavailable, Spaces, SpaceUnavailable
 from latet.server.spaces import _long as space_long
 from latet.server.start_errors import SettingRefused, ValkeyUnavailable
@@ -266,6 +267,10 @@ class Server:
     chain: ChainVerdicts = field(init=False, repr=False)
     # The administration's refusals not recorded one by one, counted, and written once a minute by the beat.
     refusals: Refusals = field(init=False, default_factory=Refusals, repr=False)
+    # The new cards each requester opened in the hour on every instance, counted in Valkey (``space_parts.ValkeyHour``):
+    # one for the instance, whose every card book weighs it, so that a Valkey that does not answer is asked nothing by
+    # any of them for a while.
+    card_hour: ValkeyHour = field(init=False, repr=False)
     _ear: asyncio.Task[None] | None = field(init=False, default=None, repr=False)
     _cleanups: dict[str, bool] = field(init=False, default_factory=dict, repr=False)  # id: whether it was removed
     _cleaning: asyncio.Task[None] | None = field(init=False, default=None, repr=False)
@@ -286,6 +291,7 @@ class Server:
         self.known_sessions = Known(self.bus, known, kind="session")
         self.known_codes = Known(self.bus, known, kind="code", seconds=CODE_TTL, memory=False)
         self.sign_ins.code_redeemed = self.known_codes.forget
+        self.card_hour = ValkeyHour(self.bus)
 
     def ear_silent(self, after: float) -> bool:
         """Whether this instance listens and has heard no beat of its own (the beat publishes one every few seconds,
@@ -1069,8 +1075,8 @@ class ServerGate:
         that does not answer 503); a person's token (403: people use the dashboard). Every 401 says the scheme it asks
         for (``WWW-Authenticate: Bearer``). Then the key's space, the request held within ``requests_in_flight`` for
         its application requests (``_serve``), without its ``Authorization`` header and with what the token may do
-        (``latet.grant``: its id and its permissions, which no client can set): each operation's permission is the
-        space's to check."""
+        (``latet.grant``: its id, its permissions and its key's ``check_every_unmask``, which no client can set): each
+        operation's permission is the space's to check."""
         if scope["type"] != "http":
             await self._refuse(scope, send, 404, "there is no such route")
             return
@@ -1097,7 +1103,11 @@ class ServerGate:
             await self._refuse(scope, send, 403, _NOT_A_KEY)
             return
         headers = [(name, value) for name, value in scope.get("headers") or [] if name != b"authorization"]
-        granted = {"token": grant.token_id, "permissions": sorted(grant.permissions)}
+        granted = {
+            "token": grant.token_id,
+            "permissions": sorted(grant.permissions),
+            "check_every_unmask": grant.identity.check_every_unmask,
+        }
         changes = {"headers": headers, "latet.grant": granted}
         await self._serve(scope, receive, send, grant.identity, changes, counted=False)
 

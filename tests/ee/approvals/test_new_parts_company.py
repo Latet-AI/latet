@@ -15,6 +15,7 @@ import contextlib
 import json
 import threading
 from collections.abc import AsyncIterator, Callable
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -201,6 +202,18 @@ def test_one_security_approval_lets_every_person_and_key_through(company, monkey
     assert listed(cluster, mark) == []
 
 
+def test_the_company_s_cards_count_in_the_hour_every_instance_shares(company, monkeypatch):  # noqa: F811
+    """M6 under central approvals: Emily's new cards are the company's, opened in its book, and count in the one hour
+    every instance shares in Valkey (``rate:new-cards:<keyed hash of her id>``), as her own cards do: twelve opened
+    through the other instance in the hour, this one opens no card of hers, though it opened none and none waits."""
+    cluster, emily, mark, _, _ = company
+    monkeypatch.setattr(space_parts, "HOUR_DEADLINE", 5.0)  # a slow runner's count still answers: never uncounted
+    for _ in range(12):  # the other instance's, from her first new card
+        assert cluster.servers[1].bus.take(f"new-cards:{emily.id}", 12, 3600)
+    assert on_a(cluster, _blocked, cluster.server, emily.id, CHATGPT, False) == ("limit", "hour")
+    assert listed(cluster, mark) == []
+
+
 def test_a_person_s_own_destination_is_approved_for_that_person_alone(company):  # noqa: F811
     """A card of a destination of Emily's own goes to the security team as hers: its approval lets her through there,
     and nobody else, even at the same destination."""
@@ -288,11 +301,12 @@ def test_a_key_the_decider_controls_does_not_count(company, monkeypatch):  # noq
     assert decide(cluster, mark, card["id"]).json()["code"] == "requesters"
     waited(codex(cluster, his))
     assert decide(cluster, mark, card["id"]).status_code == 200
-    # The rule itself: the decider, a key they control, and the others.
+    # The rule itself: the decider, a key they control, and the others (the key Quinn's too).
     tally = Tally("t0123456789", PartsScope("company", ""), CHATGPT, PROFILE, EFFORT, ("m", "k", "e"), 3, (), (), 1)
-    assert not may_approve("m", tally, frozenset({"k"}))
-    assert may_approve("m", tally, frozenset())
-    assert may_approve("x", tally, frozenset({"k"}))
+    people = {"m": frozenset({"m"}), "k": frozenset({"q"}), "e": frozenset({"e"})}
+    assert not may_approve("m", tally, frozenset({"k"}), people)
+    assert may_approve("m", tally, frozenset(), people)
+    assert may_approve("x", tally, frozenset({"k"}), people)
 
 
 def test_nobody_may_says_so_on_the_card(company, monkeypatch):  # noqa: F811
@@ -422,7 +436,8 @@ def test_only_the_security_role_revokes_for_everyone(company, monkeypatch):  # n
 
 def test_every_new_route_is_under_its_rule_and_mapped_in_the_log():
     for path in ("/approvals/new-parts", "/approvals/new-parts/c0123456789", "/approvals/new-parts/approved",
-                 "/approvals/new-parts/approved/a0123456789", "/approvals/new-parts/c0123456789/values"):  # fmt: skip
+                 "/approvals/new-parts/approved/a0123456789", "/approvals/new-parts/c0123456789/values",
+                 "/approvals/new-parts/approved/a0123456789/renew"):  # fmt: skip
         rule = rule_for(f"{EE}{path}")
         assert rule is not None and rule.path == "/ee/approvals" and rule.feature == "approvals"
     for action in (APPROVED, REVOKED):  # the security role's acts on everyone's behalf, named
@@ -653,6 +668,35 @@ def test_a_key_with_controllers_sends_its_card_to_them_for_that_key_alone(compan
     waited(codex(cluster, secret, "mega"))  # now the company's card
 
 
+async def _key_book(server, key_id: str) -> Any:
+    """The card book of the API key's space on this instance."""
+    return (await server.spaces.runtime(server.identities.get(key_id))).new_parts.cards
+
+
+def test_a_key_s_card_its_controllers_list_ends_30_days_after_it_opened(company, monkeypatch):  # noqa: F811
+    """A card past its 30 days, for a key's controllers, whose list reads the key's cards from PostgreSQL past its space
+    (``NewPartsApi._keys_cards``): a card the key's book opened 31 days ago is not listed though its row is still there,
+    and its controller's decision on it answers 409 ``stale``, approving nothing; a card opened now is listed."""
+    cluster, emily, _, _, _ = company
+    provider(monkeypatch)
+    _who_decides(cluster, "self")
+    key, secret = a_key(cluster)
+    cluster.people.add_controller(key.id, emily.id, actor=BY_HAND)
+    waited(codex(cluster, secret), security=False, controllers=True)  # opened now
+    book = on_a(cluster, _key_book, cluster.server, key.id)
+    clock = book._clock
+    monkeypatch.setattr(book, "_clock", lambda: clock() - timedelta(days=31))
+    waited(codex(cluster, secret, "mega"), security=False, controllers=True)  # opened 31 days ago
+    monkeypatch.setattr(book, "_clock", clock)
+    with cluster.server.db.connection() as conn:
+        rows = conn.execute("SELECT card FROM new_part_cards WHERE identity = %s", (key.id,)).fetchall()
+    [card] = [card for card in listed(cluster, emily) if card["owner"] == key.id]
+    [old] = [str(row[0]) for row in rows if str(row[0]) != card["id"]]
+    stale = decide(cluster, emily, old)
+    assert stale.status_code == 409 and stale.json()["code"] == "stale", stale.text
+    assert cluster.server.audit.query(action=APPROVED) == []
+
+
 def test_a_controller_decides_nothing_once_a_trial_ended(company, monkeypatch):  # noqa: F811
     from ..people.server_support import end_trial, on_trial
 
@@ -724,8 +768,9 @@ def test_approve_all_approves_only_the_parts_listed_to_the_decider(company, monk
 
 
 def test_the_requesters_rule_counts_independent_people(company, monkeypatch):  # noqa: F811
-    """R39 (b): a requesting key counts as the people who control it (itself where nobody does): Emily and a key she
-    controls are one requester beside Mark, and so are two keys of hers; Bob makes the second."""
+    """R39 (b): a requesting key counts as the people who control it (where nobody does, together with every other
+    such key as one): Emily and a key she controls are one requester beside Mark, and so are two keys of hers; Bob
+    makes the second."""
     cluster, emily, mark, _, _ = company
     provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
@@ -745,7 +790,7 @@ def test_the_requesters_rule_counts_independent_people(company, monkeypatch):  #
     tally = Tally("t0123456789", PartsScope("company", ""), CHATGPT, PROFILE, EFFORT, ("m", "k1", "k2"), 3, (), (), 1)
     people = {"m": frozenset({"m"}), "k1": frozenset({"e"}), "k2": frozenset({"e"})}
     assert not may_approve("m", tally, frozenset(), people)
-    assert may_approve("m", tally, frozenset(), {**people, "k2": frozenset({"k2"})})
+    assert may_approve("m", tally, frozenset(), {**people, "k2": frozenset()})  # k2, nobody's: an other beside Emily
     assert not may_approve("m", tally, frozenset(), {**people, "k2": frozenset({"m", "e"})})  # a key he controls too
 
 
@@ -791,6 +836,194 @@ def test_a_company_approval_is_revoked_for_everyone_once_central_approvals_are_o
     [entry] = cluster.server.audit.query(action=REVOKED)
     assert entry.actor == mark.id and entry.details["decision"] == "revoke"
     waited(codex(cluster, hers), security=False)
+
+
+# --- whom the cards go to, as of when (L303) ---------------------------------------------------------------------------
+
+
+def _moved_while_rechecked(cluster, monkeypatch, key, move: Callable[[], object]) -> None:
+    """The key's space on the first instance, its parts read again for a decision and then ``move`` made, in a thread
+    and before the decision's write: whom its cards go to changes between the decision's two weighings and its write,
+    and no instance is told (no ``edition.refresh()``), so that the space's routing still says what it read."""
+    parts = on_a(cluster, cluster.server.spaces.runtime, key).new_parts
+    original = parts._recheck
+
+    async def moving(record, chosen):
+        found = await original(record, chosen)
+        await asyncio.to_thread(move)
+        return found
+
+    monkeypatch.setattr(parts, "_recheck", moving)
+
+
+def test_a_controller_s_decision_is_refused_when_central_approvals_turn_on_during_its_re_check(company, monkeypatch):  # noqa: F811
+    """L303(2): Emily, who controls the key, approves its card; while its parts are read again, central approvals are
+    turned on. Her decision's transaction weighs the key's route as it finds it: 403 `not-yours`, nothing approved nor
+    logged, and the key's next request waits for the security team, on the company's card."""
+    cluster, emily, _, _, _ = company
+    provider(monkeypatch)
+    _who_decides(cluster, "self")
+    key, secret = a_key(cluster)
+    cluster.people.add_controller(key.id, emily.id, actor=BY_HAND)
+    waited(codex(cluster, secret), security=False, controllers=True)
+    card = _key_card(cluster, emily, key)
+    store = cluster.server.edition.settings_store
+    _moved_while_rechecked(
+        cluster, monkeypatch, key, lambda: store.set_section("approvals", {"changes": "security"}, actor=BY_HAND)
+    )
+    refused = decide(cluster, emily, card["id"])
+    assert refused.status_code == 403 and refused.json()["code"] == "not-yours", refused.text
+    assert cluster.server.audit.query(action=APPROVED) == []
+    for server in cluster.servers:
+        server.edition.refresh()
+    waited(codex(cluster, secret))  # the company's card now
+
+
+def test_the_administration_decides_no_key_card_whose_route_moved_during_its_re_check(company, monkeypatch):  # noqa: F811
+    """L303(2): the administration approves the card of a key nobody controls; while its parts are read again, Emily is
+    granted control of the key. The decision's transaction weighs the key's route as it finds it: 403 `not-yours`,
+    nothing approved nor logged, and the card waits for its controller, listed to Emily."""
+    cluster, emily, _, _, _ = company
+    provider(monkeypatch)
+    _who_decides(cluster, "self")
+    key, secret = a_key(cluster)
+    waited(codex(cluster, secret), security=False, administration=True)
+    [card] = cluster.a.get(f"{ADMIN}/new-parts", headers=as_admin(cluster)).json()["cards"]
+    _moved_while_rechecked(
+        cluster, monkeypatch, key, lambda: cluster.people.add_controller(key.id, emily.id, actor=BY_HAND)
+    )
+    decided = cluster.a.post(f"{ADMIN}/new-parts/{card['id']}", json={"action": "approve"}, headers=as_admin(cluster))
+    assert decided.status_code == 403 and decided.json()["code"] == "not-yours", decided.text
+    assert cluster.server.audit.query(action=APPROVED) == []
+    mine = _key_card(cluster, emily, key)
+    assert (mine["id"], mine["waiting_for"]) == (card["id"], "controllers")
+    waited(codex(cluster, secret), security=False, controllers=True)
+
+
+def _controllers_unread(cluster, monkeypatch) -> Callable[[], None]:
+    """Who controls an API key cannot be read in a transaction on the first instance (the database fails there), as
+    central approvals read it: what puts it back."""
+    directory = cluster.server.edition.approvals.directory
+    real = directory.controllers
+
+    def failing(key_id: str, *, conn: Any = None) -> Any:
+        if conn is not None:
+            raise OSError("the database did not answer")
+        return real(key_id)
+
+    monkeypatch.setattr(directory, "controllers", failing)
+    return lambda: monkeypatch.setattr(directory, "controllers", real)
+
+
+def _approvals_kept(cluster, key) -> int:
+    with cluster.server.db.connection() as conn:
+        return conn.execute("SELECT count(*) FROM approved_parts WHERE identity = %s", (key.id,)).fetchone()[0]
+
+
+def test_the_administration_decides_nothing_when_who_controls_the_key_cannot_be_read(company, monkeypatch):  # noqa: F811
+    """L303(2), a read error refuses: the administration approves the card of a key nobody controls, and who controls
+    the key cannot be read in the decision's transaction. The write is refused, never routed to the administration for
+    want of an answer: no approval kept nor logged, and the card still waits for the administration."""
+    cluster, _, _, _, _ = company
+    provider(monkeypatch)
+    _who_decides(cluster, "self")
+    key, secret = a_key(cluster)
+    waited(codex(cluster, secret), security=False, administration=True)
+    [card] = cluster.a.get(f"{ADMIN}/new-parts", headers=as_admin(cluster)).json()["cards"]
+    restore = _controllers_unread(cluster, monkeypatch)
+    decided = cluster.a.post(f"{ADMIN}/new-parts/{card['id']}", json={"action": "approve"}, headers=as_admin(cluster))
+    restore()
+    assert decided.status_code == 500, decided.text
+    assert cluster.server.audit.query(action=APPROVED) == [] and _approvals_kept(cluster, key) == 0
+    [still] = cluster.a.get(f"{ADMIN}/new-parts", headers=as_admin(cluster)).json()["cards"]
+    assert still["id"] == card["id"]
+    waited(codex(cluster, secret), security=False, administration=True)
+
+
+def test_a_controller_decides_nothing_when_who_controls_the_key_cannot_be_read(company, monkeypatch):  # noqa: F811
+    """L303(2), a read error refuses: Emily, who controls the key, approves its card, and who controls the key cannot be
+    read where the decision's transaction weighs its route. The write is refused: no approval kept nor logged, and the
+    card still waits for its controllers."""
+    cluster, emily, _, _, _ = company
+    provider(monkeypatch)
+    _who_decides(cluster, "self")
+    key, secret = a_key(cluster)
+    cluster.people.add_controller(key.id, emily.id, actor=BY_HAND)
+    waited(codex(cluster, secret), security=False, controllers=True)
+    card = _key_card(cluster, emily, key)
+    restore = _controllers_unread(cluster, monkeypatch)
+    refused = decide(cluster, emily, card["id"])
+    restore()
+    assert refused.status_code == 500, refused.text
+    assert cluster.server.audit.query(action=APPROVED) == [] and _approvals_kept(cluster, key) == 0
+    assert _key_card(cluster, emily, key)["id"] == card["id"]
+    waited(codex(cluster, secret), security=False, controllers=True)
+
+
+def _nested_connections(server, monkeypatch) -> list[str]:
+    """Every time a thread of the new parts' writes (``latet-parts``) asks the pool of ``server`` for a connection while
+    it holds one already, by the thread's name: a second connection while a write's transaction holds one."""
+    pool, held, nested = server.db.pool, threading.local(), []
+    real = pool.connection
+
+    @contextlib.contextmanager
+    def tracked(*args: Any, **kwargs: Any):
+        depth = getattr(held, "depth", 0)
+        if depth and threading.current_thread().name.startswith("latet-parts"):
+            nested.append(threading.current_thread().name)
+        held.depth = depth + 1
+        try:
+            with real(*args, **kwargs) as conn:
+                yield conn
+        finally:
+            held.depth = depth
+
+    monkeypatch.setattr(pool, "connection", tracked)
+    return nested
+
+
+def test_no_decision_reads_the_license_while_its_transaction_holds_a_connection(company, monkeypatch):  # noqa: F811
+    """Task 1's fix round: whom a key's card goes to is weighed in the decision's transaction, the license read before
+    it (this instance's copy, which reads its row once it is dropped or old). With the copy dropped while each card's
+    parts are read again, neither the administration's decision nor a controller's asks for a second connection in a
+    thread whose transaction holds one, and both are made."""
+    cluster, emily, _, _, _ = company
+    provider(monkeypatch)
+    _who_decides(cluster, "self")
+    lone, lone_secret = a_key(cluster, "Docs CI")  # nobody controls it: the administration's
+    key, secret = a_key(cluster)
+    cluster.people.add_controller(key.id, emily.id, actor=BY_HAND)
+    waited(codex(cluster, lone_secret), security=False, administration=True)
+    waited(codex(cluster, secret), security=False, controllers=True)
+    [theirs] = cluster.a.get(f"{ADMIN}/new-parts", headers=as_admin(cluster)).json()["cards"]
+    hers = _key_card(cluster, emily, key)
+    licenses = cluster.server.edition.licensing.store
+    _moved_while_rechecked(cluster, monkeypatch, lone, licenses.drop)
+    _moved_while_rechecked(cluster, monkeypatch, key, licenses.drop)
+    nested = _nested_connections(cluster.server, monkeypatch)
+    by_hand = cluster.a.post(f"{ADMIN}/new-parts/{theirs['id']}", json={"action": "approve"}, headers=as_admin(cluster))
+    assert by_hand.status_code == 200, by_hand.text
+    done = decide(cluster, emily, hers["id"])
+    assert done.status_code == 200, done.text
+    assert nested == []
+
+
+def test_a_stale_copy_of_the_settings_drops_no_company_card(company, monkeypatch):  # noqa: F811
+    """L303(3): central approvals are on, and Emily's request opened the company's card; the instance that serves
+    Mark's list holds a copy of the settings older than the database's (central approvals off). Its list drops nothing:
+    the drop is decided in its own transaction, after the company's lock, from the settings as stored."""
+    cluster, emily, mark, _, _ = company
+    provider(monkeypatch)
+    hers = machine(cluster, emily)
+    asking(cluster, emily)
+    waited(codex(cluster, hers))
+    central = cluster.server.edition.approvals
+    stale = central.settings().model_copy(update={"changes": "self"})
+    monkeypatch.setattr(central, "settings", lambda: stale)
+    [card] = listed(cluster, mark)
+    assert card["waiting_for"] == "security"
+    with cluster.server.db.connection() as conn:
+        assert conn.execute("SELECT count(*) FROM ee_new_part_cards").fetchone()[0] == 1
 
 
 async def _epochs(server, people: list[Any]) -> list[Any]:

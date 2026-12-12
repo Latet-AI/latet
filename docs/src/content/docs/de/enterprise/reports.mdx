@@ -23,6 +23,7 @@ Gewöhnliche Ereignisse enthalten Zählwerte, Typcodes, IDs und Projektnamen, ni
 | `sync` | Der Server hat eine Begriffsquelle synchronisiert, oder jemand hat Begriffe entfernt, die nicht mehr in ihrer Quelle stehen: ihr `outcome` (`ok`, `failed`, `removed`) und bei einer fehlgeschlagenen Synchronisierung der Grund als `reason`; die Quelle als `rule` (`term-sync:<name>`, oder nur `term-sync` bei einem Entfernen, das keine Quelle nennt: jedes Entfernen außer `latet server terms remove --source`; ein Filter auf das Präfix `term-sync` erfasst alle); die Begriffe nach Typ in `masked`, nie ein Begriff; die Person, die die Synchronisierung angefordert oder die Begriffe entfernt hat, als `by` ([Begriffssynchronisierung](../term-sync/)) |
 | `license` | Installation, Entfernung, Ungültigkeit oder geänderter Lizenzstatus mit Ursachencodes |
 | `admin` | Ein an das SIEM weitergeleiteter Eintrag des Administrationsprotokolls mit seiner Kettenposition |
+| `leftover` | Die Eingabe eines Tool-Aufrufs, die das Claude-Code-Plugin mit einer Stelle wiederhergestellt hat, an der ein Ersatzwert stehen geblieben sein kann, oder die es nicht prüfen konnte: `outcome` `tool-input` und die Stellen nach Grund in `leftovers` ([SIEM](../siem/)). Keine Anfrage: Berichte zählen es nicht |
 
 Unmask- und Forget-Operationen der API für Anwendungen sind Administrationsaktionen (`apps.unmasked`, `apps.forgotten`), keine zusätzlichen `apps`-Ereignisse. Entscheidungen über Freigaben werden als `approval` und `change` gezählt, nach der entscheidenden Person, wo die Personeneinstellung sie nennt; jede Synchronisierung und jedes Entfernen synchronisierter Begriffe ist ein `sync`-Ereignis.
 
@@ -40,6 +41,7 @@ Als Rückfallebene `uncounted` erhält der Rekorder die Anfragezahl ohne Wertzah
 | `live-reviewer` | Der Live-Prüfer lehnte ab, wurde aufgegeben oder überschritt das Zeitlimit |
 | `local-reviewer` | Der lokale Prüfer stoppte die Anfrage oder konnte sie nicht prüfen |
 | `settings-changed` | Die Einstellungen haben sich geändert, während die Anfrage vorbereitet wurde, etwa durch eine Synchronisierung der Begriffe; ihr Agent erfährt, dass sie erneut zu senden ist |
+| `leftover` | Die Regel `leftovers: hold` hat die Antwort bei einem Tool-Aufruf angehalten: In seiner Eingabe kann ein Ersatzwert übrig geblieben sein, oder seine Prüfung ist fehlgeschlagen; oder sie hat eine Antwort oder deren Rest angehalten, die Latet nicht lesen und darum nicht prüfen konnte (`not-checked`). Ihr Agent erfährt das Tool, oder dass die Antwort nicht gelesen werden konnte, und den Grund. Ein Tool-Aufruf, den das Plugin für Claude Code aus demselben Grund abgelehnt hat, zählt hier ebenfalls |
 | `unread` | Ungelesene Inhalte wie ein Bild oder Dokument unter Einstellungen, die sie stoppen |
 | `unreadable` | Ein unlesbarer Body der Anfrage, auch einer, der einen JSON-Schlüssel zweimal angibt |
 | `unread-request` | Ein Body, Header, Abfrageparameter oder eine Route der Anfrage, die Latet nicht liest: eine Form oder ein Inhalt, den Latet nicht unterstützt, oder ein Teil, den kein Anfrageprofil vorsieht |

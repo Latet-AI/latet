@@ -369,7 +369,7 @@ def trial_event(clock: Callable[[], float] = time.time) -> dict[str, Any]:
     """What `latet server siem test` and the test button send: an event of type ``test``, which the log never holds."""
     return {name: None for name in FIELDS} | {
         "v": 1, "id": uuid.uuid4().hex, "ts": iso(clock()), "type": "test", "masked": {}, "stopped": 0,
-        "reason": "latet-siem-test",
+        "reason": "latet-siem-test", "leftovers": {},
     }  # fmt: skip
 
 

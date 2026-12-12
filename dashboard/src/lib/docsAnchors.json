@@ -63,6 +63,9 @@
     "concepts/protection-scope/": {
       "not-protected": "non-protetto"
     },
+    "concepts/restoring-answers/": {
+      "hold-a-tool-call": "bloccare-una-chiamata-a-uno-strumento"
+    },
     "dashboard/": {
       "approvals": "approvazioni",
       "approved-new-values": "nuovi-valori-approvati",
@@ -163,6 +166,9 @@
     },
     "concepts/protection-scope/": {
       "not-protected": "nicht-geschützt"
+    },
+    "concepts/restoring-answers/": {
+      "hold-a-tool-call": "einen-tool-aufruf-anhalten"
     },
     "dashboard/": {
       "approvals": "freigaben",
@@ -265,6 +271,9 @@
     "concepts/protection-scope/": {
       "not-protected": "non-protégé"
     },
+    "concepts/restoring-answers/": {
+      "hold-a-tool-call": "bloquer-un-appel-doutil"
+    },
     "dashboard/": {
       "approvals": "approbations",
       "approved-new-values": "nouvelles-valeurs-approuvées",
@@ -365,6 +374,9 @@
     },
     "concepts/protection-scope/": {
       "not-protected": "no-protegido"
+    },
+    "concepts/restoring-answers/": {
+      "hold-a-tool-call": "retener-una-llamada-a-una-herramienta"
     },
     "dashboard/": {
       "approvals": "aprobaciones",

@@ -74,7 +74,7 @@ def _options(
     ] = None,
 ) -> None:
     if admin_token_file is not None:
-        _not_secret(str(admin_token_file))
+        not_secret(str(admin_token_file))
     _target.update(server=server, fingerprint=fingerprint, token_file=admin_token_file)
 
 
@@ -508,7 +508,7 @@ def _escaped(value: str) -> str:
     return printable(value, max(1, len(value) * 10 + 1))
 
 
-def _not_secret(value: str) -> None:
+def not_secret(value: str) -> None:
     from latet.engine.detectors.latet import starts_a_secret
 
     if starts_a_secret(value):
@@ -521,10 +521,10 @@ def _not_secret(value: str) -> None:
 def _no_secret_in(value: str) -> None:
     """A name or a label the server keeps in clear and lists to every administrator: refused when it holds a secret of
     Latet's anywhere, whatever its case, as the server refuses it (``holds_a_secret_start``), not only when it begins
-    with one (``_not_secret``, which a file's path may hold a prefix in)."""
+    with one (``not_secret``, which a file's path may hold a prefix in)."""
     from latet.engine.detectors.latet import holds_a_secret_start
 
-    _not_secret(value)
+    not_secret(value)
     if holds_a_secret_start(value.casefold()):
         _stop(
             "That holds a secret, and a name is no place for one. It is now in shell history: replace it with "
@@ -533,7 +533,7 @@ def _no_secret_in(value: str) -> None:
 
 
 def _id(value: str, pattern: re.Pattern[str]) -> str:
-    _not_secret(value)
+    not_secret(value)
     if not pattern.fullmatch(value):
         _stop("Not an id: use the id printed by the list command.")
     return value
@@ -605,7 +605,7 @@ def _admin_token(url: str) -> str:
 
     path = _target["token_file"]
     if path is not None:
-        _not_secret(str(path))
+        not_secret(str(path))
         token = sys.stdin.readline(1025).strip() if str(path) == "-" else _private_read(Path(path))
         if token.startswith("{"):
             try:
@@ -861,7 +861,7 @@ def _show_code(identity: dict[str, Any], code: Any) -> None:
 def _check_out(path: Path | None) -> None:
     if path is None:
         return
-    _not_secret(str(path))
+    not_secret(str(path))
     if os.path.lexists(path):
         _stop("The output file already exists: use a new private file.")
     if problem := _private_parent(path.parent):
@@ -1149,7 +1149,7 @@ Yes = Annotated[bool, typer.Option("--yes", "-y", help="Confirm in a script; you
 def _find(kind: str, who: str) -> dict[str, Any]:
     from latet.server.connection import USER_ID
 
-    _not_secret(who)
+    not_secret(who)
     if who.startswith("u_") and not USER_ID.fullmatch(who):
         _stop("Not an identity id: use the id from the list command.")
     everyone = _identities(kind)
@@ -1237,7 +1237,7 @@ def people_add(
     email: Annotated[str | None, typer.Option(help="Their e-mail address.")] = None,
 ) -> None:
     """Add a person and show their one-time code, to be given to them alone."""
-    _not_secret(name)
+    not_secret(name)
     answer = _ask("POST", "identities", {"kind": "person", "name": name, "email": email})
     _show_code(_object_field(answer, "identity"), answer.get("code"))
 
@@ -1341,7 +1341,7 @@ def keys_add(
     out: Annotated[Path | None, typer.Option(help="Write the key privately; print no secret.")] = None,
 ) -> None:
     """Make an API key, shown once or written privately with --out."""
-    _not_secret(name)
+    not_secret(name)
     _check_out(out)
     answer = _ask("POST", "identities", {"kind": "key", "name": name}, recovery="keys list")
     identity = _object_field(answer, "identity")
@@ -1350,13 +1350,16 @@ def keys_add(
 
 @keys_cli.command("list")
 def keys_list() -> None:
-    """Every API key: enabled or not, when it was last used, and its vault limit if it has one of its own."""
+    """Every API key: enabled or not, when it was last used, its vault limit if it has one of its own, and whether it
+    checks every unmask."""
     keys = _identities("key")
     if not keys:
         typer.echo('No API key yet: latet server keys add "Billing CI"')
     for key in keys:
         state = "disabled" if key.get("disabled") is True else "enabled"
         own = "" if key.get("vault_limit") is None else f"  vault limit {_count(key['vault_limit'])}"
+        if key.get("check_every_unmask") is True:
+            own += "  checks every unmask"
         typer.echo(f"{key['id']}  {_text(key.get('name'))}  {state}  last used {_seen(key.get('last_seen'))}{own}")
 
 
@@ -1578,6 +1581,40 @@ def keys_limit(
         )
 
 
+_SWITCHED = {"on": True, "off": False}
+
+
+@keys_cli.command("check-every-unmask")
+def keys_check_every_unmask(
+    key: Key,
+    switch: Annotated[
+        str,
+        typer.Argument(help="on: check every unmask of the key; off: only those that ask.", metavar="on|off"),
+    ],
+) -> None:
+    """Check every unmask of an API key, or only those that ask for it.
+
+    An unmask is checked when it sends shown or "check": true (the n8n node of version 2 and latet-client 0.2.0 always
+    do): fakes the model wrote in another layout come back where it is safe, and each result says where a fake may be
+    left. With this on, every unmask of the key is checked, so that an application written for Latet 0.17 (an n8n node
+    of version 1, latet-client 0.1.0) gets the same without a change. A checked unmask takes longer than one that is
+    not. The change reaches every instance within seconds.
+    """
+    wanted = _SWITCHED.get(switch)
+    if wanted is None:
+        _stop("Say on (check every unmask of the key) or off (only those that ask).")
+    found = _find("key", key)
+    answer = _ask("PATCH", f"identities/{found['id']}", {"check_every_unmask": wanted}, recovery="keys list")
+    identity = _object_field(answer, "identity")
+    if identity.get("check_every_unmask") is not wanted:  # an answer that does not show the change is no success
+        _stop(f"The server's answer does not show the setting ({switch}): check `latet server keys list`.", 1)
+    who = f"{_text(found.get('name'))} ({found['id']})"
+    if wanted:
+        typer.echo(f"Every unmask of {who} is checked: the change reaches every instance within seconds.")
+        return
+    typer.echo(f"Only the unmasks of {who} that ask are checked: the change reaches every instance within seconds.")
+
+
 FORGET_AT_ONCE = 1000  # values one forget of the administration takes at most (the applications API's MOST_TEXTS)
 # Seconds a call of ``keys forget`` waits for the server's answer, each read and in all: a key's first forget after an
 # upgrade gives the local reviewer's older answers and the history's older rows their keyed hashes first (review 11b's
@@ -1701,7 +1738,6 @@ new_parts_cli = typer.Typer(
     no_args_is_help=True,
 )
 server_app.add_typer(new_parts_cli, name="new-parts")
-CARD_ID = re.compile(r"c[0-9a-f]{10}")
 # What each kind of new part is called in the list, Latet's words.
 _PART_KINDS = {
     "value": "a new value",
@@ -1757,6 +1793,8 @@ def new_parts_list(
 ) -> None:
     """The cards that wait for the administration: what each API key's request carried, by kind, place and counts
     alone (never a value, nor a new field's name)."""
+    from latet.gateway.cards import CARD_ID
+
     query: dict[str, Any] = {}
     names = {row["id"]: row.get("name") for row in _identities("key")}
     if key is not None:
@@ -1791,7 +1829,9 @@ def _decide(card: str, approve: bool, parts: list[int] | None, any_text: list[in
     since what it approves leaves the key's requests unasked from then on. ``any_text``: the parts approved for any
     text there (design §4a), among those it approves."""
     _mutation("POST")
-    _not_secret(card)
+    not_secret(card)
+    from latet.gateway.cards import CARD_ID  # once an agent's call is refused
+
     if not CARD_ID.fullmatch(card):
         _stop("Not a card id: use the id `latet server new-parts list` prints.")
     body: dict[str, Any] = {"action": "approve" if approve else "refuse"}
@@ -1837,7 +1877,6 @@ def new_parts_refuse(card: Card, part: Parts = None) -> None:
     _decide(card, False, part)
 
 
-APPROVAL_ID = re.compile(r"a[0-9a-f]{10}")
 Approval = Annotated[str, typer.Argument(help="The approval: its id, as `latet server new-parts approved` prints it.")]
 # What each state of an approval is called in the list, Latet's words (the dashboard's).
 _APPROVAL_STATES = {
@@ -1857,6 +1896,8 @@ def new_parts_approved(
 ) -> None:
     """The API keys' approved new parts: by kind, place, state and end alone (never a value, nor a new field's
     name), newest first."""
+    from latet.gateway.approved_parts import APPROVAL_ID
+
     query: dict[str, Any] = {}
     names = {row["id"]: row.get("name") for row in _identities("key")}
     if key is not None:
@@ -1888,7 +1929,9 @@ def new_parts_approved(
 def new_parts_revoke(approval: Approval) -> None:
     """Revoke an API key's approved new part, at once: what it let through waits for the administration again."""
     _mutation("DELETE")
-    _not_secret(approval)
+    not_secret(approval)
+    from latet.gateway.approved_parts import APPROVAL_ID  # once an agent's call is refused
+
     if not APPROVAL_ID.fullmatch(approval):
         _stop("Not an approval id: use the id `latet server new-parts approved` prints.")
     _ask("DELETE", f"approved-parts/{approval}", recovery="new-parts approved")
@@ -1920,7 +1963,7 @@ def _whose_option(
     ] = None,
 ) -> None:
     if key is not None:
-        _not_secret(key)
+        not_secret(key)
     _whose.clear()
     _whose["key"] = key
 
@@ -2538,7 +2581,7 @@ def server_log(
     if actor:
         from latet.server.connection import USER_ID
 
-        _not_secret(actor)
+        not_secret(actor)
         if actor.startswith("admin:"):
             _id(actor.removeprefix("admin:"), ADMIN_TOKEN_ID)
         else:

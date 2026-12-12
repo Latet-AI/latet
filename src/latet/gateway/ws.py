@@ -41,6 +41,7 @@ from latet.gateway.approved_parts import NO_PARTS, Destination, destination_orig
 from latet.gateway.capture import Capture
 from latet.gateway.coverage import EnvelopeProof, EnvelopeRefused, envelope_of, frame_envelope, inventory
 from latet.gateway.forward import (
+    HELD_CODE,
     REDIRECTED,
     RequestParts,
     approvals_ended,
@@ -59,7 +60,7 @@ from latet.gateway.forward import (
 from latet.gateway.headers import WS_HANDSHAKE_DROP, unread_redacted
 from latet.gateway.launch_authority import ABSENT, REQUEST_LAUNCH, RequestLaunch
 from latet.gateway.lease import ExchangeLease
-from latet.gateway.mediate import STOPPED_ANSWER, VERIFY, Mediator, Prepared, WSResponseRewriter
+from latet.gateway.mediate import STOPPED_ANSWER, VERIFY, Mediator, Prepared, WSResponseRewriter, held_failed
 from latet.gateway.new_parts import waiting
 from latet.gateway.outcome import PARTS_WAITING, Block, Pass, decide, finalize, policy_for, refuse, response_plan
 from latet.gateway.profile_ids import WS_SUFFIX
@@ -70,6 +71,7 @@ from latet.gateway.request_transport import SendRefusal
 from latet.gateway.response_finalizer import ResponseFinalizer, drain_task
 from latet.gateway.routes import RouteTable, Upstream, wire_path
 from latet.protocols import sse
+from latet.protocols.rewrite import LeftoverHeld
 from latet.protocols.sse import MAX_DECODED, ResponseTooLarge, TooManyEvents, too_large, too_many
 from latet.server import egress
 from latet.server.egress import EgressRefused
@@ -135,6 +137,12 @@ def frame_destination(upstream: Upstream, wire: str) -> Destination | None:
 
 async def _local_fresh() -> tuple[datetime, bool]:
     return datetime.now(UTC), False
+
+
+def _blocks_checked(outcome: Any) -> int:
+    """How many blocks of a turn's answer the guard has checked so far (``Prepared.checked``), 0 for none."""
+    prepared = getattr(outcome, "prepared", None)
+    return len(getattr(prepared, "checked", None) or ())
 
 
 def _ends_turn(data: str, ends: frozenset[str] = _TURN_ENDS) -> bool:
@@ -551,6 +559,7 @@ async def relay(
     response_headers = [(k.decode("latin-1"), v.decode("latin-1")) for k, v in accept_headers]
     too_big: list[bool] = []  # the upstream sent a message larger than Latet reads
     flooded: list[bool] = []  # the upstream sent more frames for one of the client's than a stream has events
+    held: list[bool] = []  # a turn's answer stopped at a tool call by the rule "hold"
 
     def take(
         expected: _ResponseTurn | None, reason: str | None = None, *, terminal: bool = False
@@ -1074,9 +1083,13 @@ async def relay(
                     return
                 owner = active
                 terminal_owner = None
+                sealed = None  # a terminal frame's turn, as it was sealed: taken again if that frame is held
+                blocks = 0  # how many blocks of its answer the guard had checked as it was sealed
                 if owner is not None:
                     owner.finalizer.capture.frame(data)
                     if isinstance(data, str) and _ends_turn(data):
+                        sealed = owner.outcome
+                        blocks = _blocks_checked(sealed)
                         terminal_owner = take(owner, terminal=True)
                 try:
                     if isinstance(data, str):
@@ -1086,6 +1099,8 @@ async def relay(
                         for frame in frames:
                             await websocket.send_text(frame)
                         if terminal_owner is not None:  # its last event relayed: recorded whole whatever comes next
+                            if _blocks_checked(sealed) > blocks:  # its last frame's own check found more: counted too
+                                terminal_owner.finalizer.rechecked(sealed)
                             terminal_owner.finalizer.relayed()
                         if (
                             (answering or pending)
@@ -1096,7 +1111,27 @@ async def relay(
                             if completed_generation == sent_generation:
                                 let_go(answering)
                     else:
+                        if rewriter is not None:  # read no more than a text that does not parse (Ruling P2-31)
+                            rewriter.on_binary()
                         await websocket.send_bytes(data)
+                except LeftoverHeld as stop:
+                    # The rule "hold" (plan 2's Task 12a): a tool call of the turn's answer with a place where a
+                    # fake may be left. Nothing of its frame went; the turn is recorded stopped, the agent is told why
+                    # as its answer failing (``held_failed``: an error frame Codex waits on, the cause unsaid), and
+                    # both connections close, as when the upstream floods: the rest of the turn is never passed on,
+                    # and the agent's next turn opens a socket of its own.
+                    held.append(True)
+                    log.warning("stopped a WebSocket turn's answer: %s", LeftoverHeld.__name__)
+                    if owner is not None and owner.outcome is not None:
+                        owner.outcome.block_code = HELD_CODE
+                    take(owner, HELD_CODE)
+                    if terminal_owner is not None:  # sealed as its last frame came: recorded stopped all the same
+                        terminal_owner.finalizer.held(sealed, HELD_CODE)
+                    failed = held_failed(str(stop), rewriter.response_id if rewriter is not None else None)
+                    with contextlib.suppress(Exception):
+                        await websocket.send_text(json.dumps(failed))
+                    conn.transport.abort()
+                    return
                 except BaseException:
                     if owner is not None:
                         owner.finalizer.stop()
@@ -1150,7 +1185,7 @@ async def relay(
             CloseCode.MESSAGE_TOO_BIG
             if too_big
             else CloseCode.POLICY_VIOLATION
-            if flooded or revoked or ended
+            if flooded or held or revoked or ended
             else CloseCode.INTERNAL_ERROR
             if failed
             else (up.close_code or 1000)

@@ -1,0 +1,15 @@
+# Every written form of the nouns and adjectives of English, Italian, German, French and Spanish in Wikidata's lexemes
+# (CC0): lemmas, plurals, feminines. The build of the fake-name lists (scripts/build_name_lists.py --refresh-lexemes)
+# reads the result, leaves out every surname that is one of these words (Ruling P2-9) and writes those it left out to
+# scripts/name_lists/dictionary_surnames.csv. The result itself (some millions of forms) is kept outside the repository.
+PREFIX wd: <http://www.wikidata.org/entity/>
+PREFIX wikibase: <http://wikiba.se/ontology#>
+PREFIX dct: <http://purl.org/dc/terms/>
+PREFIX ontolex: <http://www.w3.org/ns/lemon/ontolex#>
+SELECT DISTINCT ?language ?written WHERE {
+  VALUES (?item ?language) { (wd:Q1860 "en") (wd:Q652 "it") (wd:Q188 "de") (wd:Q150 "fr") (wd:Q1321 "es") }
+  VALUES ?category { wd:Q1084 wd:Q34698 }
+  ?lexeme dct:language ?item ; wikibase:lexicalCategory ?category .
+  { ?lexeme wikibase:lemma ?word } UNION { ?lexeme ontolex:lexicalForm/ontolex:representation ?word }
+  BIND(STR(?word) AS ?written)
+}

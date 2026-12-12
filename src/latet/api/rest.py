@@ -64,7 +64,7 @@ from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, MaskingError, Vault
 from latet.floor import BelowFloor, FloorUnavailable, company_decides, unavailable
 from latet.gateway.approvals import NOT_YOURS, Change, MaskError, NotYours, Waits
-from latet.gateway.approved_parts import ApprovalsFull, ApprovedPart, carried
+from latet.gateway.approved_parts import ISSUED_BY, ApprovalsFull, ApprovedPart, NotRenewable, approval_state
 from latet.gateway.cards import (
     ANY_TEXT_WORDS,
     AnyTextChosen,
@@ -76,7 +76,8 @@ from latet.gateway.cards import (
     PartView,
     RefusedPart,
 )
-from latet.gateway.parts_service import PARTS_MOST, NotRenewable
+from latet.gateway.outcome import TOOL_INPUT_PATH
+from latet.gateway.parts_service import chosen_parts
 from latet.gateway.profile_ids import profile_label
 from latet.gateway.recorder import original_range, reconstruct, replacement_dicts, restored_source
 from latet.gateway.request_audit import MAX_SNAPSHOT_BYTES, RequestAudit, SnapshotWork
@@ -439,6 +440,7 @@ def restore_detail(detail: dict[str, Any], vault: Vault) -> dict[str, Any]:
                     "args_masked": call.get("args", ""),
                     "args_restored": args,
                     "spans": spans,
+                    "leftovers": _leftovers_restored(call.get("leftovers"), spans),
                 }
             )
         detail["response"] = {
@@ -447,8 +449,26 @@ def restore_detail(detail: dict[str, Any], vault: Vault) -> dict[str, Any]:
             "text_restored": text,
             "text_spans": text_spans,  # offsets on both sides, like a slot's replacements
             "tool_calls": calls,
+            "leftovers": _leftovers_restored(response.get("leftovers"), text_spans),
         }
     return detail
+
+
+def _leftovers_restored(kept: Any, spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The places where a fake may be left in a text of the answer (plan 2's Task 10b), as the history keeps them (in
+    the text as the model wrote it, ``masked_start`` and ``masked_end``), each with its offsets in the text restored
+    too (``start``, ``end``), moved by the values put back before it as the vault gives them now: a value forgotten
+    since stays its fake and moves nothing. A record of an older Latet has none."""
+    out = []
+    for place in kept if isinstance(kept, list) else ():
+        if not isinstance(place, dict):
+            continue
+        start, end = place.get("masked_start"), place.get("masked_end")
+        if type(start) is not int or type(end) is not int or not 0 <= start <= end:
+            continue
+        restored_start, restored_end = original_range(spans, start, end)
+        out.append({**place, "start": restored_start, "end": restored_end})
+    return out
 
 
 def sandbox_refusal(current: Config, config: Config) -> str | None:
@@ -682,15 +702,6 @@ _NO_REFUSED = "no refused part has that id"
 _ASKED = "it was asked about again already"
 _PARTS_UNREAD = "the new parts cannot be read now: try again in a moment"
 _PARTS_CHOSEN = "action is approve or refuse; parts, when given, the indices of the card's parts, each once"
-# What an approval issued by each says it was issued by (``ApprovedView.issued_by``): you, Latet Enterprise's security
-# team, a server's administration (for an API key), or an API key's controllers.
-_ISSUED_BY = {
-    "owner": "you",
-    "person": "you",
-    "security": "security",
-    "administration": "administration",
-    "controllers": "controllers",
-}
 
 
 def _coded(message: str, status: int, code: str) -> JSONResponse:
@@ -761,28 +772,12 @@ def refused_view(record: RefusedPart, *, history_on: bool, days: int, by: str = 
     }
 
 
-def _approval_state(row: ApprovedPart, viewer: str, now: datetime, grants: bool = True) -> str:
-    """An approval's state as it applies now: ``revoked`` and ``declared`` (now known to Latet) as kept; a company's
-    that ``viewer`` refused for themselves ``refused-for-you``; ``suspended`` as kept, where this version no longer
-    carries it (R-100: it needs approval again), or where it grants them nothing now (``grants`` False: one they issued
-    while their cards go to someone else, a company's once its approvals stop applying, ``NewParts.grants``); ``ended``
-    past its end;
-    ``active`` otherwise."""
-    if row.state in ("revoked", "declared"):
-        return row.state
-    if row.scope.kind == "company" and viewer in row.refused_by:
-        return "refused-for-you"
-    if row.state == "suspended" or not carried(row) or not grants:
-        return "suspended"
-    return "active" if now < row.ends else "ended"
-
-
 def approved_view(
     row: ApprovedPart, *, viewer: str, history_on: bool, now: datetime, grants: bool = True
 ) -> dict[str, Any]:
     """An approval as the dashboard lists it (``ApprovedView``): its kind, place, holder and destination, what it shows
     only where ``viewer``'s own requests met it and the history is on (§6), who issued it, when, until when, its state
-    now (``grants``: whether it counts for the viewer by who issued it, ``_approval_state``) and whether it lets any
+    now (``grants``: whether it counts for the viewer by who issued it, ``approval_state``) and whether it lets any
     text through at its place (``any_text``, design §4a: it shows no value then). A new field's place
     is the name a client chose: none for a viewer whose requests did not meet it (a company approval of another
     person's field, which nobody sees outside a company sign-in), the dashboard saying "a new field"."""
@@ -796,43 +791,12 @@ def approved_view(
         "destination": row.destination.name,
         "profile_label": profile_label(row.profile),
         "scope_kind": row.scope.kind,
-        "issued_by": _ISSUED_BY[row.issuer],
+        "issued_by": ISSUED_BY[row.issuer],
         "granted": row.granted.isoformat(),
         "ends": row.ends.isoformat(),
-        "state": _approval_state(row, viewer, now, grants),
+        "state": approval_state(row, viewer, now, grants),
         "any_text": row.any_text,
     }
-
-
-def _indices(given: object) -> list[int] | None:
-    """A list of a card's parts' indices, each once and at most ``PARTS_MOST`` of them; None for anything else."""
-    if (
-        type(given) is not list
-        or len(given) > PARTS_MOST
-        or any(type(index) is not int or index < 0 for index in given)
-        or len(set(given)) != len(given)
-    ):
-        return None
-    return given
-
-
-def _chosen_parts(data: dict[str, Any]) -> tuple[bool, list[int] | None, list[int] | None] | None:
-    """A card's decision as its body says it (``{action: "approve" | "refuse", parts?: [int], any_text?: [int]}``):
-    whether it approves, the parts chosen (None: all of them), and those of them approved as any text there (design
-    §4a; None: none). None for a body that says neither, or whose parts are not indices. Raises ``AnyTextChosen`` for
-    an ``any_text`` that is not a list of indices, each once, among the parts chosen where they are named, or given
-    with a refusal: whether each is a new field whose value is a string is the card's to say (``CardBook.decide``)."""
-    action, parts, wide = data.get("action"), data.get("parts"), data.get("any_text")
-    if action not in ("approve", "refuse"):
-        return None
-    if parts is not None and (_indices(parts) is None or not parts):
-        return None
-    if wide is not None:
-        if _indices(wide) is None or (wide and action != "approve"):
-            raise AnyTextChosen()
-        if parts is not None and not set(wide) <= set(parts):
-            raise AnyTextChosen()
-    return action == "approve", parts, wide
 
 
 async def image_response(found: tuple[str, str] | None, run: Callable[..., Awaitable[Any]]) -> Response:
@@ -906,6 +870,8 @@ def _stats_of(parts: Iterable[Iterable[dict[str, Any]]], most: int | None = None
     for part in parts:
         for s in part:
             read += 1
+            if s.get("path") == TOOL_INPUT_PATH:  # a tool input the plugin observed: no exchange (Task 10b's I1)
+                continue
             day = datetime.fromtimestamp(s["ts"]).strftime("%Y-%m-%d")
             by_day[day]["exchanges"] += 1
             by_day[day]["masked"] += s.get("new_masked", 0)
@@ -1606,7 +1572,7 @@ class Dashboard:
         if (unread := await self._parts_fresh()) is not None:
             return unread
         try:
-            chosen = _chosen_parts(await self._json(request) or {})
+            chosen = chosen_parts(await self._json(request) or {})
         except AnyTextChosen:
             return _coded(ANY_TEXT_WORDS, 400, "any-text")
         if chosen is None:
@@ -2540,6 +2506,9 @@ class Dashboard:
             # what a save sends back; a company's policy that locks `ask` or `refuse` raises it in use (Rules then shows
             # the stricter of the two).
             "unknown_members": c.unknown_members,
+            # What an agent's tool call where a fake may be left gets, `report` or `hold` (the rule hold): your own
+            # value, what a save sends back; a company's policy that locks `hold` raises it in use.
+            "leftovers": c.leftovers,
             "ocr": c.ocr,
             "ocr_status": self._ocr_status(),
             "llm_review": c.llm_review.model_dump(mode="json"),
@@ -2814,7 +2783,7 @@ class Dashboard:
         editable += ("recognizers",)
         editable += ("allow_patterns", "policies", "history", "retention_days", "ner", "auto_mode_review")
         editable += ("data", "data_tools", "data_files", "data_hosts", "fields", "dump_guard", "images", "ocr")
-        editable += ("unknown_members",)
+        editable += ("unknown_members", "leftovers")
         editable += ("llm_review", "live_review")
         editable += ("upstreams",)
         details: list[Any] = []  # why it cannot be saved: nothing is then applied
@@ -3032,6 +3001,8 @@ class Dashboard:
                 "images": c.images,
                 # Every layer together, the strictest: a project, or its repository's file, may only ask or refuse.
                 "unknown_members": c.unknown_members,
+                # The global value with your settings for the project and its latet.yaml (which may only hold) over it.
+                "leftovers": c.leftovers,
                 "llm_review": c.llm_review.mode(),
             },
             "recognizer_status": [

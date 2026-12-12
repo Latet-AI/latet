@@ -11,6 +11,9 @@ commands.
     uv run python scripts/bench_apps_server.py serve --new-key --analyze 20     # an API key of its own, empty
     uv run python scripts/bench_apps_server.py serve --new-key --held 0 -- --lines 5000 --session-tokens  # none held
     uv run python scripts/bench_apps_server.py serve --profile -- --lines 1000  # and where a call's time goes
+    uv run python scripts/bench_apps_server.py serve -- --lines 40000 --documents 50 --check  # every unmask checked
+    uv run python scripts/bench_apps_server.py serve -- --lines 0 --documents 0 --replies 1000 --shown  # n8n's
+        # replies, 100 a call, each with its masked prompt as shown
     uv run python scripts/bench_apps_server.py words      # 2 MB of Chinese: its words, their hashing, the store
     uv run python scripts/bench_apps_server.py fanout     # the values a log line opens, at 200,000 and 1,000,000
     uv run python scripts/bench_apps_server.py weigh      # which of the values found a text holds
@@ -270,7 +273,10 @@ def keep_all(store: PgVaultStore, entities: Sequence[Entity], said: Callable[[in
             cursor.executemany(_WORDS, words)
             if edged:
                 cursor.executemany(_EDGES, edged)
-            conn.execute(_COUNT, (identity, 1, identity, [row[1] for row in rows]))
+            ids = [row[1] for row in rows]
+            # The loose rows stamped too, as ``PgVaultStore._count`` stamps them: none here (an email address and an
+            # IPv4 address have no loose key), nor any retired key.
+            conn.execute(_COUNT, (identity, 1, identity, ids, identity, ids, identity, []))
         said(start + len(rows))
 
 

@@ -1,12 +1,14 @@
 """docs/public/apps-api.openapi.json, the applications API's description published with the documentation, says what
 the server answers: the four operations by POST alone, the most texts (or values to forget) a call takes, the kinds of
-text, and for each operation exactly the statuses it can answer."""
+text, unmask's shown and the places it answers, and for each operation exactly the statuses it can answer."""
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from latet.bridge.apps import APPS_API, KINDS, MOST_TEXTS
+from latet.engine.guard import Reason
+from latet.engine.types import EntityClass
 
 OPENAPI = Path(__file__).resolve().parents[2] / "docs" / "public" / "apps-api.openapi.json"
 
@@ -94,6 +96,62 @@ def test_scan_and_mask_take_the_kinds_the_server_knows_and_unmask_none():
         assert kind["default"] == "prose"
     assert "kind" not in _body(spec, "unmask")["properties"]
     assert "kind" not in _body(spec, "forget")["properties"]
+
+
+def test_unmask_takes_shown_and_answers_unrestored_and_shown_mismatch():
+    """Unmask's ``shown`` (a list as long as ``texts``, each the masked text the model was given or null), which scan
+    and mask do not take; each result's ``unrestored``, the places of the guard (``engine.guard.Place``: a type, a class,
+    where, and one of its reasons), there when the unmask was checked (an unchecked one answers as 0.17 did, its text
+    and how many values); and ``shown_mismatch``, there only when true."""
+    spec = _spec()
+    shown = _resolved(spec, _body(spec, "unmask")["properties"]["shown"])
+    assert shown["type"] == "array" and (shown["minItems"], shown["maxItems"]) == (1, MOST_TEXTS)
+    assert set(_resolved(spec, shown["items"])["type"]) == {"string", "null"}
+    assert _body(spec, "unmask")["required"] == ["texts"]
+    for operation in ("scan", "mask"):
+        assert "shown" not in _body(spec, operation)["properties"], operation
+    answer = spec["paths"][f"{APPS_API}/unmask"]["post"]["responses"]["200"]["content"]["application/json"]
+    result = _resolved(spec, _resolved(spec, answer["schema"])["properties"]["results"]["items"])
+    assert set(result["required"]) == {"text", "restored"}
+    assert set(result["properties"]) == {"text", "restored", "restored_parts", "unrestored", "shown_mismatch"}
+    mismatch = _resolved(spec, result["properties"]["shown_mismatch"])
+    assert (mismatch["type"], mismatch["const"]) == ("boolean", True)
+    unrestored = _resolved(spec, result["properties"]["unrestored"])
+    assert unrestored["type"] == "array"
+    place = _resolved(spec, unrestored["items"])
+    assert set(place["required"]) == set(place["properties"]) == {"type", "class", "start", "end", "reason"}
+    assert set(place["properties"]["reason"]["enum"]) == set(get_args(Reason))
+    # As a value's place is answered (``bridge.apps._place``), or "" where none is known (`not-checked`).
+    assert set(place["properties"]["class"]["enum"]) == {eclass.name.lower() for eclass in EntityClass} | {""}
+    for example in answer["example"]["results"]:
+        assert {"text", "restored", "restored_parts", "unrestored"} <= set(example) <= set(result["properties"])
+
+
+def test_unmask_takes_check_and_a_keys_setting_and_answers_restored_parts_and_number():
+    """Plan 2 (Ruling P2-1; ``bridge.apps``): unmask's ``check``, a boolean that is false where the body has none; the
+    API key's ``check_every_unmask``, an administrator's setting the description names; each checked result's
+    ``restored_parts``, a count (never required: an unchecked unmask answers as 0.17 did), said to count each part put
+    back, not values; and the reason ``number`` (Task 6), with its words, among the reasons tied to ``guard.Reason``."""
+    spec = _spec()
+    check = _resolved(spec, _body(spec, "unmask")["properties"]["check"])
+    assert (check["type"], check["default"]) == ("boolean", False)
+    assert "check_every_unmask" in check["description"]
+    assert "check_every_unmask" in spec["info"]["description"]
+    for operation in ("scan", "mask", "forget"):
+        assert "check" not in _body(spec, operation)["properties"], operation
+    post = spec["paths"][f"{APPS_API}/unmask"]["post"]
+    assert post["requestBody"]["content"]["application/json"]["example"]["check"] is True
+    answer = post["responses"]["200"]["content"]["application/json"]
+    result = _resolved(spec, _resolved(spec, answer["schema"])["properties"]["results"]["items"])
+    parts = _resolved(spec, result["properties"]["restored_parts"])
+    assert (parts["type"], parts["minimum"]) == ("integer", 0)
+    assert "restored_parts" not in result["required"]
+    assert "each place" in parts["description"].lower() and "not a count of values" in parts["description"]
+    assert "restored_parts" in post["description"]  # the administration log's count
+    place = _resolved(spec, _resolved(spec, result["properties"]["unrestored"])["items"])
+    reason = place["properties"]["reason"]
+    assert "number" in reason["enum"] and "number" in get_args(Reason)
+    assert "number: " in reason["description"]
 
 
 def test_each_operation_lists_exactly_the_statuses_it_answers():

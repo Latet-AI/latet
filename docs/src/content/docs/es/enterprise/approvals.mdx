@@ -117,10 +117,10 @@ seguridad.
   al equipo de seguridad.
 - **Lo que se guarda en el panel** y reduce la protección no se aplica: espera como los demás cambios, y la página lo
   dice, con los ajustes en uso en el formulario.
-- **En Claude Code,** la línea de estado dice *waiting for your company's security team to approve it*, y un mensaje
-  dice una vez por sesión quién revisa los textos, o que por ahora nadie puede decidir. No hace falta ningún panel
-  abierto. Los agentes que pasan por las direcciones del servidor esperan del mismo modo, y a Claude Code se le dice lo
-  mismo cuando trabaja con el token de una clave de API.
+- **En Claude Code,** la línea de estado dice *waiting for your company's security team to approve it* (esperando a
+  que el equipo de seguridad de tu empresa lo apruebe), y un mensaje dice una vez por sesión quién revisa los textos, o
+  que por ahora nadie puede decidir. No hace falta ningún panel abierto. Los agentes que pasan por las direcciones del
+  servidor esperan del mismo modo, y a Claude Code se le dice lo mismo cuando trabaja con el token de una clave de API.
 
 Cuando el equipo de seguridad decide sobre un cambio, el panel de la persona dice quién lo aprobó o lo rechazó. Un cambio
 aprobado después de que cambiaran los ajustes de la persona se descarta (*stale*), como se descartaría para ella: vuelve
@@ -188,18 +188,18 @@ en *Nuevo en las peticiones*, y una sola aprobación vale para todos:
   seguridad, y su aprobación deja pasar solo a esa persona; una aprobación de la empresa nunca vale para un destino
   propio de una persona, ni siquiera uno con el mismo nombre.
 - **Lo que ve cada persona.** Su tarjeta y su intercambio dicen *A la espera del equipo de seguridad de tu empresa*, y a
-  su agente se le dice *Your security team reviews them; you can retry once they approve.* En **Agentes protegidos**,
-  una aprobación de la empresa aparece por su tipo, su lugar y su destino, y su valor, como el lugar de un campo nuevo,
-  solo donde lo llevaron las peticiones de esa persona. *Rechazar para mí* la rechaza solo para esa persona: sus
-  peticiones que la llevan vuelven entonces a esperar al equipo de seguridad. Solo el equipo de seguridad la revoca para
-  todos.
+  su agente se le dice *Your security team reviews them; you can retry once they approve.* (Tu equipo de seguridad las
+  revisa; puedes volver a intentarlo cuando las apruebe.) En **Agentes protegidos**, una aprobación de la empresa
+  aparece por su tipo, su lugar y su destino, y su valor, como el lugar de un campo nuevo, solo donde lo llevaron las
+  peticiones de esa persona. *Rechazar para mí* la rechaza solo para esa persona: sus peticiones que la llevan vuelven
+  entonces a esperar al equipo de seguridad. Solo el equipo de seguridad la revoca para todos.
 - **Claves de API.** Con aprobaciones centrales, las peticiones de una clave de API se suman a las tarjetas de la
   empresa. Sin ellas, con una licencia que incluye `approvals`, las tarjetas de una clave que controlan algunas personas
   van a esas personas, y las de una clave que nadie más controla a la administración del servidor, que las decide con
   `latet server new-parts`; sin una licencia así, las tarjetas de cada clave van a la administración. En cualquier caso,
   una aprobación deja pasar solo a esa clave, y se decide por tipos, lugares y recuentos.
 
-<Screenshot name="company-new-parts" alt="Aprobaciones de la empresa, Nuevo en las peticiones: una tarjeta para todos de peticiones hacia chatgpt con sus valores a la vista, un valor nuevo xhigh en /reasoning/effort y un campo nuevo con plain, cada uno enviado por 14 personas en 52 peticiones, el campo también con Aprobar cualquier texto aquí; una tarjeta con un modelo nuevo cuyos valores no se muestran, que la persona que decide envió también; y debajo las aprobaciones del equipo de seguridad, una de ellas de un campo nuevo para cualquier texto, con Revocar" caption="Nuevo en las peticiones en Aprobaciones de la empresa: una sola aprobación para cada persona y cada clave de API." />
+<Screenshot name="company-new-parts" alt="Aprobaciones de la empresa, Nuevo en las peticiones: una tarjeta para todos de peticiones hacia chatgpt con sus valores a la vista, un valor nuevo xhigh en /reasoning/effort y un campo nuevo con plain, cada uno enviado por 14 personas en 52 peticiones, el campo también con Aprobar cualquier texto aquí; una tarjeta con un modelo nuevo cuyos valores no se muestran, que la persona que decide envió también; y debajo las aprobaciones del equipo de seguridad, una de ellas de un campo nuevo para cualquier texto, con Revocar y Renovar, y un aviso de que una termina en los próximos 7 días" caption="Nuevo en las peticiones en Aprobaciones de la empresa: una sola aprobación para cada persona y cada clave de API." />
 
 ### Quién puede decidir
 
@@ -223,12 +223,16 @@ deja pasar no se registra, ya que todos pueden enviarla. Para una clave de API, 
 controlaba cuando sus peticiones llevaron la parte. Para quien la controlaba entonces, la clave sigue siendo suya cuando
 decide, aunque haya dejado de controlarla o la clave se haya borrado: envió la parte a través de ella, y nadie cuenta a
 través de esa clave como una de las otras dos personas que necesita. Para cualquier otra persona que decida, la clave
-cuenta entre las otras como quienes la controlan ahora o, si ya nadie la controla, como quienes la controlaban entonces,
-y como ella misma si entonces tampoco la controlaba nadie; donde nadie la controla ahora y la tarjeta cuenta ese envío,
-que el registro guarda solo por el campo de la parte o por un registro cerrado (más abajo), cuenta una vez como ella
-misma, salvo que alguien que la controlaba entonces ya se cuente, en persona o a través de otra clave. Para cualquier
-texto cuentan todos los que el registro guarda por un valor de ese campo. El registro no guarda ningún valor ni ningún
-nombre de campo, solo hashes con clave de ellos, y nadie lo ve: solo lo lee la regla.
+cuenta entre las otras como quienes la controlan ahora o, si ya nadie la controla, como quienes la controlaban entonces.
+Las claves que nadie controla ahora ni controlaba entonces, y las personas eliminadas desde entonces, cuentan todas
+juntas como una sola persona más, sean cuantas sean: así, quien tiene los tokens de varias claves que nadie controla no
+puede reunir con ellas, por su cuenta, las otras dos personas. Una persona eliminada desde entonces no forma parte de
+ese grupo si ya la cuenta una clave que controlaba cuando las peticiones de la clave llevaron la parte: ella y la clave
+cuentan como esa única persona. Donde nadie controla una clave ahora y la tarjeta cuenta su envío, que el registro
+guarda solo por el campo de la parte o por un registro cerrado (más abajo), la clave entra en ese grupo, salvo que
+alguien que la controlaba entonces ya se cuente, en persona o a través de otra clave. Para cualquier texto cuentan todos
+los que el registro guarda por un valor de ese campo. El registro no guarda ningún valor ni ningún nombre de campo, solo
+hashes con clave de ellos, y nadie lo ve: solo lo lee la regla.
 
 Quien, con sus peticiones, envía más de 1024 cosas nuevas distintas en 30 días cuenta, por cada una que envíe a partir
 de ahí, como si hubiera enviado todos los valores de su campo: el registro guarda su campo en lugar de su valor. Si pasa
@@ -296,10 +300,23 @@ primera vez una parte rechazada después del rechazo, o que llega después de la
 también rechazadas sus peticiones durante el resto de esos 30 días, sin nada en su lista de *Rechazados*; las palabras
 que recibe su agente dicen aun así que la rechazó el equipo de seguridad. Debajo de las tarjetas, *Aprobado por el
 equipo de seguridad* lista las aprobaciones de la empresa: lo que deja pasar cada una, dónde, para quién, cuántas
-personas la rechazaron para sí mismas, y su estado, cada una durante 90 días como máximo: no se renueva desde esta
-lista, y cuando termina, la siguiente petición que la lleva abre una tarjeta nueva. *Revocar* detiene una en el acto
-para todos a quienes se aplicaba, en cada instancia, desde la siguiente petición y la siguiente trama, también con las
-aprobaciones centrales desactivadas. La empresa tiene como máximo 512 aprobaciones, y 512 tarjetas esperan a la vez.
+personas la rechazaron para sí mismas, y su estado, cada una durante 90 días como máximo. *Renovar* concede de nuevo una
+aprobación en vigor durante 90 días a partir de ese momento, como se concede una aprobación: lo hace una persona del rol
+Seguridad, mientras las aprobaciones centrales están activadas, y según la regla de quienes lo enviaron, contando a
+quienes la aprobación guardó y a quienes guarda el registro de quién envió cada cosa nueva ([Quién puede
+decidir](#quién-puede-decidir)); la lista indica cuáles terminan en los próximos 7 días.
+Una renovación se examina dos veces según esa regla y debe superar ambos exámenes: como la examinó la decisión, según lo
+que la aprobación guardó de ella (quién había enviado la parte y quién controlaba entonces cada clave de API entre
+ellos), y como están las cosas ahora; nadie renueva una aprobación cuya parte enviaron tantas personas (unas mil o más)
+que no pudo guardar todo eso. Una aprobación concedida por Latet 0.17.0 o una versión anterior no guarda nada de ello y
+no se renueva: termina, y la siguiente petición que lleve lo que dejaba pasar abre una tarjeta nueva. Una aprobación que
+terminó, se revocó o está suspendida no se renueva: la siguiente petición que lleve lo que dejaba pasar abre una tarjeta
+nueva. *Revocar* detiene una en el acto para todos a quienes se aplicaba, en cada instancia, desde la siguiente petición
+y la siguiente trama, también con las aprobaciones centrales desactivadas. La empresa tiene como máximo 512
+aprobaciones, y 512 tarjetas esperan a la vez. Una tarjeta que nadie decide termina sola 30 días después de abrirse, sin
+aprobar nada: la siguiente petición que lleve lo que contenía abre una tarjeta nueva, y quien envió esas cosas nuevas en
+los últimos 30 días sigue contando entre quienes pidieron las partes de esa tarjeta, por el registro de quién envió cada
+cosa nueva ([Quién puede decidir](#quién-puede-decidir)).
 
 Junto a un campo nuevo cuyo valor es un texto, *Aprobar cualquier texto aquí* aprueba cualquier texto en ese lugar, para
 todos (en un destino propio de una persona, para esa persona; en la tarjeta de una clave de API, solo para esa clave),
@@ -335,15 +352,15 @@ aplicarse.
 
 Las tarjetas de lo nuevo siguen los mismos estados. Cuando la licencia caduca o se pausa, el equipo de seguridad sigue
 decidiéndolas, y las aprobaciones de la empresa y las de quienes controlan una clave de API siguen valiendo. Cuando
-termina una prueba, nadie las decide: esperan, ningún valor se abre, y las aprobaciones de la empresa y de quienes
-controlan las claves dejan de valer, mostradas como suspendidas, y también dejan de valer mientras el archivo de
-licencia no se puede usar (modificado o ilegible), hasta que se arregle. Cuando la licencia se quita, o ya no incluye
-las aprobaciones, las tarjetas vuelven a cada persona, las de una clave de API a la administración, y esas aprobaciones
-dejan de valer. Si las aprobaciones centrales se desactivan con la licencia aún válida (`--changes self`), las tarjetas
-de la empresa en espera se descartan, la siguiente petición de cada persona abre una tarjeta propia, y las aprobaciones
-de la empresa siguen valiendo hasta que se revoquen, algo que el equipo de seguridad aún puede hacer, o terminen.
-Mientras las tarjetas de una persona van al equipo de seguridad, una aprobación que esa persona se dio antes a sí misma
-no deja pasar nada.
+termina una prueba, nadie las decide: esperan, cada una hasta que terminan sus 30 días, ningún valor se abre, y las
+aprobaciones de la empresa y de quienes controlan las claves dejan de valer, mostradas como suspendidas, y también
+dejan de valer mientras el archivo de licencia no se puede usar (modificado o ilegible), hasta que se arregle. Cuando
+la licencia se quita, o ya no incluye las aprobaciones, las tarjetas vuelven a cada persona, las de una clave de API a
+la administración, y esas aprobaciones dejan de valer. Si las aprobaciones centrales se desactivan con la licencia aún
+válida (`--changes self`), las tarjetas de la empresa en espera se descartan, la siguiente petición de cada persona
+abre una tarjeta propia, y las aprobaciones de la empresa siguen valiendo hasta que se revoquen, algo que el equipo de
+seguridad aún puede hacer, o terminen. Mientras las tarjetas de una persona van al equipo de seguridad, una aprobación
+que esa persona se dio antes a sí misma no deja pasar nada.
 
 Distinto es el caso de una excepción de petición mientras la licencia aún incluye las reglas bloqueadas y las
 directrices dicen `exceptions: company`: cuando la licencia deja de incluir las aprobaciones, una excepción que se vuelva

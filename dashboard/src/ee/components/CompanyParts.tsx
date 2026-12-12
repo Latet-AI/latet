@@ -6,13 +6,15 @@
 // opened alone, each opening written in the administration log first; a key's card never shows them. A part the decider
 // met themselves, which two other people have not, is not theirs to approve (the requesters' rule). A new field holding
 // a text can be approved for any text there (§4a), under the same rules. Below the cards, the security team's
-// approvals, each revoked for everyone. Values are text on the page, never a tooltip.
+// approvals, each revoked for everyone, and renewed for 90 days while in use and central approvals are on (under the
+// requesters' rule), those that end within 7 days counted above them and marked on their rows. Values are text on the
+// page, never a tooltip.
 
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '../../api/client'
 import { AnyText, StateCell } from '../../components/ApprovedParts'
-import { Icon } from '../../components/Icon'
+import { Icon, StatusGlyph } from '../../components/Icon'
 import { PartWhat } from '../../components/NewPartsCard'
 import { useToast } from '../../components/Toast'
 import { EmptyState, ErrorState, errorText, Loading } from '../../components/ui'
@@ -20,12 +22,20 @@ import { tk } from '../../i18n'
 import { DECIDE_AFTER_MS } from '../../lib/approvalsView'
 import { formatRelative } from '../../lib/format'
 import { useMe } from '../../lib/me'
-import { approvingAnyText, offersAnyText, PART_KIND_LABEL, profileWords, usePolled } from '../../lib/newParts'
+import {
+  approvingAnyText,
+  companyApprovalActions,
+  endingSoon,
+  offersAnyText,
+  PART_KIND_LABEL,
+  profileWords,
+  usePolled,
+} from '../../lib/newParts'
 import { companySignInNeeded } from '../../lib/refused'
 import type { AsyncState } from '../../lib/useAsync'
 import { useFormat } from '../../lib/useFormat'
 import { approvalsApi } from '../api'
-import { approvableWhole, approveShown, NOBODY_MAY, partsAnswer, withValues } from '../lib/company-approvals'
+import { approvableWhole, approveShown, NOBODY_MAY, partsAnswer, renewAnswer, withValues } from '../lib/company-approvals'
 import type { CompanyApproval, DeciderCard, DeciderPart } from '../types'
 import { CompanySignInWay } from './CompanyWay'
 import { useEnterpriseReadOnly } from './TrialEnded'
@@ -387,22 +397,52 @@ const SCOPE_OF: Record<CompanyApproval['scope_kind'], string> = {
   key: tk('ee.companyApprovals.parts.forKey'),
 }
 
-/** The security team's approvals, newest first, each revoked for everyone while it could let something through. */
+/** What is under way on one of the security team's approvals. */
+export interface ApprovedBusy {
+  id: string
+  action: 'revoke' | 'renew'
+}
+
+const REVOKE: ApprovedBusy['action'] = 'revoke'
+const RENEW: ApprovedBusy['action'] = 'renew'
+
+/**
+ * The security team's approvals, newest first, each revoked for everyone while it could let something through, and
+ * renewed for 90 days while it is in use and the company's cards go to the security team (`renewable`, as the list
+ * says). Those in use that end within 7 days of `now` (milliseconds since the epoch), where they can be renewed, are
+ * counted above the list and marked on their rows, as exceptions that end soon are.
+ */
 export function CompanyApprovedList({
   items,
   busy,
   readOnly,
+  renewable,
+  now,
   onRevoke,
+  onRenew,
 }: {
   items: readonly CompanyApproval[]
-  busy: string | null
+  busy: ApprovedBusy | null
   readOnly: boolean
+  renewable: boolean
+  now: number
   onRevoke: (id: string) => void
+  onRenew: (id: string) => void
 }) {
   const { t } = useTranslation()
   if (items.length === 0) return <p className="px-4 py-3 text-ui text-ink-3">{t('approvedParts.empty')}</p>
+  const soon = !readOnly && renewable ? endingSoon(items.filter((item) => item.renewable), now) : []
+  const endsSoon = new Set(soon.map((item) => item.id))
+  const label = (item: CompanyApproval, action: ApprovedBusy['action'], idle: string, working: string) =>
+    busy?.id === item.id && busy.action === action ? working : idle
   return (
     <div className="overflow-x-auto">
+      {soon.length > 0 && (
+        <p role="status" className="flex items-start gap-2 border-b border-line bg-warn/12 px-4 py-2 text-ui text-ink" data-ending-soon>
+          <StatusGlyph status="warn" size={16} />
+          <span>{t('ee.companyApprovals.parts.endingSoon', { count: soon.length })}</span>
+        </p>
+      )}
       <table className="data-table w-full">
         <thead>
           <tr>
@@ -416,57 +456,87 @@ export function CompanyApprovedList({
           </tr>
         </thead>
         <tbody>
-          {items.map((item) => (
-            <tr key={item.id}>
-              <td className="min-w-[200px]">
-                <span className="block text-ui font-medium text-ink first-letter:uppercase">{t(PART_KIND_LABEL[item.kind])}</span>
-                {item.place !== null && <code className="mono block text-meta break-all text-ink-2">{item.place}</code>}
-                {item.any_text && <AnyText />}
-              </td>
-              <td className="min-w-[160px]">
-                <span className="mono text-ink">{item.destination}</span>
-                <span className="block text-meta text-ink-3">{profileWords(t, item.profile_label)}</span>
-                <span className="block mono text-meta text-ink-3">{item.id}</span>
-              </td>
-              <td className="min-w-[160px] text-ink-2">
-                {t(SCOPE_OF[item.scope_kind], { name: item.owner_name ?? item.owner ?? '' })}
-                {item.refused_by > 0 && (
-                  <span className="block text-meta text-ink-3">{t('ee.companyApprovals.parts.refusedBy', { count: item.refused_by })}</span>
-                )}
-              </td>
-              <td className="min-w-[170px]">
-                <StateCell item={item} />
-              </td>
-              <td className="whitespace-nowrap text-right">
-                {!readOnly && (item.state === 'active' || item.state === 'suspended') && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={busy !== null}
-                    aria-label={t('approvedParts.revokeOne', { id: item.id })}
-                    title={t('ee.companyApprovals.parts.revokeHelp')}
-                    onClick={() => onRevoke(item.id)}
-                  >
-                    <Icon name="x" size={13} />
-                    {busy === item.id ? t('approvedParts.revoking') : t('approvedParts.revoke')}
-                  </button>
-                )}
-              </td>
-            </tr>
-          ))}
+          {items.map((item) => {
+            const can = readOnly ? { revoke: false, renew: false } : companyApprovalActions(item, renewable)
+            return (
+              <tr key={item.id}>
+                <td className="min-w-[200px]">
+                  <span className="block text-ui font-medium text-ink first-letter:uppercase">{t(PART_KIND_LABEL[item.kind])}</span>
+                  {item.place !== null && <code className="mono block text-meta break-all text-ink-2">{item.place}</code>}
+                  {item.any_text && <AnyText />}
+                </td>
+                <td className="min-w-[160px]">
+                  <span className="mono text-ink">{item.destination}</span>
+                  <span className="block text-meta text-ink-3">{profileWords(t, item.profile_label)}</span>
+                  <span className="block mono text-meta text-ink-3">{item.id}</span>
+                </td>
+                <td className="min-w-[160px] text-ink-2">
+                  {t(SCOPE_OF[item.scope_kind], { name: item.owner_name ?? item.owner ?? '' })}
+                  {item.refused_by > 0 && (
+                    <span className="block text-meta text-ink-3">{t('ee.companyApprovals.parts.refusedBy', { count: item.refused_by })}</span>
+                  )}
+                </td>
+                <td className="min-w-[170px]">
+                  <StateCell item={item} />
+                  {endsSoon.has(item.id) && (
+                    <span className="mt-1 flex items-center gap-1.5 text-meta text-ink-2" data-ends-soon>
+                      <StatusGlyph status="warn" size={13} />
+                      {t('ee.companyApprovals.parts.endsSoon')}
+                    </span>
+                  )}
+                </td>
+                <td className="whitespace-nowrap text-right">
+                  <span className="inline-flex flex-wrap justify-end gap-2">
+                    {can.revoke && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busy !== null}
+                        aria-label={t('approvedParts.revokeOne', { id: item.id })}
+                        title={t('ee.companyApprovals.parts.revokeHelp')}
+                        onClick={() => onRevoke(item.id)}
+                      >
+                        <Icon name="x" size={13} />
+                        {label(item, REVOKE, t('approvedParts.revoke'), t('approvedParts.revoking'))}
+                      </button>
+                    )}
+                    {can.renew && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busy !== null}
+                        aria-label={t('approvedParts.renewOne', { id: item.id })}
+                        title={t('ee.companyApprovals.parts.renewHelp')}
+                        onClick={() => onRenew(item.id)}
+                      >
+                        <Icon name="refresh" size={13} />
+                        {label(item, RENEW, t('approvedParts.renew'), t('approvedParts.renewing'))}
+                      </button>
+                    )}
+                  </span>
+                </td>
+              </tr>
+            )
+          })}
         </tbody>
       </table>
     </div>
   )
 }
 
-/** The security team's approvals (`round`: read again after each decision here); none shown to whoever is not of it. */
-function CompanyApprovedParts({ round }: { round: number }) {
+/** The security team's approvals (`round`: read again after each decision here); none shown to whoever is not of it.
+ * Those that end within 7 days are counted from when the list was read (`read`), so that a page left open marks a row
+ * entering its last 7 days at its next read. */
+export function CompanyApprovedParts({ round }: { round: number }) {
   const { t } = useTranslation()
+  const fmt = useFormat()
   const toast = useToast()
   const readOnly = useEnterpriseReadOnly()
-  const approved = usePolled(true, 'ee.approvals.new-parts.approved', (signal) => approvalsApi.companyApproved(signal))
-  const [busy, setBusy] = useState<string | null>(null)
+  const approved = usePolled(true, 'ee.approvals.new-parts.approved', async (signal) => ({
+    ...(await approvalsApi.companyApproved(signal)),
+    read: Date.now(),
+  }))
+  const [busy, setBusy] = useState<ApprovedBusy | null>(null)
   const { reload } = approved
   const first = useRef(true)
   useEffect(() => {
@@ -481,7 +551,7 @@ function CompanyApprovedParts({ round }: { round: number }) {
 
   const revoke = async (id: string) => {
     if (busy) return
-    setBusy(id)
+    setBusy({ id, action: REVOKE })
     try {
       await approvalsApi.revokeCompanyApproval(id)
       toast.show(t('ee.companyApprovals.parts.revoked'))
@@ -494,9 +564,37 @@ function CompanyApprovedParts({ round }: { round: number }) {
     }
   }
 
+  // Renewed for 90 days from now, for everyone it applies to; one that changed meanwhile is shown as it is now.
+  const renew = async (id: string) => {
+    if (busy) return
+    setBusy({ id, action: RENEW })
+    try {
+      const renewed = await approvalsApi.renewCompanyApproval(id)
+      toast.show(t('approvedParts.renewed', { date: fmt.date(Date.parse(renewed.ends) / 1000) }))
+    } catch (error) {
+      const answer = renewAnswer(error)
+      toast.show(answer ? t(answer.key) : errorText(t, error), answer?.tone ?? 'fail')
+    } finally {
+      setBusy(null)
+      reload()
+    }
+  }
+
   let body
   if (!approved.data) body = approved.error ? <ErrorState error={approved.error} onRetry={reload} /> : <Loading />
-  else body = <CompanyApprovedList items={approved.data.approved} busy={busy} readOnly={readOnly} onRevoke={(id) => void revoke(id)} />
+  else {
+    body = (
+      <CompanyApprovedList
+        items={approved.data.approved}
+        busy={busy}
+        readOnly={readOnly}
+        renewable={approved.data.renewable}
+        now={approved.data.read}
+        onRevoke={(id) => void revoke(id)}
+        onRenew={(id) => void renew(id)}
+      />
+    )
+  }
   return (
     <section aria-labelledby="company-approved-parts" className="panel mt-4" data-company-approved>
       <h3 id="company-approved-parts" className="border-b border-line px-4 py-2.5 text-title font-semibold text-ink">

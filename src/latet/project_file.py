@@ -67,7 +67,7 @@ def _kept(key: str, settings: ProjectSettings) -> Any:
 REPO_KEYS = (
     "profile", "pii", "id_regions", "phone_regions", "include_private_ips", "ner", "terms", "recognizers",
     "policies", "data", "data_files", "data_hosts", "fields", "dump_guard", "images", "ocr", "unknown_members",
-    "llm_review",
+    "leftovers", "llm_review",
 )  # fmt: skip
 # A key above whose one other value only loosens, which a repository file never sets: ignored, and said so (a project's
 # settings do not take it at all).

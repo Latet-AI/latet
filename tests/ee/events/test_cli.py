@@ -52,9 +52,7 @@ def cli(cluster, monkeypatch):
             raise ServerError(r.status_code, found.get("error", r.text), details)
         return r.json() if r.content else None
 
-    from latet.ee.events import cli as events_cli
-
-    monkeypatch.setattr(events_cli, "admin_call", admin_call)
+    monkeypatch.setattr("latet.cli.server.admin_call", admin_call)
     store = cluster.server.edition.events.store
     event = make_event("exchange", clock=lambda: NOW, group="g_paymentsaa", agent="codex", project="billing-api",
                        masked={"EMAIL": 2})  # fmt: skip

@@ -290,7 +290,8 @@
     },
     "blocked": {
       "label": "Bloccata",
-      "help": "Latet ha fermato questa richiesta: avrebbe inviato in chiaro un valore sensibile. Niente è uscito dal tuo computer; l'agente ha ricevuto un errore."
+      "help": "Latet ha fermato questa richiesta: avrebbe inviato in chiaro un valore sensibile. Niente è uscito dal tuo computer; l'agente ha ricevuto un errore.",
+      "heldHelp": "Latet ha fermato una chiamata a uno strumento in cui potrebbe essere rimasto un valore fittizio, come dice la tua regola per queste chiamate (Blocca): lo strumento non è stato eseguito. Quello che è andato al modello è andato con i valori mascherati."
     },
     "leak": {
       "label": "Fuga",
@@ -348,6 +349,10 @@
       "label": "Valore fittizio a uno strumento esterno",
       "help": "Uno strumento che gira fuori dal tuo computer (una ricerca web, una pagina, un connettore di claude.ai, uno strumento eseguito dal provider) ha ricevuto, o avrebbe ricevuto, un valore sostituito da Latet: lavora sul valore fittizio, non sul valore reale."
     },
+    "leftover": {
+      "label": "Valore fittizio forse rimasto",
+      "help": "In alcuni punti della risposta il modello ha scritto qualcosa che potrebbe essere un valore fittizio in un'altra forma. Latet l'ha lasciato com'era invece di indovinare il valore reale, quindi lì potrebbe essere rimasto un valore fittizio. Lo scambio mostra dove."
+    },
     "route-bypass": {
       "label": "Latet aggirato",
       "help": "Claude Code era impostato per inviare le sue richieste altrove, aggirando Latet: i suoi prompt sono stati fermati. Il motivo indica quale file di impostazioni l'ha fatto."
@@ -356,6 +361,7 @@
   "masked": {
     "empty": "Vuoto",
     "valueLabel": "{{type}}: {{value}}",
+    "leftoverLabel": "{{reason}}: qui potrebbe essere rimasto un valore fittizio, {{value}}",
     "stoppedLabel": "{{type}} che ha fermato la richiesta: {{value}}",
     "expand_one": "Mostra {{count}} riga",
     "expand_many": "Mostra tutte le {{count}} righe",
@@ -394,6 +400,11 @@
     "termAdded": "Aggiunto come termine personalizzato ({{type}}): viene mascherato ovunque compaia.",
     "termAddedInProject": "Aggiunto come termine di questo progetto ({{type}}): viene mascherato ovunque compaia nel progetto.",
     "noOriginal": "Il valore reale non è disponibile, quindi non può essere aggiunto a un elenco.",
+    "leftover": {
+      "title": "Qui potrebbe essere rimasto un valore fittizio: {{reason}}",
+      "note": "Qui non è stato rimesso nulla: il testo è come l'ha scritto il modello, e potrebbe anche essere una parola o un numero qualsiasi.",
+      "written": "Scritto come"
+    },
     "pinHint": "Fai clic o premi Invio per tenerlo aperto.",
     "keepInProject": "Non mascherare {{field}} in questo progetto",
     "keep": "Non mascherare {{field}} da nessuna parte",
@@ -798,6 +809,7 @@
     "back": "Live",
     "copyId": "Copia l'ID dello scambio",
     "title": "Richiesta a {{upstream}}, {{time}}",
+    "toolInputTitle": "Input di strumento, {{time}}",
     "notFound": {
       "title": "Questo scambio non è nella cronologia",
       "body": "Potrebbe essere stato cancellato, o essere più vecchio di quanto conservi la cronologia."
@@ -817,6 +829,10 @@
       "notRecorded": "Registrata da una versione precedente di Latet.",
       "notRecordedDetail": "Non è registrato quanto di questa richiesta abbia letto, quindi non risulta verificata.",
       "pluginCheck": "Un controllo del plugin di Claude Code.",
+      "toolInput": "L'input di uno strumento, ripristinato dal plugin di Claude Code.",
+      "toolInputDetail": "Il plugin ha rimesso i valori reali nell'input di una chiamata a uno strumento prima che lo strumento girasse su questo computer, e l'ha conservato qui perché potrebbe esserci rimasto un valore fittizio. Non è stato inviato né fermato nulla.",
+      "toolInputDenied": "L'input di uno strumento che il plugin di Claude Code ha rifiutato.",
+      "toolInputDeniedDetail": "Nell'input di questa chiamata a uno strumento potrebbe essere rimasto un valore fittizio, e la tua regola per queste chiamate è Blocca: il plugin ha rifiutato la chiamata, quindi lo strumento non è stato eseguito su questo computer. Non è stato inviato nulla.",
       "pluginCheckDetail": "È avvenuto dentro Claude Code e non ha inviato niente da sé: la richiesta che ha letto è uno scambio a parte.",
       "uninspected": "Il controllo riguarda solo il testo: Latet ha inviato {{what}} senza modifiche.",
       "reviewAllowed": "Inviata al revisore della modalità auto.",
@@ -887,6 +903,18 @@
         "meant": "Niente è uscito dal tuo computer, e l'agente ha ricevuto un errore. Claude Code invia lo schema di uno strumento con ogni richiesta da quando lo ha caricato, e dopo un errore invia quello di tutti gli strumenti: le sue richieste si fermano qui finché non cambi qualcosa.",
         "todo": "Se il valore non è sensibile, come un indirizzo d'esempio nella documentazione dello strumento, fai clic sul valore nella richiesta qui sotto e scegli Non sensibile. Se lo è, disattiva il server MCP o il plugin che fornisce lo strumento (in Claude Code, /mcp o /plugin), oppure chiedi a chi lo ha scritto di togliere il valore dallo schema.",
         "todoUnmarked": "Se il valore non è sensibile, come un indirizzo d'esempio nella documentazione dello strumento, aggiungilo a Valori consentiti in Regole. Se lo è, disattiva il server MCP o il plugin che fornisce lo strumento (in Claude Code, /mcp o /plugin), oppure chiedi a chi lo ha scritto di togliere il valore dallo schema."
+      },
+      "held": {
+        "title": "Fermata a una chiamata a uno strumento: potrebbe esserci rimasto un valore fittizio",
+        "happened": "Latet ha inviato la richiesta con i valori mascherati, e il modello ha risposto. Una chiamata a uno strumento nella risposta potrebbe contenere un valore fittizio che Latet non ha potuto rimettere a posto con certezza ({{reasons}}), e la tua regola per queste chiamate è Blocca: Latet ha fermato la risposta lì, prima che la chiamata arrivasse all'agente.",
+        "meant": "La chiamata allo strumento non è stata eseguita. Quello che la risposta diceva prima è arrivato all'agente, che ha ricevuto un errore con i motivi, mai con un valore.",
+        "todo": "Guarda i punti segnati nella risposta qui sotto. Chiedi all'agente di riprovare, scrivendo i valori esattamente come sono. Se questi stop ti intralciano, scegli Segnala in Regole: una chiamata così allora prosegue, e questa pagina mostra ogni punto."
+      },
+      "heldUnread": {
+        "title": "Fermata: Latet non ha potuto controllare la risposta",
+        "happened": "Latet ha inviato la richiesta con i valori mascherati, e il modello ha risposto. Latet non ha potuto controllare per intero la risposta, o una sua chiamata a uno strumento: non ha potuto leggerla, oppure non poteva ancora controllarla (dopo un aggiornamento, mentre un server crea ancora le chiavi della sua cassaforte). La tua regola per queste chiamate è Blocca, quindi Latet ha fermato la risposta lì, prima che quello che non ha potuto controllare arrivasse all'agente.",
+        "meant": "Quello che veniva dopo quel punto non è arrivato all'agente, che ha ricevuto un errore con il motivo, mai con un valore.",
+        "todo": "Se la risposta è stata interrotta, o scritta in una forma che Latet non legge, chiedi all'agente di riprovare. Se Latet non poteva ancora controllarla, riprovare serve solo quando il controllo può girare: dopo un aggiornamento, quando il server ha creato le chiavi della sua cassaforte. Se questi stop ti intralciano, scegli Segnala in Regole: una risposta così allora prosegue, segnalata come non controllata."
       },
       "other": {
         "title": "Non inviata",
@@ -992,7 +1020,8 @@
       "restored_many": "{{count}} valori ripristinati",
       "restored_other": "{{count}} valori ripristinati",
       "noResponse": "Nessuna risposta",
-      "pluginDetail": "Fermato in Claude Code"
+      "pluginDetail": "Fermato in Claude Code",
+      "heldDetail": "Risposta fermata da Blocca"
     },
     "leaks": {
       "title_one": "{{count}} valore in chiaro",
@@ -1168,7 +1197,26 @@
       "noArgs": "Nessun argomento",
       "blocked": "Non inoltrata: Latet ha bloccato la richiesta, quindi il modello non l'ha mai vista e l'agente ha ricevuto invece un errore.",
       "none": "Per questo scambio non è stata registrata nessuna risposta.",
-      "plugin": "Non è stato inviato nulla: il plugin di Claude Code ha fermato la richiesta dentro Claude Code."
+      "plugin": "Non è stato inviato nulla: il plugin di Claude Code ha fermato la richiesta dentro Claude Code.",
+      "held": "La risposta si è fermata a una chiamata a uno strumento in cui potrebbe essere rimasto un valore fittizio. La cronologia non ne ha conservato il testo.",
+      "toolInputNone": "L'input stesso non è stato conservato: questa cronologia non conserva i testi."
+    },
+    "leftovers": {
+      "title_one": "In un punto di questa risposta potrebbe essere rimasto un valore fittizio.",
+      "title_many": "In {{count}} punti di questa risposta potrebbe essere rimasto un valore fittizio.",
+      "title_other": "In {{count}} punti di questa risposta potrebbe essere rimasto un valore fittizio.",
+      "body": "Latet ha rimesso ogni valore che è riuscito a riconoscere. Qui il modello ha scritto qualcosa che potrebbe essere un valore fittizio in un'altra forma, e Latet l'ha lasciato com'era invece di tirare a indovinare. Potrebbe anche essere una parola o un numero qualsiasi: controlla questi punti prima di fidarti di quello che dicono.",
+      "reasons": "Motivi",
+      "unmarked_one": "Uno di questi è contato ma non segnato qui sotto: non è stato conservato dove si trova nella risposta.",
+      "unmarked_many": "{{count}} di questi sono contati ma non segnati qui sotto: non è stato conservato dove si trovano nella risposta.",
+      "unmarked_other": "{{count}} di questi sono contati ma non segnati qui sotto: non è stato conservato dove si trovano nella risposta.",
+      "notChecked_one": "Inoltre non è stato possibile controllare una parte della risposta: anche lì potrebbe essere rimasto un valore fittizio.",
+      "notChecked_many": "Inoltre non è stato possibile controllare {{count}} parti della risposta: anche lì potrebbe essere rimasto un valore fittizio.",
+      "notChecked_other": "Inoltre non è stato possibile controllare {{count}} parti della risposta: anche lì potrebbe essere rimasto un valore fittizio.",
+      "notCheckedTitle_one": "Non è stato possibile controllare una parte di questa risposta.",
+      "notCheckedTitle_many": "Non è stato possibile controllare {{count}} parti di questa risposta.",
+      "notCheckedTitle_other": "Non è stato possibile controllare {{count}} parti di questa risposta.",
+      "notCheckedBody": "Latet non è riuscito a leggere tutto, quindi potrebbe essere rimasto un valore fittizio. Qui sotto non c'è un punto da segnare."
     },
     "headers": {
       "title": "Header",
@@ -1871,8 +1919,48 @@
     "body": "L'indirizzo potrebbe essere sbagliato, o la pagina potrebbe essere stata spostata.",
     "action": "Vai a Live"
   },
+  "leftovers": {
+    "reasons": {
+      "ambiguous": {
+        "label": "Ambiguo",
+        "help": "Un valore fittizio scritto in un altro formato, che potrebbe corrispondere a più di un valore o a nessuno: Latet l'ha lasciato com'era."
+      },
+      "name-part": {
+        "label": "Parte di un nome",
+        "help": "Una parola che fa parte del valore fittizio di una persona, scritta da sola: potrebbe essere una parola comune o un nome che due persone hanno in comune, quindi Latet l'ha lasciata com'era."
+      },
+      "digits": {
+        "label": "Ultime cifre",
+        "help": "Le ultime cifre di un valore fittizio, scritte senza il resto (una carta che termina con 4821)."
+      },
+      "number": {
+        "label": "Numero arrotondato",
+        "help": "Un numero che potrebbe essere un numero fittizio arrotondato o troncato (9.975 o 9974 per 9974,76)."
+      },
+      "accents": {
+        "label": "Altri accenti",
+        "help": "Una parola di un valore fittizio scritta con altri accenti, o senza (Nicolo per Nicolò)."
+      },
+      "translated": {
+        "label": "Nome tradotto",
+        "help": "Una città di un valore fittizio scritta con il suo nome in un'altra lingua (Lucques per Lucca)."
+      },
+      "not-checked": {
+        "label": "Non controllato",
+        "help": "Una parte della risposta che non è stato possibile controllare per intero: potrebbe esserci rimasto un valore fittizio, senza un punto da segnare."
+      },
+      "other": {
+        "label": "Altro",
+        "help": "Un motivo che questa dashboard non conosce: potrebbe averlo registrato una versione più recente di Latet."
+      }
+    }
+  },
   "transport": {
     "ws": "WS",
+    "toolInput": "Input di strumento",
+    "toolInputHelp": "L'input di uno strumento che il plugin di Claude Code ha ripristinato su questo computer, conservato perché potrebbe esserci rimasto un valore fittizio. Non è una richiesta: non è stato inviato né fermato nulla.",
+    "toolInputDenied": "Input di strumento rifiutato",
+    "toolInputDeniedHelp": "L'input di uno strumento che il plugin di Claude Code ha rifiutato su questo computer: potrebbe esserci rimasto un valore fittizio, e la tua regola per queste chiamate è Blocca. Lo strumento non è stato eseguito e non è stato inviato nulla.",
     "websocket": "Turno WebSocket",
     "plugin": "Fermata in Claude Code",
     "pluginHelp": "Il controllo finale del plugin di Claude Code ha trovato valori sensibili in chiaro e ha fermato la richiesta dentro Claude Code: non ha mai raggiunto la rete."
@@ -1979,6 +2067,9 @@
       "newMembersChecked": "Letti e controllati",
       "newMembersRefused": "Rifiutati",
       "newMembersAsked": "In attesa della tua approvazione",
+      "leftovers": "Valori fittizi forse rimasti",
+      "leftoversReported": "Segnalati",
+      "leftoversHeld": "Chiamate a strumenti bloccate prima dell'esecuzione",
       "reviewer": "Revisore locale"
     },
     "repo": {
@@ -2121,6 +2212,12 @@
       "check": "Letti e controllati",
       "ask": "Chiedi: ferma la richiesta finché non la approvo",
       "refuse": "Rifiutati"
+    },
+    "leftovers": {
+      "title": "Chiamate a strumenti in cui potrebbe essere rimasto un valore fittizio",
+      "help": "Un valore che il modello ha scritto in un'altra forma e che Latet non ha potuto ripristinare con certezza: nella risposta potrebbe essere rimasto un valore fittizio. Segnala: la risposta prosegue e lo scambio mostra ogni punto. Blocca: una chiamata a uno strumento con un punto del genere, o il cui controllo non è potuto avvenire, viene fermata prima di essere eseguita, e così una risposta, o il resto di una risposta, che Latet non ha potuto leggere per controllarla; l'agente mostra il motivo. Il testo che Latet ha potuto leggere e che non è una chiamata a uno strumento prosegue sempre. Anche le impostazioni di un progetto possono sceglierlo, e il latet.yaml del suo repository può solo bloccare (`leftovers: hold`).",
+      "report": "Segnala",
+      "hold": "Blocca: ferma la chiamata prima che venga eseguita"
     },
     "ruleStrict": "Modalità dati rigorosa: {{field}}",
     "ruleField": "Regola di campo: {{field}}"
@@ -2698,6 +2795,7 @@
         "ocr": "Il testo nelle immagini viene sempre letto",
         "unknownMembers": "I nuovi membri delle richieste restano rifiutati (unknown_members: refuse)",
         "unknownMembersAsk": "I nuovi membri e valori delle richieste attendono un'approvazione, o vengono rifiutati se lo scegli (unknown_members: ask)",
+        "leftovers": "Le chiamate a strumenti in cui potrebbe essere rimasto un valore fittizio vengono sempre bloccate (leftovers: hold)",
         "project": "Latet resta attivo in questo progetto"
       }
     },
@@ -3072,6 +3170,7 @@
         "localReviewer": "Il revisore locale",
         "liveReviewer": "Non approvato nel Revisore Live",
         "settingsChanged": "Le impostazioni sono cambiate mentre la richiesta veniva preparata",
+        "leftover": "Una chiamata a uno strumento in cui potrebbe essere rimasto un valore fittizio, o una risposta che Latet non ha potuto leggere (la regola hold)",
         "awsSigning": "Firma AWS",
         "routeBypass": "Una sessione che aggira Latet",
         "outboundTool": "Uno strumento fuori dal computer",
@@ -3296,8 +3395,15 @@
         "refusedBy_other": "Rifiutato da {{count}} persone, ciascuna solo per sé",
         "revokeHelp": "Se revocato, smette subito per tutti quelli a cui si applicava.",
         "revoked": "Revocato per tutti: una richiesta che lo contiene torna in attesa di approvazione.",
+        "renewHelp": "Se rinnovato, dura 90 giorni da adesso, per tutti quelli a cui si applica.",
+        "endsSoon": "Scade entro 7 giorni",
+        "endingSoon_one": "{{count}} approvazione scade entro 7 giorni. Se serve ancora, rinnovala prima: una volta scaduta, una richiesta che contiene ciò che lascia passare torna in attesa di approvazione.",
+        "endingSoon_many": "{{count}} approvazioni scadono entro 7 giorni. Rinnova prima quelle che servono ancora: quando una scade, una richiesta che contiene ciò che lasciava passare torna in attesa di approvazione.",
+        "endingSoon_other": "{{count}} approvazioni scadono entro 7 giorni. Rinnova prima quelle che servono ancora: quando una scade, una richiesta che contiene ciò che lasciava passare torna in attesa di approvazione.",
         "answer": {
           "requesters": "L'hai inviato anche tu, quindi non puoi approvarlo: lo decide un'altra persona del team di sicurezza, oppure prima devono inviarlo altre due persone.",
+          "renewRequesters": "L'hai inviato anche tu, quindi non puoi rinnovare l'approvazione: la rinnova un'altra persona del team di sicurezza.",
+          "renewNotRouted": "Le approvazioni centrali sono disattivate, quindi ora il team di sicurezza non rinnova nulla. L'approvazione resta valida finché non scade o non viene revocata.",
           "notYours": "Non spetta a te deciderlo: è in attesa di qualcun altro.",
           "notRouted": "Il team di sicurezza non decide più questi elementi: ora ogni persona decide i propri, e questa scheda è stata scartata.",
           "stale": "Non è più in attesa così come era elencato: è stato deciso altrove, o scartato.",

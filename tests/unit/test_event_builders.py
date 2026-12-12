@@ -62,10 +62,11 @@ SUMMARY = {
 
 
 def test_an_event_has_the_fields_of_the_interfaces_events_section():
-    assert FIELDS[:4] == ("v", "id", "ts", "type") and FIELDS[-1] == "chain"
+    # ``leftovers`` (plan 2's Task 10b) is additive: last, after ``chain``.
+    assert FIELDS[:4] == ("v", "id", "ts", "type") and FIELDS[-2:] == ("chain", "leftovers")
     assert set(FIELDS) == {
         "v", "id", "ts", "type", "identity", "kind", "group", "agent", "project", "masked", "stopped", "reason",
-        "outcome", "by", "rule", "chain",
+        "outcome", "by", "rule", "chain", "leftovers",
     }  # fmt: skip
     assert {"exchange", "stopped", "license", "admin", "approval", "change", "apps"} <= set(EVENT_TYPES)
     assert tuple(make_event("admin")) == tuple(make_event("apps")) == FIELDS
@@ -250,6 +251,10 @@ STOPS = [
     (_blocked("the local reviewer stopped this request: the user text must not leave this machine even masked"),
      "local-reviewer"),
     ({"flags": ["blocked", "auto-mode-review", "leak"]}, "auto-mode-review"),
+    # 0.18.0's rule "hold": an answer stopped at a tool call (its error flag, on a request signed for AWS too), and a
+    # tool call the plugin denied so.
+    ({"flags": ["blocked", "error", "leftover"], "block_code": "leftover-held", "signed": "aws-session"}, "leftover"),
+    ({"flags": ["blocked", "leftover"], "block_code": "leftover-held", "path": "/plugin/tool-input"}, "leftover"),
     (_blocked("sensitive values would leave in clear: EMAIL[21]", "leak"), "leak"),
     (_blocked("the AWS login ended", "error", signed="aws-session"), "aws-signing"),
     (_blocked("the AWS login ended", "leak", "error", signed="aws-session"), "aws-signing"),
@@ -333,6 +338,7 @@ def test_the_event_summary_carries_the_error_an_exchange_was_recorded_with():
         block_reason=COVERAGE_LIMIT, block_code=None, leaks=[], uninspected=[], images=[], degraded=[],
         protocol="anthropic", mode="mask", profile="bedrock.invoke.1", review=False, off=False,
         restores=SimpleNamespace(project=None), withheld=False, history=False, outbound=[], bypass=False,
+        leftovers=(), tool_input=False,
     )  # fmt: skip
     summary = Recorder._event_summary(cast(Any, None), cast(Any, exchange), {}, "coverage-limit")
     assert summary["error"] == "coverage-limit" and stop_code(summary) == "unread-request"
@@ -349,6 +355,7 @@ def test_a_request_refused_because_its_settings_changed_is_stopped_for_that():
         block_reason=_SETTINGS_MOVED, block_code="settings-changed", leaks=[SimpleNamespace(allowed=False)],
         uninspected=[], images=[], degraded=[], protocol="openai", mode="mask", profile=None, review=False, off=False,
         restores=SimpleNamespace(project=None), withheld=False, history=False, outbound=[], bypass=False,
+        leftovers=(), tool_input=False,
     )  # fmt: skip
     event = exchange_event(Recorder._event_summary(cast(Any, None), cast(Any, exchange), {}))
     assert (event["type"], event["stopped"], event["reason"]) == ("stopped", 1, "settings-changed")

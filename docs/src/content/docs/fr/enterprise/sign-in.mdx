@@ -519,8 +519,11 @@ d'entreprise**, plus haut). Une personne est désignée par son ID (`u_…`, aff
 si SCIM ne la gère pas, par son nom d'utilisateur chez votre fournisseur ou son e-mail quand il a été donné à la
 main : un e-mail qu'un jeton d'ID a apporté, ou que plus d'une personne ou qu'une personne désactivée possède, est refusé,
 et la personne est alors désignée par son ID. Un groupe est désigné par son ID (`g_…`) ou son nom :
-`latet server roles grant "Security team" security`. Chaque réponse indique qui le nom a désigné. Les administrateurs
-donnent ensuite les rôles sur la page **Personnes et groupes**.
+`latet server roles grant "Security team" security`. Un groupe venant de SCIM est désigné par son seul ID dans
+`latet server roles` et `latet server controllers`, qui prennent une personne ou un groupe : un jeton SCIM donne à un
+tel groupe le nom qu'il veut, y compris l'e-mail ou le nom d'une personne, et un rôle destiné à cette personne irait au
+groupe (`latet server groups list` affiche l'ID de chaque groupe). Chaque réponse indique qui le nom a désigné. Les
+administrateurs donnent ensuite les rôles sur la page **Personnes et groupes**.
 
 Le tableau de bord ne laisse pas le serveur perdre son dernier administrateur activé (par un rôle retiré, un groupe
 quitté ou supprimé, ou une personne désactivée) ; `latet server` le peut toujours, et peut toujours donner le rôle tant

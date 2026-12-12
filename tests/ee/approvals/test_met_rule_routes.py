@@ -1,11 +1,12 @@
 """The deciders' list and the decision read the record of who met each company field
 (``notes/company-met-record-design.md`` §5.4, §5.7): a decider whose own trace of a part is gone today (a card dropped
-as their oldest, a refused part's record pushed out, a value asked about again, a request no card was opened for, a key
-they controlled when it met the part) is still among its requesters, for one value and for any text, and a card the
-whole security team met that way says nobody may; past the bound of values, the record keeps the field, which finds the
-decider for every value of it and for nothing else (the addendum's A.2); a key that stands for nobody now counts as the
-people who stood behind it, and one that stands for someone now as them; the decision weighs the rule again on the
-record as its own transaction reads it, and only there, so that a meeting between its two reads refuses it where the
+as their oldest or 30 days after it opened, a refused part's record pushed out, a value asked about again, a request no
+card was opened for, a key they controlled when it met the part) is still among its requesters, for one value and for
+any text, and a card the whole security team met that way says nobody may; past the bound of values, the record keeps
+the field, which finds the decider for every value of it and for nothing else (the addendum's A.2); a key that stands
+for nobody now counts as the people who stood behind it, and one that stands for someone now as them; keys that stand
+for nobody, with nobody behind them, are one other however many they are (R39(3)); the decision weighs the rule again on
+the record as its own transaction reads it, and only there, so that a meeting between its two reads refuses it where the
 rule then says no (and only there), and a meeting after it changes nothing written; a record that cannot be read refuses
 the list and an approval, never a refusal, nor opens a card's values; and a list reads it in three statements, whatever
 the number of cards. Mark is the decider; Emily asks; Daniel is security too; Alice audits (the ``company`` fixture of
@@ -16,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 from collections.abc import Callable, Collection, Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import pytest
@@ -32,7 +33,7 @@ from latet.gateway.parts_service import PARTS_MOST
 
 from ...unit.test_any_text import _member
 from ..events.servers import company_session
-from ..people.server_support import BY_HAND, SERVER_TESTS, add_person, settle
+from ..people.server_support import BY_HAND, SERVER_TESTS, UI, add_person, settle
 from .test_new_parts_company import (
     APPROVED,
     CHATGPT,
@@ -263,6 +264,49 @@ def test_a_key_the_decider_controlled_at_its_meeting_still_finds_them(company, m
     refused_to(cluster, mark, hers)
 
 
+def listed_on(client: Any, cluster, who) -> list[dict[str, Any]]:
+    """The cards ``who`` may decide, as the decider's list shows them through ``client``'s instance."""
+    company_session(cluster, who, "code")
+    answer = client.get(NEW_PARTS)
+    assert answer.status_code == 200, answer.text
+    return answer.json()["cards"]
+
+
+def test_a_card_that_ended_after_30_days_still_counts_its_requester(company, monkeypatch):  # noqa: F811
+    """A card past its 30 days, on two instances: Mark's card of V opened 31 days ago by the first instance's company
+    book, and his requests met V since (the record of who met each company field keeps his meeting at the database's
+    time). The second instance lists it no more, though no instance dropped it yet, and Daniel's decision on it there
+    decides nothing: no card of that id waits, as for any card gone. Emily's request of V on the first instance drops
+    it, its row and Mark's tally gone from PostgreSQL, and opens a new card of her tally alone. Mark is still among its
+    requesters by the record: on the second instance, he may not approve it with Emily alone, and may once Bob meets V
+    too."""
+    cluster, emily, mark, daniel, _ = company
+    bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
+    book = cluster.server.edition.new_parts.cards  # the first instance's company book
+    clock = book._clock
+    monkeypatch.setattr(book, "_clock", lambda: clock() - timedelta(days=31))
+    his = waits(blocked(cluster, mark.id, V))
+    monkeypatch.setattr(book, "_clock", clock)
+    assert listed_on(cluster.b, cluster, daniel) == []
+    gone = cluster.b.post(f"{NEW_PARTS}/{his}", json={"action": "approve"}, headers=UI)
+    assert gone.status_code == 404, gone.text
+    hers = waits(blocked(cluster, emily.id, V))
+    assert hers != his
+    with cluster.server.db.connection() as conn:
+        assert [row[0] for row in conn.execute("SELECT card FROM ee_new_part_cards").fetchall()] == [hers]
+        assert conn.execute("SELECT count(*) FROM ee_new_part_tally").fetchone()[0] == 1  # hers alone
+    [card] = listed_on(cluster.b, cluster, mark)
+    assert card["id"] == hers and card["parts"][0]["people"] == 1 and card["parts"][0]["may_approve"] is False
+    refused = cluster.b.post(f"{NEW_PARTS}/{hers}", json={"action": "approve"}, headers=UI)
+    assert refused.status_code == 403 and refused.json()["code"] == "requesters", refused.text
+    assert cluster.server.audit.query(action=APPROVED) == []
+    assert waits(blocked(cluster, bob.id, V)) == hers
+    [card] = listed_on(cluster.b, cluster, mark)
+    assert card["parts"][0]["may_approve"] is True
+    done = cluster.b.post(f"{NEW_PARTS}/{hers}", json={"action": "approve"}, headers=UI)
+    assert done.status_code == 200 and done.json()["state"] == "approved", done.text
+
+
 @pytest.mark.parametrize("past_its_bound", [False, True], ids=["value-row", "field-row"])
 @pytest.mark.parametrize("how", ["deleted", "uncontrolled"])
 def test_a_deleted_key_counts_as_the_people_behind_it(company, monkeypatch, how, past_its_bound):  # noqa: F811
@@ -292,6 +336,30 @@ def test_a_deleted_key_counts_as_the_people_behind_it(company, monkeypatch, how,
     [card] = listed(cluster, mark)
     assert card["parts"][0]["people"] == 3  # Bob, the key and Mark in its tally
     refused_to(cluster, mark, his)
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_keys_nobody_controls_are_one_other_however_many(company, wide):  # noqa: F811
+    """R39(3): the administration made two API keys nobody controls ("CI docs" and
+    "CI test"), whose tokens Mark holds, and Mark meets V with his identity and with both keys (wide: the keys meet
+    another value at V's field, and Mark decides their card as any text, which weighs whoever met that field). The keys
+    stand for nobody and nobody stood behind them: they count together as one other, so Mark may not approve it alone
+    (403 ``requesters``; before, two others, and approved). Daniel, who never met it, may; once Bob meets it too, Mark
+    has two others, Bob and the keys together, and may."""
+    cluster, _, mark, daniel, _ = company
+    bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
+    keys = [a_key(cluster, name)[0] for name in ("CI docs", "CI test")]
+    part = X if wide else V
+    his = waits(blocked(cluster, mark.id, V))
+    [theirs] = {waits(blocked(cluster, key.id, part)) for key in keys}
+    assert (theirs == his) is not wide
+    [card] = [card for card in listed(cluster, mark) if card["id"] == theirs]
+    assert card["parts"][0]["people"] == (2 if wide else 3) and card["nobody"] is None  # Daniel may
+    refused_to(cluster, mark, theirs, wide=wide)
+    [card] = [card for card in listed(cluster, daniel) if card["id"] == theirs]
+    assert card["parts"][0][_flag(wide)] is True
+    assert waits(blocked(cluster, bob.id, part)) == theirs
+    approved_by(cluster, mark, theirs, wide=wide)
 
 
 def test_billing_ci_needs_two_others_for_customer_names_only(company, monkeypatch):  # noqa: F811
@@ -487,6 +555,28 @@ def test_a_key_that_comes_to_stand_for_an_other_between_the_two_reads_refuses_it
 
     between_the_reads(monkeypatch, bob_behind_it)
     refused_between(cluster, mark, his)
+
+
+def test_an_approval_whose_re_check_leaves_no_part_ends_the_card_whatever_was_met_meanwhile(company, monkeypatch):  # noqa: F811
+    """Ruling 13: Mark approves V on Emily's card, and meets V himself between the decision's two reads; the re-check
+    then finds that a detector stops V now, so nothing is left to approve and the decision only ends the card. Its own
+    transaction weighs the rule on nothing (no part is written): 200, refused, no approval kept nor logged, and the card
+    no longer waits (before: 403 ``requesters``, the card still waiting though no part of it was left to approve)."""
+    cluster, emily, mark, _, _ = company
+    hers = waits(blocked(cluster, emily.id, V))
+
+    async def stopped(card: Any, chosen: Any) -> tuple[NewPart, ...]:
+        return ()  # a detector stops every part now
+
+    monkeypatch.setattr(cluster.server.edition.new_parts, "_recheck", stopped)
+    asked = between_the_reads(monkeypatch, lambda: meet(cluster, mark.id, [V]))
+    ended = decide(cluster, mark, hers, parts=[0])  # by its index: "approve all" would ask the list first
+    assert ended.status_code == 200, ended.text
+    assert ended.json() == {"ok": True, "state": "refused", "approvals": []}
+    assert asked == [{emily.id}]  # the decision weighed the rule before the re-check, on its first read
+    assert cluster.server.audit.query(action=APPROVED) == []
+    with cluster.server.db.connection() as conn:  # its row gone: it waits on no instance
+        assert conn.execute("SELECT count(*) FROM ee_new_part_cards").fetchone()[0] == 0
 
 
 def _tally(requesters: tuple[str, ...]) -> Tally:

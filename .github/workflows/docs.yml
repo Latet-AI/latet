@@ -29,11 +29,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # No cache restored: the site is deployed from this build, and every run restores what a run on the default
+      # branch saved, where the daily agent drift check runs the agents' newest code from npm.
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: docs/package-lock.json
+          package-manager-cache: false
 
       - run: npm ci
 

@@ -21,6 +21,7 @@ from latet.bridge.apps import Apps
 from latet.engine import lookup, stored
 from latet.engine.anchors import words_in
 from latet.engine.lookup import LookupBudget, LookupLimitExceeded
+from latet.engine.loose import loose_key
 from latet.engine.masker import Masker, MaskReport
 from latet.engine.pipeline import Engine, Session
 from latet.engine.stored import StoredVault, word_of
@@ -38,9 +39,23 @@ from latet.server.master import root_key
 from ..conftest import ROOT_KEY
 from ..unit.test_call_joined import _mediator_over
 from ..unit.test_interior_lookup import DATA, MINIMAL, TOKEN, masker, positions, round_trips
-from .support import captured_logs, until
+from .support import captured_logs, listening, until
 from .test_key_vault import APPS_API, _bearer, _calling, _masked, _working
 from .test_print_index import LAURA, MARCO
+from .test_vault_loose import (
+    FULL,
+    IBAN,
+    IBAN_FAKE,
+    NATIONAL,
+    PHONE,
+    PHONE_FAKE,
+    VALUE_FULL,
+    _entity,
+    _execute,
+    _person,
+    _phone,
+    _regrouped,
+)
 
 pytestmark = pytest.mark.server
 
@@ -85,11 +100,16 @@ def _words(text):
     return words_in(text, dotted=True, interior=LookupBudget().interior)
 
 
-def _vault_rows(store):
-    """The prints of the identity's word rows, one a row."""
+def _vault_rows(store, *, loose=True):
+    """The prints of the identity's word rows and, unless ``loose`` is false, of its loose rows (plan 2's Task 2), one
+    a row: what an index of the vault is built from."""
+    query = "SELECT print FROM vault_words WHERE identity_id = %s AND print IS NOT NULL"
+    args: tuple[str, ...] = (store.identity,)
+    if loose:
+        query += " UNION ALL SELECT print FROM vault_loose WHERE identity_id = %s"
+        args += (store.identity,)
     with store.db.connection() as conn:
-        query = "SELECT print FROM vault_words WHERE identity_id = %s AND print IS NOT NULL"
-        return [found for (found,) in conn.execute(query, (store.identity,))]
+        return [found for (found,) in conn.execute(query, args)]
 
 
 def _ask(store, text, role="original", budget=None):
@@ -1199,12 +1219,13 @@ async def test_ready_index_past_its_bounds_is_served_and_storage_failure_is_503(
         assert TOKEN not in answer.text and entity.surrogate not in answer.text
 
 
-@pytest.mark.parametrize("operation", ["scan", "unmask"])
+@pytest.mark.parametrize("operation", ["scan", "unmask", "checked unmask"])
 def test_a_commit_before_the_final_scan_or_restore_check_is_observed(stores, monkeypatch, operation):
     mine, remote = stores
     _ready(mine)
+    mine.loose_complete()  # as a space's build judges it (``runtime._key_vault``): an unmask reads its texts whole
     apps = _apps(_vault(mine))
-    method = "find" if operation == "scan" else "unmask"
+    method = {"scan": "find", "unmask": "unmask", "checked unmask": "unmask_checked"}[operation]
     read = getattr(apps.engine, method)
     calls = []
 
@@ -1219,9 +1240,13 @@ def test_a_commit_before_the_final_scan_or_restore_check_is_observed(stores, mon
     if operation == "scan":
         response, found = apps._scan([LAURA.original], DATA)
         assert found == 1 and b'"findings":[]' not in response.body
+    elif operation == "unmask":  # not checked: as 0.17 restored, and retried as it did
+        results, counts = apps._unmask([LAURA.surrogate], None, False)
+        assert results == [{"text": LAURA.original, "restored": 1}] and counts == {"restored": 1}
     else:
-        results, restored = apps._unmask([LAURA.surrogate])
-        assert results == [{"text": LAURA.original, "restored": 1}] and restored == 1
+        results, counts = apps._unmask([LAURA.surrogate], None, True)
+        assert results == [{"text": LAURA.original, "restored": 1, "restored_parts": 0, "unrestored": []}]
+        assert counts["restored"] == 1
     assert len(calls) == 2
 
 
@@ -2556,3 +2581,432 @@ async def test_a_key_holding_thousands_of_one_run_tokens_on_a_small_budget_masks
         assert vault.detectors_extra_most == ceiling
         assert len(vault._matched) >= 4000
         assert vault.detectors_bytes <= ceiling  # a part of 2,000 tokens wants 32 MiB more: past 16, ordinary
+
+
+# --- plan 2's Task 2: the prints of the loose keys ---------------------------------------------------------------------
+
+ABSENT = "393209876543"  # a loose key no row of the vault has
+
+
+def _loose_asked(monkeypatch):
+    """How many keyed hashes each statement of ``loose_rows`` (``keys``) and ``part_words`` (``parts``) asks PostgreSQL
+    for, in order; none of the hashes kept."""
+    asked: list[tuple[str, int]] = []
+    execute = psycopg.Connection.execute
+
+    def record(conn, query, params=None, *args, **kwargs):
+        if query in (pg._LOOSE_BY_KEYS, pg._PARTS_BY_KEYS):
+            asked.append(("keys" if query == pg._LOOSE_BY_KEYS else "parts", len(params[1])))
+        return execute(conn, query, params, *args, **kwargs)
+
+    monkeypatch.setattr(psycopg.Connection, "execute", record)
+    return asked
+
+
+def _counter(store):
+    with store.db.connection() as conn:
+        found = conn.execute("SELECT counter FROM change_counters WHERE owner = %s", (store.identity,)).fetchone()
+    return found[0] if found else 0
+
+
+def test_a_loose_row_of_another_instance_is_caught_up(stores, monkeypatch):
+    """Another instance keeps a phone and a person: their loose rows, stamped with the change's count (``counted``),
+    are taken in by the next catch-up with their word rows, each with the print of its family; PostgreSQL is then asked
+    for their keys and parts alone, never for a key or a word no row has. Their fake given anew there, told by its
+    message's count: the new fake's keys and the old one's retired, caught up the same way."""
+    mine, remote = stores
+    _ready(mine)
+    assert mine.index.loose_ready  # an empty vault: every key of it made
+    asked = _loose_asked(monkeypatch)
+    assert mine.loose_rows([FULL, ABSENT]) == {} and mine.part_words(["Luca", "ferri"]) == set() and asked == []
+    phone, person = _phone(1), _person(2, "Giulia Martini", "Luca De Ferri")
+    assert remote.save_entity(phone) is None and remote.save_entity(person) is None
+    mine.current()  # the counter read past the watermark: the rows stamped since, taken in
+    value = mine.loose_hash(VALUE_FULL, "value-full")
+    assert mine.loose_rows([FULL, NATIONAL, ABSENT]) == {
+        FULL: [pg.LooseRow(phone.id, "fake-full", value)],
+        NATIONAL: [pg.LooseRow(phone.id, "fake-national", value)],
+    }
+    assert mine.part_words(["Luca", "ferri", "Giulia", "nobody"]) == {"Luca", "ferri"}
+    assert asked == [("keys", 8), ("parts", 2)]
+    drawn = replace(phone, surrogate="+39 348 999 0001", counter=1)
+    assert remote.replace_fake(phone, drawn) is None
+    assert mine.index.catch_up(_counter(remote)) is not None
+    asked.clear()
+    assert mine.loose_rows([FULL, "393489990001", ABSENT]) == {
+        FULL: [pg.LooseRow(None, "retired-full", None)],
+        "393489990001": [pg.LooseRow(phone.id, "fake-full", value)],
+    }
+    assert asked == [("keys", 8)]
+
+
+def test_a_retired_key_keeps_its_print(stores, monkeypatch):
+    """A fake that leaves its entry keeps its keys, retired, each with its fake row's print: an index built after the
+    forget (the live rows gone with their entry, the retired rows alone holding those prints) finds them and asks
+    PostgreSQL for them, and for nothing of the value's keys, gone. One retired by another instance for an entry whose
+    fake's rows no index held (written by an older Latet, without them) is caught up with the forget's count, as the
+    rows of a value kept are."""
+    mine, remote = stores
+    phone, iban = _phone(1), _entity(2, "IBAN", IBAN, IBAN_FAKE)
+    assert remote.save_entity(phone) is None and remote.save_entity(iban) is None
+    remote.forget_entity(phone.id)
+    _ready(mine)
+    asked = _loose_asked(monkeypatch)
+    assert mine.loose_rows([FULL, NATIONAL, VALUE_FULL]) == {
+        FULL: [pg.LooseRow(None, "retired-full", None)],
+        NATIONAL: [pg.LooseRow(None, "retired-national", None)],
+    }
+    assert asked == [("keys", 8)]
+    fake = loose_key(IBAN_FAKE)
+    query = "DELETE FROM vault_loose WHERE identity_id = %s AND entity_id = %s AND kind = 'fake-full'"
+    _execute(remote, query, remote.identity, iban.id)  # its value's row stays: every entry has its keys
+    assert mine.index.build() and mine.index.loose_ready
+    mine.current()
+    asked.clear()
+    assert mine.loose_rows([fake]) == {} and asked == []  # its print never held
+    assert remote.forget_values([IBAN]).ids == [iban.id]
+    mine.current()
+    assert mine.loose_rows([fake]) == {fake: [pg.LooseRow(None, "retired-full", None)]}
+    assert asked == [("keys", 4)]
+
+
+def test_index_waits_for_loose_complete(stores, monkeypatch):
+    """An index built while an entry of a loose kind has no row (kept before 0.18.0, its keys not made yet:
+    ``loose_complete`` false in its snapshot) serves its words, not the loose keys: every key and word is asked of
+    PostgreSQL, as before (``PrintIndex.loose_ready``). Caught up past the backfill's rows (stamped and counted, as a
+    part of the words' backfill is), it still asks every one, until it is built in a snapshot where every key is
+    made; then only those whose print it holds."""
+    mine, remote = stores
+    phone = _phone(1)
+    assert remote.save_entity(phone) is None
+    _execute(remote, "DELETE FROM vault_loose WHERE identity_id = %s", remote.identity)
+    _ready(mine)
+    assert mine.index.ready and not mine.index.loose_ready
+    asked = _loose_asked(monkeypatch)
+    assert mine.loose_rows([FULL, ABSENT]) == {} and mine.part_words(["luca"]) == set()
+    assert asked == [("keys", 8), ("parts", 1)]
+    before = _counter(remote)
+    assert remote.backfill_loose() == 1 and _counter(remote) == before + 1
+    mine.current()
+    asked.clear()
+    assert FULL in mine.loose_rows([FULL, ABSENT]) and asked == [("keys", 8)]
+    assert mine.index.build() and mine.index.loose_ready
+    mine.current()
+    asked.clear()
+    assert FULL in mine.loose_rows([FULL, ABSENT]) and asked == [("keys", 4)]
+
+
+def test_loose_keys_are_asked_of_postgresql_where_the_index_cannot_answer(stores, monkeypatch):
+    """The conditions of a words' lookup through the index (``_bounded_words``) hold for the loose keys: an index not
+    ready (as a catch-up that failed leaves it, ``current``), even one whose watermark the counter this store read has
+    not passed; one behind the counter this store read meanwhile (through a call's own transaction, which no index
+    catches up for); one lost to a catch-up that failed: every key is asked of PostgreSQL, a row another instance wrote
+    found."""
+    mine, remote = stores
+    _ready(mine)
+    asked = _loose_asked(monkeypatch)
+    assert remote.save_entity(_phone(1)) is None  # past the watermark, the counter not read since
+    mine.index.ready = False
+    assert mine.index.loose_ready and mine.index.watermark >= mine._counter_seen
+    assert FULL in mine.loose_rows([FULL, ABSENT]) and asked == [("keys", 8)]
+    assert mine.index.build() and mine.index.ready
+    mine.current()
+    iban = loose_key(IBAN_FAKE)
+    assert remote.save_entity(_entity(2, "IBAN", IBAN, IBAN_FAKE)) is None
+    transaction = mine.together()
+    assert transaction.open() is not None
+    mine.current()  # the counter read through the transaction: the index not caught up
+    transaction.rollback()
+    assert mine.index.ready and mine.index.watermark < mine._counter_seen
+    asked.clear()
+    assert iban in mine.loose_rows([iban, ABSENT]) and asked == [("keys", 8)]
+    mine.current()
+    assert remote.replace_fake(_phone(1), replace(_phone(1), surrogate="+39 348 999 0001", counter=1)) is None
+
+    def failed(*args, **kwargs):
+        raise psycopg.OperationalError("synthetic index read unavailable")
+
+    monkeypatch.setattr(mine.index, "catch_up", failed)
+    mine.current()
+    assert not mine.index.ready
+    asked.clear()
+    assert "393489990001" in mine.loose_rows(["393489990001", ABSENT]) and asked == [("keys", 8)]
+
+
+@pytest.mark.parametrize("together", [True, False], ids=["one-transaction", "one-after-the-other"])
+def test_own_transaction_takes_the_sql_path(stores, monkeypatch, together):
+    """Two values kept in one transaction (an applications call's, ``together``) never get colliding keys: the second's
+    fake is drawn while the first's rows are the transaction's alone, which no index holds, and the store reads them
+    through the transaction's own connection, as a words' lookup does. Kept one after the other, each committed at once,
+    the same: the index has not caught up the first's rows when the second's fake is drawn, and the store asks
+    PostgreSQL until it has caught up past its own changes."""
+    mine, _ = stores
+    _ready(mine)
+    vault = _vault(mine)
+    transaction = mine.together() if together else None
+    first = vault.intern("PHONE", EntityClass.PII, PHONE)
+    drawn = [(0, _regrouped(first.original)), (1, "+39 320 9876500")]  # the first's value in another layout, then not
+    monkeypatch.setattr(vault, "_draws", lambda *args: iter(drawn))
+    second = vault.intern("PHONE", EntityClass.PII, "+39 351 1234500")
+    if transaction is not None:
+        transaction.commit()
+    assert second.surrogate == drawn[1][1]
+    assert loose_key(first.original) not in {loose_key(second.surrogate), loose_key(second.original)}
+
+
+def test_a_draw_asks_the_store_as_it_is_now(stores, monkeypatch):
+    """A fake drawn for a value is checked against the loose keys PostgreSQL holds at the draw, never as of the index's
+    last catch-up (review 1's I1, Ruling P2-5): another instance keeps a phone after this store last read the counter,
+    so that its index, current by every condition of a lookup, does not hold that phone's prints; a candidate that is
+    that phone's value in another layout is refused all the same, and the next one drawn kept. No retry undoes a fake
+    kept, and the database refuses no loose key twice (``loose_rows(fresh=True)``)."""
+    mine, remote = stores
+    _ready(mine)
+    vault = _vault(mine)
+    other = _phone(1)
+    assert remote.save_entity(other) is None
+    assert mine.loose_present([FULL], []) == (set(), set())  # its index would answer, and does not hold it
+    drawn = [(0, _regrouped(other.original)), (1, "+39 320 9876500")]
+    monkeypatch.setattr(vault, "_draws", lambda *args: iter(drawn))
+    kept = vault.intern("PHONE", EntityClass.PII, "+39 351 1234500")
+    assert kept.surrogate == drawn[1][1]
+
+
+def test_a_draw_reads_the_values_another_thread_keeps_together(stores, monkeypatch):
+    """A value another thread of this vault keeps in its call's open transaction (``together``) is in the vault's memory
+    and in no row PostgreSQL shows another connection: a draw on this thread reads memory's loose keys before the
+    store's, so that a candidate that is that value in another layout is refused (review 1's minor 7, Ruling P2-5)."""
+    mine, _ = stores
+    _ready(mine)
+    vault = _vault(mine)
+    first: list = []
+    errors: list[BaseException] = []
+    kept, release = threading.Event(), threading.Event()
+
+    def keep_together():
+        try:
+            with vault.holding(scoped=True):  # its values kept in one transaction, committed as it ends
+                first.append(vault.intern("PHONE", EntityClass.PII, PHONE))
+                kept.set()
+                release.wait(30)
+        except BaseException as error:
+            errors.append(error)
+            kept.set()
+
+    thread = threading.Thread(target=keep_together)
+    thread.start()
+    try:
+        assert kept.wait(30) and not errors
+        drawn = [(0, _regrouped(first[0].original)), (1, "+39 320 9876500")]
+        monkeypatch.setattr(vault, "_draws", lambda *args: iter(drawn))
+        second = vault.intern("PHONE", EntityClass.PII, "+39 351 1234500")
+    finally:
+        release.set()
+        thread.join(30)
+    assert not errors and not thread.is_alive()
+    assert second.surrogate == drawn[1][1]
+
+
+def test_a_store_reads_its_own_change_before_its_index_has_caught_up(stores, monkeypatch):
+    """A value this store keeps at once is committed before its index catches up, the counter it read unmoved: its
+    loose keys are asked of PostgreSQL, and found, until the index has caught up past that change (``_written``, a
+    condition of the read path); then only those whose prints the index holds."""
+    mine, _ = stores
+    _ready(mine)
+    asked = _loose_asked(monkeypatch)
+    assert mine.save_entity(_phone(1)) is None
+    assert mine._counter_seen <= mine.index.watermark < mine._written
+    assert FULL in mine.loose_rows([FULL, ABSENT]) and asked == [("keys", 8)]
+    mine.current()
+    asked.clear()
+    assert FULL in mine.loose_rows([FULL, ABSENT]) and asked == [("keys", 4)]
+
+
+def test_build_bytes_count_loose_rows(stores, monkeypatch):
+    """The build counts the loose rows' prints with the words' (``_BUILD_ROWS``) and reads both in its one aggregate
+    (``_PRINTS``): its memory is reserved for both, and the index holds both. Under an allowance the word rows alone
+    fit, the loose rows past it, it holds the words alone, as 0.17 did (review 1's I2, Ruling P2-5): reserved for them,
+    ready for the words, not for the loose keys (``loose_ready``, ``holds_loose``), which are asked of PostgreSQL. Only
+    word rows past it refuse the build (``IndexTooLarge``)."""
+    mine, remote = stores
+    for n in range(3):
+        phone = _entity(n, "PHONE", f"+39 333 12345{n:02d}", f"+39 347 55512{n:02d}")
+        assert remote.save_entity(phone) is None
+    words, every = _vault_rows(remote, loose=False), _vault_rows(remote)
+    assert len(every) - len(words) == 3 * 4  # each phone's fake and value, each full and national
+    reserved: list[int] = []
+    build_bytes = indexes.build_bytes
+    monkeypatch.setattr(indexes, "build_bytes", lambda rows: reserved.append(rows) or build_bytes(rows))
+    assert mine.index.build() and reserved == [len(every)] and mine.index.holds_loose and mine.index.loose_ready
+    assert len(mine.index) == len(set(every)) > len(set(words))
+    monkeypatch.setattr(indexes, "INDEX_BUILD_BYTES", 8 * len(words))
+    reserved.clear()
+    fitted = PrintIndex(mine.db, mine.identity, mine.index.key)
+    assert fitted.build() and fitted.ready and not fitted.holds_loose and not fitted.loose_ready
+    assert reserved == [len(words)] and len(fitted) == len(set(words))
+    monkeypatch.setattr(indexes, "INDEX_BUILD_BYTES", 8 * (len(words) - 1))
+    with pytest.raises(indexes.IndexTooLarge):
+        PrintIndex(mine.db, mine.identity, mine.index.key).build()
+
+
+def test_a_vault_past_the_allowance_with_its_loose_rows_keeps_its_words_indexed(stores, monkeypatch):
+    """A vault whose word rows fit the build's allowance and whose word and loose rows together do not (a vault that had
+    its words' index under 0.17, upgraded) keeps its words' index: its words are found through it, its loose keys are
+    asked of PostgreSQL, every one, and found, and its catch-ups take in the words of what another instance keeps,
+    never loose prints it does not stand for."""
+    mine, remote = stores
+    assert remote.save_entity(LAURA) is None and remote.save_entity(_phone(1)) is None
+    monkeypatch.setattr(indexes, "INDEX_BUILD_BYTES", 8 * len(_vault_rows(remote, loose=False)))
+    _ready(mine)
+    assert not mine.index.loose_ready and not mine.index.holds_loose
+    monkeypatch.setattr(pg, "_BOUNDED_WORDS", "SELECT 1 / 0")
+    monkeypatch.setattr(pg, "_WITH_WORDS", "SELECT 1 / 0")
+    assert _ask(mine, LAURA.original) == [LAURA]
+    asked = _loose_asked(monkeypatch)
+    assert FULL in mine.loose_rows([FULL, ABSENT]) and asked == [("keys", 8)]
+    assert remote.save_entity(_entity(2, "IBAN", IBAN, IBAN_FAKE)) is None
+    mine.current()
+    assert mine.index.watermark == _counter(remote)
+    assert len(mine.index) == len(set(_vault_rows(remote, loose=False)))
+    asked.clear()
+    assert loose_key(IBAN_FAKE) in mine.loose_rows([loose_key(IBAN_FAKE)]) and asked == [("keys", 4)]
+
+
+async def test_index_becomes_ready_when_the_backfill_ends(server, monkeypatch):
+    """An API key's space whose vault was kept before its loose keys were: its index is built at once, ready for its
+    words and not for the loose keys (some are not made in its snapshot); once the fills' job has made them, the index
+    is built again, with no restart, and serves them (``PrintIndex.loose_ready``), as it is built again when a fill of
+    the words' prints ends."""
+    key, _ = server.identities.add_key("Billing CI")
+    writer = pg.PgVaultStore(server.db, key.id, root_key(server.db, server.master, key.id))
+    assert writer.save_entity(_phone(1)) is None
+    _execute(writer, "DELETE FROM vault_loose WHERE identity_id = %s", key.id)
+    gate = threading.Event()
+    backfill = pg.PgVaultStore.backfill_loose
+
+    def held_back(store):
+        gate.wait(30)  # until the space's index is built without them
+        return backfill(store)
+
+    monkeypatch.setattr(pg.PgVaultStore, "backfill_loose", held_back)
+    try:
+        async with listening(server):
+            runtime = await server.spaces.runtime(key)
+            store = runtime.store
+            await until(lambda: store.index is not None and store.index.ready, 15)
+            assert not store.index.loose_ready and not store.loose_ready
+            gate.set()
+            await until(lambda: store.loose_ready and store.index is not None and store.index.loose_ready, 15)
+            assert store.index.ready and FULL in store.loose_rows([FULL])
+    finally:
+        gate.set()
+
+
+def test_a_checked_call_counts_only_the_keys_it_asks(stores):
+    """With the index serving the loose keys, the loose read of a checked call counts in its budget the keys and words
+    it asks of PostgreSQL alone: a reply that writes a hundred references more, whose keys no row has, costs it what the
+    reply costs without them (its fake's key, its run and the run's words), is read whole, and is covered."""
+    mine, remote = stores
+    iban = _entity(1, "IBAN", IBAN, IBAN_FAKE)
+    assert remote.save_entity(iban) is None
+    _ready(mine)
+    mine.loose_complete()
+    grouped = " ".join(IBAN_FAKE[at : at + 4] for at in range(0, len(IBAN_FAKE), 4))
+    short = f"Please pay to {grouped} by Friday."
+    long = short + " " + " ".join(f"Reference {n:08d} noted." for n in range(100))
+    spent = []
+    for text in (short, long):
+        vault = _vault(mine)
+        with vault.holding():
+            vault.prefetch_fakes([text])
+            call = vault._call()
+            assert call is not None
+            before = call.lookup.words  # the exact restore's lookups of the fakes' words
+            assert vault.covered(text)  # the loose read
+            assert len(call.windows_of[text]) >= (100 if text is long else 1)
+            spent.append(call.lookup.words - before)
+    assert spent[0] == spent[1] > 0
+
+
+def test_a_conversations_loose_fakes_are_checked_again_through_the_prints(stores, monkeypatch):
+    """Plan 2's Task 9a: a conversation's loose fake is judged against PostgreSQL once in a process, then checked again
+    at each request in memory, by the prints of a value's key alone (``loose_values_present``; its own fake's prints
+    are always there), PostgreSQL asked again only for a key whose such print the index holds: here once another
+    instance kept a value with the fake's letters and digits, which makes its loose form unsafe."""
+    mine, remote = stores
+    phone = replace(_phone(1), decoded=False)  # found as written: its `+` is no escape
+    assert remote.save_entity(phone) is None
+    _ready(mine)
+    mine.loose_complete()
+    vault = _vault(mine, working=100)
+    engine = Engine(vault, masker(vault))
+    session = Session("conversation", kept=False)
+    engine.show(session, [phone.id])
+    engine.hold(session)
+    asked: list[list[str]] = []
+    rows = mine.loose_rows
+
+    def counted(keys, **fresh):
+        asked.append(sorted(keys))
+        return rows(keys, **fresh)
+
+    monkeypatch.setattr(mine, "loose_rows", counted)
+    engine.judge_loose(session)
+    assert session.loose_safe == {phone.id: True} and asked == [[NATIONAL, FULL]]
+    assert mine.loose_values_present([FULL, NATIONAL]) == set()
+    engine.judge_loose(session)  # the next request: no question of PostgreSQL
+    assert session.loose_safe == {phone.id: True} and len(asked) == 1
+    assert remote.save_entity(_entity(2, "PHONE", "347 555 1234", "+39 320 000 0001")) is None
+    _ready(mine)  # its index takes the other instance's rows in
+    assert mine.loose_values_present([FULL, NATIONAL]) == {NATIONAL}
+    epoch = session.loose_epoch
+    engine.judge_loose(session)
+    assert asked[1:] == [[NATIONAL]] and session.loose_safe == {phone.id: False} and session.loose_epoch > epoch
+
+
+def test_a_value_whose_national_number_is_a_fakes_key_is_found_through_its_print(stores):
+    """Plan 2's Task 13, a print never hides a present key: a value another instance keeps later may take a
+    conversation's fake's key by its national number alone (`+1 347 555 1234`, whose full key is not the fake's); the
+    print of a value's national key points at it, PostgreSQL is asked, and the fake's loose form is refused."""
+    mine, remote = stores
+    phone = replace(_phone(1), decoded=False)  # found as written: its `+` is no escape
+    assert remote.save_entity(phone) is None
+    _ready(mine)
+    mine.loose_complete()
+    vault = _vault(mine, working=100)
+    engine = Engine(vault, masker(vault))
+    session = Session("conversation", kept=False)
+    engine.show(session, [phone.id])
+    engine.hold(session)
+    engine.judge_loose(session)
+    assert session.loose_safe == {phone.id: True}
+    later = replace(_entity(2, "PHONE", "+1 347 555 1234", "+1 212 555 0101"), decoded=False)
+    assert remote.save_entity(later) is None
+    _ready(mine)  # its index takes the other instance's rows in
+    assert mine.loose_values_present([FULL, NATIONAL]) == {NATIONAL}
+    engine.judge_loose(session)
+    assert session.loose_safe == {phone.id: False}
+
+
+def test_a_key_the_store_refused_stays_refused_through_the_prints(stores):
+    """Task 9a's review 1, Important 1: keys the store refused at the first judgment, one claimed by another instance's
+    value's fake and one a retired fake's, fill fake slots alone, so the prints of a value's key never point at them;
+    they stay refused at the second and third judgment (asked whole each time), never answered by memory alone."""
+    mine, remote = stores
+    phone = replace(_phone(1), decoded=False)  # found as written: its `+` is no escape
+    other = _entity(2, "PHONE", "+39 333 9998888", PHONE_FAKE.replace(" ", ""))  # another value, the same keys
+    gone = _entity(3, "PHONE", "+39 333 1112222", "+39 348 555 0001")
+    live = _entity(4, "PHONE", "+39 333 3334444", "+39 3485550001")  # a gone fake's keys, in another layout
+    for entity in (phone, other, gone, live):
+        assert remote.save_entity(replace(entity, decoded=False)) is None
+    remote.forget_entity(gone.id)
+    _ready(mine)
+    mine.loose_complete()
+    vault = _vault(mine, working=100)
+    engine = Engine(vault, masker(vault))
+    session = Session("conversation", kept=False)
+    engine.show(session, [phone.id, live.id])
+    engine.hold(session)
+    for _ in range(3):
+        engine.judge_loose(session)
+        assert session.loose_safe == {phone.id: False, live.id: False} and not session.loose_undecided

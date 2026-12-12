@@ -58,6 +58,13 @@ def _known_address(kept, engine):
     return engine.vault.by_original("emily.carter@acme.com")
 
 
+def _with_domain(engine, address):
+    """What a conversation shown ``address`` holds: the address, and the domain it taught the vault (``Engine.show``)."""
+    domain = engine.vault.taught_domain(address)
+    assert domain is not None and domain.original == "acme.com"
+    return {address.id, domain.id}
+
+
 def _request(mediator, path, body, headers=None):
     """A request of an agent that is not Claude Code, as the gateway prepares it."""
     return mediator.prepare(OPENAI, "POST", path, headers or {}, json.dumps(body).encode())
@@ -76,7 +83,7 @@ def test_a_text_found_in_the_cache_shows_another_conversation_the_entities(wired
     address = _known_address(kept, engine)
     other = engine.session("conv-4")  # the same text in another conversation: found in the cache
     assert engine.mask_text("mail emily.carter@acme.com", SlotKind.USER_TEXT, other).cached
-    assert other.entity_ids == {address.id} and kept.updates == [_held(other)]
+    assert other.entity_ids == _with_domain(engine, address) and kept.updates == [_held(other)]
 
 
 def test_the_fakes_in_the_text_of_a_resumed_conversation_are_shown_to_it(wired):
@@ -84,7 +91,7 @@ def test_the_fakes_in_the_text_of_a_resumed_conversation_are_shown_to_it(wired):
     address = _known_address(kept, engine)
     resumed = engine.session("conv-2")
     engine.mask_text(f"again {address.surrogate}", SlotKind.USER_TEXT, resumed, keep_surrogates=True)
-    assert resumed.entity_ids == {address.id} and kept.updates == [_held(resumed)]
+    assert resumed.entity_ids == _with_domain(engine, address) and kept.updates == [_held(resumed)]
 
 
 def test_a_text_its_conversation_sent_before_shows_it_the_entities_again(wired):
@@ -104,7 +111,7 @@ def test_the_fakes_the_plugin_registers_are_shown_to_the_conversation(wired):
     history = [f"again {address.surrogate}"]  # of a resumed conversation, as the plugin sends it to /scope
     scoped = Bridge(mediator, "token")._scope({"session": "resumed", "items": history})
     resumed = engine.session("cc:resumed")
-    assert scoped == 1 and resumed.entity_ids == {address.id} and kept.updates == [_held(resumed)]
+    assert scoped == 2 and resumed.entity_ids == _with_domain(engine, address) and kept.updates == [_held(resumed)]
 
 
 def test_the_project_a_conversation_gets_is_kept_with_it(wired, tmp_path):

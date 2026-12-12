@@ -446,3 +446,27 @@ def test_the_route_resolves_and_logs(company, monkeypatch):  # noqa: F811
         405,
     )
     assert len(server.audit.query(action=MET_REOPENED)) == len(expected)
+
+
+def test_a_reopen_names_a_person_scim_manages_by_their_id(company, monkeypatch):  # noqa: F811
+    """The re-review's R2, for the reopen: Emily, handed to SCIM, is named by her id alone, since a SCIM token sets her
+    e-mail and user name and a leaked one could move them to an impostor account. By either, the route refuses (409,
+    naming no id), reopens nothing and writes no entry; by her id, her record reopens."""
+    cluster, emily, _, _, _ = company
+    server = cluster.server
+    record = server.edition.new_part_met
+    assert record is not None
+    monkeypatch.setattr(record, "_bound", 1)
+    cluster.people.link(emily.id, source="scim", user_name="emily.carter", scim_managed=True, actor=BY_HAND)
+    record.meet_now(apart(3), requester=emily.id, kind="identity", scope=COMPANY, destination=CHATGPT, profile=PROFILE)
+    sweeps_done()
+    ends = ends_of(server)
+    for named in ("Emily.Carter@acme.com", "EMILY.CARTER"):
+        refused = cluster.a.post(REOPEN, json={"requester": named}, headers=as_admin(cluster))
+        assert refused.status_code == 409 and "by their id" in refused.json()["error"], refused.text
+        assert "SCIM" in refused.json()["error"] and emily.id not in refused.text
+    assert ends_of(server) == ends and reopens_of(server) == []
+    assert server.audit.query(action=MET_REOPENED) == []
+    by_id = cluster.a.post(REOPEN, json={"requester": emily.id}, headers=as_admin(cluster))
+    assert by_id.status_code == 200 and by_id.json()["reopened"] is True, by_id.text
+    assert len(server.audit.query(action=MET_REOPENED)) == 1

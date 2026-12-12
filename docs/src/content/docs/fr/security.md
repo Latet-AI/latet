@@ -267,11 +267,13 @@ Voir [Projets](../concepts/projects/#de-confiance-et-déclarés).
   les endroits, avec les mots donnés à l'agent, où Latet garde un nom ou une valeur que le client a
   choisis. Tous trois sont scellés avec la clé du coffre-fort (sur un serveur, avec la clé de
   l'identité, ou avec la clé principale du serveur pour ceux de l'entreprise) et bornés. Une carte est
-  effacée une fois décidée ou abandonnée, et l'enregistrement d'une partie refusée après ses 30 jours ;
-  une approbation est gardée tant qu'elle dure (90 jours au plus), puis 30 jours de plus, listée comme
-  expirée, révoquée ou *Désormais connue de Latet*. **Agents protégés** ne montre la valeur d'une
-  approbation que là où vos propres requêtes l'ont portée, parmi les 64 premières personnes dont les
-  requêtes l'ont portée, et seulement tant que votre historique n'est pas sur `off`. Jamais dans les
+  effacée une fois décidée ou abandonnée, comme l'est celle dont personne ne décide 30 jours après son
+  ouverture (aucune liste ne la montre plus dès lors, et ses données scellées partent avec la
+  modification suivante des cartes gardées avec elle), et l'enregistrement d'une partie refusée après
+  ses 30 jours ; une approbation est gardée tant qu'elle dure (90 jours au plus), puis 30 jours de plus,
+  listée comme expirée, révoquée ou *Désormais connue de Latet*. **Agents protégés** ne montre la valeur
+  d'une approbation que là où vos propres requêtes l'ont portée, parmi les 64 premières personnes dont
+  les requêtes l'ont portée, et seulement tant que votre historique n'est pas sur `off`. Jamais dans les
   journaux, l'historique ou le journal d'administration.
 
 **Sauvegardes**

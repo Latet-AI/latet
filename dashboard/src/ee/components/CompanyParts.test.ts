@@ -6,8 +6,8 @@ import { WhoDecidesNote } from '../../components/WhoDecides'
 import i18n from '../../i18n'
 import { MeContext, type MeState } from '../../lib/me'
 import { server } from '../../test/eop35-fixtures'
-import { approvableWhole, approveShown, partsAnswer, withValues } from '../lib/company-approvals'
-import type { DeciderCard, DeciderPart } from '../types'
+import { approvableWhole, approveShown, partsAnswer, renewAnswer, withValues } from '../lib/company-approvals'
+import type { CompanyApproval, DeciderCard, DeciderPart } from '../types'
 import { CompanyApprovedList, CompanyPartsCard } from './CompanyParts'
 import { ApiError } from '../../api/client'
 
@@ -239,37 +239,119 @@ describe('the answers, by their codes', () => {
         'ee.companyApprovals.parts.nobodyMay',
         'ee.companyApprovals.parts.showValues',
         'ee.companyApprovals.parts.approvedAnyText',
+        'ee.companyApprovals.parts.renewHelp',
+        'ee.companyApprovals.parts.answer.renewRequesters',
+        'ee.companyApprovals.parts.answer.renewNotRouted',
+        'ee.companyApprovals.parts.endsSoon',
         'approvals.whoDecides.newParts',
       ]) {
         expect(i18n.t(key)).not.toBe(i18n.getFixedT('en')(key))
+      }
+      for (const count of [1, 2]) {
+        const key = 'ee.companyApprovals.parts.endingSoon'
+        expect(i18n.t(key, { count })).not.toBe(i18n.getFixedT('en')(key, { count }))
+        expect(i18n.t(key, { count })).toContain(String(count))
       }
     }
   })
 })
 
 describe("the security team's approvals", () => {
-  test('by kind and place, a new field without its name, and revoked for everyone', () => {
-    const html = renderToStaticMarkup(
+  const NOW = Date.parse('2026-12-08T12:00:00Z')
+  const inDays = (days: number) => new Date(NOW + days * 86_400_000).toISOString()
+
+  function approval(over: Partial<CompanyApproval> = {}): CompanyApproval {
+    return {
+      id: 'a2d8f0c47e1', scope_kind: 'company', owner: null, owner_name: null, kind: 'member', place: null, holder: '',
+      leaf: 'string', destination: 'chatgpt', profile_label: 'ChatGPT Codex Responses API', issued_by: 'security',
+      granted: '2026-10-03T10:00:00+00:00', ends: inDays(24), state: 'active', requesters: 23, refused_by: 1,
+      any_text: true, renewable: true, ...over,
+    }
+  }
+
+  const list = (items: CompanyApproval[], over: Partial<Parameters<typeof CompanyApprovedList>[0]> = {}) =>
+    renderToStaticMarkup(
       h(CompanyApprovedList, {
-        items: [
-          {
-            id: 'a2d8f0c47e1', scope_kind: 'company', owner: null, owner_name: null, kind: 'member', place: null, holder: '',
-            leaf: 'string', destination: 'chatgpt', profile_label: 'ChatGPT Codex Responses API', issued_by: 'security',
-            granted: '2026-10-03T10:00:00+00:00', ends: '2027-01-01T10:00:00+00:00', state: 'active', requesters: 23,
-            refused_by: 1, any_text: true,
-          },
-        ],
-        busy: null,
-        readOnly: false,
-        onRevoke: () => {},
+        items, busy: null, readOnly: false, renewable: true, now: NOW, onRevoke: () => {}, onRenew: () => {}, ...over,
       }),
     )
+
+  test('by kind and place, a new field without its name, revoked for everyone and renewed', () => {
+    const html = list([approval()])
     const shown = text(html)
     expect(shown).toContain(say('newParts.kind.member'))
     expect(shown).toContain(say('ee.companyApprovals.parts.forEveryone'))
     expect(shown).toContain('Refused for themselves by 1 person')
     expect(shown).toContain(say('approvedParts.anyText')) // approved for any text there (§4a)
-    expect(buttons(html)).toEqual([say('approvedParts.revoke')])
+    expect(buttons(html)).toEqual([say('approvedParts.revoke'), say('approvedParts.renew')])
+    expect(html).toContain(`aria-label="${say('approvedParts.renewOne', { id: 'a2d8f0c47e1' })}"`)
+    expect(html).toContain(`title="${say('ee.companyApprovals.parts.renewHelp')}"`)
+    expect(html).not.toContain('data-ending-soon') // 24 days left
+  })
+
+  test('renewed while in use alone; those that end within 7 days are told', () => {
+    const html = list([
+      approval({ id: 'a0000000001', ends: inDays(3) }),
+      approval({ id: 'a0000000002', ends: inDays(6) }),
+      approval({ id: 'a0000000003', ends: inDays(40) }),
+      approval({ id: 'a0000000004', state: 'suspended', ends: inDays(2) }),
+      approval({ id: 'a0000000005', state: 'ended', ends: inDays(-2) }),
+      approval({ id: 'a0000000006', state: 'revoked', ends: inDays(-1) }),
+    ])
+    expect(text(html)).toContain(say('ee.companyApprovals.parts.endingSoon', { count: 2 }))
+    // Each of them marked on its own row, as an exception that ends soon is.
+    const marked = html
+      .split('<tr')
+      .filter((row) => row.includes('data-ends-soon'))
+      .map((row) => /a\d{10}/.exec(row)?.[0])
+    expect(marked).toEqual(['a0000000001', 'a0000000002'])
+    expect(text(html).split(say('ee.companyApprovals.parts.endsSoon'))).toHaveLength(3) // said on those two rows
+    const renewing = [...html.matchAll(/aria-label="Renew approval (a\d+)"/g)].map((found) => found[1])
+    expect(renewing).toEqual(['a0000000001', 'a0000000002', 'a0000000003'])
+    const revoking = [...html.matchAll(/aria-label="Revoke approval (a\d+)"/g)].map((found) => found[1])
+    expect(revoking).toEqual(['a0000000001', 'a0000000002', 'a0000000003', 'a0000000004'])
+  })
+
+  test("nothing renewed, nor told, while the company's cards go to each person or once a trial ended", () => {
+    const soon = [approval({ ends: inDays(3) })]
+    expect(buttons(list(soon, { renewable: false }))).toEqual([say('approvedParts.revoke')])
+    expect(list(soon, { renewable: false })).not.toContain('data-ending-soon')
+    expect(buttons(list(soon, { readOnly: true }))).toEqual([])
+    expect(list(soon, { readOnly: true })).not.toContain('data-ending-soon')
+  })
+
+  test('one that kept nothing of how it was decided is not renewed, nor told as ending soon', () => {
+    // Made by 0.17.0 or earlier: its row can be revoked, never renewed; the one beside it can.
+    const html = list([approval({ id: 'a0000000001', ends: inDays(3), renewable: false }), approval({ id: 'a0000000002', ends: inDays(4) })])
+    const renewing = [...html.matchAll(/aria-label="Renew approval (a\d+)"/g)].map((found) => found[1])
+    expect(renewing).toEqual(['a0000000002'])
+    const revoking = [...html.matchAll(/aria-label="Revoke approval (a\d+)"/g)].map((found) => found[1])
+    expect(revoking).toEqual(['a0000000001', 'a0000000002'])
+    expect(text(html)).toContain(say('ee.companyApprovals.parts.endingSoon', { count: 1 }))
+    const marked = html.split('<tr').filter((row) => row.includes('data-ends-soon')).map((row) => /a\d{10}/.exec(row)?.[0])
+    expect(marked).toEqual(['a0000000002'])
+  })
+
+  test('a renewal under way says so on its row, and nothing else can be clicked', () => {
+    const html = list([approval(), approval({ id: 'a0000000002' })], { busy: { id: 'a2d8f0c47e1', action: 'renew' } })
+    const [revoke, renew, renewing] = [say('approvedParts.revoke'), say('approvedParts.renew'), say('approvedParts.renewing')]
+    expect(buttons(html)).toEqual([revoke, renewing, revoke, renew])
+    expect([...html.matchAll(/<button\b[^>]*disabled=""/g)]).toHaveLength(4)
+  })
+
+  test("a renewal's refusals, by their codes", () => {
+    const answer = (code: string | null, status = 403) =>
+      renewAnswer(new ApiError(status, 'x', [], code === null ? { error: 'x' } : { error: 'x', code }))
+    expect(answer('requesters')?.key).toBe('ee.companyApprovals.parts.answer.renewRequesters')
+    // Central approvals turned off meanwhile: nothing about the approval changed, but nobody renews one now.
+    expect(answer('not-routed')).toEqual({ key: 'ee.companyApprovals.parts.answer.renewNotRouted', ended: true, tone: 'info' })
+    // not-renewable: an older instance rewrote it without how it was decided since the list was read.
+    for (const [code, status] of [['stale', 409], ['not-renewable', 409], [null, 404]] as const) {
+      expect(answer(code, status)).toEqual({ key: 'approvedParts.stale', ended: true, tone: 'info' }) // read again
+    }
+    expect(answer('trial-ended')?.key).toBe('ee.companyApprovals.answer.trialEnded')
+    expect(answer('unread', 503)?.key).toBe('ee.companyApprovals.parts.answer.unread')
+    expect(answer(null, 500)).toBeNull()
   })
 })
 

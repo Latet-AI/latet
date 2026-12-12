@@ -223,8 +223,8 @@ def gap_event(
         chain = {"prev": prev, "hash": hash_} if prev == "" or _HASH.fullmatch(prev) else None
     event = dict.fromkeys(FIELDS) | {
         "v": 1, "id": uuid.uuid5(uuid.NAMESPACE_URL, f"{origin}#gap:{first}-{last}").hex, "ts": iso(at),
-        "type": NEVER_DROPPED, "masked": {}, "stopped": count, "reason": f"audit:{first}-{last}", "outcome": GAP,
-        "chain": chain,
+        "type": NEVER_DROPPED, "masked": {}, "leftovers": {}, "stopped": count, "reason": f"audit:{first}-{last}",
+        "outcome": GAP, "chain": chain,
     }  # fmt: skip
     return checked(event)
 

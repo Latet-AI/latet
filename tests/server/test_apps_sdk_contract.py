@@ -13,12 +13,23 @@ import httpx
 import pytest
 from langchain_core.documents import Document
 from langchain_core.runnables import RunnableLambda
-from latet_client import AsyncLatet, ConnectionFailed, Forbidden, ForgetResult, Latet, Unauthorized, VaultFull
+from latet_client import (
+    AsyncLatet,
+    ConnectionFailed,
+    Forbidden,
+    ForgetResult,
+    Latet,
+    Unauthorized,
+    UnmaskResult,
+    Unrestored,
+    VaultFull,
+)
 from latet_client.langchain import LatetMasker, mask_runnable, unmask_runnable
 
 from latet.server.app import create_server_app
 
-from .support import URL
+from .support import URL, listening
+from .test_apps_unmask_guard import ADA, LAURA, _national, _persons
 from .test_two_instances import _on_uvicorn
 
 pytestmark = pytest.mark.server
@@ -96,6 +107,55 @@ def test_scan_mask_unmask_round_trip(server):
     assert (
         one.text == f"to {fake}" and back.text == f"to {CANARY}" and back.restored == 1
     )  # the same value, the same fake
+
+
+def test_shown_and_unrestored(server):
+    """``unmask`` with ``shown``: the body the SDK sends (each entry in the call of its text, one a call and all in one)
+    is the one the server reads, and its ``unrestored`` and ``shown_mismatch`` are read into ``Unrestored`` and
+    ``UnmaskResult``. A phone's fake the model wrote without its country code comes back with the masked text it was
+    shown, and without it is left and answered ``ambiguous``; a text that holds a fake its entry does not says so."""
+    _, secret = server.identities.add_key("Billing CI")
+    with _serving(server) as [port]:
+        with _latet(port, secret, max_texts=1) as latet:
+            masked = latet.mask(f"call {PHONE}")
+            [fake] = _values_of(masked.text, masked.replacements)
+            answer = f"We will call you at {_national(fake)}."
+            texts, shown = [answer, answer, f"Write to {fake}"], [masked.text, None, ""]
+            one_a_call = latet.unmask(texts, shown=shown)
+            clean = latet.unmask("Thanks, all done.")
+        with _latet(port, secret) as latet:
+            one_call = latet.unmask(texts, shown=shown)  # the three texts and their entries in one body
+    start = answer.index(_national(fake))
+    left = Unrestored(
+        type="PHONE", entity_class="pii", start=start, end=start + len(_national(fake)), reason="ambiguous"
+    )
+    for scoped, alone, mismatched in (one_a_call, one_call):
+        assert scoped == UnmaskResult(
+            text=f"We will call you at {_national(PHONE)}.", restored=1, unrestored=[], restored_parts=0
+        )
+        assert alone == UnmaskResult(text=answer, restored=0, unrestored=[left], shown_mismatch=False, restored_parts=0)
+        assert mismatched == UnmaskResult(
+            text=f"Write to {PHONE}", restored=1, unrestored=[], shown_mismatch=True, restored_parts=0
+        )
+    assert clean == UnmaskResult(
+        text="Thanks, all done.", restored=0, unrestored=[], shown_mismatch=False, restored_parts=0
+    )
+
+
+async def test_restored_parts_against_the_server(instances):
+    """``UnmaskResult.restored_parts`` is the server's count of the parts of a person's fake put back alone: a first
+    name with the masked text that holds the fake as ``shown`` is one, the whole fake none. The person is kept by one
+    instance, and the answer read from the other, which finds it in PostgreSQL."""
+    first, second = instances
+    key, secret = first.identities.add_key("Billing CI")
+    async with listening(first):
+        await _persons(first, key, (LAURA, ADA))
+    with _serving(second) as [port], _latet(port, secret) as latet:
+        found = latet.unmask(["Hi Ada, thanks.", f"Dear {ADA}, thanks."], shown=f"Ticket of {ADA}")
+    assert found == [
+        UnmaskResult(text="Hi Laura, thanks.", restored=1, unrestored=[], shown_mismatch=False, restored_parts=1),
+        UnmaskResult(text=f"Dear {LAURA}, thanks.", restored=1, unrestored=[], shown_mismatch=False, restored_parts=0),
+    ]
 
 
 def test_a_list_in_several_calls_keeps_its_order(server):
@@ -249,7 +309,10 @@ def test_logs_case(instances):
     entries = first.audit.query(action="apps.unmasked")
     assert len(entries) == 1
     assert (entries[0].actor, entries[0].target) == (key.id, key.id)
-    assert entries[0].details == {"token": reader_id, "texts": 1, "restored": 1}
+    assert entries[0].details == {
+        "token": reader_id, "texts": 1, "restored": 1, "shown": 0, "loose": 0, "restored_parts": 0, "unrestored": 0,
+        "not_checked": 0, "shown_mismatch": 0,
+    }  # fmt: skip
     assert mails[500] not in str(entries[0].details) and copied not in str(entries[0].details)
 
 

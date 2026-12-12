@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "latet-client"
-version = "0.1.0"
+version = "0.2.0"
 description = "A light Python client for the applications API of a Latet server: scan, mask and unmask texts with an API key's token, with a LangChain extra."
 readme = "README.md"
 requires-python = ">=3.10"

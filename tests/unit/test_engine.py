@@ -10,6 +10,7 @@ from latet.config import Config, TermConfig
 from latet.engine.build import build, build_masker
 from latet.engine.detectors.terms import LiveTerms
 from latet.engine.rehydrate import StreamRehydrator, restore_text, restores_for
+from latet.engine.surrogates.data.names import ordinary
 from latet.engine.types import EntityClass, Policy, SlotKind
 from latet.engine.vault import Vault
 
@@ -238,7 +239,8 @@ def test_stream_rehydrator_handles_split_and_json(vault):
 
 
 def test_wordlike_restore_respects_boundaries(vault):
-    e = vault.intern("PERSON", EntityClass.IDENTITY, "Marco Ferretti")
+    # A fake whose surname is no ordinary word (``names.ORDINARY_WORDS``), which a part alone restores.
+    e = vault.intern("PERSON", EntityClass.IDENTITY, "Marco Ferretti", generate=lambda original, rng: "Daniele Rinaldi")
     first, last = e.surrogate.split()
     restores = restores_for([e])
     out, _ = restore_text(f"{e.surrogate} and {last}. Not {first}x", restores)
@@ -1170,6 +1172,8 @@ def test_a_value_kept_as_written_comes_back_as_it_reads_where_the_model_writes_i
     plain = unquote(fake)
     first, last = plain.split()
     cases = {fake: "Mario%20Rossi", plain: "Mario Rossi", plain.upper(): "MARIO ROSSI", first: "Mario", last: "Rossi"}
+    # A name of it that is an ordinary word (``names.ORDINARY_WORDS``: the drawn `Ferri`) stays as the model wrote it.
+    cases |= {name: name for name in (first, last) if ordinary(name)}
     for written, expected in cases.items():
         prose = f"I looked up {written} in the CRM."
         assert (

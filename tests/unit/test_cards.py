@@ -6,9 +6,12 @@ the quotas; what a viewer sees; and a computer's store of them, sealed and bound
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -19,6 +22,7 @@ from latet.gateway.cards import (
     CardNotYours,
     CardStale,
     Decided,
+    Slot,
     cut_example,
 )
 from latet.gateway.new_parts import NewPart
@@ -26,6 +30,9 @@ from latet.state.local import LocalParts
 from latet.storage.db import Store
 
 from ..conftest import ROOT_KEY
+
+if TYPE_CHECKING:
+    from latet.state.protocols import PartsBackend
 
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 OPENAI = Destination("openai", "https://api.openai.com:443")
@@ -54,7 +61,8 @@ class Clock:
 
 
 class Counting:
-    """A computer's backend, its writes of cards counted."""
+    """A computer's backend, its writes of cards counted; every other call goes to it (``as_backend`` says so to the
+    type checker)."""
 
     def __init__(self, inner: LocalParts) -> None:
         self._inner = inner
@@ -84,9 +92,14 @@ def clock():
     return Clock()
 
 
+def as_backend(counting: Counting) -> PartsBackend:
+    """``counting`` as the backend it stands in for: what it does not count goes to its inner one (``__getattr__``)."""
+    return cast("PartsBackend", counting)
+
+
 def _book(store, clock, **options):
     backend = Counting(LocalParts(store, clock=clock))
-    return CardBook(backend, clock=clock, **options), backend
+    return CardBook(as_backend(backend), clock=clock, **options), backend
 
 
 def _fresh(store, clock, **options):
@@ -562,6 +575,242 @@ async def test_a_full_scope_drops_the_requester_s_own_oldest_card(store, clock):
     assert await _block(book, [_value("a1")], requester="u_alice", scope=COMPANY) == ("limit", "full")
 
 
+class SharedHour:
+    """The new cards each requester opened in the hour, as every process that opens them counts them (a server's
+    instances, in Valkey): ``taken``, the slots each requester holds, some taken elsewhere; what each call asked.
+    ``answering``: False, the count does not answer (each slot uncounted)."""
+
+    def __init__(self, *, answering: bool = True, **taken: int) -> None:
+        self.taken = dict(taken)
+        self.answering = answering
+        self.asked: list[tuple[str, int, float]] = []
+        self.given: list[str] = []
+
+    async def take(self, requester: str, limit: int, window: float) -> Slot:
+        self.asked.append((requester, limit, window))
+        if not self.answering:
+            return "uncounted"
+        self.taken[requester] = self.taken.get(requester, 0) + 1
+        return "counted" if self.taken[requester] <= limit else "past"
+
+    async def give_back(self, requester: str) -> None:
+        self.given.append(requester)
+        self.taken[requester] = max(0, self.taken.get(requester, 0) - 1)
+
+
+async def test_a_shared_hour_past_its_limit_opens_no_card(store, clock):
+    """M6: on a server the 12 new cards of an hour are a requester's on every instance together. Emily opened 12
+    through the other instances already: this book, which opened none of them, opens no card of hers (the hour, as its
+    own count would say it), writes nothing, and opens Mark's; joining a card already open takes no slot."""
+    shared = SharedHour(u_emily=11)
+    book, backend = _book(store, clock, shared_hour=shared)
+    answer, opened = await _block(book, [_value("e1")], requester="u_emily", scope=COMPANY)
+    assert answer == "waiting" and shared.asked == [("u_emily", 12, 3600.0)]  # her twelfth, in the hour
+    writes = backend.writes
+    assert await _block(book, [_value("e2")], requester="u_emily", scope=COMPANY) == ("limit", "hour")
+    assert backend.writes == writes and [view.id for view in await book.cards(viewer="u_emily", history_on=True)] == [
+        opened
+    ]
+    assert (await _block(book, [_value("m1")], requester="u_mark", scope=COMPANY))[0] == "waiting"
+    asked = len(shared.asked)
+    assert await _block(book, [_value("e1")], requester="u_emily", scope=COMPANY) == ("waiting", opened)
+    assert len(shared.asked) == asked  # a request that joins her card opens none
+
+
+async def test_the_book_s_own_count_still_applies_and_is_weighed_first(store, clock):
+    """The shared hour is beside the book's own count, never instead of it (a computer's only one, and a server's when
+    Valkey does not answer): past its own 12, or with the scope full and none of the requester's own to drop, the book
+    answers without asking the shared count, which never takes a slot for a card that is not opened."""
+    shared = SharedHour()
+    book, _ = _book(store, clock, limits=CardLimits(per_hour=2, company=3), shared_hour=shared)
+    for name in ("e1", "e2"):
+        assert (await _block(book, [_value(name)], requester="u_emily", scope=COMPANY))[0] == "waiting"
+    assert await _block(book, [_value("e3")], requester="u_emily", scope=COMPANY) == ("limit", "hour")
+    assert (await _block(book, [_value("m1")], requester="u_mark", scope=COMPANY))[0] == "waiting"
+    assert await _block(book, [_value("a1")], requester="u_alice", scope=COMPANY) == ("limit", "full")
+    assert [who for who, _, _ in shared.asked] == ["u_emily", "u_emily", "u_mark"]
+    assert shared.taken == {"u_emily": 2, "u_mark": 1}
+
+
+async def test_a_card_whose_write_fails_gives_its_slot_back(store, clock):
+    """A card whose write fails was not opened: the slot it took in the shared hour is given back, and the request
+    fails as it did (its agent told it waits, ``forward.carded``). A slot the count left uncounted (Valkey did not
+    answer) is never given back: one counted for another card would go with it."""
+
+    class Unanswered(Exception):
+        """The store did not answer."""
+
+    class Failing(LocalParts):
+        async def write_cards(self, change):
+            raise Unanswered
+
+    shared = SharedHour()
+    book = CardBook(Failing(store, clock=clock), clock=clock, shared_hour=shared)
+    with pytest.raises(Unanswered):
+        await _block(book, [_value("e1")], requester="u_emily", scope=COMPANY)
+    assert shared.given == ["u_emily"] and shared.taken == {"u_emily": 0}
+    shared = SharedHour(answering=False, u_emily=3)
+    book = CardBook(Failing(store, clock=clock), clock=clock, shared_hour=shared)
+    with pytest.raises(Unanswered):
+        await _block(book, [_value("e1")], requester="u_emily", scope=COMPANY)
+    assert shared.asked and shared.given == [] and shared.taken == {"u_emily": 3}
+
+
+async def test_a_card_whose_write_is_cancelled_keeps_its_slot(store, clock):
+    """A card's write cancelled while it runs (its request gone) may have been kept: its slot stays counted, never
+    given back, so that the hour errs on counting it."""
+    writing = asyncio.Event()
+
+    class Endless(LocalParts):
+        async def write_cards(self, change):
+            writing.set()
+            await asyncio.Event().wait()  # never answers: the request is cancelled meanwhile
+            return await super().write_cards(change)
+
+    shared = SharedHour()
+    book = CardBook(Endless(store, clock=clock), clock=clock, shared_hour=shared)
+    opening = asyncio.create_task(_block(book, [_value("e1")], requester="u_emily", scope=COMPANY))
+    await asyncio.wait_for(writing.wait(), 5)
+    opening.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+    assert shared.given == [] and shared.taken == {"u_emily": 1}
+
+
+# --- a card nobody decides ---------------------------------------------------------------------------------------
+
+# Every scope a card can wait in, with whose requests open it: a computer's, a person's, an API key's, the company's.
+SCOPES = {
+    "computer": (ME, ""),
+    "person": (PartsScope("identity", "u_emily"), "u_emily"),
+    "key": (PartsScope("key", "k_build"), "k_build"),
+    "company": (COMPANY, "u_emily"),
+}
+
+
+@pytest.mark.parametrize("whose", list(SCOPES))
+async def test_a_card_nobody_decides_ends_30_days_after_it_opened(store, clock, whose):
+    """In every scope: a card nobody decides waits and is joined 29 days after it opened, by the book's clock; from its
+    30th day it is left out of every read before anything is written, and a decision on it decides nothing; then it is
+    dropped where the records past their days go, as a card dropped today is: its tallies go with it (a company card's
+    other requester's meetings too), and nothing is approved. The next request that carries its set opens a new card,
+    which counts in the hour, the book's own and the one every instance shares; a younger card stays."""
+    scope, requester = SCOPES[whose]
+    shared = SharedHour()
+    book, backend = _book(store, clock, limits=CardLimits(per_hour=1), shared_hour=shared)
+
+    async def block(*parts, by=requester):
+        return await _block(book, list(parts), requester=by, scope=scope)
+
+    async def read() -> list[list[str]]:
+        """The cards that wait, as each read gives them: the viewer's, the decider's, by id, and their count."""
+        return [
+            [view.id for view in await book.cards(viewer=requester, history_on=True)],
+            [card.id for card, _tallies in await book.deciding()],
+            sorted(await book.waiting()),
+            [str(await book.count())],
+        ]
+
+    _, old = await block(EFFORT, MEMBER)
+    if whose == "company":
+        assert await block(EFFORT, MEMBER, by="u_mark") == ("waiting", old)
+    clock.advance(days=2)
+    shared.taken.clear()  # another hour, on every instance too
+    _, young = await block(VERBOSITY)
+    clock.advance(days=27)  # 29 days after it opened: it waits, and a request joins it
+    assert await block(EFFORT, MEMBER) == ("waiting", old)
+    assert await read() == [[old, young], [old, young], sorted([old, young]), ["2"]]
+    clock.advance(days=1, seconds=-1)
+    assert await read() == [[old, young], [old, young], sorted([old, young]), ["2"]]
+    clock.advance(seconds=1)  # 30 days: it waits no more, in every read, before anything is written
+    writes = backend.writes
+    assert await read() == [[young], [young], [young], ["1"]]
+    assert await book.cards(viewer="u_mark", history_on=True) == []
+    deciders = ((requester, "person"), ("", "owner"), ("u_daniel", "security"), ("admin:t1", "administration"))
+    for decider, issuer in deciders:  # whoever it waited for
+        with pytest.raises(CardStale):
+            await _decide(book, old, decider=decider, issuer=issuer)
+    assert backend.writes == writes and (await LocalParts(store).load())[0] == []
+    assert sorted(card.id for card in (await LocalParts(store).load_cards()).cards) == sorted([old, young])
+    clock.advance(days=1)  # 31 days: the next request that carries its set opens a new card, counted in the hour
+    shared.taken.clear()
+    asked = len(shared.asked)
+    answer, again = await block(EFFORT, MEMBER)
+    assert answer == "waiting" and again not in (old, young)
+    assert shared.asked[asked:] == [(requester, 1, 3600.0)]
+    assert await block(_value("max2")) == ("limit", "hour")  # the book's own hour counts it too
+    kept = await LocalParts(store).load_cards()  # the old card and its tallies gone from the store
+    assert {card.id for card in kept.cards} == {again, young}
+    assert sorted((tally.part.shown, tally.requesters, tally.requests) for tally in kept.tallies) == [
+        ("orion-blue", (requester,), 1),
+        ("ultra", (requester,), 1),
+        ("whisper", (requester,), 1),
+    ]
+    assert (await LocalParts(store).load())[0] == []  # nothing approved
+
+
+async def test_a_card_that_ends_while_its_parts_are_read_again_is_not_decided(store, clock):
+    """A card read by a decision whose 30 days end while its parts are read again with every detector is decided by
+    nothing: the decision answers as for any card that went meanwhile, and nothing is approved."""
+    book, _ = _book(store, clock)
+    _, card_id = await _block(book, [EFFORT])
+    clock.advance(days=30, seconds=-1)
+
+    async def slow(card, parts):
+        clock.advance(seconds=1)
+        return parts
+
+    with pytest.raises(CardStale):
+        await _decide(book, card_id, recheck=slow)
+    assert (await LocalParts(store).load())[0] == [] and await book.count() == 0
+
+
+async def test_a_card_s_30_days_are_counted_in_seconds_across_a_clock_change(store):
+    """A card's 30 days are 30 times 86,400 seconds from when it opened, whatever zone its book's clock gives the time
+    in (a server's is the database session's): opened in Rome at noon on 20 March, before the clocks went forward on
+    the 29th, it still waits one second short of them, at 12:59:59 on 19 April, and waits no more at them. Counted in
+    Rome's days, it ended at noon."""
+    rome = ZoneInfo("Europe/Rome")
+    clock = Clock(datetime(2026, 3, 20, 12, 0, tzinfo=rome))
+    book, _ = _book(store, clock)
+    await _block(book, [EFFORT])
+    ends = clock.now.timestamp() + 30 * 86_400
+    clock.now = datetime.fromtimestamp(ends - 1, rome)
+    assert (clock.now.hour, clock.now.minute) == (12, 59) and await book.count() == 1
+    clock.now = datetime.fromtimestamp(ends, rome)
+    assert await book.count() == 0
+
+
+async def test_a_refusal_s_30_days_are_counted_in_seconds_across_a_clock_change(store):
+    """A refused part's 30 days are 30 times 86,400 seconds from the refusal, whatever zone its book's clock gives the
+    time in: refused in Rome at noon on 20 March, before the clocks went forward on the 29th, it still refuses its
+    request one second short of them, at 12:59:59 on 19 April, and lifts at them. Counted in Rome's days, it ended an
+    hour early, at noon."""
+    rome = ZoneInfo("Europe/Rome")
+    clock = Clock(datetime(2026, 3, 20, 12, 0, tzinfo=rome))
+    book, _ = _book(store, clock)
+    _, card_id = await _block(book, [EFFORT])
+    await _decide(book, card_id, approve=False)
+    ends = clock.now.timestamp() + 30 * 86_400
+    clock.now = datetime.fromtimestamp(ends - 1, rome)
+    assert (clock.now.hour, clock.now.minute) == (12, 59) and (await _block(book, [EFFORT]))[0] == "refused"
+    assert len(await book.refused_parts(viewer="")) == 1 == len(await book.refused_records())
+    clock.now = datetime.fromtimestamp(ends, rome)
+    assert (await _block(book, [EFFORT]))[0] == "waiting"
+
+
+async def test_a_flush_drops_a_card_past_its_days(store, clock):
+    """The daemon's stop (``flush``) writes the drop of a card past its 30 days, its tallies with it, approving
+    nothing, with no request first."""
+    book, _ = _book(store, clock)
+    await _block(book, [EFFORT, MEMBER])
+    clock.advance(days=30)
+    assert len((await LocalParts(store).load_cards()).cards) == 1  # nothing written yet
+    await book.flush()
+    kept = await LocalParts(store).load_cards()
+    assert (kept.cards, kept.tallies) == ((), ()) and (await LocalParts(store).load())[0] == []
+
+
 # --- a computer's store ------------------------------------------------------------------------------------------
 
 
@@ -719,7 +968,7 @@ async def test_a_reading_again_for_this_book_s_own_write_keeps_its_counts(store,
     nothing to read: the counts it holds in memory and has not written stay. One asked for a later counter reads the
     backend again, those counts given up."""
     backend = _Moving(LocalParts(store, clock=clock))
-    book = CardBook(backend, clock=clock)
+    book = CardBook(as_backend(backend), clock=clock)
     await book.reread(backend.counter)  # memory holds what the backend holds at 10
     _, card_id = await _block(book, [EFFORT])  # opened: written at 11
     await _block(book, [EFFORT])  # joined: counted in memory, written at most once a minute

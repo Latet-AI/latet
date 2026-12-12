@@ -528,8 +528,12 @@ verknüpfen**, oben). Eine Person wird mit ihrer ID (`u_…`, angezeigt von `lat
 wenn SCIM sie nicht verwaltet, mit ihrem Benutzernamen bei Ihrem Anbieter oder ihrer E-Mail-Adresse, wenn diese von
 Hand angegeben wurde: Eine E-Mail-Adresse, die ein ID-Token mitgebracht hat oder die mehr als eine Person oder eine
 deaktivierte Person hat, wird abgelehnt, und die Person wird mit ihrer ID benannt. Eine Gruppe wird mit ihrer ID
-(`g_…`) oder ihrem Namen benannt: `latet server roles grant "Security team" security`. Jede Antwort nennt, wem der
-Name zugeordnet wurde. Danach vergeben Administratoren Rollen auf der Seite **Personen und Gruppen**.
+(`g_…`) oder ihrem Namen benannt: `latet server roles grant "Security team" security`. Eine Gruppe aus SCIM wird in
+`latet server roles` und `latet server controllers`, die eine Person oder eine Gruppe annehmen, allein mit ihrer ID
+benannt: Ein SCIM-Token gibt einer solchen Gruppe einen beliebigen Namen, auch die E-Mail-Adresse oder den Namen einer
+Person, und eine Rolle, die für diese Person gedacht ist, ginge an die Gruppe (`latet server groups list` zeigt die ID
+jeder Gruppe). Jede Antwort nennt, wem der Name zugeordnet wurde. Danach vergeben Administratoren Rollen auf der Seite
+**Personen und Gruppen**.
 
 Das Dashboard lässt nicht zu, dass der Server seinen letzten aktivierten Administrator verliert (durch eine entzogene
 Rolle, eine verlassene oder entfernte Gruppe oder eine deaktivierte Person); `latet server` kann es immer und kann die

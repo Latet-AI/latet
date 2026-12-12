@@ -261,17 +261,22 @@ def group_key(name: str) -> str:
     return name.strip().lstrip("/").casefold()
 
 
-def group_name(name: str) -> str:
+def group_name(name: str, *, kept: bool = False) -> str:
     """A group's name as it is kept: one line of 1 to 80 characters, with no control or bidirectional character (E0b's
-    ``clean`` would take one out: refused). Its twin in the sign-in settings' mapping is ``SsoSettings._groups``."""
+    ``clean`` would take one out: refused), and not shaped like a group's id nor a person's, whatever its case. Its
+    twin in the sign-in settings' mapping is ``SsoSettings._groups``. ``kept``: a name of that mapping as it was saved
+    (read, or made a group at a sign-in), which may be shaped like a person's id if it was saved before such names were
+    refused; ``settings.mapping_problem`` refuses it at the next save of the mapping, never when it is read."""
     name = name.strip()
     if not 0 < len(name) <= GROUP_NAME_LENGTH or clean(name, GROUP_NAME_LENGTH) != name:
         raise ValueError(
             f"a group's name is one line of 1 to {GROUP_NAME_LENGTH} characters, with no control or bidirectional "
             "character"
         )
-    if GROUP_ID.fullmatch(name.lower()):  # `group(key)` finds a group by id or name: one never stands for another
-        raise ValueError("a group's name is not shaped like a group's id")
+    # `group(key)` finds a group by id or name, and a subject shaped like an identity's id names a person alone
+    # (`people_api.subject_of`): a name never stands for another group, nor is a group named as a person.
+    if GROUP_ID.fullmatch(name.lower()) or (not kept and IDENTITY_ID.fullmatch(name.lower())):
+        raise ValueError("a group's name is not shaped like a group's id or a person's id")
     return name
 
 
@@ -1629,8 +1634,9 @@ class People:
 
     def _group_named(self, changing: Changing, name: str) -> str | None:
         """The group of this name (case aside), made for sign-ins when there is none; None when it is a group SCIM
-        pushed, which no sign-in joins (a group made by hand is the administrator's choice, and is joined)."""
-        name = group_name(name)
+        pushed, which no sign-in joins (a group made by hand is the administrator's choice, and is joined). ``name``
+        is the mapping's as it was saved (``group_name``'s ``kept``)."""
+        name = group_name(name, kept=True)
         group_id, now = new_group_id(), self.clock()
         made = changing.conn.execute(
             "INSERT INTO groups (id, name, external_id, source, created, modified) "

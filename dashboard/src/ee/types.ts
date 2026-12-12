@@ -538,6 +538,9 @@ export interface CompanyApproval {
   refused_by: number
   /** It lets any text through at a new field's place (approved with Approve any text here). */
   any_text: boolean
+  /** It can be renewed at all: false for one made by 0.17.0 or earlier, which keeps nothing of how it was decided,
+   *  and for one met by too many people to keep it (nobody renews it; it ends, and a new card opens). */
+  renewable: boolean
 }
 
 /** Term sync (E6): a source's last sync. Never a term: `reason` is in Latet's words and codes, never a record's. */

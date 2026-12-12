@@ -155,6 +155,27 @@ class ResponseFinalizer:
             if self._recorder is not None:
                 self._request = self._recorder.freeze_request(outcome)
 
+    def held(self, outcome: Outcome | None, code: str) -> None:
+        """A turn sealed whole as its last frame came, then stopped at that frame by the rule "hold" (Ruling P2-30): its
+        request taken again, now that its answer's last blocks are checked, under ``code`` (stopped), its answer
+        omitted as one cut short. Nothing once its settlement began."""
+        if self.state != "SEALED" or outcome is None:
+            return
+        self.capture.omit("response-incomplete")
+        outcome.block_code = code
+        outcome.error = self.capture.omission
+        if self._recorder is not None:
+            self._request = self._recorder.freeze_request(outcome)
+
+    def rechecked(self, outcome: Outcome | None) -> None:
+        """A turn sealed whole as its last frame came, whose last frame's own check then found blocks (a Responses item
+        given only in `response.completed`, re-review P2-44): what its request records of them read again
+        (``Recorder.rechecked``), nothing else. Nothing once its settlement began."""
+        if self.state != "SEALED" or outcome is None:
+            return
+        if self._recorder is not None:
+            self._request = self._recorder.rechecked(self._request, outcome)
+
     def relayed(self) -> None:
         """Its answer, sealed whole, reached its client whole (a WebSocket turn's last event relayed, restored): it is
         recorded whole whatever its client does next, a stop no longer omitting it (F2 of the P2 baseline: the relay's

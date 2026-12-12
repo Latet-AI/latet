@@ -293,21 +293,24 @@ riprova: il tentativo successivo non viene più fermato per questo
 
 - `body-new-parts-waiting`: attende sulla sua scheda, con `ask`, o per un nuovo modello anche con
   `check`. Su un server, le parole dicono chi attende: *Your security team reviews them; you can retry
-  once they approve*, l'amministrazione del server, o le persone che controllano la chiave API.
-  Chiedi a loro.
+  once they approve* (Il tuo team di sicurezza le esamina; puoi riprovare quando le avrà approvate),
+  l'amministrazione del server, o le persone che controllano la chiave API. Chiedi a loro.
 - `body-new-part-refused`: portava qualcosa che è stato rifiutato, e il rifiuto dura 30 giorni,
   finché il suo ambito ne conserva il registro (i suoi 256 rifiuti più recenti). All'agente viene
   detto chi l'ha rifiutato. Se l'hai rifiutato tu, **Chiedi di nuovo** sotto *Rifiutati* fa sì che
   la richiesta successiva che lo porta torni ad attendere te.
 - `body-new-parts-limit`: non si è potuta aprire nessuna scheda, e le parole dette all'agente dicono perché e cosa
-  aiuta. *Nell'ultima ora sono state messe in attesa troppe novità*: chi l'ha inviata ha aperto 12 schede nell'ultima
-  ora; riprova tra un'ora, perché decidere le schede in attesa non toglie questo limite. Un campo nuovo il cui valore
-  cambia a ogni richiesta lo raggiunge presto: approva qualsiasi testo in quel campo sulla sua scheda ([Approvare ciò
-  che è nuovo](../getting-started/upgrading-to-0-11/#approvare-ciò-che-è-nuovo)). *Troppe novità sono in attesa*: le 512
-  schede dell'azienda erano tutte in attesa e nessuna era di chi l'ha inviata (Latet Enterprise); riprova quando
-  qualcuna è stata decisa. *Una richiesta può contenere al massimo 64 novità*: portava più di 64 novità insieme; dividi
-  il lavoro in richieste più piccole. Entro questi limiti una nuova scheda si apre: quando chi l'ha inviata ne ha già
-  16, la più vecchia esce, e finché le 512 dell'azienda sono piene esce anche prima di 16.
+  aiuta. *Too many new things have been held for review in the last hour* (Nell'ultima ora sono state messe in attesa
+  troppe novità): chi l'ha inviata ha aperto 12 schede nell'ultima ora; riprova tra un'ora, perché decidere le schede
+  in attesa non toglie questo limite. Un campo nuovo il cui valore cambia a ogni richiesta lo raggiunge presto: approva
+  qualsiasi testo in quel campo sulla sua scheda ([Approvare ciò che è
+  nuovo](../getting-started/upgrading-to-0-11/#approvare-ciò-che-è-nuovo)). *Too many new things are waiting* (Troppe
+  novità sono in attesa): le 512 schede dell'azienda erano tutte in attesa e nessuna era di chi l'ha inviata (Latet
+  Enterprise); riprova quando qualcuna è stata decisa o è finita, perché una scheda che nessuno decide finisce 30
+  giorni dopo la sua apertura. *One request can hold at most 64 new things for review* (Una richiesta può contenere al
+  massimo 64 novità): portava più di 64 novità insieme; dividi il lavoro in richieste più piccole. Entro questi limiti
+  una nuova scheda si apre: quando chi l'ha inviata ne ha già 16, la più vecchia esce, e finché le 512 dell'azienda
+  sono piene esce anche prima di 16.
 
 Qualcosa che un rilevatore trova in ciò che è nuovo rifiuta la richiesta in ogni modalità, con le
 parole del controllo finale, e nessuna approvazione può farlo passare. Per far passare le novità una

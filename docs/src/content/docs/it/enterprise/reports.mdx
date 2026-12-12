@@ -23,6 +23,7 @@ Gli eventi ordinari contengono conteggi, codici di tipo, ID e nomi di progetto, 
 | `sync` | Il server ha sincronizzato una fonte di termini, o qualcuno ha rimosso termini non più nella loro fonte: il suo `outcome` (`ok`, `failed`, `removed`) e, per una sincronizzazione non riuscita, il motivo come `reason`; la fonte come `rule` (`term-sync:<name>`, o soltanto `term-sync` per una rimozione che non nomina una fonte: ogni rimozione tranne `latet server terms remove --source`; un filtro sul prefisso `term-sync` le include tutte); i termini per tipo in `masked`, mai un termine; la persona che ha chiesto la sincronizzazione o rimosso i termini come `by` ([Sincronizzazione dei termini](../term-sync/)) |
 | `license` | Installazione, rimozione, invalidità o variazione dello stato della licenza con i codici del motivo |
 | `admin` | Una voce del registro amministrativo inoltrata al SIEM, con la sua posizione nella catena |
+| `leftover` | L'input di una chiamata a uno strumento che il plugin di Claude Code ha ripristinato con un punto in cui può essere rimasto un valore fittizio, o che non ha potuto controllare: `outcome` `tool-input`, e i punti per motivo in `leftovers` ([SIEM](../siem/)). Non è una richiesta: i Report non lo contano |
 
 Le operazioni unmask e forget dell'API per le applicazioni sono azioni amministrative (`apps.unmasked`, `apps.forgotten`), non ulteriori eventi `apps`. Le decisioni sulle approvazioni sono contate come `approval` e `change`, per autore della decisione dove l'impostazione delle persone ne mostra il nome; ogni sincronizzazione e ogni rimozione di termini sincronizzati è un evento `sync`.
 
@@ -40,6 +41,7 @@ Il ripiego `uncounted` del registratore conserva il conteggio della richiesta se
 | `live-reviewer` | Il Revisore Live ha rifiutato, abbandonato o superato il tempo disponibile |
 | `local-reviewer` | Il revisore locale ha fermato la richiesta o non ha potuto esaminarla |
 | `settings-changed` | Le impostazioni sono cambiate mentre la richiesta veniva preparata, per esempio con una sincronizzazione dei termini; al suo agente viene detto di inviarla di nuovo |
+| `leftover` | La regola `leftovers: hold` ha fermato la risposta a una chiamata a uno strumento: nel suo input potrebbe essere rimasto un valore fittizio, oppure il controllo non è riuscito; oppure ha fermato una risposta, o il suo resto, che Latet non ha potuto leggere e quindi controllare (`not-checked`). Al suo agente vengono detti lo strumento, o che la risposta non si è potuta leggere, e il motivo. Conta qui anche una chiamata che il plugin di Claude Code ha negato per la stessa causa |
 | `unread` | Contenuto non letto, come un'immagine o un documento, con impostazioni che lo fermano |
 | `unreadable` | Corpo della richiesta illeggibile, compreso uno che dà due volte una chiave JSON |
 | `unread-request` | Un corpo, un header, un parametro di query o un percorso della richiesta che Latet non legge: una forma o un contenuto che non supporta, o una parte che nessun profilo di richiesta prevede |

@@ -1,0 +1,16 @@
+# Given names of people of Italian citizenship born from 1930, from Wikidata (CC0), each with its sex (the name item's
+# type: male, female or unisex given name) and the number of people who bear it. The build of the fake-name lists
+# (scripts/build_name_lists.py) reads its result, wikidata_italian_given.csv, kept beside it.
+PREFIX wd: <http://www.wikidata.org/entity/>
+PREFIX wdt: <http://www.wikidata.org/prop/direct/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?name ?sex (COUNT(DISTINCT ?person) AS ?people) WHERE {
+  VALUES (?type ?sex) { (wd:Q12308941 "M") (wd:Q11879590 "F") (wd:Q3409032 "U") }
+  ?person wdt:P27 wd:Q38 ; wdt:P31 wd:Q5 ; wdt:P569 ?born ; wdt:P735 ?given .
+  FILTER(?born >= "1930-01-01T00:00:00Z"^^xsd:dateTime)
+  ?given wdt:P31 ?type ; rdfs:label ?label .
+  FILTER(LANG(?label) = "it" || LANG(?label) = "mul")
+  BIND(STR(?label) AS ?name)
+}
+GROUP BY ?name ?sex

@@ -49,6 +49,7 @@ LIMITS = {"terms": 5000, "recognizers": 500, "fields": 500, "allow_values": 5000
 PROTECTING = (
     "profile", "pii", "id_regions", "phone_regions", "include_private_ips", "ner", "terms", "recognizers",
     "policies", "fields", "data", "data_files", "data_hosts", "dump_guard", "images", "ocr", "unknown_members",
+    "leftovers",
 )  # fmt: skip
 EXCEPTIONS = ("allow_values", "allow_patterns", "disabled_secret_rules", "data_tools")
 KEYS = (*PROTECTING, *EXCEPTIONS, "guidance")
@@ -507,6 +508,9 @@ def _scalars(current: Config, imported: ProjectSettings, add: Any, hold: Any) ->
         theirs, mine = imported.unknown_members, current.unknown_members  # `ask` or `refuse`: a file never says `check`
         sentence = f"new request members: {theirs} (yours: {mine})"
         take("unknown_members", theirs, MODE_RANK[theirs] > MODE_RANK[mine], sentence)
+    if imported.leftovers is not None and imported.leftovers != current.leftovers:
+        sentence = f"tool calls where a fake may be left: {imported.leftovers} (yours: {current.leftovers})"
+        take("leftovers", imported.leftovers, imported.leftovers == "hold", sentence)
     if imported.dump_guard is not None:  # 0: never, also in a project (where not set means the global one)
         theirs, yours = imported.dump_guard or None, current.dump_guard or None
         if theirs != yours:

@@ -4,7 +4,7 @@
     "title": "Latet applications API",
     "version": "v1",
     "summary": "Scan, mask and unmask texts, and forget values, with an API key's token on a Latet server.",
-    "description": "A Latet server's applications API: an application scans a text (what is sensitive in it), masks it (the API key's fakes in place of its values) or unmasks it (the real values back in place of the key's fakes), and forgets values (takes them out of the key's vault). It exists on a Latet server only, for an API key's tokens, each with its own permissions among scan, mask, unmask and forget (mask brings scan; nothing brings forget). Each call of scan, mask and unmask takes a list of 1 to 1,000 texts and answers a list in the same order; a forget takes 1 to 1,000 values and answers two counts. Positions are Unicode code points of the text: of the text sent for scan, of the text answered for mask. Every error is a JSON object {\"error\": words}: read the words as text, they never quote a text sent; the refusals of the server's gate begin with \"latet: \". Another path under /_latet/apps/v1/ answers 404, another method than POST 405 (with Allow: POST). Every answer says Cache-Control: no-store. Documentation: https://docs.latet.ai/reference/apps-api/"
+    "description": "A Latet server's applications API: an application scans a text (what is sensitive in it), masks it (the API key's fakes in place of its values) or unmasks it (the real values back in place of the key's fakes), and forgets values (takes them out of the key's vault). It exists on a Latet server only, for an API key's tokens, each with its own permissions among scan, mask, unmask and forget (mask brings scan; nothing brings forget). An API key has a setting of its own an administrator changes, check_every_unmask (false for a new key; latet server keys check-every-unmask): set, every unmask of the key is checked as if it sent \"check\": true, for an application written for Latet 0.17 that sends neither check nor shown. Each call of scan, mask and unmask takes a list of 1 to 1,000 texts and answers a list in the same order; a forget takes 1 to 1,000 values and answers two counts. Positions are Unicode code points of the text: of the text sent for scan, of the text answered for mask. Every error is a JSON object {\"error\": words}: read the words as text, they never quote a text sent; the refusals of the server's gate begin with \"latet: \". Another path under /_latet/apps/v1/ answers 404, another method than POST 405 (with Allow: POST). Every answer says Cache-Control: no-store. Documentation: https://docs.latet.ai/reference/apps-api/"
   },
   "servers": [
     {
@@ -111,7 +111,7 @@
       "post": {
         "operationId": "unmask",
         "summary": "Put the real values back in place of the API key's fakes",
-        "description": "Each text with every fake of the API key's vault replaced by its value, whichever call or conversation made it; a fake of another key or of a person stays as it is, and a person's name comes back whole only, not one of its parts alone. Every unmask is written in the administration log (apps.unmasked: the token, how many texts and values, the client's address; never a text or a value) before the answer: a log that does not take it refuses the call (503). Needs the unmask permission.",
+        "description": "Each text with every fake of the API key's vault replaced by its value, whichever call or conversation made it; a fake of another key or of a person stays as it is. An unmask is checked when it sends shown or \"check\": true, or when an administrator set the API key's check_every_unmask; any other is restored exactly as Latet 0.17 restored it, each result its text and how many values (no unrestored, nothing restored from another layout), at its speed. Checked, a fake a model wrote in another layout (an IBAN in groups of four, a phone number without its country code) comes back as its value written in that layout where that is safe (most IBANs and card numbers with or without shown; an ID, a VAT number, a 15-character IBAN or a 13-digit card number only when shown holds its fake, as fewer than 12 characters of their fakes are drawn at random, and a phone number never without shown); one that is not safe stays as it is, and is answered in unrestored. A person's name comes back whole only, not one of its parts alone, unless shown holds that person's fake. Each result says where a fake of the key may still be (unrestored: where and why, never the text there), and shown_mismatch where the text holds a fake its entry of shown does not. Every unmask is written in the administration log (apps.unmasked: the token, how many texts and values, and for one that was checked how many texts came with shown, values came back from another layout, parts of persons' names came back alone (restored_parts, each place counted), places were answered, texts were not checked and texts did not match their shown; the client's address; never a text or a value) before the answer: a log that does not take it refuses the call (503). Needs the unmask permission.",
         "requestBody": {
           "required": true,
           "content": {
@@ -120,14 +120,22 @@
                 "$ref": "#/components/schemas/UnmaskRequest"
               },
               "example": {
-                "texts": ["Refund the order of tommaso.gallo@margie-6e5a.example to IT17F3945471087320356678487, please."]
+                "texts": [
+                  "Done: the refund of tommaso.gallo@margie-6e5a.example goes to IT17 F394 5471 0873 2035 6678 487.",
+                  "We will call 351 555 0123 back."
+                ],
+                "shown": [
+                  "Refund the order of tommaso.gallo@margie-6e5a.example to IT17F3945471087320356678487, please.",
+                  null
+                ],
+                "check": true
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Each text restored, in the order sent.",
+            "description": "Each text restored, and checked where the call asked for it (or its key checks every unmask), in the order sent.",
             "content": {
               "application/json": {
                 "schema": {
@@ -136,8 +144,18 @@
                 "example": {
                   "results": [
                     {
-                      "text": "Refund the order of mario.rossi@acme.it to IT60X0542811101000000123456, please.",
-                      "restored": 2
+                      "text": "Done: the refund of mario.rossi@acme.it goes to IT60 X054 2811 1010 0000 0123 456.",
+                      "restored": 2,
+                      "restored_parts": 0,
+                      "unrestored": []
+                    },
+                    {
+                      "text": "We will call 351 555 0123 back.",
+                      "restored": 0,
+                      "restored_parts": 0,
+                      "unrestored": [
+                        {"type": "PHONE", "class": "pii", "start": 13, "end": 25, "reason": "ambiguous"}
+                      ]
                     }
                   ]
                 }
@@ -257,7 +275,24 @@
         "properties": {
           "texts": {
             "$ref": "#/components/schemas/Texts"
+          },
+          "shown": {
+            "$ref": "#/components/schemas/Shown"
+          },
+          "check": {
+            "type": "boolean",
+            "default": false,
+            "description": "true checks each text: a fake the model wrote in another layout comes back where it is safe, and each result answers unrestored (and shown_mismatch where it applies). shown asks for the checks too, so true or false makes no difference with it. Left out or false, and the API key's check_every_unmask off (an administrator's setting of the key, latet server keys check-every-unmask), the unmask is not checked: each result is its text and how many values, as Latet 0.17 answered. A checked unmask takes longer. Anything but true or false is refused (400). latet-client 0.2.0 and the n8n node of version 2 always send true."
           }
+        }
+      },
+      "Shown": {
+        "type": "array",
+        "description": "As long as texts: for each text, in the same order, the masked text the model was given (the prompt whose answer that text is), or null where there is none. It is read only for the fakes it holds, by their exact forms, and its words in clear, never restored, answered, kept or logged: its fakes are in scope, so their other layouts and the parts of their names come back in the text too, and the checks of their digits, accents and translated names run; a word it holds in clear is not answered as name-part. It asks for the checks, as \"check\": true does, and adds restores and checks for the fakes it holds: every text of the call is still restored from the whole vault and checked, whether its entry is null or not. Each entry must be the masked text of its own text: a wrong entry is answered as shown_mismatch only where the text holds a whole fake of the API key that the entry does not, and a text that holds none (a customer named by the first name alone) is read with the wrong entry's fakes in scope, so a first name, or a number in another layout, of another customer's fake can come back in it as that customer's value. An empty string is an entry like any other. Left out, no text has one; null in its place is refused (400).",
+        "minItems": 1,
+        "maxItems": 1000,
+        "items": {
+          "type": ["string", "null"]
         }
       },
       "Place": {
@@ -383,7 +418,54 @@
           "restored": {
             "type": "integer",
             "minimum": 0,
-            "description": "How many different values were restored in the text."
+            "description": "How many different values were restored in the text, those that came back from another layout included, and a person whose name came back by its parts alone (see restored_parts)."
+          },
+          "restored_parts": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "There when the unmask was checked, always then: how many times a part of a person's fake came back alone, as that part of the value: a first name, a surname, or an initial with its surname (counted as one). Each place is counted: \"Dear Ada\" and \"thanks, Ada\" in one text are two. It is not a count of values, as restored is: a person whose name came back, whole or by its parts, is one value in restored, and a whole name is no part. Parts come back only for the persons whose fakes the text's entry of shown holds. Absent from an unmask that was not checked."
+          },
+          "unrestored": {
+            "type": "array",
+            "description": "There when the unmask was checked (shown, \"check\": true, or the API key's check_every_unmask), always then: where a fake of the API key may still be in the text answered, sorted by where each place starts, none over another (a not-checked place apart, which spans the whole text and comes first): empty when nothing was found and the whole text was checked. Absent from an unmask that was not checked, which checked nothing.",
+            "items": {
+              "$ref": "#/components/schemas/Unrestored"
+            }
+          },
+          "shown_mismatch": {
+            "type": "boolean",
+            "const": true,
+            "description": "There, and true, when the text holds a whole fake of the API key that its entry of shown does not (another item's masked text, the text in clear, an empty entry): the text is then restored and checked as without shown, so the parts of that entry's names do not come back in it. Absent otherwise, a wrong entry included where the text holds no whole fake of the API key (see shown)."
+          }
+        }
+      },
+      "Unrestored": {
+        "type": "object",
+        "description": "A place of the text answered where a fake of the API key may still be: the type and class of the value it may stand for, where it is in Unicode code points (start included, end not), and one reason. Never the text there.",
+        "required": ["type", "class", "start", "end", "reason"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "The type of the value whose fake may be there (IBAN, PHONE, PERSON...), or an empty string where none is known (not-checked).",
+            "examples": ["PHONE"]
+          },
+          "class": {
+            "type": "string",
+            "description": "The family of the detector that found that value, or an empty string where none is known.",
+            "enum": ["secret", "custom", "identity", "pii", "llm", "ner", "struct", ""]
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "ambiguous: a fake written in another layout that is not restored, since it may be another value's or no fake at all (a phone number without shown, a number two values share), or a form two values claim. name-part: a word that is a part of a person's fake of the key, not restored (with shown, a word shown holds in clear is not answered). digits: the last digits of a fake shown holds, the rest of it absent (a card ending in 4821). accents: a word of a fake shown holds written with other accents or none. translated: a city of shown written by its name in another language. number: a number of four digits or more of a structure that shown holds (strict data mode: a value of a JSON document or a table, or of a text of kind data), written rounded or cut (9,975 or 9974 for 9974.76), which is not restored; the same number in another layout (9.974,76) comes back, as its value in that layout. not-checked: the text, or its entry of shown, could not be read whole: the words of the call's texts and entries together more than one call may ask the vault for (the budget is the call's, its texts read in their order, each with its entry, a text and its entry counted together, and only their runs of letters and digits that hold a digit looked up: a text past it is not-checked, with every text after it, those before it checked; a call of 1,000 ordinary replies is checked whole, sent alone or each with its prompt as shown, longer or more varied texts and prompts giving fewer; send a very long text in a call of its own), a check that failed, or, right after the upgrade to Latet 0.18.0, a vault whose loose keys the server has not made yet in the background (until then every text is not-checked). The place spans the whole text answered.",
+            "enum": ["ambiguous", "name-part", "digits", "number", "accents", "translated", "not-checked"]
           }
         }
       },
@@ -458,7 +540,7 @@
     },
     "responses": {
       "BadBody": {
-        "description": "The body is not a JSON object with texts, a list of 1 to 1,000 strings, and, for scan and mask, a kind that is prose or data.",
+        "description": "The body is not a JSON object with texts, a list of 1 to 1,000 strings, and, for scan and mask, a kind that is prose or data, or, for unmask, a shown that is a list as long as texts of strings or nulls.",
         "content": {
           "application/json": {
             "schema": {"$ref": "#/components/schemas/Error"},

@@ -3,12 +3,16 @@ the original itself, nor a word that names it."""
 
 import base64
 import hashlib
+import importlib.util
 import ipaddress
+import json
 import os
 import random
 import re
 import string
+import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +22,7 @@ from latet.engine import vault as vault_module
 from latet.engine.build import build
 from latet.engine.masker import ExtraValue
 from latet.engine.rehydrate import restore_text, restores_for
+from latet.engine.surrogates import generators
 from latet.engine.surrogates.data import names
 from latet.engine.surrogates.generators import (
     GENERATORS,
@@ -324,7 +329,8 @@ def test_a_value_longer_than_a_vault_keeps_is_redacted_never_kept_nor_restored()
     kept = built.engine.mask_text(key, SlotKind.TOOL_RESULT, session, tool="Bash", field="password")
     assert key not in kept.text and "REDACTED" not in kept.text
     assert kept.replacements and all(r.policy == Policy.MASK and r.entity_id for r in kept.replacements)
-    assert vault.count >= 1 and all(vault.get(r.entity_id) is not None for r in kept.replacements)
+    kept_ids = [r.entity_id for r in kept.replacements]
+    assert vault.count >= 1 and all(i is not None and vault.get(i) is not None for i in kept_ids)  # each kept
     count, found = vault.count, os.urandom(9_000).hex()  # 18,000 characters the local reviewer reports
     taught = built.masker.mask(
         f"the key is {found}", SlotKind.TOOL_RESULT, extra=[ExtraValue(found, "SECRET", EntityClass.LLM, "llm:secret")]
@@ -379,14 +385,15 @@ def test_two_thousand_public_ipv4_addresses_each_get_a_fake_of_their_own_in_bloc
 
 
 def test_a_thousand_mailbox_addresses_of_one_word_each_get_a_fake_of_their_own():
-    # A first name alone: about 80 of them, and the vault failed within the first hundred addresses.
+    # A first name alone: about 80 of them in the lists of 0.17, and the vault failed within the first hundred.
     values = _words(1_000, 1, lambda word, _: f"{word()}@gmail.com")
     fakes = _interned("EMAIL", EntityClass.PII, values, bound=10.0)
     assert all(re.fullmatch(r"[a-z]+\d*@gmail\.com", fake) for fake in fakes), fakes[-5:]
 
 
 def test_five_thousand_first_last_mailbox_addresses_each_get_a_fake_of_their_own():
-    # First and last name of one language: about 3,170 pairs, and the vault failed around the 1,700th address.
+    # First and last name of one language: with the lists of 0.17, about 3,170 pairs, and the vault failed around the
+    # 1,700th address.
     values = _words(5_000, 2, lambda word, _: f"{word()}.{word()}@gmail.com")
     fakes = _interned("EMAIL", EntityClass.PII, values, bound=20.0)
     assert all(re.fullmatch(r"[a-z]+\.[a-z]+\d*@gmail\.com", fake) for fake in fakes), fakes[-5:]
@@ -397,14 +404,14 @@ def test_five_thousand_first_last_mailbox_addresses_each_get_a_fake_of_their_own
     [
         ("EMAIL", EntityClass.PII, lambda word, _: f"{word()}@acme-corp.it"),  # a company's people, by first name
         ("EMAIL", EntityClass.PII, lambda word, _: f"{word()}.{word()}@acme-corp.it"),
-        ("PERSON", EntityClass.NER, lambda word, _: word().capitalize()),  # a first name alone: 80 of them
+        ("PERSON", EntityClass.NER, lambda word, _: word().capitalize()),  # a first name alone: 80 of them in 0.17
         ("PERSON", EntityClass.NER, lambda word, _: f"{word().capitalize()} {word().capitalize()}"),
         ("CLIENT", EntityClass.CUSTOM, lambda word, _: word().capitalize()),  # a term of yours: 31 company words
         ("CLIENT", EntityClass.CUSTOM, lambda word, _: f"{word().capitalize()} {word().capitalize()}"),
         ("ORG", EntityClass.LLM, lambda word, _: word().capitalize()),
         ("PROJECT", EntityClass.CUSTOM, lambda word, _: word().capitalize()),
         ("CITY", EntityClass.NER, lambda word, _: word().capitalize()),  # 12 towns of each language
-        ("STREET_ADDRESS", EntityClass.NER, lambda word, _: f"via {word().capitalize()}"),  # 44 family names
+        ("STREET_ADDRESS", EntityClass.NER, lambda word, _: f"via {word().capitalize()}"),  # family names
         ("USERNAME", EntityClass.IDENTITY, lambda word, _: word()),
     ],
 )
@@ -413,9 +420,8 @@ def test_two_thousand_values_drawn_from_a_list_of_words_each_get_a_fake_of_their
 
 
 def test_once_its_list_is_used_a_mailbox_name_gets_digits_as_people_write_them():
-    vault = Vault(KEY)
-    for word in _words(400, 4, lambda word, _: word()):
-        vault.intern("EMAIL", EntityClass.PII, f"{word}@gmail.com")
+    vault = Vault(KEY)  # every first name of the lists, alone at gmail.com, another address's fake
+    vault._taken = lambda candidate: re.fullmatch(r"[a-z]+@gmail\.com", candidate) is not None  # type: ignore[method-assign]
     one = vault.intern("EMAIL", EntityClass.PII, "qwzkvy@gmail.com").surrogate
     assert re.fullmatch(r"[a-z]+\d{2,}@gmail\.com", one), one
 
@@ -492,16 +498,16 @@ def test_a_store_that_refuses_every_fake_is_asked_no_more_often_than_before(etyp
 
 
 def test_a_fake_person_with_a_name_more_gives_each_name_back_for_its_own():
-    # `Marco Luca Ferri` for `Mario Rossi`: the model's `Marco` is Mario, its `Ferri` is Rossi, its `Luca` is no one;
-    # `Marco Ferri` for `Mario` alone: `Marco` is Mario.
+    # `Paolo Luca Rizzo` for `Mario Rossi`: the model's `Paolo` is Mario, its `Rizzo` is Rossi, its `Luca` is no one;
+    # `Paolo Rizzo` for `Mario` alone: `Paolo` is Mario.
     entities = [
-        Entity("p1", "PERSON", EntityClass.NER, "Mario Rossi", "Marco Luca Ferri", 32, 0.0),
-        Entity("p2", "PERSON", EntityClass.NER, "Giulia", "Sara Galli", 33, 0.0),
+        Entity("p1", "PERSON", EntityClass.NER, "Mario Rossi", "Paolo Luca Rizzo", 32, 0.0),
+        Entity("p2", "PERSON", EntityClass.NER, "Giulia", "Sara Zorzi", 33, 0.0),
     ]
     restores = restores_for(entities)
-    text = "Marco Luca Ferri wrote. Marco said Ferri and Luca agree. Sara Galli too, and Sara, not Galli."
+    text = "Paolo Luca Rizzo wrote. Paolo said Rizzo and Luca agree. Sara Zorzi too, and Sara, not Zorzi."
     restored, _ = restore_text(text, restores)
-    assert restored == "Mario Rossi wrote. Mario said Rossi and Luca agree. Giulia too, and Giulia, not Galli."
+    assert restored == "Mario Rossi wrote. Mario said Rossi and Luca agree. Giulia too, and Giulia, not Zorzi."
 
 
 def test_a_public_address_takes_198_19_before_198_18_which_proxies_give_their_hosts():
@@ -548,13 +554,13 @@ def test_a_new_value_gets_the_fake_it_got_before_wherever_one_was_free():
         )
     }
     assert fakes == {
-        "mario.rossi@gmail.com": "stefano.leone@gmail.com",
-        "giulia@acme.it": "antonio@margie-87a2.example",
-        "Mario Rossi": "Alessandro Vitale",
+        "mario.rossi@gmail.com": "remigio.semeraro@gmail.com",
+        "giulia@acme.it": "alfiero@margie-87a2.example",
+        "Mario Rossi": "Melania Scattolin",
         "Globex": "Consolidated",
         "Milano": "Rovigo",
         "8.8.4.4": "203.0.113.5",
-        "ecarter": "noah44",
+        "ecarter": "kellon41",
     }
 
 
@@ -564,3 +570,160 @@ def test_a_value_every_name_would_show_gets_a_fake_of_its_shape():
     local = "".join(name.lower() for name in IT_FIRST)
     entity = Vault(_keys(1)[0]).intern("EMAIL", EntityClass.PII, f"{local}@gmail.com")
     assert len(entity.surrogate) == len(local) + len("@gmail.com") and local not in entity.surrogate
+
+
+def test_kept_fakes_never_change():
+    # A fake kept in a vault before the name lists grew comes back as it was kept, as the vault loads it (with its
+    # store's `on_replace`, as a computer's vault is made) and as a text is masked with it: the vault keeps fakes, and
+    # nothing draws a kept one again from the lists. `Luca Gentile`, `Green` and `leone` are in no list now.
+    kept = [
+        ("PERSON", EntityClass.NER, "Mario Rossi", "Luca Gentile"),
+        ("PERSON", EntityClass.NER, "Emily", "Green"),
+        ("EMAIL", EntityClass.PII, "mario.rossi@gmail.com", "stefano.leone@gmail.com"),
+        ("USERNAME", EntityClass.IDENTITY, "ecarter", "noah44"),
+        ("STREET_ADDRESS", EntityClass.NER, "via Garibaldi 12", "via Rinaldi 12"),
+    ]
+    probe = Vault(KEY)
+    entities = [
+        Entity(probe.entity_id(etype, value), etype, eclass, value, fake, 0, 0.0) for etype, eclass, value, fake in kept
+    ]
+    replaced: list[Entity] = []
+    vault = Vault(KEY, entities, on_replace=lambda old, new: replaced.append(new))
+    assert replaced == []
+    for etype, eclass, value, fake in kept:
+        assert vault.intern(etype, eclass, value).surrogate == fake
+    engine = build(Config(ner="off"), vault).engine
+    masked = engine.mask_text(
+        "Mario Rossi wrote to mario.rossi@gmail.com", SlotKind.USER_TEXT, engine.session("cc:k")
+    ).text
+    assert masked == "Luca Gentile wrote to stefano.leone@gmail.com"
+    lists = {name.casefold() for name in (*names.FIRST_NAMES, *names.LAST_NAMES)}
+    assert {"luca", "gentile", "green", "stefano", "leone", "noah", "rinaldi"}.isdisjoint(lists)
+
+
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _build_script():
+    """``scripts/build_name_lists.py``, loaded as a module (it reads its sources only when run)."""
+    spec = importlib.util.spec_from_file_location("build_name_lists", _ROOT / "scripts" / "build_name_lists.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["build_name_lists"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_name_lists_are_the_build_s_and_hold_no_frequent_word():
+    # The lists are what `scripts/build_name_lists.py` wrote (its record, `scripts/name_lists/build.json`, holds each
+    # one's digest), it found none of their names among the 30,000 most frequent words of the five languages when it
+    # wrote them (the frequency data itself is never kept: wordfreq's, CC BY-SA), and none is a month, a weekday or a
+    # common technical word of its lists. Its measured size met the ceiling of the corpus test.
+    build = _build_script()
+    record = json.loads((_ROOT / "scripts" / "name_lists" / "build.json").read_text(encoding="utf-8"))
+    assert record["filter"]["top"] == 30_000 and set(record["filter"]["languages"]) == {"en", "it", "de", "fr", "es"}
+    assert record["met"] and record["ceiling"] == 0.05 and record["people"] == 10_000
+    lists = {
+        "italian_first": names.ITALIAN_FIRST_NAMES,
+        "italian_last": names.ITALIAN_LAST_NAMES,
+        "english_first": names.ENGLISH_FIRST_NAMES,
+        "english_last": names.ENGLISH_LAST_NAMES,
+    }
+    shut = build.closed()
+    for key, listed in lists.items():
+        assert record["lists"][key] == {**record["lists"][key], "count": len(listed), "sha256": build.digest(listed)}
+        assert record["lists"][key]["frequent"] == 0
+        assert [name for name in listed if build.folded(name) in shut or build.bare(name) in shut] == []
+        assert len(listed) >= 700 and list(listed) == sorted(set(listed))
+        assert [name for name in listed if not re.fullmatch(r"[A-Z][a-z]{2,}|Mc[A-Z][a-z]+", name)] == []  # one word
+    assert {"julia", "ruby", "alexa", "may", "august", "domenica", "martedì"} <= shut
+
+
+def test_the_name_lists_build_reads_the_wordfreq_it_records():
+    # Engine review M3: the build reads the wordfreq its record names, and refuses another unless told to take new
+    # sources, as for its downloads: the same committed inputs never give other lists.
+    build = _build_script()
+    record = json.loads((_ROOT / "scripts" / "name_lists" / "build.json").read_text(encoding="utf-8"))
+    assert record["filter"]["source"] == f"wordfreq {build.WORDFREQ_VERSION}"
+    assert build.wordfreq_checked(build.WORDFREQ_VERSION, False) == build.WORDFREQ_VERSION
+    with pytest.raises(SystemExit, match="--accept-new-sources"):
+        build.wordfreq_checked("9.9.9", False)
+    assert build.wordfreq_checked("9.9.9", True) == "9.9.9"
+    assert f"wordfreq=={build.WORDFREQ_VERSION}" in (build.__doc__ or "")
+
+
+def test_the_name_lists_hold_no_frequent_word_read_again():
+    # The filter checked again here, where wordfreq is at hand (`uv run --frozen --with wordfreq==3.1.1 pytest ...`): the
+    # project does not depend on it, the build alone reads it.
+    wordfreq = pytest.importorskip("wordfreq")
+    build = _build_script()
+    frequent = {
+        form
+        for language in ("en", "it", "de", "fr", "es")
+        for word in wordfreq.top_n_list(language, 30_000, wordlist="best")
+        for form in (build.folded(word), build.bare(word))
+    }
+    lists = (*names.FIRST_NAMES, *names.LAST_NAMES)
+    assert [name for name in lists if build.folded(name) in frequent or build.bare(name) in frequent] == []
+
+
+# Surnames of the sources that are dictionary words of the five languages, found by review (Ruling P2-13): never a name
+# of the lists. The last three are those the lexemes lack (`REVIEWED`).
+_DICTIONARY_SURNAMES = (
+    *("Avaro", "Calzolaio", "Castoro", "Colombi", "Maccheroni", "Merli", "Scapolo", "Tessitore", "Jester", "Joiner"),
+    *("Parson", "Shearer", "Workman", "Pfau", "Sattler", "Chinchilla", "Palomo", "Ortolano", "Massaro", "Castaldo"),
+    *("Vaccaro", "Pecoraro", "Olivi", "Beadle", "Reeve", "Saddler", "Plowman", "Bowyer", "Tridente", "Caramello"),
+    *("Boschetto", "Rotella", "Ventola", "Cozza", "Asciutti", "Mullet", "Luster", "Stricker", "Propst", "Rosier"),
+    *("Ponton", "Recio", "Orefice", "Speziale", "Porcaro"),
+)
+
+
+def test_no_surname_of_the_lists_is_a_dictionary_word():
+    # A fake drawn now never holds an ordinary word (Ruling P2-9): a part of it would be restored alone wherever a reply
+    # writes it (`Scapolo da anni`, `the Parson`). No surname of the lists is a noun or an adjective of the five
+    # languages, in any form, as Wikidata's lexemes and review give them (the build's record of what it left out,
+    # `scripts/name_lists/dictionary_surnames.csv`), nor any name an ordinary word. The ordinary words stay for the fakes
+    # already kept, which still hold them (`Luca Gentile`).
+    build = _build_script()
+    removed = build.read_dictionary()
+    left_out = {build.folded(name) for name, _, _ in removed}
+    surnames = (*names.ITALIAN_LAST_NAMES, *names.ENGLISH_LAST_NAMES)
+    assert [name for name in surnames if build.folded(name) in left_out] == []
+    assert {build.folded(name) for name in _DICTIONARY_SURNAMES} <= left_out
+    assert {name.casefold() for name in _DICTIONARY_SURNAMES}.isdisjoint(name.casefold() for name in surnames)
+    whys = {why.split()[0] for _, _, why in removed}
+    assert whys == {"lexeme", "review"} and {key for _, key, _ in removed} == {"italian_last", "english_last"}
+    assert len(removed) > 5_000  # thousands of surnames are dictionary words: the check is not a short list by hand
+    assert [name for name in (*names.FIRST_NAMES, *names.LAST_NAMES) if names.ordinary(name)] == []
+    assert names.ordinary("Gentile") and names.ordinary("green")
+
+
+def test_a_long_list_leaves_out_what_the_slow_reading_leaves_out():
+    # `_unlike` reads a list of thousands of names by an index of it, not name by name: it leaves out the same names,
+    # in the same order, whatever the original, so that a draw from it is the draw from the list read name by name.
+    rng = random.Random(7)
+    pool = names.LAST_NAMES
+    some = [rng.choice(pool) for _ in range(30)]
+    originals = [
+        *some,
+        *(f"{a} {b}" for a, b in zip(some, reversed(some), strict=True)),
+        *(name[1:-1] for name in some if len(name) > 4),  # a part of a name: the names holding it show it
+        *(name + name[:3] for name in some),
+        *("Al", "AL Ma", "x", "Ann", "a@gmail.com", "Nicolò Zorzi", "STRASSE ß", "", "\x00", "ann\x00marie"),
+        "".join(some[:5]).lower(),
+    ]
+    for original in originals:
+        generators._UNLIKE_LAST.clear()
+        assert tuple(generators._unlike(pool, original)) == generators._unlike_now(pool, original), original
+
+
+def test_a_draw_from_the_long_lists_is_quick():
+    # Thousands of names a list: a person's fake is drawn about as quickly as from the lists of 45 names (80 us a draw
+    # measured before they grew), not in a time that grows with the lists.
+    people = [f"Qzx{i:05d} Vrk{i:05d}" for i in range(2_000)]
+    gen_person("Qzxa Vrko", Drbg(KEY, b"index"))  # each list's index made first, as a running process has it
+    gen_person("Qzxa Vrkson", Drbg(KEY, b"index"))
+    start = time.perf_counter()
+    for i, original in enumerate(people):
+        gen_person(original, Drbg(KEY, str(i).encode()))
+    assert (time.perf_counter() - start) / len(people) < 0.001

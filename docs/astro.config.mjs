@@ -103,6 +103,7 @@ export default defineConfig({
 					translations: { it: 'Concetti', de: 'Konzepte', fr: 'Concepts', es: 'Conceptos' },
 					items: [
 						{ slug: 'concepts/how-it-works' },
+						{ slug: 'concepts/restoring-answers' },
 						{ slug: 'concepts/protection-scope' },
 						{ slug: 'concepts/leaks' },
 						{ slug: 'concepts/server' },

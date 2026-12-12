@@ -302,23 +302,26 @@ erwarten, und versuchen Sie es dann erneut: Der nächste Versuch wird deswegen n
 
 - `body-new-parts-waiting`: Sie wartet auf ihrer Karte, unter `ask`, oder bei einem neuen Modell auch
   unter `check`. Auf einem Server sagen die Worte, auf wen sie wartet: *Your security team reviews
-  them; you can retry once they approve*, die Administration des Servers oder die Personen, die den
+  them; you can retry once they approve* (Ihr Sicherheitsteam prüft sie; Sie können es erneut
+  versuchen, sobald es sie freigegeben hat), die Administration des Servers oder die Personen, die den
   API-Schlüssel steuern. Fragen Sie sie.
 - `body-new-part-refused`: Sie enthielt etwas, das abgelehnt wurde, und die Ablehnung gilt 30 Tage,
   solange ihr Geltungsbereich den Eintrag aufbewahrt (seine 256 jüngsten Ablehnungen). Der Agent
   erfährt, wer es abgelehnt hat. Wenn Sie es selbst abgelehnt haben, lässt **Erneut fragen** unter
   *Abgelehnt* die nächste Anfrage, die es enthält, wieder auf Sie warten.
 - `body-new-parts-limit`: Für sie konnte keine Karte geöffnet werden, und die Worte an den Agenten sagen, warum und was
-  hilft. *In der letzten Stunde wurden zu viele neue Dinge zur Prüfung zurückgehalten*: Für ihren Absender wurden in der
-  letzten Stunde schon 12 Karten geöffnet; versuchen Sie es in einer Stunde erneut, denn über die wartenden Karten zu
-  entscheiden, hebt diese Grenze nicht auf. Ein neues Feld, dessen Wert sich mit jeder Anfrage ändert, erreicht sie
-  bald: Geben Sie auf seiner Karte jeden Text dort frei ([Freigeben, was neu
-  ist](../getting-started/upgrading-to-0-11/#freigeben-was-neu-ist)). *Zu viele neue Dinge warten*: Die 512 Karten des
-  Unternehmens warteten alle, und keine davon war die des Absenders (Latet Enterprise); versuchen Sie es erneut, sobald
-  über einige entschieden wurde. *Eine Anfrage kann höchstens 64 neue Dinge zur Prüfung enthalten*: Sie enthielt mehr
-  als 64 neue Dinge auf einmal; teilen Sie die Arbeit auf kleinere Anfragen auf. Innerhalb dieser Grenzen öffnet sich
-  eine neue Karte: Wenn der Absender schon 16 hat, verschwindet die älteste, und solange die 512 des Unternehmens voll
-  sind, auch schon vor 16.
+  hilft. *Too many new things have been held for review in the last hour* (In der letzten Stunde wurden zu viele neue
+  Dinge zur Prüfung zurückgehalten): Für ihren Absender wurden in der letzten Stunde schon 12 Karten geöffnet; versuchen
+  Sie es in einer Stunde erneut, denn über die wartenden Karten zu entscheiden, hebt diese Grenze nicht auf. Ein neues
+  Feld, dessen Wert sich mit jeder Anfrage ändert, erreicht sie bald: Geben Sie auf seiner Karte jeden Text dort frei
+  ([Freigeben, was neu ist](../getting-started/upgrading-to-0-11/#freigeben-was-neu-ist)). *Too many new things are
+  waiting* (Zu viele neue Dinge warten): Die 512 Karten des Unternehmens warteten alle, und keine davon war die des
+  Absenders (Latet Enterprise); versuchen Sie es erneut, sobald über einige entschieden wurde oder sie geendet haben,
+  denn eine Karte, über die niemand entscheidet, endet 30 Tage nach ihrer Öffnung. *One request can hold at most 64 new
+  things for review* (Eine Anfrage kann höchstens 64 neue Dinge zur Prüfung enthalten): Sie enthielt mehr als 64 neue
+  Dinge auf einmal; teilen Sie die Arbeit auf kleinere Anfragen auf. Innerhalb dieser Grenzen öffnet sich eine neue
+  Karte: Wenn der Absender schon 16 hat, verschwindet die älteste, und solange die 512 des Unternehmens voll sind, auch
+  schon vor 16.
 
 Etwas, das ein Detektor im Neuen findet, lehnt die Anfrage in jedem Modus ab, mit den Worten der
 abschließenden Prüfung, und keine Freigabe kann es durchlassen. Damit Neues nach der Prüfung

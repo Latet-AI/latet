@@ -199,7 +199,9 @@ token has an address for models: a token made with `keys add-token`, whatever it
 refused there and calls the applications API alone, where each unmask is in the administration log.
 Once a key has several tokens, `keys rotate` needs `--token` with the id `keys tokens` lists, and
 `keys tokens "Billing CI" --revoke TOKEN_ID` stops one. `keys limit "Billing CI" 1000000` gives the
-key's vault a limit of its own, above or below the server's `vault_limit`.
+key's vault a limit of its own, above or below the server's `vault_limit`, and
+`keys check-every-unmask "Billing CI" on` has every unmask of the key checked, for an application
+written for Latet 0.17 ([every unmask of a key, checked](../../applications/#every-unmask-of-a-key-checked)).
 
 ## Set the shared settings and API keys' rules
 

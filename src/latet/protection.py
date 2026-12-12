@@ -365,6 +365,11 @@ def new_members_checked(old: Config, new: Config) -> dict[str, Any] | None:
     return details
 
 
+# The rule "hold" given up (``Config.leftovers``, `hold` to `report`): an agent's tool call where a fake may be left
+# runs again, reported only.
+LEFTOVERS_REPORTED = "tool calls where a fake may be left: no longer held"
+
+
 def _masking(old: Config, new: Config) -> list[str]:
     """What lowers the masking keys, the ones a project may set too."""
     out: list[str] = []
@@ -477,6 +482,8 @@ def _masking(old: Config, new: Config) -> list[str]:
         out.append(f"images: from {images_before} to {images_after}")
     if old.ocr == "auto" and new.ocr == "off":
         out.append("the text in images: no longer read")
+    if old.leftovers == "hold" and new.leftovers == "report":
+        out.append(LEFTOVERS_REPORTED)
     return out
 
 

@@ -185,7 +185,7 @@ and one approval applies to everyone:
   a license, every key's cards go to the administration. Either way, an approval lets that key alone through, and is
   decided by kinds, places and counts.
 
-<Screenshot name="company-new-parts" alt="Company approvals, New in requests: a card for everyone of requests to chatgpt with its values shown, a new value xhigh at /reasoning/effort and a new field holding plain, each met by 14 people in 52 requests, the field with Approve any text here too; a card with a new model whose values are not shown, which the decider met themselves; and the approvals of the security team below, one of a new field for any text, with Revoke" caption="New in requests on Company approvals: one approval for every person and API key." />
+<Screenshot name="company-new-parts" alt="Company approvals, New in requests: a card for everyone of requests to chatgpt with its values shown, a new value xhigh at /reasoning/effort and a new field holding plain, each met by 14 people in 52 requests, the field with Approve any text here too; a card with a new model whose values are not shown, which the decider met themselves; and the approvals of the security team below, one of a new field for any text, with Revoke and Renew, and a note that one ends within 7 days" caption="New in requests on Company approvals: one approval for every person and API key." />
 
 ### Who may decide
 
@@ -206,11 +206,14 @@ not recorded, since everyone may send it. For an API key, the record also keeps 
 the part. Someone who did still finds the key theirs when they decide, after they stop controlling it or the key is
 deleted: they met the part through it, and nobody counts as one of their two others through it. For anyone else
 deciding, the key counts among the others as the people who control it now or, where nobody controls it any more, as
-those who controlled it then, and as itself where nobody did; where nobody controls it now and the card counts that
-meeting, which the record keeps only by the part's field or by a closed record (below), it counts once as itself, unless
-someone who controlled it then is counted already, in person or through another key. For any text, everyone the record
-keeps by a value of that field counts. The record keeps no value and no field's name, only keyed hashes of them, and
-nobody sees it: the rule alone reads it.
+those who controlled it then. Keys that nobody controls now and nobody controlled then, and people deleted since, all
+count together as one other person, however many of them met the part: someone who holds the tokens of several keys
+nobody controls cannot make up the two others with them. A person deleted since is not part of that group where a key
+they controlled when it met the part counts them already: they and the key count as that one person. Where nobody
+controls a key now and the card counts its meeting, which the record keeps only by the part's field or by a closed
+record (below), the key counts among those counted together, unless someone who controlled it then is counted already,
+in person or through another key. For any text, everyone the record keeps by a value of that field counts. The record
+keeps no value and no field's name, only keyed hashes of them, and nobody sees it: the rule alone reads it.
 
 Someone whose requests meet more than 1,024 different new parts in 30 days counts, for each one they meet past that, as
 having met every value of its field: the record keeps its field instead of its value. Past 1,024 fields too, they count,
@@ -268,10 +271,20 @@ person's own destination, that person), and its requests' agents are told the se
 requests first carry a refused part after the refusal, or who came after the 64 requesters a card keeps, is refused too
 for the rest of those 30 days, with nothing listed under their *Refused*; their agent's words still say that the
 security team refused it. Below the cards, *Approved by your security team* lists the company's approvals: what each
-lets through, where, for whom, how many people refused it for themselves, and its state, each lasting 90 days at most:
-it is not renewed from this list, and once it ends, the next request that carries it opens a new card. *Revoke* stops
-one at once for everyone it applied to, on every instance, from the next request and the next frame, with central
-approvals turned off too. The company holds 512 approvals at most, and 512 cards wait at once.
+lets through, where, for whom, how many people refused it for themselves, and its state, each lasting 90 days at most.
+*Renew* grants one in use anew for 90 days from then, as an approval is granted: by someone of the security role, while
+central approvals are on, and under the requesters' rule, its requesters those the approval kept and those the record of
+who met each new part holds ([Who may decide](#who-may-decide)); the list says which end within 7 days.
+A renewal is weighed under that rule twice, and must pass both: as the decision weighed it, on what the approval kept of
+it (who had met the part, and who controlled each API key among them then), and as things stand now; an approval whose
+part so many met that it could not keep all of that (about a thousand people or more) is renewed by nobody. One made by
+Latet 0.17.0 or earlier kept none of it, and is not renewed: it ends, and the next request that carries it opens a new
+card. One that ended, was revoked or is suspended is not renewed: the next request that carries it opens a new card.
+*Revoke* stops one at once for everyone it applied to, on every instance, from the next request and the next frame, with
+central approvals turned off too. The company holds 512 approvals at most, and 512 cards wait at once. A card nobody
+decides ends by itself 30 days after it opened, approving nothing: the next request that carries what it held opens a
+new card, and whoever met it in the last 30 days still counts among the requesters of that card, through the record of
+who met each new part ([Who may decide](#who-may-decide)).
 
 Beside a new field whose value is a text, *Approve any text here* approves any text at that place, for everyone (on a
 person's own destination, for that person; on an API key's card, for that key alone), so that a field whose short value
@@ -303,13 +316,13 @@ entry in the administration log says that central approvals stop.
 
 The cards of new parts follow the same states. When the license expires or is paused, the security team keeps deciding
 them, and the company's approvals and those of an API key's controllers keep applying. When a trial ends, nobody decides
-them: they wait, no value opens, and the company's approvals and the controllers' stop applying, shown as suspended, and
-they stop too while the license file cannot be used (changed or unreadable), until it is put right. When the license is
-removed, or no longer lists approvals, the cards go back to each person, an API key's to the administration, and those
-approvals stop applying. Central approvals turned off with the license still valid (`--changes self`) drop the company's
-cards that wait, each person's next request opening a card of their own, and the company's approvals keep applying until
-they are revoked, which the security team still does, or end. While a person's cards go to the security team, an
-approval that person made for themselves before lets nothing through.
+them: they wait, each until its 30 days end, no value opens, and the company's approvals and the controllers' stop
+applying, shown as suspended, and they stop too while the license file cannot be used (changed or unreadable), until it
+is put right. When the license is removed, or no longer lists approvals, the cards go back to each person, an API key's
+to the administration, and those approvals stop applying. Central approvals turned off with the license still valid
+(`--changes self`) drop the company's cards that wait, each person's next request opening a card of their own, and the
+company's approvals keep applying until they are revoked, which the security team still does, or end. While a person's
+cards go to the security team, an approval that person made for themselves before lets nothing through.
 
 This is different for a request exception while the license still lists locked rules and the policy says
 `exceptions: company`: once the license no longer lists approvals, one asked for again waits for an approval that can

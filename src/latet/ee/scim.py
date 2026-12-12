@@ -215,7 +215,7 @@ MEMBER_VALUE = 'a members value is a list of {"value": "<a person\'s id>"}, each
 GROUP_NAME_TAKEN = "a group has this displayName or externalId in Latet already: rename or remove it there first"
 GROUP_NAME_RULE = (
     "a group's displayName is one line of 1 to 80 characters, with no control or bidirectional character, and not "
-    "shaped like a group's id"
+    "shaped like a group's id or a person's id"
 )
 EXTERNAL_ID_RULE = "an externalId is one line with no control or bidirectional character, and not too long"
 LAST_ADMIN_LEFT = "this would leave the server without an administrator: make someone else administrator first"
@@ -1112,7 +1112,7 @@ class Scim:
     @staticmethod
     def _group_name(name: str) -> str:
         """People's ``group_name`` (L4): one line of 1 to 80 characters, with no control or bidirectional character, not
-        shaped like a group's id; refused 400, quoting nothing of it."""
+        shaped like a group's id or a person's id; refused 400, quoting nothing of it."""
         try:
             return group_name(name)
         except ValueError:

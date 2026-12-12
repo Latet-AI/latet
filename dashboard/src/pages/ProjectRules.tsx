@@ -612,6 +612,15 @@ function Effective({ project }: { project: ProjectDetail }) {
           ] satisfies [string, string],
         ]
       : []),
+    // What a tool call where a fake may be left gets there (missing from an older daemon: not said).
+    ...(e.leftovers
+      ? [
+          [
+            t('projects.effective.leftovers'),
+            e.leftovers === 'hold' ? t('projects.effective.leftoversHeld') : t('projects.effective.leftoversReported'),
+          ] satisfies [string, string],
+        ]
+      : []),
     [t('projects.effective.reviewer'), t(REVIEW_MODE_LABEL[e.llm_review ?? 'off'])],
   ]
   return (

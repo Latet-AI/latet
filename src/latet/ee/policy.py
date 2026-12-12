@@ -812,6 +812,10 @@ class _Raise:
         # license ends, as the whole floor does (``Licensing.licensed`` weighs no days).
         if "unknown_members" in locks and rules.unknown_members is not None:
             c.unknown_members = stricter(c.unknown_members, rules.unknown_members)
+        # `hold`, the stricter (a policy's `report` is the default, and locks nothing): tool calls where a fake may be
+        # left are held for everyone, in every project of yours too (``_entry_values``).
+        if "leftovers" in locks and rules.leftovers == "hold":
+            c.leftovers = "hold"
         if self.terms:  # the company's first, and none of yours it covers: its value is typed as the company wrote it
             c.terms = [*(t.model_copy() for t in self.terms), *self._terms(c.terms)]
         for key in ("data_files", "data_hosts"):
@@ -857,6 +861,8 @@ class _Raise:
             e.ner = "auto"
         if "ocr" in locks and e.ocr == "off" and rules.ocr == "auto":
             e.ocr = "auto"
+        if "leftovers" in locks and e.leftovers == "report" and rules.leftovers == "hold":
+            e.leftovers = "hold"
         if self.terms:
             e.terms = self._terms(e.terms)
         for key in ("data_files", "data_hosts"):

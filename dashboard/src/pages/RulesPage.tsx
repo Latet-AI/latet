@@ -783,7 +783,14 @@ function RulesForm({
       body: (
         <>
           <Locked lines={lines.data} />
-          <DataEditor value={draft} set={setData} layer="global" imagesAtLeast={locks?.images ?? null} newMembersAtLeast={locks?.unknownMembers ?? null} />
+          <DataEditor
+            value={draft}
+            set={setData}
+            layer="global"
+            imagesAtLeast={locks?.images ?? null}
+            newMembersAtLeast={locks?.unknownMembers ?? null}
+            leftoversHeld={Boolean(locks?.leftovers)}
+          />
           <OcrStatusNote config={config} draft={draft} set={set} locked={Boolean(locks?.ocr)} />
         </>
       ),

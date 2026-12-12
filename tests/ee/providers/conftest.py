@@ -60,8 +60,6 @@ def latet_server(cluster, monkeypatch):
     answered by instance A through its administration API (E0c's ``admin_call``, sent to the in-process instance)."""
     import latet.cli.admin  # registers the commands, Latet Enterprise's too
     import latet.cli.server
-    import latet.ee.server_cli
-    import latet.ee.sync.cli
     from latet.cli.main import app
 
     def admin_call(method: str, path: str, body: Any = None, *, query: Any = None, **_options: Any) -> Any:
@@ -77,8 +75,7 @@ def latet_server(cluster, monkeypatch):
             raise _refusal(answer)
         return answer_of(answer)
 
-    for module in (latet.cli.server, latet.ee.server_cli, latet.ee.sync.cli):
-        monkeypatch.setattr(module, "admin_call", admin_call)
+    monkeypatch.setattr(latet.cli.server, "admin_call", admin_call)  # every command reads it there, at each call
     monkeypatch.setattr("latet.cli.agent.agent_name", lambda strict=False: None)  # run by the administrator
     monkeypatch.setattr("latet.cli.agent.at_your_terminal", lambda strict=False: False)
 

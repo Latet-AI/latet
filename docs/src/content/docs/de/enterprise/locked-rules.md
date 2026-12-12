@@ -57,6 +57,10 @@ dem Standardwert von Latet zu sperren, schreiben Sie sie in die Datei.
   ([Neue Elemente und Werte](../../getting-started/upgrading-to-0-11/#neue-elemente-und-werte)).
   `unknown_members: check` sperrt nichts, da jeder fragen oder ablehnen kann. Mit zentralen Freigaben entscheidet das
   Sicherheitsteam über das, was wartet, für alle ([Neu in Anfragen](../approvals/#neu-in-anfragen)).
+- **Tool-Aufrufe, in denen ein Ersatzwert übrig sein kann:** `leftovers: hold` hält sie an, bevor sie ausgeführt
+  werden, für jede Person und jeden API-Schlüssel und in jedem Projekt, und niemandes eigene Einstellungen setzen das
+  auf `report` zurück ([Einen Tool-Aufruf anhalten](../../concepts/restoring-answers/#einen-tool-aufruf-anhalten)).
+  `leftovers: report` sperrt nichts.
 
 `latet policy check policy.yaml` liest eine Datei, bevor sie in Kraft gesetzt wird: was sie sperrt, was sie jeder
 Person überlässt, wessen Ausnahmen zählen und was darin nicht gelesen werden konnte. Eine Einstellung mit einem Fehler

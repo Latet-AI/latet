@@ -74,6 +74,14 @@ class Edition(Protocol):
         whose approvals count: a person's own only while it is ``self``."""
         ...
 
+    def parts_go_to_in(self, identity: IdentityRef | None) -> Callable[[Any], PartsRoute]:
+        """``parts_go_to`` for a decision's write, in two steps. Called before the write, in a worker thread, it reads
+        what is read outside the write's transaction (with Latet Enterprise, the license: this instance's copy) and
+        gives what weighs whom ``identity``'s cards go to in that transaction, given its connection, so that a route
+        moved while the card's parts were read again decides nothing, and no second connection is taken while the
+        transaction holds one. A read that fails there raises: the write is refused, never sent another way."""
+        ...
+
     def company_parts_apply(self) -> bool:
         """Whether the company's approvals of new parts apply now (Latet Enterprise's license, as central approvals
         weigh it), and so the security team's and a key's controllers': never in the Community Edition."""
@@ -157,6 +165,10 @@ class Community:
     def parts_go_to(self, identity: IdentityRef | None) -> PartsRoute:
         """A person decides their own cards; an API key's go to the server's administration (design §4)."""
         return "administration" if identity is not None and identity.kind == "key" else "self"
+
+    def parts_go_to_in(self, identity: IdentityRef | None) -> Callable[[Any], PartsRoute]:
+        route = self.parts_go_to(identity)  # nothing it weighs is kept in the database: the same in any transaction
+        return lambda _conn: route
 
     def company_parts_apply(self) -> bool:
         return False  # no company approves for everyone

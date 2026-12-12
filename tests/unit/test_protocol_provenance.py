@@ -250,6 +250,9 @@ async def test_epc_live_mediation_submits_only_detached_records_before_returning
         else:
             session = mediator.engine.session("epc-live-ws")
             fake = mediator.engine.mask_text(ORIGINAL, SlotKind.USER_TEXT, session).text
+            # As a turn's masking does (``Mediator._mask_slots``): the guard's tables made off the loop, so that its
+            # answer's blocks are checked where they end, with no work of their own for the engine's thread.
+            mediator.engine.ready_guard(session)
             rewriter = WSResponseRewriter(mediator, session)
             where = {"item_id": "text-1", "content_index": 0}
             first = await rewriter.restored(json.dumps({"type": "response.output_text.delta", **where, "delta": fake}))

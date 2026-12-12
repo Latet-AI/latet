@@ -95,7 +95,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal
 
 from cryptography.exceptions import InvalidTag
@@ -104,7 +104,7 @@ from latet.gateway.approved_parts import Destination, PartsScope
 from latet.gateway.cards import Tally, scope_text
 from latet.gateway.new_parts import NewPart
 from latet.logline import Paced
-from latet.server.space_parts import _one
+from latet.server.space_parts import one_row
 from latet.waiting import shielded
 
 if TYPE_CHECKING:
@@ -117,6 +117,7 @@ log = logging.getLogger(__name__)
 
 PURPOSE: Final = b"new-part-met"  # the keyed hashes' and the seals' purpose, apart from new-parts'
 WINDOW: Final = timedelta(days=31)  # how long a row counts after its last meeting: 30 days at least, as the docs say
+WINDOW_SECONDS: Final = WINDOW.total_seconds()  # the same, as the statements are given it: elapsed time, never days
 BOUND: Final = 1024  # the live value rows a requester has at most, and the live field rows (spec §5.3, addendum A.2)
 REWRITE_SECONDS: Final = 86_400.0  # a known pair is written again a day after it last was, or when its behind grows
 MET_FULL: Final = "approval.new_part.met_full"  # the administration log's entry when a requester's record closes
@@ -253,13 +254,15 @@ _SWEPT_REOPENS: Final = (
     "WITH ended AS (SELECT who FROM ee_new_part_met_reopened WHERE at < %s FOR UPDATE SKIP LOCKED)"
     " DELETE FROM ee_new_part_met_reopened AS kept USING ended WHERE kept.who = ended.who"
 )
+# The window in elapsed seconds (``WINDOW_SECONDS``), never in days: an interval of days is added in the session's zone,
+# which the server does not pin, an hour off across a change of its clocks.
 _FOUND: Final = (
     "SELECT who, value, field, version, data FROM ee_new_part_met"
-    " WHERE (value = ANY(%s) OR field = ANY(%s)) AND last >= clock_timestamp() - %s"
+    " WHERE (value = ANY(%s) OR field = ANY(%s)) AND last >= clock_timestamp() - make_interval(secs => %s)"
 )
 _FIELD_FOUND: Final = (
     "SELECT who, field, version, data FROM ee_new_part_met_field"
-    " WHERE field = ANY(%s) AND last >= clock_timestamp() - %s"
+    " WHERE field = ANY(%s) AND last >= clock_timestamp() - make_interval(secs => %s)"
 )
 _CLOSED: Final = "SELECT who, version, data FROM ee_new_part_met_full WHERE until > clock_timestamp()"
 
@@ -368,6 +371,13 @@ def _reopened_aad(who: bytes, version: int) -> str:
     return f"new-part-met-reopened:{who.hex()}:{version}"
 
 
+def _now(conn: Any) -> datetime:
+    """The database's time, read in ``conn``'s transaction, in UTC: psycopg gives it in the session's zone, where adding
+    ``WINDOW`` or a day would add wall time, an hour off across a change of that zone's clocks."""
+    [now] = one_row(conn, _NOW, ())
+    return now.astimezone(UTC)
+
+
 def _lock_name(whos: Sequence[bytes]) -> str:
     """The requester's lock, which each of their writes and each reopen of their record take: named by their who under
     the first version of the master key (``whos``' first), which every sealer holds."""
@@ -387,8 +397,8 @@ def _counted(conn: Any, whos: Sequence[bytes], cutoff: datetime, reopened: datet
     ``whos``; ``cutoff``, the window's start), each counted whole and since their last reopen (``reopened``, where it
     is within the window)."""
     since = cutoff if reopened is None else max(cutoff, reopened)
-    values, values_since = _one(conn, _LIVE, (since, list(whos), cutoff))
-    fields, fields_since = _one(conn, _FIELD_LIVE, (since, list(whos), cutoff))
+    values, values_since = one_row(conn, _LIVE, (since, list(whos), cutoff))
+    fields, fields_since = one_row(conn, _FIELD_LIVE, (since, list(whos), cutoff))
     return _Live(values, values_since, since), _Live(fields, fields_since, since)
 
 
@@ -806,7 +816,7 @@ class NewPartMet:
                 conn.execute(_LOCK, (_lock_name(whos),))
                 if kind == "key" and controllers is not None:  # a passing request's, as this instance kept them
                     behind = behind | frozenset(self._controlling(requester, conn))
-                [now] = _one(conn, _NOW, ())
+                now = _now(conn)
                 cutoff = now - WINDOW
                 conn.execute(_LAPSED, (whos, cutoff))
                 conn.execute(_FIELD_LAPSED, (whos, cutoff))
@@ -989,7 +999,7 @@ class NewPartMet:
         version = self._sealer.version
         whos = [self._hash(held, "who", requester) for held in range(1, version + 1)]  # the first version's first
         conn.execute(_LOCK, (_lock_name(whos),))
-        [now] = _one(conn, _NOW, ())
+        now = _now(conn)
         values, fields = _counted(conn, whos, now - WINDOW, self._reopened(conn, whos, requester))
         lasting: list[datetime] = [ends for _, ends, _, _ in conn.execute(_FULL, (whos,)).fetchall() if ends > now]
         if not lasting and values.fresh < self._bound and fields.fresh < self._bound:
@@ -1012,7 +1022,7 @@ class NewPartMet:
             return None
         kept_version, at, data = found
         had = self._opened(data, _reopened_aad(whos[0], kept_version))
-        return at if had is not None and had[0] == requester else None
+        return at.astimezone(UTC) if had is not None and had[0] == requester else None  # UTC, as ``_now`` gives it
 
     # --- what this instance remembers, and its sweep ----------------------------------------------------------------
 
@@ -1089,7 +1099,7 @@ class NewPartMet:
         by its exception's type alone, and the next is due an hour after it was asked for."""
         try:
             with self._writing, self._db.transaction() as conn:
-                [now] = _one(conn, _NOW, ())
+                now = _now(conn)
                 conn.execute(_SWEPT, (now - WINDOW,))
                 conn.execute(_FIELD_SWEPT, (now - WINDOW,))
                 conn.execute(_SWEPT_FULL, (now,))
@@ -1138,7 +1148,7 @@ class NewPartMet:
         unread = 0
         if asked or wide:
             values, fields = [value for value, _ in asked], [field for field, _ in wide]
-            for row in conn.execute(_FOUND, (values, fields, WINDOW)).fetchall():
+            for row in conn.execute(_FOUND, (values, fields, WINDOW_SECONDS)).fetchall():
                 who, value, field, version, data = bytes(row[0]), bytes(row[1]), bytes(row[2]), row[3], row[4]
                 keys = [key for key in (asked.get((value, version)), wide.get((field, version))) if key is not None]
                 opened = self._opened(data, _aad(who, value, field, version)) if keys else None
@@ -1150,7 +1160,7 @@ class NewPartMet:
                     found.setdefault(key, {}).setdefault(requester, set()).update(behind)
         by_field: dict[tuple[Any, ...], dict[str, set[str]]] = {}
         if fielded:
-            for row in conn.execute(_FIELD_FOUND, ([field for field, _ in fielded], WINDOW)).fetchall():
+            for row in conn.execute(_FIELD_FOUND, ([field for field, _ in fielded], WINDOW_SECONDS)).fetchall():
                 who, field, version, data = bytes(row[0]), bytes(row[1]), row[2], row[3]
                 key = fielded.get((field, version))
                 opened = self._opened(data, _field_aad(who, field, version)) if key is not None else None

@@ -92,10 +92,10 @@ export const STEP_FAILED = 'the agent ran, but its request was not recorded in t
 // Generated, not written out: a key in the source would be taken for a real one by a secret scanner.
 const KEY = chars(seeded(4041), ALNUM, 40)
 const KEY_FAKE = secretShape(seeded(4042), KEY) // drawn as the engine draws a secret's fake
-// The other values are the chapters' (src/latet/tutorial/chapters/), with the fakes the sandbox's fixed key gives
-// them: what the user sees at every run.
+// The other values are the chapters' (src/latet/tutorial/chapters/), with the fakes the sandbox gives them (its fixed
+// key; for the people and their addresses the plain names of src/latet/tutorial/fakes.py): what the user sees at every run.
 const EMAIL = 'james.wilson@acme.com'
-const EMAIL_FAKE = 'emily.adams@proseware-4795.example'
+const EMAIL_FAKE = 'anna.walsh@proseware-4795.example'
 const PHONE = '+44 20 7946 0958'
 const PHONE_FAKE = '+44 28 9578 4573'
 const CODENAME = 'Project Falcon'
@@ -104,9 +104,10 @@ const CARD = '4242 4242 4242 4242'
 const CARD_FAKE = '4365 0952 1057 8408'
 const CUSTOMER = 'Emily Carter'
 const CUSTOMER_EMAIL = 'emily.carter@acme.com'
-const CUSTOMER_EMAIL_FAKE = 'michael.smith@proseware-4795.example'
-/** What the sandbox gives a part of the customer's name masked by hand as a person (another part: a made-up one). */
-const BY_HAND: Record<string, string> = { [CUSTOMER]: 'David Green', Emily: 'Chloe' }
+const CUSTOMER_EMAIL_FAKE = 'laura.bennett@proseware-4795.example'
+/** What the sandbox gives the customer's name, or a part of it, masked by hand as a person (src/latet/tutorial/fakes.py;
+ * any other text: a made-up one). */
+const BY_HAND: Record<string, string> = { [CUSTOMER]: 'Laura Bennett', Emily: 'Laura', Carter: 'Bennett' }
 const KEPT_COLUMNS = ['id', 'signup_date', 'plan_type']
 /** What the pane says when the agent starts a new conversation. */
 const CLEARED = '/clear: a new conversation, with no history'
@@ -845,8 +846,8 @@ const IMPORT_TEST = 'tests/test_email_import.py'
 /** The test's subscribers, and what the sandbox's fixed key makes of each. */
 const SUBSCRIBERS = ['sarah.jones@acme.com', 'david.brown@acme.com'] as const
 const SUBSCRIBER_FAKES: Record<string, string> = {
-  'sarah.jones@acme.com': 'chloe.thompson@proseware-4795.example',
-  'david.brown@acme.com': 'lucas.jackson@proseware-4795.example',
+  'sarah.jones@acme.com': 'rachel.morris@proseware-4795.example',
+  'david.brown@acme.com': 'peter.collins@proseware-4795.example',
 }
 /** tests/test_email_import.py, with each address as ``address`` makes it. */
 const importTest = (address: (original: string) => Part): Part[] => [
@@ -995,11 +996,11 @@ const CUSTOMERS = [
 ] as const
 /** What the model gets of each row: strict data mode's fakes (the email rule's, for the addresses), the sandbox's. */
 const FAKE_ROWS = [
-  ['8146', 'Pgbg Ewdjrae', 'evelyn.jones@proseware-4795.example', '2025-08-14', 'bzr', '31.32'],
-  ['1279', 'Knkfu Dlrsk', 'mia.jones@proseware-4795.example', '2025-03-11', 'twgk', '7.76'],
-  ['7780', 'Sevxl Qakfp', 'ethan.johnson@proseware-4795.example', '2024-01-27', 'ihou', '141.81'],
-  ['1042', 'Geyuf Bchjik', 'olivia.young@proseware-4795.example', '2024-03-17', 'bzr', '31.32'],
-  ['6756', 'Wjoto Kavpr', 'paul.wright@proseware-4795.example', '2025-12-05', 'twgk', '7.76'],
+  ['8146', 'Pgbg Ewdjrae', 'helen.foster@proseware-4795.example', '2025-08-14', 'bzr', '31.32'],
+  ['1279', 'Knkfu Dlrsk', 'steven.taylor@proseware-4795.example', '2025-03-11', 'twgk', '7.76'],
+  ['7780', 'Sevxl Qakfp', 'karen.mitchell@proseware-4795.example', '2024-01-27', 'ihou', '141.81'],
+  ['1042', 'Geyuf Bchjik', 'paul.richards@proseware-4795.example', '2024-03-17', 'bzr', '31.32'],
+  ['6756', 'Wjoto Kavpr', 'julia.howard@proseware-4795.example', '2025-12-05', 'twgk', '7.76'],
 ] as const
 const QUERY = 'psql -c "select * from customers limit 5"'
 const QUERY_ARGS = `{"command":"${QUERY.replace(/"/g, '\\"')}"}`
@@ -1126,11 +1127,11 @@ const TICKET_PROMPT = `read ${TICKET} and sum it up`
 const HANDOVER = 'handover.md'
 const HANDOVER_PROMPT = `read ${HANDOVER} and tell me what the night shift needs`
 const PATIENT = 'Daniel Okafor'
-const PATIENT_FAKE = 'Thomas Adams'
+const PATIENT_FAKE = 'Thomas Reed'
 const CONDITION = 'type 2 diabetes'
 const CONDITION_FAKE = 'etzx 6 mslookdz'
 const WRITTEN = 'daniel dot okafor at stmarys-health dot org'
-const WRITTEN_FAKE = 'laura dot turner at southridge-ebf9 dot example'
+const WRITTEN_FAKE = 'thomas dot reed at southridge-ebf9 dot example'
 const ACCOUNT = 'GB82 WEST 1234 5698 7654 23'
 const ACCOUNT_FAKE = 'GT61 MRIP 5646 5638 4242 65'
 const WARD = 'Ward 7B'
@@ -1326,7 +1327,7 @@ export function reviewRecordOf(exchange: ExchangeSummary, block: Slot): ReviewRe
 const SHOT = 'payment.png'
 const SHOT_PROMPT = `why was the payment in ${SHOT} refused?`
 const SHOT_EMAIL = 'amelia.hughes@acme.com'
-const SHOT_EMAIL_FAKE = 'jack.jones@proseware-4795.example'
+const SHOT_EMAIL_FAKE = 'claire.dawson@proseware-4795.example'
 const SHOT_IBAN = 'GB82 WEST 1234 5698 7654 32' // the documented example IBAN: valid, and no bank's
 const SHOT_IBAN_FAKE = 'GB83 CDIA 1362 6967 9217 64'
 const SHOT_PHONE = '+44 20 7946 0321' // of the range Ofcom keeps for fiction

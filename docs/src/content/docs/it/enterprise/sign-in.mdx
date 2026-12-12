@@ -500,8 +500,11 @@ aziendale**, sopra). Una persona si indica con il suo ID (`u_…`, mostrato da `
 SCIM non la gestisce, con il suo nome utente presso il tuo provider o con la sua email quando è stata data a mano:
 un'email portata da un token ID, o che appartiene a più di una persona o a una persona disattivata, viene rifiutata, e
 la persona si indica con il suo ID. Un gruppo si indica con il suo ID (`g_…`) o il suo nome:
-`latet server roles grant "Security team" security`. Ogni risposta dice a chi è stato ricondotto il nome. Poi gli
-amministratori assegnano i ruoli nella pagina **Persone e gruppi**.
+`latet server roles grant "Security team" security`. Un gruppo che viene da SCIM si indica solo con il suo ID in
+`latet server roles` e `latet server controllers`, che accettano una persona o un gruppo: un token SCIM dà a un gruppo
+del genere il nome che vuole, anche l'email o il nome di una persona, e un ruolo pensato per quella persona andrebbe al
+gruppo (`latet server groups list` mostra l'ID di ogni gruppo). Ogni risposta dice a chi è stato ricondotto il nome.
+Poi gli amministratori assegnano i ruoli nella pagina **Persone e gruppi**.
 
 La dashboard non lascia che il server perda il suo ultimo amministratore attivo (per un ruolo tolto, un gruppo lasciato
 o rimosso, o una persona disattivata); `latet server` può sempre farlo, e può sempre assegnare il ruolo finché la
