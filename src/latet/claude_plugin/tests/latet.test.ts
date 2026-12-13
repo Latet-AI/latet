@@ -36,15 +36,15 @@ function bridge(
     if (path === 'rehydrate') reply = { items: body.items.map((t) => t.replaceAll('FAKE-999', 'SECRET-123')), restored: 1 }
     // The rule `leftovers: hold`: a tool call's input that writes LEFT-PHONE (a regrouped phone's fake) is held; one that
     // writes BAD-HOLD is held for reasons that are no codes.
-    if (path === 'rehydrate' && body.model && body.items.some((t) => t.includes('LEFT-PHONE'))) {
-      const held = body.items.some((t) => t.includes('BAD-HOLD')) ? ['Mario Rossi'] : ['ambiguous']
+    if (path === 'rehydrate' && body.model && body.items.some((t: string) => t.includes('LEFT-PHONE'))) {
+      const held = body.items.some((t: string) => t.includes('BAD-HOLD')) ? ['Mario Rossi'] : ['ambiguous']
       reply = { items: body.items, restored: 0, leftovers: { ambiguous: 1 }, held }
     }
     // A tool call's input whose numbers hold 393136976854 (a phone's fake written as a JSON number) is held.
     if (path === 'rehydrate' && body.model && (body.numbers ?? []).includes('393136976854')) {
       reply = { items: body.items, restored: 0, leftovers: { ambiguous: 1 }, held: ['ambiguous'] }
     }
-    if (path === 'ping') reply = { ok: true, version: '0.18.0' }
+    if (path === 'ping') reply = { ok: true, version: '0.18.1' }
     if (path === 'outbound') {
       const fake = body.values.some((v) => v.includes('FAKE-999'))
       reply = fake ? { found: ['PERSON'], reason: `Latet stopped this ${body.tool} call.` } : { found: [], reason: null }
@@ -156,9 +156,10 @@ test('the numbers of a tool input go to the daemon to be checked, said exact or 
   })
   await startLocal($, on, calls, bodies)
   // 6011555544443333111 is past 2^53: JavaScript reads it as 6011555544443333000, so its digits are not the model's.
+  // Bash's type has no field for a number: the input goes as the model may write it.
   // eslint-disable-next-line no-loss-of-precision
-  await $.tool.call({ tool: 'Bash', command: 'echo FAKE-999', port: 8080, card: 6011555544443333111, nested: { ids: [7, 2.5] } })
-  const call = bodies[calls.indexOf('rehydrate')]
+  await $.tool.call({ tool: 'Bash', command: 'echo FAKE-999', port: 8080, card: 6011555544443333111, nested: { ids: [7, 2.5] } } as never)
+  const call = bodies[calls.indexOf('rehydrate')]!
   expect(call.model).toBe(true)
   expect(call.numbers).toEqual(['8080', '6011555544443333000', '7', '2.5'])
   expect(call.exact).toEqual([true, false, true, true])
@@ -167,7 +168,7 @@ test('the numbers of a tool input go to the daemon to be checked, said exact or 
   calls.length = 0
   bodies.length = 0
   await $.tool.call({ tool: 'Write', file_path: 'key.txt', content: 'FAKE-999' })
-  expect(bodies[calls.indexOf('rehydrate')].numbers).toBeUndefined() // no number: the call as before
+  expect(bodies[calls.indexOf('rehydrate')]!.numbers).toBeUndefined() // no number: the call as before
 })
 
 test('a tool input of numbers alone is checked too, and held when the daemon holds it', async ($, on) => {
@@ -180,10 +181,10 @@ test('a tool input of numbers alone is checked too, and held when the daemon hol
     return { result: 'ok' }
   })
   await startLocal($, on, calls, bodies)
-  const call = await $.tool.call({ tool: 'Bash', phone: 393136976854 })
+  const call = await $.tool.call({ tool: 'Bash', phone: 393136976854 } as never) // no field of Bash's type
   expect(calls).toEqual(['rehydrate'])
-  expect(bodies[0].items).toEqual([])
-  expect(bodies[0].numbers).toEqual(['393136976854'])
+  expect(bodies[0]!.items).toEqual([])
+  expect(bodies[0]!.numbers).toEqual(['393136976854'])
   expect(ran).toBe(false)
   expect(call.deny).toBe('Latet held this call to the tool Bash: a fake may be left in its input (ambiguous). It was ' +
     'not run (the rule leftovers: hold); the call is in Latet\'s dashboard.')
@@ -201,7 +202,7 @@ test('under report a tool input with a place runs, restored as before', async ($
   bridge(on)
   let command = ''
   on('tool.call', ($, e) => {
-    command = e.command
+    if (e.tool === 'Bash') command = e.command
     return { result: 'ok' }
   })
   await startLocal($, on)
@@ -452,7 +453,7 @@ function liveBridge(on, decide: 'approve' | 'reject', calls: string[] = [], view
     calls.push(path)
     const body = e.init?.body ? JSON.parse(e.init.body) : {}
     let reply: unknown = { pending: 'b1', viewers, ...(path === 'mask' ? extra : {}) } // who decides: said by `mask` alone
-    if (path === 'ping') reply = { ok: true, version: '0.18.0' }
+    if (path === 'ping') reply = { ok: true, version: '0.18.1' }
     if (path === 'route-check') reply = { ok: true, reason: null, toast: null }
     if (path === 'instructions') reply = { findings: [] }
     if (path === 'approvals/wait') {
@@ -736,7 +737,7 @@ test('an image result is refused when the daemon cannot mask it', async ($, on) 
   on('http.fetch', ($, e) => {
     if (down) return { deny: 'connection refused' }
     const path = e.url.split('/_latet/engine/v1/')[1]
-    if (path === 'ping') return { value: { status: 200, ok: true, headers: {}, text: '{"version":"0.18.0"}' } }
+    if (path === 'ping') return { value: { status: 200, ok: true, headers: {}, text: '{"version":"0.18.1"}' } }
     if (path === 'route-check') return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
     if (path === 'instructions') return { value: { status: 200, ok: true, headers: {}, text: '{"findings":[]}' } }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ items: [], restored: 0 }) } }
@@ -826,7 +827,7 @@ function checking(on, status: number, calls: string[] = []) {
     calls.push(path)
     const body = e.init?.body ? JSON.parse(e.init.body) : {}
     if (path === 'route-check') return { value: { status, ok: status < 300, headers: {}, text: '{"error":"no"}' } }
-    let reply: unknown = { ok: true, version: '0.18.0', findings: [] }
+    let reply: unknown = { ok: true, version: '0.18.1', findings: [] }
     if (path === 'mask') reply = { items: body.items.map((i) => ({ text: i.text.replaceAll('SECRET-123', 'FAKE-999'), count: 1 })) }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(reply) } }
   })

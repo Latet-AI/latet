@@ -55,6 +55,7 @@ from latet.gateway import declared_parts
 from latet.gateway.approved_parts import (
     APPROVAL_DAYS,
     ISSUED_BY,
+    ApprovalGone,
     ApprovedPart,
     NotRenewable,
     NotWeighed,
@@ -71,7 +72,9 @@ from latet.gateway.approved_parts import (
     room,
     to_record,
     weighed_held,
+    weighed_named,
     weighed_opened,
+    weighed_padded,
 )
 from latet.gateway.cards import (
     DEFAULT_LIMITS,
@@ -553,13 +556,20 @@ class SealedParts:
         return await self._off_loop(self._refuse_for, id, person)
 
     async def renew(
-        self, id: str, ends: datetime, *, actor: str | None = None, active: bool = False, weighed: bool = False
+        self,
+        id: str,
+        ends: datetime,
+        *,
+        actor: str | None = None,
+        active: bool = False,
+        weighed: bool = False,
+        as_read: Weighed | WeighedApart | None = None,
     ) -> int | None:
         if ends.utcoffset() is None:
             raise ValueError("an approval's end, with its zone")
         if not actor:
             raise ValueError("a renewal names who made it, for the administration log")
-        return await self._off_loop(self._renew, id, ends, actor, active, weighed)
+        return await self._off_loop(self._renew, id, ends, actor, active, weighed, as_read)
 
     async def weighed(self, row: ApprovedPart) -> Weighed:
         kept = row.weighed
@@ -578,8 +588,9 @@ class SealedParts:
         return f"new-parts-counter:{self._scope}:{row_id}"
 
     def _weighed_aad(self, approval: str) -> str:
-        """What an approval's inputs kept apart are bound to: its id alone, never its counter, since every write of
-        the approval leaves them as they are; its record names them by digest (``WeighedApart``)."""
+        """What an approval's inputs kept apart are bound to: its id alone, never its counter, since a later write of
+        the approval leaves them as they are (the security team's renewal seals the same text again, under the same
+        id); its record names them by digest (``WeighedApart``)."""
         return f"new-parts-weighed:{self._scope}:{approval}"
 
     def _seen(self, now: Any) -> None:
@@ -675,19 +686,33 @@ class SealedParts:
     def _weighed(self, approval: str, apart: WeighedApart, guard: Any = None) -> Weighed:
         """What the decision of the approval ``approval`` weighed, as the store keeps it apart: read alone, opened under
         the approval's id, and taken only with the digest its record names (``apart``); ``NotWeighed`` for none kept,
-        one that does not open (another key's, another approval's bytes) or another text."""
+        one that does not open or another text (``_weighed_open``); ``ApprovalGone`` for no row of that id any more
+        (pruned since it was listed)."""
         del guard  # a read takes no token's row
         statement = self.statements.weighed
         assert statement is not None
         with self._reading() as conn:
             found = conn.execute(statement, (*self.key, approval)).fetchone()
+        if found is None:
+            raise ApprovalGone()
+        weighed = self._weighed_open(approval, found[0], apart, whole=True)
+        assert type(weighed) is Weighed
+        return weighed
+
+    def _weighed_open(self, approval: str, sealed: Any, apart: WeighedApart, *, whole: bool) -> Weighed | str:
+        """The inputs of the approval ``approval`` from its column ``sealed``: opened under the approval's id, less
+        exactly their padding, and taken only with the digest its record names (``apart``); read as inputs where
+        ``whole``, their bare text otherwise (``weighed_named``: the digest is checked, the text not read again).
+        ``NotWeighed`` for none kept, one that does not open (another key's, another approval's bytes) or another
+        text, logged with the approval's id (Latet's own, never what they hold), so that its row can be found."""
         try:
-            if found is None or found[0] is None:
+            if sealed is None:
                 raise ValueError
-            text = self._sealer.open(bytes(found[0]), self._weighed_aad(approval)).decode()
-            return weighed_opened(text, apart)
+            text = self._sealer.open(bytes(sealed), self._weighed_aad(approval)).decode()
+            return weighed_opened(text, apart) if whole else weighed_named(text, apart)
         except Exception:  # sealed with another key, another approval's bytes, another text: none is weighed
-            log.warning("what an approval's decision weighed cannot be read (%s): nobody renews it", self.identity)
+            log.warning("what the decision of the approval %s weighed cannot be read (%s): nobody renews it", approval,
+                        self.identity)  # fmt: skip
             raise NotWeighed() from None
 
     def kept_approvals(self) -> tuple[list[ApprovedPart], datetime]:
@@ -768,7 +793,9 @@ class SealedParts:
             params: tuple[Any, ...] = (*self.key, row.id, row.counter, self._sealed(row), *row.clear)
             if row.kind == "approval" and self.statements.weighed is not None:  # kept apart, sealed; None: as it is
                 apart = row.weighed
-                params += (None if apart is None else self._sealer.seal(apart.encode(), self._weighed_aad(row.id)),)
+                params += (
+                    None if apart is None else self._sealer.seal(weighed_padded(apart), self._weighed_aad(row.id)),
+                )
             conn.execute(self.statements.put[row.kind], params)
             ended = None
         sealed = self._sealer.seal_json({"counter": row.counter, "ended": ended is not None}, self._counter_aad(row.id))
@@ -914,9 +941,13 @@ class SealedParts:
         change: Callable[[ApprovedPart, datetime], ApprovedPart],
         entry: Callable[[ApprovedPart, ApprovedPart], tuple[str, str, dict[str, Any]] | None],
         guard: Any,
+        *,
+        apart_again: Callable[[Any, ApprovedPart], str | None] | None = None,
     ) -> int | None:
         """One approval changed by ``change`` (given it and the database's time) and its entry made by ``entry``: the
-        counter after it (as it was where nothing changed), None where no approval of that id is kept."""
+        counter after it (as it was where nothing changed), None where no approval of that id is kept. ``apart_again``
+        (given the connection and the changed approval): the text of its inputs kept apart to seal again, None to
+        leave them as they are."""
         found = False
 
         def work(conn: Any, now: datetime, counters: dict[str, tuple[int, bool]]) -> _Done:
@@ -929,7 +960,10 @@ class SealedParts:
             changed = change(row, now)
             if changed == row:
                 return done
-            self._put(conn, self._approval_row(changed, counters[approval][0] + 1), counters, now)
+            sealed = self._approval_row(changed, counters[approval][0] + 1)
+            if apart_again is not None and (text := apart_again(conn, changed)) is not None:
+                sealed = replace(sealed, weighed=text)
+            self._put(conn, sealed, counters, now)
             done.changed = True
             if (said := entry(row, changed)) is not None:
                 done.entries.append((*said, row.scope))
@@ -984,14 +1018,24 @@ class SealedParts:
             approval, lambda row, _now: replace(row, refused_by=row.refused_by | {person}), lambda *_: None, guard
         )
 
-    def _renew(self, approval: str, ends: datetime, actor: str, active: bool, weighed: bool, guard: Any) -> int | None:
+    def _renew(
+        self,
+        approval: str,
+        ends: datetime,
+        actor: str,
+        active: bool,
+        weighed: bool,
+        as_read: Weighed | WeighedApart | None,
+        guard: Any,
+    ) -> int | None:
         def renewed(row: ApprovedPart, now: datetime) -> ApprovedPart:
             # Weighed as this transaction finds it, under the store's lock: a revoke or an end committed since the
             # caller read it, on any instance, is never renewed; nor, for the security team, one an older instance
-            # rewrote meanwhile without what its decision weighed.
+            # rewrote meanwhile without what its decision weighed, or whose record names other inputs than those the
+            # renewal was weighed on (``as_read``).
             if row.state in ("revoked", "declared") or (active and approval_state(row, "", now) != "active"):
                 raise NotRenewable()
-            if weighed and not renewable(row):
+            if weighed and (not renewable(row) or (as_read is not None and row.weighed != as_read)):
                 raise NotWeighed()
             # Granted anew at the database's time, never one the caller gives (Ruling R25): its days run from it, in
             # elapsed time (in UTC: the session's zone, as psycopg gives the time, would add them in its wall time).
@@ -1003,7 +1047,25 @@ class SealedParts:
         def entry(_before: ApprovedPart, after: ApprovedPart) -> tuple[str, str, dict[str, Any]]:
             return (actor, APPROVED, logged(after, "renew"))
 
-        return self._change(approval, renewed, entry, guard)
+        statement = self.statements.weighed
+
+        def apart_again(conn: Any, row: ApprovedPart) -> str | None:
+            # The inputs the renewal was weighed on, read again in this transaction, under the store's lock, and sealed
+            # again padded (``weighed_padded``): a column sealed bare by 0.18.0, or at 16 KiB before the one size, then
+            # tells no more than any other's. The same text, so the same digest in the record, already read whole by
+            # the renewal (only its digest checked here); refused as the read is (``NotWeighed``, nothing written)
+            # where it no longer has the digest the record names.
+            kept = row.weighed
+            if type(kept) is not WeighedApart:  # inputs held in the record: its write keeps them apart, padded
+                return None
+            assert statement is not None
+            found = conn.execute(statement, (*self.key, approval)).fetchone()
+            text = self._weighed_open(approval, None if found is None else found[0], kept, whole=False)
+            assert type(text) is str
+            return text
+
+        renews_apart = weighed and statement is not None
+        return self._change(approval, renewed, entry, guard, apart_again=apart_again if renews_apart else None)
 
     def _prune(self, before: datetime, guard: Any) -> int:
         def work(conn: Any, now: datetime, counters: dict[str, tuple[int, bool]]) -> _Done:

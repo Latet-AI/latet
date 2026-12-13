@@ -4,7 +4,12 @@
 -- company field said of the part), kept apart from the approval's own data, so that the reads of the approvals, at
 -- every refresh of every instance, never fetch them: the security team's Renew alone reads them, one approval at a
 -- time. Sealed with the master key (purpose new-parts), bound to the approval's id; the approval's data, sealed too,
--- names them by the SHA-256 of their text, so that no other text is ever weighed for it. NULL for an approval that
--- keeps none (one made by 0.17.0 or earlier, or by no requesters' rule). A later write of the approval leaves it as it
--- is; the approval's row takes it when it goes.
+-- names them by the SHA-256 of their text, so that no other text is ever weighed for it. Since 0.18.1 that text is
+-- padded with spaces before it is sealed, to one size for all (latet.gateway.approved_parts.WEIGHED_SIZE, 256 KiB),
+-- so that the column's length does not tell how many people met the part; one sealed bare by 0.18.0 still reads, and
+-- the security team's renewal seals it again padded. NULL for an approval that keeps none (one made by 0.17.0 or
+-- earlier, or by no requesters' rule). Any other later write of the approval leaves it as it is; the approval's row
+-- takes it when it goes. A value can stay behind that is never read again: an
+-- instance of 0.17.0 that rewrites the approval drops the digest from its data and leaves the column as it was, and
+-- so does a write of a record that names no inputs; only a digest in the approval's data ever makes the column read.
 ALTER TABLE ee_approved_parts ADD COLUMN weighed BYTEA;

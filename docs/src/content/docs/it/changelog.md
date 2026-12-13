@@ -16,6 +16,56 @@ Cosa arriva dopo è nella [roadmap](../roadmap/): un rifiuto esplicito dalla mod
 strumenti MCP mascherati prima che Claude Code li legga, un installer firmato per Windows, i tuoi
 modelli dei nomi, altri agenti, e la documentazione in altre lingue.
 
+## 0.18.1 (2026-12-14)
+
+Latet 0.18.1 corregge ciò che la 0.18.0 ha aggiunto: il controllo dei valori fittizi rimasti in una
+risposta, e ciò che conserva un'approvazione dell'azienda. Le tabelle di un server restano uguali
+([Gestione del server](../concepts/server-operations/#aggiornare-e-aggiungere-istanze)).
+
+- **Un elemento di una risposta senza ID viene controllato come gli altri.** Sulla Responses API, quella
+  di Codex, un provider dà un ID a ogni elemento della sua risposta, un messaggio o una chiamata a uno
+  strumento. Alcuni provider compatibili con OpenAI non ne danno, o ne danno uno vuoto, e Latet non
+  distingueva due elementi del genere: dopo uno inviato a pezzi, uno inviato per intero usciva senza
+  controllo, e così un messaggio dato solo alla fine della risposta. Un punto di quell'elemento dove può
+  essere rimasto un valore fittizio non veniva segnalato, e con `leftovers: hold` una chiamata a uno
+  strumento con un punto del genere raggiungeva l'agente, e solo dopo la risposta falliva. Ciò che
+  poteva restare era un valore fittizio, cioè un valore sbagliato, mai uno vero. Ora Latet distingue
+  questi elementi in base al loro posto nella risposta e a ciò che dicono. Con `hold`, in una
+  conversazione che contiene un valore fittizio, un elemento di una risposta in streaming senza ID e
+  senza posto (`output_index`) ferma la risposta, perché Latet non può controllarlo: con un provider che
+  non dà né l'uno né l'altro si ferma ogni risposta di questo tipo, e la regola da scegliere è `report`.
+  Ora vengono controllati anche gli argomenti che una chiamata a uno strumento dà per intero alla fine,
+  quando sono diversi da quelli inviati a pezzi, con o senza ID: prima uscivano senza controllo. Vedi
+  [Bloccare una chiamata a uno
+  strumento](../concepts/restoring-answers/#bloccare-una-chiamata-a-uno-strumento).
+- **Codex su WebSocket: i turni che falliscono o vengono bloccati.** Un turno fallito a metà degli
+  argomenti di una chiamata a uno strumento passava per pulito, anche se Latet non poteva controllarli,
+  interrotti com'erano: con `leftovers: report`, il predefinito, ora viene segnalato `not-checked`.
+  Nessuno di quegli argomenti aveva raggiunto l'agente, perché Latet li trattiene finché non sono
+  completi. Il turno successivo sulla stessa connessione poteva poi essere fermato alla fine, per la
+  chiamata che il turno fallito aveva lasciato aperta: ora nulla di un turno fallito passa al
+  successivo. Un turno fermato da `leftovers: hold` al suo ultimo evento contava come due scambi nelle
+  metriche di un server (`latet_agent_exchanges_total`); ora conta come uno.
+- **La dashboard dice entrambi i motivi per cui una risposta non poteva ancora essere controllata.** La
+  scheda di una risposta fermata per questo nominava solo un aggiornamento, mentre un server crea
+  ancora le chiavi della sua cassaforte. Ora nomina anche il database della cassaforte che non
+  risponde, e dice quando riprovare serve.
+- **Ciò che un'approvazione conserva non dice più quante persone hanno inviato la parte, con Latet
+  Enterprise.** Dalla 0.18.0 un'approvazione dell'azienda conserva, sigillato, ciò che la sua decisione
+  ha valutato, e la lunghezza del testo sigillato diceva a chi può leggere il database all'incirca
+  quante persone avevano inviato la parte nuova. Ora tutte occupano la stessa dimensione, 256 KiB:
+  circa 134 MiB per 512 approvazioni, il massimo di un'azienda in vigore insieme (una scaduta o
+  revocata occupa il suo spazio per altri 30 giorni). Un'approvazione data dalla 0.18.0 funziona come
+  prima, e prende quella dimensione al prossimo rinnovo del team di sicurezza. Un'istanza della 0.18.0
+  non può rinnovare un'approvazione data o rinnovata dalla 0.18.1 (`not-renewable`): avvia ogni istanza
+  con la 0.18.1. Rinnovare un'approvazione rimossa dopo la lettura dell'elenco ora risponde che non c'è
+  più (404), non che non si può rinnovare (409). Vedi [Approvazioni
+  centrali](../enterprise/approvals/#novità-nelle-richieste).
+- **Su un server, una piccola conversazione con numeri della modalità dati rigorosa non aspetta
+  nessuno.** Dopo un cambiamento dei suoi valori, le sue risposte aspettavano dietro alle risposte
+  lunghe di altre persone. Ora vengono controllate subito, come quelle di ogni altra piccola
+  conversazione.
+
 ## 0.18.0 (2026-12-12)
 
 Latet 0.18.0 rimette a posto i valori fittizi che un modello ha riscritto, su ogni percorso, e segnala

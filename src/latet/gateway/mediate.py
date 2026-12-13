@@ -5129,6 +5129,14 @@ class WSResponseRewriter:
             if etype in ("response.completed", "response.done", "response.incomplete", "error"):
                 tail = stream.on_end()
                 result = (result or [event]) + tail if tail else result
+            elif etype == "response.failed":
+                # A turn's end too (review Minor 4 of 0.18.1's Tasks 1 to 3): nothing it saw is carried into the next
+                # turn on the same restores. Its texts ended with this event (``on_event``). A call's arguments still
+                # open never end: none of them went out, held whole until their end under either rule, and they cannot
+                # be checked, cut short: `not-checked` under "report", never clean.
+                if not stream.ctx.holds and any(channel.json_mode for channel in stream.channels.values()):
+                    stream.ctx.unread()
+                stream.close()
             self._hold(stream)  # a tool call this frame ended, held: nothing of the frame goes
             out = []
             if result is None:

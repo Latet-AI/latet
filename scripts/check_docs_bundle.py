@@ -5,8 +5,8 @@ to watch it on docs.latet.ai stands in its place) and one size of screenshot (14
 zipped size is under the limit. When it passes, the hashes of its inline scripts are written to .csp.json in it, for
 the daemon's security policy (``latet.api.rest``): the daemon serves no bundle without that file.
 
-uv run python scripts/check_docs_bundle.py                         # src/latet/docs, at most 30 MB zipped
-uv run python scripts/check_docs_bundle.py --root other --max-mb 30
+uv run python scripts/check_docs_bundle.py                         # src/latet/docs, at most 40 MB zipped
+uv run python scripts/check_docs_bundle.py --root other --max-mb 40
 """
 
 from __future__ import annotations
@@ -27,8 +27,9 @@ ROOT = Path(__file__).resolve().parent.parent
 BUNDLE = ROOT / "src" / "latet" / "docs"
 BASE = "/_latet/docs/"
 CSP_FILE = ".csp.json"
-# 30 MB, for the Enterprise pages and their screenshots (the owner, 2026-11-10).
-MAX_MB = 30.0
+# 40 MB: 30 for the Enterprise pages and their screenshots (the owner, 2026-11-10), 40 once 0.18.0's bundle reached
+# 29.96 MB (the owner, 2026-12-13).
+MAX_MB = 40.0
 MB = 1_000_000
 VIDEOS = frozenset({".mp4", ".webm", ".mov", ".ogv"})
 SMALL_WIDTH = 800  # the screenshots' smaller copy, which the public site keeps and the bundle does not

@@ -2104,6 +2104,9 @@ class _AppsHeard:
     def exchange(self, agent: str, stopped: bool) -> None:
         return None
 
+    def stop(self, agent: str) -> None:
+        return None
+
     def waiting(self, delta: int) -> None:
         return None
 

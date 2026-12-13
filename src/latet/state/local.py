@@ -45,7 +45,7 @@ from latet.waiting import shielded
 
 if TYPE_CHECKING:
     from latet.gateway.approvals import Batch, Change, Decision
-    from latet.gateway.approved_parts import ApprovedPart, PartState, Weighed
+    from latet.gateway.approved_parts import ApprovedPart, PartState, Weighed, WeighedApart
     from latet.gateway.cards import CardsChange, CardsKept
     from latet.gateway.declared_parts import Declared
     from latet.gateway.sigv4 import AwsCredentials
@@ -750,7 +750,14 @@ class LocalParts:
         return await asyncio.to_thread(self._change, id, lambda row: replace(row, refused_by=row.refused_by | {person}))
 
     async def renew(
-        self, id: str, ends: datetime, *, actor: str | None = None, active: bool = False, weighed: bool = False
+        self,
+        id: str,
+        ends: datetime,
+        *,
+        actor: str | None = None,
+        active: bool = False,
+        weighed: bool = False,
+        as_read: Weighed | WeighedApart | None = None,
     ) -> int | None:
         from latet.gateway.approved_parts import APPROVAL_DAYS, NotRenewable, NotWeighed, approval_state, renewable
 
@@ -766,7 +773,7 @@ class LocalParts:
         def renewed(row: ApprovedPart) -> ApprovedPart:
             if row.state in ("revoked", "declared") or (active and approval_state(row, "", granted) != "active"):
                 raise NotRenewable()
-            if weighed and not renewable(row):
+            if weighed and (not renewable(row) or (as_read is not None and row.weighed != as_read)):
                 raise NotWeighed()
             return replace(row, granted=granted, ends=ends)
 

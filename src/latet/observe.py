@@ -30,6 +30,8 @@ class Listener(Protocol):
 
     def exchange(self, agent: str, stopped: bool) -> None: ...
 
+    def stop(self, agent: str) -> None: ...  # an exchange counted already, stopped since
+
     def waiting(self, delta: int) -> None: ...
 
     def apps(self, operation: str, texts: int, values: int) -> None: ...
@@ -106,6 +108,21 @@ def _exchanged(outcome: Outcome) -> tuple[str, bool] | None:
     coded = getattr(outcome, "block_code", None) is not None
     stopped = coded or (outcome.prepared is not None and bool(outcome.prepared.block_reason))
     return agent_of(outcome.headers, outcome.path)[0], stopped
+
+
+def stopped(outcome: Outcome) -> None:
+    """An exchange counted already as it ended (``exchange``), not stopped then, that Latet stopped since: a WebSocket
+    turn sealed whole as its last frame came, then held at that frame (Ruling P2-30). Its stop is heard, its exchange
+    not counted again. Read before its code is set: one counted stopped already is not told again."""
+    if _listeners:
+        _tell("stop", lambda: _stopped(outcome))
+
+
+def _stopped(outcome: Outcome) -> tuple[str] | None:
+    told = _exchanged(outcome)
+    if told is None or told[1]:
+        return None
+    return (told[0],)
 
 
 def waiting(delta: int) -> None:

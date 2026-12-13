@@ -351,6 +351,9 @@ class _Metrics:
     def exchange(self, agent, stopped):
         self.heard.append(("exchange", (agent, stopped)))
 
+    def stop(self, agent):
+        self.heard.append(("stop", (agent,)))
+
     def waiting(self, delta):
         self.heard.append(("waiting", (delta,)))
 

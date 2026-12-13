@@ -912,9 +912,9 @@
       },
       "heldUnread": {
         "title": "Detenida: Latet no ha podido comprobar la respuesta",
-        "happened": "Latet ha enviado la petición con sus valores enmascarados, y el modelo ha respondido. Latet no ha podido comprobar entera la respuesta, o una de sus llamadas a una herramienta: no ha podido leerla, o todavía no podía comprobarla (tras una actualización, mientras un servidor aún crea las claves de su caja fuerte). Tu regla para estas llamadas es Retener, así que Latet ha detenido la respuesta ahí, antes de que lo que no ha podido comprobar llegara al agente.",
+        "happened": "Latet ha enviado la petición con sus valores enmascarados, y el modelo ha respondido. Latet no ha podido comprobar entera la respuesta, o una de sus llamadas a una herramienta: no ha podido leerla, o todavía no podía comprobarla (tras una actualización, mientras un servidor aún crea las claves de su caja fuerte, o mientras la base de datos de la caja fuerte no responde). Tu regla para estas llamadas es Retener, así que Latet ha detenido la respuesta ahí, antes de que lo que no ha podido comprobar llegara al agente.",
         "meant": "Lo que venía después de ese punto no ha llegado al agente, que ha recibido un error que nombra el motivo, nunca un valor.",
-        "todo": "Si la respuesta se cortó, o se escribió en una forma que Latet no lee, pide al agente que lo intente de nuevo. Si Latet todavía no podía comprobarla, intentarlo de nuevo solo sirve cuando la comprobación pueda hacerse: tras una actualización, cuando el servidor haya creado las claves de su caja fuerte. Si estas detenciones te estorban, elige Informar en Reglas: una respuesta así sigue entonces, y se informa como no comprobada."
+        "todo": "Si la respuesta se cortó, o se escribió en una forma que Latet no lee, pide al agente que lo intente de nuevo. Si Latet todavía no podía comprobarla, intentarlo de nuevo solo sirve cuando la comprobación pueda hacerse: tras una actualización, cuando el servidor haya creado las claves de su caja fuerte, o cuando la base de datos de la caja fuerte vuelva a responder. Si estas detenciones te estorban, elige Informar en Reglas: una respuesta así sigue entonces, y se informa como no comprobada."
       },
       "other": {
         "title": "No se ha enviado",

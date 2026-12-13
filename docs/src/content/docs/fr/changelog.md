@@ -18,6 +18,56 @@ auto, les outils MCP masqués avant que Claude Code ne les lise, un programme d'
 pour Windows, vos propres modèles de noms, d'autres agents, et la documentation dans d'autres
 langues.
 
+## 0.18.1 (2026-12-14)
+
+Latet 0.18.1 corrige ce que la 0.18.0 a ajouté : la vérification des valeurs factices restées dans une
+réponse, et ce que garde une approbation de l'entreprise. Les tables d'un serveur restent les mêmes
+([Exploitation du serveur](../concepts/server-operations/#mettre-à-jour-et-ajouter-des-instances)).
+
+- **Un élément d'une réponse sans identifiant est vérifié comme les autres.** Sur l'API Responses, celle
+  de Codex, un fournisseur donne un identifiant à chaque élément de sa réponse, un message ou un appel
+  d'outil. Certains fournisseurs compatibles OpenAI n'en donnent pas, ou en donnent un vide, et Latet ne
+  distinguait pas deux éléments de ce genre : après un élément envoyé par morceaux, un élément envoyé en
+  entier sortait sans vérification, de même qu'un message donné seulement à la fin de la réponse. Un
+  endroit de cet élément où une valeur factice a pu rester n'était pas signalé, et avec
+  `leftovers: hold` un appel d'outil avec un tel endroit atteignait l'agent, et la réponse n'échouait
+  qu'ensuite. Ce qui pouvait rester était une valeur factice, donc une valeur fausse, jamais une vraie.
+  Latet distingue désormais ces éléments par leur place dans la réponse et par ce qu'ils disent. Avec
+  `hold`, dans une conversation qui contient une valeur factice, un élément d'une réponse en streaming
+  sans identifiant ni place (`output_index`) arrête la réponse, car Latet ne peut pas le vérifier : avec
+  un fournisseur qui ne donne ni l'un ni l'autre, chaque réponse de ce genre s'arrête, et la règle à
+  choisir est `report`. Les arguments qu'un appel d'outil donne en entier à sa fin sont désormais
+  vérifiés aussi quand ils diffèrent de ceux envoyés par morceaux, avec ou sans identifiant :
+  auparavant, ils sortaient sans vérification. Voir [Bloquer un appel
+  d'outil](../concepts/restoring-answers/#bloquer-un-appel-doutil).
+- **Codex sur un WebSocket : les tours qui échouent ou sont bloqués.** Un tour qui échouait au milieu
+  des arguments d'un appel d'outil passait pour propre, alors que Latet ne pouvait pas vérifier ces
+  arguments interrompus : avec `leftovers: report`, la valeur par défaut, il est désormais signalé
+  `not-checked`. Aucun de ces arguments n'avait atteint l'agent, car Latet les retient jusqu'à ce qu'ils
+  soient complets. Le tour suivant de la même connexion pouvait ensuite être arrêté à sa fin, à cause de
+  l'appel que le tour échoué avait laissé ouvert : rien d'un tour échoué ne passe plus au suivant. Un
+  tour que `leftovers: hold` arrêtait à son dernier événement comptait pour deux échanges dans les
+  métriques d'un serveur (`latet_agent_exchanges_total`) ; il compte désormais pour un seul.
+- **Le tableau de bord donne les deux raisons pour lesquelles une réponse n'a pas encore pu être
+  vérifiée.** La carte d'une réponse arrêtée pour cela ne nommait qu'une mise à niveau, tant qu'un
+  serveur crée encore les clés de son coffre-fort. Elle nomme aussi la base de données du coffre-fort
+  qui ne répond pas, et dit quand réessayer est utile.
+- **Ce que garde une approbation ne dit plus combien de personnes ont envoyé la partie, avec Latet
+  Enterprise.** Depuis la 0.18.0, une approbation de l'entreprise garde, scellé, ce que sa décision a
+  examiné, et la longueur du texte scellé disait à qui peut lire la base de données combien de personnes
+  environ avaient envoyé la nouvelle partie. Toutes occupent désormais la même taille, 256 Kio : environ
+  134 Mio pour 512 approbations, le maximum en vigueur à la fois dans une entreprise (une approbation
+  terminée ou révoquée garde sa place 30 jours de plus). Une approbation accordée par la 0.18.0
+  fonctionne comme avant, et prend cette taille au prochain renouvellement par l'équipe de sécurité. Une
+  instance de la 0.18.0 ne peut pas renouveler une approbation accordée ou renouvelée par la 0.18.1
+  (`not-renewable`) : démarrez chaque instance avec la 0.18.1. Renouveler une approbation supprimée
+  depuis la lecture de la liste répond désormais qu'elle n'existe plus (404), et non qu'elle ne peut pas
+  être renouvelée (409). Voir [Approbations
+  centralisées](../enterprise/approvals/#nouveau-dans-les-requêtes).
+- **Sur un serveur, une petite conversation avec des nombres du mode données strict n'attend personne.**
+  Après un changement de ses valeurs, ses réponses attendaient derrière les longues réponses d'autres
+  personnes. Elles sont désormais vérifiées aussitôt, comme celles de toute autre petite conversation.
+
 ## 0.18.0 (2026-12-12)
 
 Latet 0.18.0 remet en place les valeurs factices qu'un modèle a réécrites, sur chaque chemin, et signale

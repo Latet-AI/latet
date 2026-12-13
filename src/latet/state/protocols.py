@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from latet.engine.types import Replacement
     from latet.engine.vault import Entity
     from latet.gateway.approvals import Batch, Change, Decision
-    from latet.gateway.approved_parts import ApprovedPart, Destination, PartsScope, PartState, Weighed
+    from latet.gateway.approved_parts import ApprovedPart, Destination, PartsScope, PartState, Weighed, WeighedApart
     from latet.gateway.cards import CardsChange, CardsKept
     from latet.gateway.declared_parts import Declared
     from latet.gateway.new_parts import NewPart
@@ -911,7 +911,14 @@ class PartsBackend(Protocol):
         ...
 
     async def renew(
-        self, id: str, ends: datetime, *, actor: str | None = None, active: bool = False, weighed: bool = False
+        self,
+        id: str,
+        ends: datetime,
+        *,
+        actor: str | None = None,
+        active: bool = False,
+        weighed: bool = False,
+        as_read: Weighed | WeighedApart | None = None,
     ) -> int | None:
         """One approval renewed until ``ends``, granted anew at the store's own time, never at one the caller gives: a
         computer's clock (``LocalParts``), a server's database clock (its space's and the company's stores). An
@@ -919,8 +926,9 @@ class PartsBackend(Protocol):
         revoked or declared, as the write finds it, raises ``NotRenewable`` (``gateway.approved_parts``), nothing
         written; with ``active`` (the security team's renewal), so does one not in use at that time (ended, or
         suspended); with ``weighed`` (the security team's too), one that keeps nothing of what its decision weighed
-        raises ``NotWeighed``. The counter after it; None where no approval of that id is kept. ``actor``: who renewed
-        it, as ``set_state``'s."""
+        raises ``NotWeighed``, and so does one whose record names other inputs than ``as_read`` (where given: its
+        ``ApprovedPart.weighed`` as the caller read them, the renewal weighed on them). The counter after it; None
+        where no approval of that id is kept. ``actor``: who renewed it, as ``set_state``'s."""
         ...
 
     async def weighed(self, row: ApprovedPart) -> Weighed:
@@ -928,7 +936,8 @@ class PartsBackend(Protocol):
         the security team's renewal alone: as ``row`` holds it (``approved_parts.weighed_held``), or, where the store
         keeps it apart from the approvals' records (``WeighedApart``, the company's on a server), read then for that
         approval alone, and given only where it opens under its id and has the digest its record names. Raises
-        ``NotWeighed`` where it keeps none, they overflowed, or they cannot be read so: nobody renews it then."""
+        ``NotWeighed`` where it keeps none, they overflowed, or they cannot be read so: nobody renews it then;
+        ``ApprovalGone`` where its store keeps no approval of that id any more (pruned since ``row`` was read)."""
         ...
 
 

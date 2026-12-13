@@ -16,6 +16,54 @@ Lo que viene después está en la [hoja de ruta](../roadmap/): un rechazo claro 
 las herramientas MCP enmascaradas antes de que Claude Code las lea, un instalador firmado para
 Windows, tus propios modelos de nombres, más agentes, y la documentación en más idiomas.
 
+## 0.18.1 (2026-12-14)
+
+Latet 0.18.1 corrige lo que añadió la 0.18.0: la comprobación de los valores ficticios que quedan en una
+respuesta, y lo que guarda una aprobación de la empresa. Las tablas de un servidor no cambian
+([Operación del servidor](../concepts/server-operations/#actualizar-y-añadir-instancias)).
+
+- **Un elemento de una respuesta sin ID se comprueba como los demás.** En la API Responses, la de Codex,
+  un proveedor da un ID a cada elemento de su respuesta, un mensaje o una llamada a una herramienta.
+  Algunos proveedores compatibles con OpenAI no dan ninguno, o dan uno vacío, y Latet no distinguía dos
+  elementos así: tras uno enviado por partes, uno enviado entero salía sin comprobar, igual que un
+  mensaje dado solo al final de la respuesta. No se informaba de un punto de ese elemento donde puede
+  quedar un valor ficticio, y con `leftovers: hold` una llamada a una herramienta con un punto así
+  llegaba al agente, y solo después fallaba la respuesta. Lo que podía quedar era un valor ficticio, es
+  decir, un valor equivocado, nunca uno real. Latet distingue ahora estos elementos por su lugar en la
+  respuesta y por lo que dicen. Con `hold`, en una conversación que contiene un valor ficticio, un
+  elemento de una respuesta en streaming sin ID ni lugar (`output_index`) detiene la respuesta, porque
+  Latet no puede comprobarlo: con un proveedor que no da ninguno de los dos se detiene cada respuesta
+  así, y la regla que conviene es `report`. Ahora se comprueban también los argumentos que una llamada a
+  una herramienta da enteros al final cuando difieren de los enviados por partes, con ID o sin él: antes
+  salían sin comprobar. Consulta [Retener una llamada a una
+  herramienta](../concepts/restoring-answers/#retener-una-llamada-a-una-herramienta).
+- **Codex por WebSocket: los turnos que fallan o se retienen.** Un turno que fallaba en medio de los
+  argumentos de una llamada a una herramienta pasaba por limpio, aunque Latet no podía comprobar esos
+  argumentos cortados: con `leftovers: report`, el valor predeterminado, ahora se informa de él como
+  `not-checked`. Ninguno de esos argumentos había llegado al agente, porque Latet los retiene hasta que
+  están completos. El turno siguiente de la misma conexión podía entonces detenerse al final, por la
+  llamada que el turno fallido había dejado abierta: ahora nada de un turno fallido pasa al siguiente.
+  Un turno que `leftovers: hold` detenía en su último evento contaba como dos intercambios en las
+  métricas de un servidor (`latet_agent_exchanges_total`); ahora cuenta como uno.
+- **El panel nombra los dos motivos por los que una respuesta aún no se podía comprobar.** La tarjeta de
+  una respuesta detenida por eso nombraba solo una actualización, mientras un servidor aún crea las
+  claves de su caja fuerte. Ahora nombra también la base de datos de la caja fuerte que no responde, y
+  dice cuándo sirve intentarlo de nuevo.
+- **Lo que guarda una aprobación ya no dice cuántas personas enviaron la parte, con Latet Enterprise.**
+  Desde la 0.18.0 una aprobación de la empresa guarda, sellado, lo que su decisión examinó, y la
+  longitud del texto sellado decía a quien puede leer la base de datos cuántas personas, más o menos,
+  habían enviado la parte nueva. Ahora todas ocupan el mismo tamaño, 256 KiB: unos 134 MiB para 512
+  aprobaciones, el máximo en vigor a la vez en una empresa (una terminada o revocada ocupa su espacio 30
+  días más). Una aprobación concedida por la 0.18.0 funciona como antes, y toma ese tamaño la próxima
+  vez que el equipo de seguridad la renueve. Una instancia de la 0.18.0 no puede renovar una aprobación
+  concedida o renovada por la 0.18.1 (`not-renewable`): arranca cada instancia con la 0.18.1. Renovar
+  una aprobación eliminada desde que se leyó la lista responde ahora que ya no está (404), no que no se
+  puede renovar (409). Consulta [Aprobaciones
+  centrales](../enterprise/approvals/#nuevo-en-las-peticiones).
+- **En un servidor, una conversación pequeña con números del modo de datos estricto no espera a nadie.**
+  Tras un cambio de sus valores, sus respuestas esperaban detrás de las respuestas largas de otras
+  personas. Ahora se comprueban enseguida, como las de cualquier otra conversación pequeña.
+
 ## 0.18.0 (2026-12-12)
 
 Latet 0.18.0 devuelve a su sitio los valores ficticios que un modelo reescribió, en cada camino, e

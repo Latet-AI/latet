@@ -95,6 +95,14 @@ class NotWeighed(NotRenewable):
         ValueError.__init__(self, "an approval that keeps nothing of its decision is not renewed")
 
 
+class ApprovalGone(LookupError):
+    """No approval of that id kept any more, where one was read just before (pruned meanwhile, on any instance):
+    nothing was written; answered as any approval no longer kept."""
+
+    def __init__(self) -> None:
+        super().__init__("no approval of that id is kept any more")
+
+
 class ApprovalsFull(Exception):
     """No room for the approvals asked for in their scope: ``most`` in force at once (128 for a person or an API key,
     512 for a company). Its words name the bound, never a part."""
@@ -261,8 +269,32 @@ def weighed_held(row: ApprovedPart) -> Weighed:
 
 
 def weighed_text(kept: Weighed) -> str:
-    """The text of ``kept`` as a store keeps it apart from its approval's record (``weighed_opened`` reads it)."""
+    """The text of ``kept`` as a store keeps it apart from its approval's record (``weighed_opened`` reads it), and
+    its record names it by digest; sealed padded (``weighed_padded``)."""
     return json.dumps(_weighed_record(kept), ensure_ascii=False)
+
+
+# The size the text of an approval's kept inputs is padded to before its store seals it apart (``weighed_padded``): one
+# for every approval (past it a multiple of it, never reached under the bounds). Their sealed length would otherwise
+# tell anyone who reads the database about how many people met each part an approval let through (some 72 bytes each);
+# the bounds (``WEIGHED_MOST`` identities of 12 characters, ``WEIGHED_PEOPLE_MOST`` people) come to about 180 KB, so
+# that the length tells nothing of them. 128 MiB for the 512 approvals a company keeps in force.
+WEIGHED_SIZE = 262_144
+
+# The sizes a build before the one size padded the text to (16 KiB, the first of two): such a column still reads, with
+# exactly that padding, until a renewal seals it again at ``WEIGHED_SIZE``.
+_WEIGHED_SEALED_BEFORE = (16_384,)
+
+
+def weighed_padded(text: str) -> bytes:
+    """``text`` (``weighed_text``) as a store seals it apart: UTF-8, spaces after it up to ``WEIGHED_SIZE`` (past it,
+    up to a multiple of it). The text of inputs ends in its closing brace, so that ``weighed_opened`` takes the spaces
+    off whole; a text sealed bare (by 0.18.0) reads as it is."""
+    return _padded(text.encode(), WEIGHED_SIZE)
+
+
+def _padded(data: bytes, size: int) -> bytes:
+    return data + b" " * (-(-len(data) // size) * size - len(data))
 
 
 def _digest(text: str) -> str:
@@ -280,14 +312,30 @@ def kept_apart(row: ApprovedPart) -> tuple[ApprovedPart, str | None]:
     return replace(row, weighed=WeighedApart(_digest(text), kept.overflowed)), text
 
 
+def weighed_named(text: str, apart: WeighedApart) -> str:
+    """``text`` as a store opened it, less the spaces it was padded with (``weighed_opened``'s words), where it has the
+    digest ``apart`` names; ``ValueError`` otherwise, or for spaces that are not exactly such a padding (a stray space
+    is another text). Not read as inputs: ``weighed_opened`` reads them."""
+    bare = text.rstrip(" ")
+    data, opened = bare.encode(), text.encode()
+    if bare != text and (
+        opened != weighed_padded(bare)
+        and not any(len(data) <= size and opened == _padded(data, size) for size in _WEIGHED_SEALED_BEFORE)
+    ):
+        raise ValueError("an approval's weighed requesters that cannot be read")
+    if not hmac.compare_digest(_digest(bare), apart.digest):
+        raise ValueError("an approval's weighed requesters that cannot be read")
+    return bare
+
+
 def weighed_opened(text: str, apart: WeighedApart) -> Weighed:
-    """The inputs kept apart, from their ``text`` as a store opened it: only where it has the digest ``apart`` names
-    (the approval's own record, sealed) and reads as inputs that overflowed as ``apart`` says. Raises ``ValueError``
-    otherwise; its words never quote the text."""
+    """The inputs kept apart, from their ``text`` as a store opened it, less the spaces it was padded with: exactly
+    those ``weighed_padded`` adds, or those a build before the one size added (up to 16 KiB, for a text that fits),
+    or none where it was sealed bare (by 0.18.0); only where it has the digest ``apart`` names (the approval's own
+    record, sealed) and reads as inputs that overflowed as ``apart`` says. Raises ``ValueError`` otherwise; its words
+    never quote the text."""
     try:
-        if not hmac.compare_digest(_digest(text), apart.digest):
-            raise ValueError
-        kept = _weighed_from(json.loads(text))
+        kept = _weighed_from(json.loads(weighed_named(text, apart)))
         if type(kept) is not Weighed or kept.overflowed != apart.overflowed:
             raise ValueError
         return kept

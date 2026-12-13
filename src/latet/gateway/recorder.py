@@ -1582,6 +1582,19 @@ class Recorder:
             log.error("could not read an exchange's checks again: %s", type(exc).__name__)
             return request
 
+    @staticmethod
+    def held(request: _RequestSnapshot | None, outcome: Outcome, code: str) -> _RequestSnapshot | None:
+        """``request``, frozen as its turn was sealed, stopped since at its last frame by the rule "hold" under ``code``
+        (Ruling P2-30): its stop counted (``observe.stopped``: its exchange was counted as it was frozen), what the
+        guard found in its answer read again (``rechecked``), and its code set. Nothing frozen again: its exchange
+        counted once, its conversation's restores asked once (Task 15's parked finding). Never raises."""
+        observe.stopped(outcome)  # read before its code is set: a turn counted stopped already is not told again
+        outcome.block_code = code
+        request = Recorder.rechecked(request, outcome)
+        if request is None or code not in BLOCK_CODES:
+            return request
+        return replace(request, block_code=code)
+
     def _request_snapshot(
         self, outcome: Outcome, recorded: str = "full", events: bool = False, *, texts: bool = True
     ) -> _RequestSnapshot | None:

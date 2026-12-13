@@ -153,6 +153,9 @@ async def test_launched_copilot_uses_actual_bridge_and_gateway_without_sink_disc
         def exchange(self, agent, stopped):
             heard.append(("exchange", (agent, stopped)))
 
+        def stop(self, agent):
+            heard.append(("stop", (agent,)))
+
         def waiting(self, delta):
             heard.append(("waiting", (delta,)))
 

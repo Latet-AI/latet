@@ -8,6 +8,7 @@ held: the answer goes on as before, the places reported."""
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import threading
 from pathlib import Path
@@ -22,6 +23,7 @@ from starlette.websockets import WebSocketDisconnect
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
+from latet import observe
 from latet.bridge.api import Bridge, held_input_words
 from latet.config import Config, IdentityConfig
 from latet.engine.build import build
@@ -776,10 +778,12 @@ def test_a_frame_that_does_not_parse_is_flagged_or_stops_the_turn(tmp_path, hold
         assert "blocked" not in row["flags"]
 
 
-def _message_only_at_the_end() -> list[dict[str, Any]]:
-    """A Responses answer whose message, with an id, is given only in `response.completed` (re-review P2-44): its text
-    names a first name two people's fakes share."""
-    said = {"type": "message", "id": "msg_1", "role": "assistant", "content": [{"type": "output_text", "text": SAID}]}
+def _message_only_at_the_end(named: bool = True) -> list[dict[str, Any]]:
+    """A Responses answer whose message, with an id (without one: ``named`` false), is given only in
+    `response.completed` (re-review P2-44): its text names a first name two people's fakes share."""
+    said: dict[str, Any] = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": SAID}]}
+    if named:
+        said["id"] = "msg_1"
     created = {"type": "response.created", "response": {"id": "resp_1", "output": []}}
     return [created, {"type": "response.completed", "response": {"id": "resp_1", "output": [said]}}]
 
@@ -798,6 +802,518 @@ async def test_a_message_given_only_at_the_end_is_checked(tmp_path, hold):
     got, _, row, _ = _ws_turn(tmp_path / "ws", _Provider(CLEAN, frames=_message_only_at_the_end()), hold)
     assert got[-1]["type"] == "response.completed" and "blocked" not in row["flags"]
     assert row["leftovers"] == {"ambiguous": 1}
+
+
+def _no_id(frames: list[dict[str, Any]], how: str) -> list[dict[str, Any]]:
+    """``frames``, whose items give no id, as a provider writes that: `absent`, as they are, or `empty`, an empty text
+    for each item's id and each event's ``item_id`` (vLLM 0.10's Responses stream)."""
+    if how == "absent":
+        return frames
+    out = copy.deepcopy(frames)
+    for event in out:
+        if event["type"].startswith(("response.output_text", "response.function_call_arguments")):
+            event["item_id"] = ""
+        items = [event["item"]] if "item" in event else (event.get("response") or {}).get("output") or []
+        for item in items:
+            item["id"] = ""
+    return out
+
+
+NO_ID = pytest.mark.parametrize("how", ["absent", "empty"])
+
+
+@NO_ID
+@pytest.mark.parametrize("hold", [True, False], ids=["hold", "report"])
+async def test_a_message_with_no_id_given_only_at_the_end_is_checked(tmp_path, hold, how):
+    """Task 15's parked finding: a message with no id, given only in the response's end, was counted as one seen
+    before, never checked. It is checked there as any item never seen, under either rule, its place reported (prose,
+    never held), over SSE as over the WebSocket."""
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse([(e["type"], e) for e in _no_id(_message_only_at_the_end(named=False), how)])
+
+    done = await _exchange(tmp_path / "sse", answer, protocol="responses", stream=True, hold=hold)
+    assert _events(done.wire)[-1]["type"] == "response.completed" and "blocked" not in done.row["flags"]
+    assert done.row["leftovers"] == {"ambiguous": 1}
+    got, _, row, _ = _ws_turn(
+        tmp_path / "ws", _Provider(CLEAN, frames=_no_id(_message_only_at_the_end(named=False), how)), hold
+    )
+    assert got[-1]["type"] == "response.completed" and "blocked" not in row["flags"]
+    assert row["leftovers"] == {"ambiguous": 1}
+
+
+def _message_with_no_id_ended_then_completed() -> list[dict[str, Any]]:
+    """A Responses answer whose message with no id ends whole in its `output_item.done`, then is given again, the same,
+    in `response.completed`."""
+    said = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": SAID}]}
+    created = {"type": "response.created", "response": {"id": "resp_1", "output": []}}
+    ended = {"type": "response.output_item.done", "output_index": 0, "item": said}
+    return [created, ended, {"type": "response.completed", "response": {"id": "resp_1", "output": [said]}}]
+
+
+@NO_ID
+@pytest.mark.parametrize("hold", [True, False], ids=["hold", "report"])
+async def test_a_message_with_no_id_ended_before_the_end_is_counted_once(tmp_path, hold, how):
+    """A message with no id checked as its item ended is not checked again where the response's end gives it the same:
+    its place counted once."""
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse(
+            [(e["type"], e) for e in _no_id(_message_with_no_id_ended_then_completed(), how)]
+        )
+
+    done = await _exchange(tmp_path, answer, protocol="responses", stream=True, hold=hold)
+    assert _events(done.wire)[-1]["type"] == "response.completed" and "blocked" not in done.row["flags"]
+    assert done.row["leftovers"] == {"ambiguous": 1}
+
+
+def _after_a_streamed_message(second: dict[str, Any], *, ended: bool = True) -> list[dict[str, Any]]:
+    """A Responses answer of items with no id: a message streamed by deltas at 0 (``ended``: its item's end given too),
+    then ``second`` given whole in its own `output_item.done` at 1, then both in `response.completed`."""
+    first = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}
+    created = {"type": "response.created", "response": {"id": "resp_1", "output": []}}
+    streamed = [
+        {"type": "response.output_item.added", "output_index": 0, "item": {**first, "content": []}},
+        {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "ok"},
+        {"type": "response.output_text.done", "output_index": 0, "content_index": 0, "text": "ok"},
+    ]
+    if ended:
+        streamed.append({"type": "response.output_item.done", "output_index": 0, "item": first})
+    empty = {**second, "content": []} if second["type"] == "message" else {**second, "arguments": ""}
+    return [
+        created,
+        *streamed,
+        {"type": "response.output_item.added", "output_index": 1, "item": empty},
+        {"type": "response.output_item.done", "output_index": 1, "item": second},
+        {"type": "response.completed", "response": {"id": "resp_1", "output": [first, second]}},
+    ]
+
+
+_SAID_ITEM = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": SAID}]}
+_CALL_ITEM = {"type": "function_call", "call_id": "call_1", "name": "pay", "arguments": LEFT}
+
+
+@pytest.mark.parametrize("second", ["message", "call"])
+@NO_ID
+@pytest.mark.parametrize("hold", [True, False], ids=["hold", "report"])
+async def test_an_item_with_no_id_after_a_streamed_one_with_none_is_checked(tmp_path, hold, how, second):
+    """Review Important 1 of 0.18.1's Tasks 1-3: an item with no id given whole after another with none streamed by
+    deltas was taken for that one, never checked: a call with a place reached the agent before the turn failed, and
+    its places were never reported. Items with no id are known by their place in the output: each is checked once,
+    a call held before any of it goes out, over SSE as over the WebSocket."""
+    frames = _no_id(_after_a_streamed_message(_SAID_ITEM if second == "message" else _CALL_ITEM), how)
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse([(e["type"], e) for e in frames])
+
+    done = await _exchange(tmp_path / "sse", answer, protocol="responses", stream=True, hold=hold)
+    sse_got = _events(done.wire)
+    ws_got, _, ws_row, _ = _ws_turn(tmp_path / "ws", _Provider(CLEAN, frames=frames), hold)
+    for got, row in ((sse_got, done.row), (ws_got, ws_row)):
+        assert row["leftovers"] == {"ambiguous": 1}
+        if hold and second == "call":
+            assert not any("Ettore" in str(given) for given in _calls_out(got)), _calls_out(got)
+            assert got[-1]["type"] == "response.failed" and row["block_reason"] == "leftover-held"
+        else:
+            assert got[-1]["type"] == "response.completed" and "blocked" not in row["flags"]
+
+
+@pytest.mark.parametrize("second", ["message", "call"])
+@NO_ID
+@pytest.mark.parametrize("hold", [True, False], ids=["hold", "report"])
+async def test_another_item_with_no_id_at_a_place_seen_at_the_end_is_checked(tmp_path, hold, how, second):
+    """Re-review Important 1 of 0.18.1's Tasks 1-3: an item with no id that the response's end gives at a place where
+    another was seen (a provider that does not lay its output out as OpenAI does) is not that one: checked there, by
+    what it says, never skipped by its place alone; a call held before any of it goes out, over SSE as over the
+    WebSocket."""
+    first = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}
+    other = _SAID_ITEM if second == "message" else _CALL_ITEM
+    frames = [
+        {"type": "response.created", "response": {"id": "resp_1", "output": []}},
+        {"type": "response.output_item.added", "output_index": 0, "item": {**first, "content": []}},
+        {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "ok"},
+        {"type": "response.output_text.done", "output_index": 0, "content_index": 0, "text": "ok"},
+        {"type": "response.output_item.done", "output_index": 0, "item": first},
+        {"type": "response.completed", "response": {"id": "resp_1", "output": [other]}},
+    ]
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse([(e["type"], e) for e in _no_id(frames, how)])
+
+    done = await _exchange(tmp_path / "sse", answer, protocol="responses", stream=True, hold=hold)
+    ws_got, _, ws_row, _ = _ws_turn(tmp_path / "ws", _Provider(CLEAN, frames=_no_id(frames, how)), hold)
+    for got, row in ((_events(done.wire), done.row), (ws_got, ws_row)):
+        assert row["leftovers"] == {"ambiguous": 1}
+        if hold and second == "call":
+            assert not any("Ettore" in str(given) for given in _calls_out(got)), _calls_out(got)
+            assert got[-1]["type"] == "response.failed" and row["block_reason"] == "leftover-held"
+        else:
+            assert got[-1]["type"] == "response.completed" and "blocked" not in row["flags"]
+
+
+@NO_ID
+@pytest.mark.parametrize("hold", [True, False], ids=["hold", "report"])
+async def test_a_message_with_no_id_streamed_then_given_at_the_end_is_counted_once(tmp_path, hold, how):
+    """Review Minor 2: a message with no id streamed by deltas, its item's end not given, then given again in
+    `response.completed`, is known there by its place: checked once, its place counted once."""
+    said = [
+        {"type": "response.created", "response": {"id": "resp_1", "output": []}},
+        {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": SAID},
+        {"type": "response.output_text.done", "output_index": 0, "content_index": 0, "text": SAID},
+        {"type": "response.completed", "response": {"id": "resp_1", "output": [_SAID_ITEM]}},
+    ]
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse([(e["type"], e) for e in _no_id(said, how)])
+
+    done = await _exchange(tmp_path, answer, protocol="responses", stream=True, hold=hold)
+    assert _events(done.wire)[-1]["type"] == "response.completed" and "blocked" not in done.row["flags"]
+    assert done.row["leftovers"] == {"ambiguous": 1}
+
+
+@NO_ID
+@pytest.mark.parametrize("hold", [True, False], ids=["hold", "report"])
+async def test_an_item_with_neither_id_nor_place_is_checked_and_unread_under_hold(tmp_path, hold, how):
+    """An item that gives neither an id nor its place cannot be told from another: checked wherever it is met, never
+    taken as seen, and under `hold` read as unread, the answer stopped before it goes."""
+    said = [
+        {"type": "response.created", "response": {"id": "resp_1", "output": []}},
+        {"type": "response.output_item.done", "item": _SAID_ITEM},
+        {"type": "response.completed", "response": {"id": "resp_1", "output": []}},
+    ]
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse([(e["type"], e) for e in _no_id(said, how)])
+
+    done = await _exchange(tmp_path, answer, protocol="responses", stream=True, hold=hold)
+    got = _events(done.wire)
+    if hold:
+        assert got[-1]["type"] == "response.failed" and got[-1]["response"]["error"]["message"] == unread_words()
+        assert not any(SAID in str(event) or "Mario" in str(event) for event in got)
+        assert done.row["block_reason"] == "leftover-held" and done.row["leftovers"].get("not-checked") == 1
+    else:
+        assert got[-1]["type"] == "response.completed" and done.row["leftovers"] == {"ambiguous": 1}
+
+
+def _whole_calls_input(event: str) -> list[dict[str, Any]]:
+    """The call of ``_CALL_ITEM`` at the place 0, its input first whole in ``event``."""
+    empty = {**_CALL_ITEM, "arguments": ""}
+    done = {"type": "response.output_item.done", "output_index": 0, "item": _CALL_ITEM}
+    if event == "item-done":
+        return [{"type": "response.output_item.added", "output_index": 0, "item": empty}, done]
+    if event == "item-added":
+        return [{"type": "response.output_item.added", "output_index": 0, "item": _CALL_ITEM}, done]
+    return [
+        {"type": "response.output_item.added", "output_index": 0, "item": empty},
+        {"type": "response.function_call_arguments.done", "output_index": 0, "arguments": LEFT},
+        done,
+    ]
+
+
+@NO_ID
+@pytest.mark.parametrize("event", ["item-done", "item-added", "arguments-done"])
+@pytest.mark.parametrize("hold", [True, False], ids=["hold", "report"])
+async def test_a_call_with_no_id_at_a_place_given_twice_is_checked_where_it_is_met(tmp_path, hold, event, how):
+    """A provider that gives no id and the same place to two items (``output_index`` 0 for each): the second, a call
+    given whole, is not the message streamed there before: checked by what it says where it is met, held before any of
+    it goes out, and reported though the response's end gives no item."""
+    first = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}
+    frames = [
+        {"type": "response.created", "response": {"id": "resp_1", "output": []}},
+        {"type": "response.output_item.added", "output_index": 0, "item": {**first, "content": []}},
+        {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "ok"},
+        {"type": "response.output_text.done", "output_index": 0, "content_index": 0, "text": "ok"},
+        {"type": "response.output_item.done", "output_index": 0, "item": first},
+        *_whole_calls_input(event),
+        {"type": "response.completed", "response": {"id": "resp_1", "output": []}},
+    ]
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse([(e["type"], e) for e in _no_id(frames, how)])
+
+    done = await _exchange(tmp_path, answer, protocol="responses", stream=True, hold=hold)
+    got = _events(done.wire)
+    assert done.row["leftovers"] == {"ambiguous": 1}
+    if hold:
+        assert not any("Ettore" in str(given) for given in _calls_out(got)), _calls_out(got)
+        assert got[-1]["type"] == "response.failed" and done.row["block_reason"] == "leftover-held"
+    else:
+        assert got[-1]["type"] == "response.completed" and "blocked" not in done.row["flags"]
+
+
+@NO_ID
+@pytest.mark.parametrize("kind", ["message", "call"])
+async def test_an_item_with_no_id_streamed_ended_and_given_again_is_counted_once(tmp_path, kind, how):
+    """An item with no id streamed by deltas, then given whole by its own end and by the response's, says the same each
+    time: checked as its deltas end, its place counted once."""
+    if kind == "message":
+        item, key, at = _SAID_ITEM, "text", {"output_index": 0, "content_index": 0}
+        event, said, pieces = "response.output_text", SAID, [SAID[:9], SAID[9:]]
+    else:
+        item, key, at = _CALL_ITEM, "arguments", {"output_index": 0}
+        event, said, pieces = "response.function_call_arguments", LEFT, [LEFT[:5], LEFT[5:]]
+    empty = {**item, "content": []} if kind == "message" else {**item, "arguments": ""}
+    frames = [
+        {"type": "response.created", "response": {"id": "resp_1", "output": []}},
+        {"type": "response.output_item.added", "output_index": 0, "item": empty},
+        *({"type": f"{event}.delta", **at, "delta": piece} for piece in pieces),
+        {"type": f"{event}.done", **at, key: said},
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": {"id": "resp_1", "output": [item]}},
+    ]
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse([(e["type"], e) for e in _no_id(frames, how)])
+
+    done = await _exchange(tmp_path, answer, protocol="responses", stream=True, hold=False)
+    assert _events(done.wire)[-1]["type"] == "response.completed" and "blocked" not in done.row["flags"]
+    assert done.row["leftovers"] == {"ambiguous": 1}
+
+
+def _streamed_as_vllm_does(texts: list[str]) -> list[dict[str, Any]]:
+    """``texts``, a message each, as vLLM 0.10.1 streams them: every id an empty text, and each message ended at the
+    place after the one its deltas were given at; `response.completed` gives no item."""
+    frames: list[dict[str, Any]] = [{"type": "response.created", "response": {"id": "resp_1", "output": []}}]
+    for place, text in enumerate(texts, start=1):
+        item = {"type": "message", "id": "", "role": "assistant", "content": []}
+        at, after = {"output_index": place}, {"output_index": place + 1}
+        part = {"item_id": "", "content_index": 0}
+        cut = text.rindex(" ") + 1
+        frames += [
+            {"type": "response.output_item.added", **at, "item": item},
+            {"type": "response.output_text.delta", **at, **part, "delta": text[:cut]},
+            {"type": "response.output_text.delta", **at, **part, "delta": text[cut:]},
+            {"type": "response.output_text.done", **after, **part, "text": text},
+            {"type": "response.output_item.done", **after,
+             "item": {**item, "content": [{"type": "output_text", "text": text}]}},
+        ]  # fmt: skip
+    return [*frames, {"type": "response.completed", "response": {"id": "resp_1", "output": []}}]
+
+
+@pytest.mark.parametrize("hold", [True, False], ids=["hold", "report"])
+async def test_messages_with_no_id_ended_at_the_next_place_are_restored_in_place_and_counted_once(tmp_path, hold):
+    """A provider that gives no id may end an item at another place than its deltas' (vLLM 0.10.1, the next one): the
+    end is known there by what it says. The text its deltas held back goes out with them, before the next message, and
+    a place is counted once."""
+    frames = _streamed_as_vllm_does(["Dear Zanardi", "Ettore wrote to Brambilla"])
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse([(e["type"], e) for e in frames])
+
+    done = await _exchange(tmp_path, answer, protocol="responses", stream=True, hold=hold)
+    got = _events(done.wire)
+    assert [event["type"] for event in got] == [event["type"] for event in frames]
+    given = {1: "", 2: ""}
+    for event in got:
+        if event["type"] == "response.output_text.delta":
+            given[event["output_index"]] += event["delta"]
+    assert given == {1: "Dear Rossi", 2: "Ettore wrote to Bianchi"}
+    assert done.row["leftovers"] == {"ambiguous": 1} and "blocked" not in done.row["flags"]
+
+
+def _ends_otherwise(kind: str, event: str, named: bool) -> list[dict[str, Any]]:
+    """A call whose deltas are clean and whose whole input, given after them by ``event``, is another one with a
+    place: its own `.done`, its item's end with no `.done`, or the response's end after both."""
+    custom = kind == "custom"
+    key, name = ("input", "custom_tool_call_input") if custom else ("arguments", "function_call_arguments")
+    clean, left = ("to Zanardi", "to Ettore") if custom else (CLEAN, LEFT)
+    item = {"type": "custom_tool_call" if custom else "function_call", "call_id": "call_1", "name": "pay", key: ""}
+    at: dict[str, Any] = {"output_index": 0}
+    if named:
+        item, at = {**item, "id": "call_item"}, {**at, "item_id": "call_item"}
+    frames: list[dict[str, Any]] = [
+        {"type": "response.created", "response": {"id": "resp_1", "output": []}},
+        {"type": "response.output_item.added", "output_index": 0, "item": item},
+        {"type": f"response.{name}.delta", **at, "delta": clean[:4]},
+        {"type": f"response.{name}.delta", **at, "delta": clean[4:]},
+    ]
+    if event != "item-done":
+        frames.append({"type": f"response.{name}.done", **at, key: left if event == "input-done" else clean})
+    last = {**item, key: clean if event == "completed" else left}
+    frames.append({"type": "response.output_item.done", "output_index": 0, "item": last})
+    output = [{**item, key: left}] if event == "completed" else []
+    return [*frames, {"type": "response.completed", "response": {"id": "resp_1", "output": output}}]
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["id", "no-id"])
+@pytest.mark.parametrize("event", ["input-done", "item-done", "completed"])
+@pytest.mark.parametrize("kind", ["custom", "function"])
+@pytest.mark.parametrize("hold", [True, False], ids=["hold", "report"])
+async def test_a_call_whose_end_says_other_than_its_deltas_is_checked_by_its_end(tmp_path, hold, kind, event, named):
+    """An input given whole after its deltas, and not what they said, was passed on unchecked, as the deltas had been:
+    it is checked where it is met, with an id or with none; held, it never reaches the agent."""
+    if not hold and event == "item-done" and kind == "function":
+        pytest.skip("arguments never ended by their own event end the answer under `report`")
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse([(e["type"], e) for e in _ends_otherwise(kind, event, named)])
+
+    done = await _exchange(tmp_path, answer, protocol="responses", stream=True, hold=hold)
+    got = _events(done.wire)
+    assert done.row["leftovers"] == {"ambiguous": 1}
+    if hold:
+        assert not any("Ettore" in str(given) for given in _calls_out(got)), _calls_out(got)
+        assert got[-1]["type"] == "response.failed" and done.row["block_reason"] == "leftover-held"
+    else:
+        assert got[-1]["type"] == "response.completed" and "blocked" not in done.row["flags"]
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["id", "no-id"])
+@pytest.mark.parametrize("kind", ["custom", "function"])
+async def test_a_call_added_whole_after_its_deltas_is_held_before_it_goes(tmp_path, kind, named):
+    """A call's item added, its input whole, while its deltas are still open: what they say is not checked yet, and the
+    item is, before it goes out: held, none of it reaches the agent, over SSE as over the WebSocket."""
+    custom = kind == "custom"
+    key, name = ("input", "custom_tool_call_input") if custom else ("arguments", "function_call_arguments")
+    left = "to Ettore" if custom else LEFT
+    item = {"type": "custom_tool_call" if custom else "function_call", "call_id": "call_1", "name": "pay", key: left}
+    at: dict[str, Any] = {"output_index": 0}
+    if named:
+        item, at = {**item, "id": "call_item"}, {**at, "item_id": "call_item"}
+    frames = [
+        {"type": "response.created", "response": {"id": "resp_1", "output": []}},
+        {"type": f"response.{name}.delta", **at, "delta": left},
+        {"type": "response.output_item.added", "output_index": 0, "item": item},
+        {"type": f"response.{name}.done", **at, key: left},
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": {"id": "resp_1", "output": []}},
+    ]
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse([(e["type"], e) for e in frames])
+
+    done = await _exchange(tmp_path / "sse", answer, protocol="responses", stream=True)
+    ws_got, _, ws_row, _ = _ws_turn(tmp_path / "ws", _Provider(CLEAN, frames=frames), True)
+    for got, row in ((_events(done.wire), done.row), (ws_got, ws_row)):
+        assert not any("Ettore" in str(given) for given in _calls_out(got)), _calls_out(got)
+        assert got[-1]["type"] == "response.failed" and row["block_reason"] == "leftover-held"
+
+
+@pytest.mark.parametrize("hold", [True, False], ids=["hold", "report"])
+async def test_a_call_with_no_id_ended_empty_ends_no_other_call(tmp_path, hold):
+    """A call with no id that ends with no arguments, while the one of the place before has given none yet, ends
+    itself alone: the other goes on, and the answer with it."""
+    first = {"type": "function_call", "call_id": "call_1", "name": "pay", "arguments": ""}
+    second = {"type": "function_call", "call_id": "call_2", "name": "list", "arguments": ""}
+    kind = "response.function_call_arguments"
+    frames = [
+        {"type": "response.created", "response": {"id": "resp_1", "output": []}},
+        {"type": "response.output_item.added", "output_index": 0, "item": first},
+        {"type": f"{kind}.delta", "output_index": 0, "delta": ""},
+        {"type": "response.output_item.added", "output_index": 1, "item": second},
+        {"type": f"{kind}.done", "output_index": 1, "arguments": ""},
+        {"type": f"{kind}.delta", "output_index": 0, "delta": CLEAN},
+        {"type": f"{kind}.done", "output_index": 0, "arguments": CLEAN},
+        {"type": "response.output_item.done", "output_index": 0, "item": {**first, "arguments": CLEAN}},
+        {"type": "response.completed", "response": {"id": "resp_1", "output": []}},
+    ]
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse([(e["type"], e) for e in frames])
+
+    done = await _exchange(tmp_path, answer, protocol="responses", stream=True, hold=hold)
+    got = _events(done.wire)
+    assert got[-1]["type"] == "response.completed" and "blocked" not in done.row["flags"]
+    assert json.loads(_calls_out(got)[-1]) == {"to": "Rossi"}
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["id", "no-id"])
+async def test_a_text_whose_end_says_other_than_its_deltas_is_reported(tmp_path, named):
+    """A message's text that its own end gives otherwise than its deltas is checked there: its place reported once."""
+    at: dict[str, Any] = {"output_index": 0, "content_index": 0}
+    item = dict(_SAID_ITEM)
+    if named:
+        at, item = {**at, "item_id": "msg_1"}, {**item, "id": "msg_1"}
+    frames = [
+        {"type": "response.created", "response": {"id": "resp_1", "output": []}},
+        {"type": "response.output_item.added", "output_index": 0, "item": {**item, "content": []}},
+        {"type": "response.output_text.delta", **at, "delta": "ok"},
+        {"type": "response.output_text.done", **at, "text": SAID},
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": {"id": "resp_1", "output": [item]}},
+    ]
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse([(e["type"], e) for e in frames])
+
+    done = await _exchange(tmp_path, answer, protocol="responses", stream=True, hold=False)
+    assert _events(done.wire)[-1]["type"] == "response.completed"
+    assert done.row["leftovers"] == {"ambiguous": 1}
+
+
+@NO_ID
+async def test_a_message_with_no_id_and_an_empty_part_is_counted_once(tmp_path, how):
+    """A part with no text, which no delta gives, makes a message streamed by deltas no other message."""
+    item = {**_SAID_ITEM, "content": [{"type": "output_text", "text": SAID}, {"type": "output_text", "text": ""}]}
+    at = {"output_index": 0, "content_index": 0}
+    frames = [
+        {"type": "response.created", "response": {"id": "resp_1", "output": []}},
+        {"type": "response.output_item.added", "output_index": 0, "item": {**item, "content": []}},
+        {"type": "response.output_text.delta", **at, "delta": SAID},
+        {"type": "response.output_text.done", **at, "text": SAID},
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": {"id": "resp_1", "output": [item]}},
+    ]
+
+    def answer(mediator: Mediator) -> tuple[str, bytes]:
+        return "text/event-stream", _sse([(e["type"], e) for e in _no_id(frames, how)])
+
+    done = await _exchange(tmp_path, answer, protocol="responses", stream=True, hold=False)
+    assert _events(done.wire)[-1]["type"] == "response.completed"
+    assert done.row["leftovers"] == {"ambiguous": 1}
+
+
+def test_a_websocket_turn_that_failed_carries_nothing_into_the_next(tmp_path):
+    """Review Minor 4: a turn ending in `response.failed` ends its stream as any turn's end does, so that what it saw
+    is not carried into the next turn on the same restores: a message with no id given only at that turn's end, at a
+    place the failed turn saw an item at, is checked there."""
+    created = {"type": "response.created", "response": {"id": "resp_1", "output": []}}
+    first = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}
+    failed = {"type": "response.failed", "response": {"id": "resp_1", "status": "failed", "error": {"code": "x"}}}
+    each = [
+        [created, {"type": "response.completed", "response": {"id": "resp_1", "output": []}}],
+        [created, {"type": "response.output_item.done", "output_index": 0, "item": first}, failed],
+        _message_only_at_the_end(named=False),
+    ]
+    got, _, rows, _ = _ws_turns(tmp_path, _Provider(CLEAN, each=each), False, turns=3)
+    assert [turn[-1]["type"] for turn in got] == ["response.completed", "response.failed", "response.completed"]
+    assert rows[2]["leftovers"] == {"ambiguous": 1}
+
+
+@pytest.mark.parametrize("hold", [True, False], ids=["hold", "report"])
+def test_a_websocket_turn_that_failed_in_a_calls_arguments_is_not_reported_clean(tmp_path, monkeypatch, hold):
+    """A turn failed while a call's arguments were still open: none of them went out under either rule, as arguments in
+    JSON are held whole until their end; never checked, cut short, they make the turn `not-checked` under `report`.
+    What was kept of them is no longer counted in the connection's buffer."""
+    streams: list[rewrite.ResponsesStream] = []
+    made = rewrite.ResponsesStream.__init__
+
+    def kept(self, ctx):
+        made(self, ctx)
+        streams.append(self)
+
+    monkeypatch.setattr(rewrite.ResponsesStream, "__init__", kept)
+    closed_at: list[int] = []
+    close = rewrite.ResponsesStream.close
+
+    def closing(self):
+        close(self)
+        closed_at.append(self.budget.held)
+
+    monkeypatch.setattr(rewrite.ResponsesStream, "close", closing)
+    call = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "pay", "arguments": ""}
+    frames = [
+        {"type": "response.created", "response": {"id": "resp_1", "output": []}},
+        {"type": "response.output_item.added", "output_index": 0, "item": call},
+        {"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 0, "delta": LEFT[:-2]},
+        {"type": "response.failed", "response": {"id": "resp_1", "status": "failed", "error": {"code": "x"}}},
+    ]
+    [got], _, [row], _ = _ws_turns(tmp_path, _Provider(CLEAN, each=[frames]), hold, stopped=False)
+    assert got[-1]["type"] == "response.failed" and "blocked" not in row["flags"]
+    assert _calls_out(got) == []
+    assert len(streams) == 1 and closed_at and closed_at[0] == 0
+    if not hold:
+        assert row["leftovers"] == {"not-checked": 1}
 
 
 @pytest.mark.parametrize("hold", [True, False], ids=["hold", "report"])
@@ -825,10 +1341,13 @@ class _Provider:
     for the next turn. ``last``: a custom tool's input streamed instead, which only the turn's last frame
     (`response.completed`) ends."""
 
-    def __init__(self, args: str, last: bool = False, frames: list[Any] | None = None) -> None:
+    def __init__(
+        self, args: str, last: bool = False, frames: list[Any] | None = None, each: list[list[Any]] | None = None
+    ) -> None:
         self.args = args
         self.last = last
         self.frames = frames  # sent as they are instead (a text as it is, anything else as JSON)
+        self.each = each  # the frames of each turn in turn, instead
         self.turns: list[dict[str, Any]] = []
         self.server = serve(self.answer, "127.0.0.1", 0, close_timeout=2)
         self.port = self.server.socket.getsockname()[1]
@@ -839,8 +1358,9 @@ class _Provider:
         try:
             while True:
                 self.turns.append(json.loads(connection.recv(timeout=10)))
-                if self.frames is not None:
-                    for frame in self.frames:
+                frames = self.each[len(self.turns) - 1] if self.each is not None else self.frames
+                if frames is not None:
+                    for frame in frames:
                         connection.send(frame if isinstance(frame, (str, bytes)) else json.dumps(frame))
                     continue
                 if self.last:
@@ -902,9 +1422,61 @@ def test_a_call_held_at_the_turns_last_frame_is_recorded_stopped(tmp_path):
     assert row["leftovers"] == {"ambiguous": 1}
 
 
+def test_a_call_held_at_the_turns_last_frame_is_counted_once(tmp_path, monkeypatch):
+    """Task 15's parked finding (from P2-30): the turn held at its last frame was frozen twice, as it was sealed and
+    again as it was held, so the exchanges metric counted it twice and the engine's restores were asked twice. It is
+    counted once, stopped, and its conversation's restores are read once."""
+    heard: list[tuple[str, tuple[Any, ...]]] = []
+
+    class Metrics:
+        def masked(self, found):
+            heard.append(("masked", (found,)))
+
+        def exchange(self, agent, stopped):
+            heard.append(("exchange", (agent, stopped)))
+
+        def stop(self, agent):
+            heard.append(("stop", (agent,)))
+
+        def waiting(self, delta):
+            heard.append(("waiting", (delta,)))
+
+        def apps(self, operation, texts, values):
+            heard.append(("apps", (operation, texts, values)))
+
+    snapshots: list[bool] = []
+    real_snapshot = Recorder._snapshot
+
+    def counted_snapshot(self, read):
+        snapshots.append(True)
+        return real_snapshot(self, read)
+
+    monkeypatch.setattr(Recorder, "_snapshot", counted_snapshot)
+    metrics = Metrics()
+    unlisten = observe.listen(metrics)
+    try:
+        got, _, row, _ = _ws_turn(tmp_path, _Provider("Ettore", last=True), True)
+    finally:
+        unlisten()
+    assert got[-1]["type"] == "response.failed" and row["block_reason"] == "leftover-held"
+    told = [(name, args[1:]) for name, args in heard if name in ("exchange", "stop")]
+    assert told == [("exchange", (False,)), ("stop", ())]
+    assert len(snapshots) == 1
+
+
 def _ws_turn(tmp_path, provider: _Provider, hold: bool) -> tuple[list[dict[str, Any]], list[int], Any, _Provider]:
     """One turn of a WebSocket through the real gateway, recorder and store, to ``provider``: what the client got,
     whether the socket closed, the history's row."""
+    got, closed, rows, provider = _ws_turns(tmp_path, provider, hold)
+    return got[0], closed, rows[0], provider
+
+
+def _ws_turns(
+    tmp_path, provider: _Provider, hold: bool, turns: int = 1, *, stopped: bool | None = None
+) -> tuple[list[list[dict[str, Any]]], list[int], list[Any], _Provider]:
+    """``turns`` turns of one WebSocket through the real gateway, recorder and store, to ``provider``: what the client
+    got in each, whether the socket closed (waited for where the last turn is ``stopped``, by default under ``hold``),
+    the history's rows in the turns' order."""
     built = build(Config(ner="off", identity=IdentityConfig(enabled=False)), Vault(ROOT_KEY))
     mediator = Mediator(built.engine, built.verifier)
     mediator.leftovers = "hold" if hold else "report"
@@ -919,36 +1491,23 @@ def _ws_turn(tmp_path, provider: _Provider, hold: bool) -> tuple[list[dict[str, 
             upstreams=[Upstream("relay", "/relay", f"http://127.0.0.1:{provider.port}")],
         )
     )
-    got: list[dict[str, Any]] = []
+    each: list[list[dict[str, Any]]] = []
     closed: list[int] = []
     try:
         with (
             TestClient(app, base_url="http://127.0.0.1:5283") as client,
             client.websocket_connect("/relay/v1/responses", headers={"host": "127.0.0.1:5283"}) as socket,
         ):
-            socket.send_json({"type": "response.create", "model": "gpt-4o", "input": PEOPLE})
             try:
-                for _ in range(20):
-                    message = socket.receive()
-                    if message["type"] == "websocket.close":
-                        raise WebSocketDisconnect(message.get("code", 1000))
-                    if message.get("text") is None:  # a binary frame, passed on as it came
-                        got.append({"type": "binary", "bytes": message.get("bytes")})
-                        continue
-                    text = message["text"]
-                    try:
-                        event = json.loads(text)
-                    except ValueError:  # a frame that is no JSON, passed on as it came
-                        event = {"type": "not-json", "text": text}
-                    got.append(event)
-                    if event.get("type") in ("response.completed", "response.failed", "error"):
-                        break
-                if hold:
+                for _ in range(turns):
+                    each.append([])
+                    _ws_answer(socket, each[-1])
+                if hold if stopped is None else stopped:
                     socket.receive_json()  # the socket closes after the stop
             except Exception as exc:  # the close
                 closed.append(getattr(exc, "code", 0))
         assert recorder.drain(30)
-        [row] = store.list()[0]
+        rows = list(reversed(store.list()[0]))  # newest first there
     finally:
         provider.close()
         mediator.executor.shutdown(wait=True)
@@ -956,7 +1515,27 @@ def _ws_turn(tmp_path, provider: _Provider, hold: bool) -> tuple[list[dict[str, 
         mediator.close()
         recorder.close()
         store.close()
-    return got, closed, row, provider
+    return each, closed, rows, provider
+
+
+def _ws_answer(socket, got: list[dict[str, Any]]) -> None:
+    """One turn asked on ``socket``: what the client got, up to the turn's end, put in ``got``."""
+    socket.send_json({"type": "response.create", "model": "gpt-4o", "input": PEOPLE})
+    for _ in range(20):
+        message = socket.receive()
+        if message["type"] == "websocket.close":
+            raise WebSocketDisconnect(message.get("code", 1000))
+        if message.get("text") is None:  # a binary frame, passed on as it came
+            got.append({"type": "binary", "bytes": message.get("bytes")})
+            continue
+        text = message["text"]
+        try:
+            event = json.loads(text)
+        except ValueError:  # a frame that is no JSON, passed on as it came
+            event = {"type": "not-json", "text": text}
+        got.append(event)
+        if event.get("type") in ("response.completed", "response.failed", "error"):
+            return
 
 
 # --- the Claude Code plugin -----------------------------------------------------------------------------------------

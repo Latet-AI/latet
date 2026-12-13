@@ -261,6 +261,30 @@ def test_the_recorder_reports_each_exchange_and_each_stop_whatever_the_history()
     metrics.close()
 
 
+def test_a_turn_held_after_it_was_counted_is_counted_stopped_once():
+    """A WebSocket turn sealed whole as its last frame came, counted then, and held at that frame (Ruling P2-30, Task
+    15's parked finding): its stop is counted, its exchange not again; one counted stopped already is not told again."""
+    metrics = Metrics()
+    unlisten = observe.listen(metrics)
+    try:
+        recorder = Recorder(None, history="off")
+        turn = Outcome(
+            {"originator": "codex_cli_rs"}, "openai", "/v1/responses", "ws", 0.0, SimpleNamespace(block_reason=None)
+        )
+        recorder.finish(turn)
+        Recorder.held(None, turn, "leftover-held")
+        refused = SimpleNamespace(block_reason="sensitive values would leave in clear")
+        other = Outcome({"user-agent": "claude-cli/2.1.300"}, "anthropic", "/v1/responses", "ws", 0.0, refused)
+        recorder.finish(other)
+        Recorder.held(None, other, "leftover-held")
+    finally:
+        unlisten()
+    assert turn.block_code == "leftover-held"
+    assert metrics.exchanges.value("codex") == 1 and metrics.stops.value("codex") == 1
+    assert metrics.exchanges.value("claude-code") == 1 and metrics.stops.value("claude-code") == 1
+    metrics.close()
+
+
 async def test_a_request_or_a_plugins_call_waiting_for_a_decision_is_counted_while_it_waits():
     metrics = Metrics()
     unlisten = observe.listen(metrics)

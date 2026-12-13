@@ -12,6 +12,50 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.18.1 (2026-12-14)
+
+Latet 0.18.1 corrects what 0.18.0 added: the check of an answer for fakes left in it, and what a company
+approval keeps. A server's tables stay the same
+([Server operations](../concepts/server-operations/#upgrading-and-adding-instances)).
+
+- **An item of an answer that has no ID is checked as the others are.** On the Responses API, the
+  one Codex speaks, a provider gives an ID to each item of its answer, a message or a tool call.
+  Some OpenAI-compatible providers give none, or an empty one, and Latet could not tell two such
+  items apart: after one sent in pieces, one sent whole went out unchecked, and so did a message
+  given only at the end of the answer. A place there where a fake may be left was not reported, and
+  under `leftovers: hold` a tool call with such a place reached the agent, and only then did the
+  answer fail. What could be left was a fake, a wrong value, never a real one. Latet now tells these
+  items apart by their place in the answer and by what they say. Under `hold`, in a conversation
+  that holds a fake, an item of a streamed answer with neither an ID nor a place (`output_index`)
+  stops the answer, as one Latet cannot check: with a provider that gives neither, every such answer
+  stops, and the rule to choose is `report`. The arguments a tool call gives whole at its end are
+  now checked too where they differ from those sent in pieces, with an ID or without: before, they
+  went out unchecked. See [Hold a tool call](../concepts/restoring-answers/#hold-a-tool-call).
+- **Codex over a WebSocket: turns that fail or are held.** A turn that failed in the middle of a
+  tool call's arguments passed as clean, though Latet could not check them, cut short: under
+  `leftovers: report`, the default, it is now reported `not-checked`. None of those arguments had
+  reached the agent, since Latet holds them until they are whole. The next turn on the same
+  connection could then be stopped at its end, for the call the failed turn had left open: nothing
+  of a failed turn is carried into the next one any more. A turn that `leftovers: hold` stopped at
+  its last event counted as two exchanges in a server's metrics (`latet_agent_exchanges_total`); it
+  now counts as one.
+- **The dashboard names both reasons why an answer could not be checked yet.** The card of an answer
+  stopped for that named only an upgrade, while a server still makes its vault's keys. It now also
+  names a vault's database that does not answer, and says when trying again helps.
+- **What an approval keeps no longer tells how many people met the part, with Latet Enterprise.**
+  Since 0.18.0 a company approval keeps, sealed, what its decision weighed, and the length of what
+  was sealed told whoever can read the database roughly how many people had met the new part. All of
+  them now take one size, 256 KiB: about 134 MiB for 512 approvals, the most a company has in force
+  at once (one that ended or was revoked keeps its space for 30 more days). An approval made by
+  0.18.0 works as before, and takes that size when the security team next renews it. An instance of
+  0.18.0 cannot renew an approval that 0.18.1 made or renewed (`not-renewable`): start every
+  instance with 0.18.1. Renewing an approval removed since the list was read now says that it is no
+  longer there (404), not that it cannot be renewed (409). See [Central
+  approvals](../enterprise/approvals/#new-in-requests).
+- **On a server, a small conversation with numbers of strict data mode waits for nobody.** After its
+  values changed, its answers waited behind the long answers of other people. They are now checked at
+  once, as those of any other small conversation are.
+
 ## 0.18.0 (2026-12-12)
 
 Latet 0.18.0 puts back the fakes a model rewrote, on every path, and reports where one may be left.

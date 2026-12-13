@@ -180,8 +180,10 @@ def test_global_install_says_what_stays_and_what_is_left_alone(home, monkeypatch
     monkeypatch.setattr(agents_module, "_version", lambda exe: "1.0")
     monkeypatch.setattr(wrappers, "codex_version", lambda exe="codex": (0, 161, 0))
     monkeypatch.setattr(wrappers, "codex_uses_chatgpt", lambda exe="codex": False)
-    from latet.service import autostart, daemon
+    from latet.service import autostart, daemon, ports
 
+    # The port below is free whatever this computer holds: Windows reserves ranges of its own for a while.
+    monkeypatch.setattr(ports, "probe", lambda port: ports.PortState(port, True, "free"))
     monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False, port=port or 5283))
     monkeypatch.setattr(daemon, "start", lambda: SimpleNamespace(running=False, port=5283))
     monkeypatch.setattr(autostart, "install", lambda: None)
@@ -212,8 +214,10 @@ def test_agents_apply_and_global_install_say_a_codex_that_ignores_config_toml_is
     monkeypatch.setattr(agents_module, "_version", lambda exe: "codex-cli 0.110.0")
     monkeypatch.setattr(wrappers, "codex_version", lambda exe="codex": (0, 110, 0))
     monkeypatch.setattr(wrappers, "codex_uses_chatgpt", lambda exe="codex": False)
-    from latet.service import autostart, daemon
+    from latet.service import autostart, daemon, ports
 
+    # The port below is free whatever this computer holds: Windows reserves ranges of its own for a while.
+    monkeypatch.setattr(ports, "probe", lambda port: ports.PortState(port, True, "free"))
     monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False, port=port or 5283))
     monkeypatch.setattr(daemon, "start", lambda: SimpleNamespace(running=False, port=5283))
     monkeypatch.setattr(autostart, "install", lambda: None)

@@ -912,9 +912,9 @@
       },
       "heldUnread": {
         "title": "Arrêtée : Latet n'a pas pu vérifier la réponse",
-        "happened": "Latet a envoyé la requête avec ses valeurs masquées, et le modèle a répondu. Latet n'a pas pu vérifier la réponse, ou l'un de ses appels d'outil, en entier : il n'a pas pu la lire, ou ne pouvait pas encore la vérifier (après une mise à niveau, tant qu'un serveur crée encore les clés de son coffre-fort). Votre règle pour ces appels est Bloquer, Latet a donc arrêté la réponse à cet endroit, avant que ce qu'il n'a pas pu vérifier n'atteigne l'agent.",
+        "happened": "Latet a envoyé la requête avec ses valeurs masquées, et le modèle a répondu. Latet n'a pas pu vérifier la réponse, ou l'un de ses appels d'outil, en entier : il n'a pas pu la lire, ou ne pouvait pas encore la vérifier (après une mise à niveau, tant qu'un serveur crée encore les clés de son coffre-fort, ou tant que la base de données du coffre-fort ne répond pas). Votre règle pour ces appels est Bloquer, Latet a donc arrêté la réponse à cet endroit, avant que ce qu'il n'a pas pu vérifier n'atteigne l'agent.",
         "meant": "Ce qui venait après cet endroit n'est pas parvenu à l'agent, qui a reçu une erreur nommant le motif, jamais une valeur.",
-        "todo": "Si la réponse a été coupée, ou écrite sous une forme que Latet ne lit pas, demandez à l'agent de réessayer. Si Latet ne pouvait pas encore la vérifier, réessayer n'aide qu'une fois la vérification possible : après une mise à niveau, une fois que le serveur a créé les clés de son coffre-fort. Si ces arrêts vous gênent, choisissez Signaler sur la page Règles : une telle réponse continue alors, signalée comme non vérifiée."
+        "todo": "Si la réponse a été coupée, ou écrite sous une forme que Latet ne lit pas, demandez à l'agent de réessayer. Si Latet ne pouvait pas encore la vérifier, réessayer n'aide qu'une fois la vérification possible : après une mise à niveau, une fois que le serveur a créé les clés de son coffre-fort, ou une fois que la base de données du coffre-fort répond de nouveau. Si ces arrêts vous gênent, choisissez Signaler sur la page Règles : une telle réponse continue alors, signalée comme non vérifiée."
       },
       "other": {
         "title": "Non envoyée",

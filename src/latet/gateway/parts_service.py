@@ -54,6 +54,7 @@ from latet.gateway.approved_parts import (
     PartsAdmission,
     PartsScope,
     Weighed,
+    WeighedApart,
     approval_state,
     issued_counts,
     renewable,
@@ -703,10 +704,10 @@ class NewParts:
     async def weighed(self, row: ApprovedPart) -> Weighed:
         """What the decision of ``row``, an approval the index holds, weighed, whole (``PartsBackend.weighed``): read
         for the security team's renewal alone, never with the approvals. ``NotWeighed`` where nobody renews it (none
-        kept, overflowed, or not read whole as its record names it)."""
+        kept, overflowed, or not read whole as its record names it); ``ApprovalGone`` where it is kept no more."""
         return await self._backend.weighed(row)
 
-    async def renew_for_everyone(self, id: str, *, actor: str) -> bool:
+    async def renew_for_everyone(self, id: str, *, actor: str, weighed: Weighed | WeighedApart | None = None) -> bool:
         """An approval of any scope kept here renewed by ``actor``, who may (the caller says so: Latet Enterprise's
         security team, for the company's approvals and those it made for one person alone), for ``APPROVAL_DAYS`` of
         elapsed time from the backend's own time (granted anew then), its write naming ``actor``; then the approvals
@@ -716,7 +717,9 @@ class NewParts:
         suspended), nothing written, the approvals read again all the same. And only one that keeps what its decision
         weighed (``ApprovedPart.weighed``), as the index holds it and as its write finds it (``weighed``):
         ``NotWeighed`` for one made by 0.17.0 or earlier, or rewritten by such an instance meanwhile, or whose kept
-        inputs overflowed. False where no approval of that id is held."""
+        inputs overflowed, or whose record, as its write finds it, names other inputs than those the renewal weighed
+        (``weighed``: the ``ApprovedPart.weighed`` the caller read them under; the index's where not given). False
+        where no approval of that id is held."""
         row = self.approved.get(id)
         if row is None:
             return False
@@ -726,7 +729,8 @@ class NewParts:
             raise NotWeighed()
         ends = days_after(self._clock(), APPROVAL_DAYS)
         try:
-            found = await self._backend.renew(id, ends, actor=actor, active=True, weighed=True)
+            as_read = row.weighed if weighed is None else weighed
+            found = await self._backend.renew(id, ends, actor=actor, active=True, weighed=True, as_read=as_read)
         finally:  # read again whatever the write does: one it refused changed meanwhile, on another instance
             await self.refresh()
         return found is not None

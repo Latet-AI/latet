@@ -50,6 +50,7 @@ from latet.ee.server import settings_in
 from latet.gateway.approved_parts import (
     APPROVAL_ID,
     ISSUED_BY,
+    ApprovalGone,
     ApprovalsFull,
     ApprovedPart,
     NotRenewable,
@@ -856,7 +857,9 @@ class NewPartsApi:
         0.17.0 or earlier, or rewritten by such an instance, or whose kept inputs overflowed, or cannot be read whole
         as its record names them (nobody renews it; it ends, and a new card opens). Those inputs are read here, for
         this renewal alone (``NewParts.weighed``: the company's store keeps them apart, and no read of the approvals
-        fetches them); 503 ``unread`` where the store cannot be reached. ``{ok, ends}``; 404 for no approval of that
+        fetches them); 503 ``unread`` where the store cannot be reached, 404 where the approval is no longer kept
+        there (pruned since the list was read); the write renews it only while its record names the inputs read
+        here. ``{ok, ends}``; 404 for no approval of that
         id."""
         approval = request.path_params["approval"]
         if not APPROVAL_ID.fullmatch(approval):
@@ -877,6 +880,8 @@ class NewPartsApi:
             kept = await self.company.weighed(row)  # read now, for this renewal alone
         except NotWeighed:
             raise Refused(409, NOT_RENEWABLE, code="not-renewable") from None
+        except ApprovalGone:  # pruned since it was listed, on any instance
+            raise Refused(404, NO_APPROVAL) from None
         except Exception as exc:  # its words can name the database
             raise Refused(503, UNREAD, code="unread") from exc
         met_held = await self._renewal_weighed(who, me, row, kept)
@@ -887,7 +892,8 @@ class NewPartsApi:
             met_held(conn)
 
         company = self.company
-        done = await self._guarded(check, lambda: company.renew_for_everyone(approval, actor=me.id))
+        renewing = functools.partial(company.renew_for_everyone, approval, actor=me.id, weighed=row.weighed)
+        done = await self._guarded(check, renewing)  # the write re-checks the inputs ``kept`` was read under
         renewed = self.company.approved.get(approval)
         if not done or renewed is None:
             raise Refused(404, NO_APPROVAL)

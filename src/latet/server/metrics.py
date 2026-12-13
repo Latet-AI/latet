@@ -664,6 +664,9 @@ class Metrics:
         if stopped:
             self.stops.inc(agent)
 
+    def stop(self, agent: str) -> None:
+        self.stops.inc(agent)  # an exchange counted already, stopped since: not counted again
+
     def apps(self, operation: str, texts: int, values: int) -> None:
         self.apps_texts.inc(operation, amount=texts)  # an operation the set does not name: other
         self.apps_values.inc(operation, amount=values)
