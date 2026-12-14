@@ -134,7 +134,7 @@ Latet quita estas cabeceras de una petición antes de enviarla, sea cual sea el 
 | Claude Code, en el formato de Anthropic (Anthropic, Bedrock, Vertex, una pasarela de empresa) | `x-claude-code-agent-id` y `x-claude-code-parent-agent-id`, los ID de un subagente, que pueden contener su nombre; `x-claude-remote-session-id`, `x-claude-remote-container-id`, `x-claude-remote-session-origin` y `x-client-app`, que Claude Code copia de su entorno; `x-claude-code-prev-tool-durations`, una indicación para las pasarelas que nombra las herramientas ejecutadas (entre ellas los nombres propios de un servidor MCP); cualquier otra cabecera `x-claude-code-*`, que Latet todavía no nombra |
 | Bedrock: el SDK de AWS | `amz-sdk-*`, `x-amz-user-agent` |
 | Gemini: la biblioteca cliente de Google | `x-goog-api-client` |
-| Codex, en el formato de OpenAI y en el de ChatGPT | `x-codex-turn-metadata`, que contiene la ruta, los remotos y el commit de tu repositorio; `x-openai-subagent`, el tipo o una etiqueta libre de un subagente |
+| Codex, en el formato de OpenAI y en el de ChatGPT | `x-codex-turn-metadata`, que contiene la ruta, los remotos y el commit de tu repositorio; `x-openai-subagent`, el tipo o una etiqueta libre de un subagente; `x-codex-exclude` y `x-codex-exclude-stream-fields`, con las que Codex pide al proveedor que deje algunos campos fuera de su respuesta |
 
 Las cabeceras `x-latet-*` propias de Latet tampoco llegan nunca a un proveedor. Una credencial nunca
 se quita. En una petición que Latet solo comprueba (Claude Code, Bedrock, Vertex), el cuerpo sale byte

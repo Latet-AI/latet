@@ -18,10 +18,16 @@ modelli dei nomi, altri agenti, e la documentazione in altre lingue.
 
 ## 0.18.1 (2026-12-14)
 
-Latet 0.18.1 corregge ciò che la 0.18.0 ha aggiunto: il controllo dei valori fittizi rimasti in una
-risposta, e ciò che conserva un'approvazione dell'azienda. Le tabelle di un server restano uguali
+Latet 0.18.1 fa funzionare di nuovo Codex dalla 0.174 in poi, e corregge ciò che la 0.18.0 ha aggiunto:
+il controllo dei valori fittizi rimasti in una risposta, e ciò che conserva un'approvazione
+dell'azienda. Le tabelle di un server restano uguali
 ([Gestione del server](../concepts/server-operations/#aggiornare-e-aggiungere-istanze)).
 
+- **Codex dalla 0.174 in poi funziona di nuovo attraverso Latet.** Latet rifiutava ogni domanda che Codex
+  inviava a un modello dalla 0.174.0, la versione del 04-12-2026, per due header che non conosceva:
+  `x-codex-exclude` e `x-codex-exclude-stream-fields`, con cui Codex chiede al provider di lasciare
+  alcuni campi fuori dalla risposta. Ora Latet li toglie entrambi, e li conta nella dashboard come gli
+  altri header che toglie: così il provider invia la risposta intera, quella che Latet legge e controlla.
 - **Un elemento di una risposta senza ID viene controllato come gli altri.** Sulla Responses API, quella
   di Codex, un provider dà un ID a ogni elemento della sua risposta, un messaggio o una chiamata a uno
   strumento. Alcuni provider compatibili con OpenAI non ne danno, o ne danno uno vuoto, e Latet non

@@ -19,10 +19,16 @@ für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in wei
 
 ## 0.18.1 (2026-12-14)
 
-Latet 0.18.1 korrigiert, was 0.18.0 hinzugefügt hat: die Prüfung einer Antwort auf übrig gebliebene
-Ersatzwerte und das, was eine Freigabe des Unternehmens festhält. Die Tabellen eines Servers bleiben
-gleich ([Serverbetrieb](../concepts/server-operations/#aktualisieren-und-instanzen-hinzufügen)).
+Mit Latet 0.18.1 funktioniert Codex ab 0.174 wieder, und die Version korrigiert, was 0.18.0 hinzugefügt
+hat: die Prüfung einer Antwort auf übrig gebliebene Ersatzwerte und das, was eine Freigabe des
+Unternehmens festhält. Die Tabellen eines Servers bleiben gleich
+([Serverbetrieb](../concepts/server-operations/#aktualisieren-und-instanzen-hinzufügen)).
 
+- **Codex ab 0.174 funktioniert wieder über Latet.** Latet lehnte seit 0.174.0, der Version vom
+  04.12.2026, jede Frage ab, die Codex an ein Modell sendete, wegen zweier Header, die es nicht kannte:
+  `x-codex-exclude` und `x-codex-exclude-stream-fields`, mit denen Codex den Anbieter bittet, einige
+  Felder aus seiner Antwort wegzulassen. Latet entfernt jetzt beide und zählt sie im Dashboard wie die
+  anderen Header, die es entfernt. So sendet der Anbieter die ganze Antwort, die Latet liest und prüft.
 - **Ein Element einer Antwort ohne ID wird geprüft wie die anderen.** In der Responses API, die Codex
   spricht, gibt ein Anbieter jedem Element seiner Antwort, einer Nachricht oder einem Tool-Aufruf, eine
   ID. Manche OpenAI-kompatiblen Anbieter geben keine oder eine leere, und Latet konnte zwei solche

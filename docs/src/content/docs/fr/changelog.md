@@ -20,10 +20,17 @@ langues.
 
 ## 0.18.1 (2026-12-14)
 
-Latet 0.18.1 corrige ce que la 0.18.0 a ajouté : la vérification des valeurs factices restées dans une
-réponse, et ce que garde une approbation de l'entreprise. Les tables d'un serveur restent les mêmes
+Latet 0.18.1 fait de nouveau fonctionner Codex à partir de la 0.174, et corrige ce que la 0.18.0 a
+ajouté : la vérification des valeurs factices restées dans une réponse, et ce que garde une approbation
+de l'entreprise. Les tables d'un serveur restent les mêmes
 ([Exploitation du serveur](../concepts/server-operations/#mettre-à-jour-et-ajouter-des-instances)).
 
+- **Codex fonctionne de nouveau à travers Latet à partir de la 0.174.** Latet refusait chaque question
+  que Codex envoyait à un modèle depuis la 0.174.0, la version du 04/12/2026, à cause de deux en-têtes
+  qu'il ne connaissait pas : `x-codex-exclude` et `x-codex-exclude-stream-fields`, par lesquels Codex
+  demande au fournisseur de laisser certains champs hors de sa réponse. Latet retire désormais les deux,
+  et les compte dans le tableau de bord comme les autres en-têtes qu'il retire : le fournisseur envoie
+  ainsi la réponse entière, celle que Latet lit et vérifie.
 - **Un élément d'une réponse sans identifiant est vérifié comme les autres.** Sur l'API Responses, celle
   de Codex, un fournisseur donne un identifiant à chaque élément de sa réponse, un message ou un appel
   d'outil. Certains fournisseurs compatibles OpenAI n'en donnent pas, ou en donnent un vide, et Latet ne

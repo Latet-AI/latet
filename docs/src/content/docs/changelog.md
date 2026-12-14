@@ -14,10 +14,15 @@ and the documentation in more languages.
 
 ## 0.18.1 (2026-12-14)
 
-Latet 0.18.1 corrects what 0.18.0 added: the check of an answer for fakes left in it, and what a company
-approval keeps. A server's tables stay the same
+Latet 0.18.1 makes Codex 0.174 and later work again, and corrects what 0.18.0 added: the check of an
+answer for fakes left in it, and what a company approval keeps. A server's tables stay the same
 ([Server operations](../concepts/server-operations/#upgrading-and-adding-instances)).
 
+- **Codex 0.174 and later work through Latet again.** Latet refused every question Codex sent to a
+  model since 0.174.0, the version of 2026-12-04, for two headers it did not know: `x-codex-exclude`
+  and `x-codex-exclude-stream-fields`, by which Codex asks the provider to leave some fields out of
+  its answer. Latet now takes both off, and counts them in the dashboard as it does the other headers
+  it takes off, so that the provider sends the whole answer, the one Latet reads and checks.
 - **An item of an answer that has no ID is checked as the others are.** On the Responses API, the
   one Codex speaks, a provider gives an ID to each item of its answer, a message or a tool call.
   Some OpenAI-compatible providers give none, or an empty one, and Latet could not tell two such

@@ -696,6 +696,7 @@ def test_an_undocumented_model_of_a_family_latet_reads_is_a_new_model(upstream, 
 # --- The agents' remaining headers, built from their sources' shapes (round 3) ---------------------------------
 
 # (target, header, a value of the shape its source makes, "named" or "removed", anchor)
+STREAM_FIELDS = "delta.sequence_number,reasoning.added.encrypted_content"
 SOURCE_ROWS = [
     ("anthropic", "x-claude-remote-session-id", "session_01AbCdEf", "removed", "env CLAUDE_CODE_REMOTE_SESSION_ID"),
     ("anthropic", "x-claude-remote-container-id", "container-7", "removed", "env CLAUDE_CODE_CONTAINER_ID"),
@@ -718,6 +719,12 @@ SOURCE_ROWS = [
     ("bedrock", "x-claude-code-prev-tool-durations", "mcp__acme-payroll__get_salary=12", "removed", "MCP names"),
     ("openai", "x-openai-subagent", "review", "removed", "subagent_header_value(): kinds or Other(label)"),
     ("chatgpt", "x-openai-subagent", "codex-guardian-reviewer", "removed", "SubAgentSource::Other(label)"),
+    # Codex 0.177.4 asks the provider to leave fields out of its stream, on every request and handshake.
+    ("openai", "x-codex-exclude", "tools", "removed", "0.177.4 build_responses_headers()"),
+    ("chatgpt", "x-codex-exclude", "tools,usage.attribution", "removed", "0.177.4 build_responses_headers()"),
+    ("openai", "x-codex-exclude-stream-fields", STREAM_FIELDS, "removed", "with_default_stream_exclusions()"),
+    ("chatgpt", "x-codex-exclude-stream-fields", STREAM_FIELDS, "removed", "with_default_stream_exclusions()"),
+    ("openai", "x-codex-exclude-stream-fields", "", "removed", "0.177.4: an empty value opts out"),
     ("openai", "x-codex-parent-thread-id", "019a4c2e-7d1b-7c3e-9f2a-6b5d4e3c2a1f", "named", "ThreadId"),
     ("chatgpt", "x-codex-turn-state", "eyJzdGlja3kiOiJyZWdpb24tMyJ9.opaque", "named", "provider's echoed token"),
     ("openai", "x-openai-memgen-request", "true", "named", "client.rs:797-800"),
@@ -777,6 +784,8 @@ def test_each_new_named_header_refuses_free_text_naming_itself(target, header, a
         ("gemini", "x-claude-remote-session-id"),
         ("anthropic", "x-codex-routing-hint"),  # Codex's on the OpenAI and ChatGPT families only
         ("gemini", "x-openai-subagent"),
+        ("anthropic", "x-codex-exclude"),
+        ("gemini", "x-codex-exclude-stream-fields"),
     ],
 )
 def test_the_new_headers_outside_their_families_stay_unknown(target, header):

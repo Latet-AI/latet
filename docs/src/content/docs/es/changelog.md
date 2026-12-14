@@ -18,10 +18,16 @@ Windows, tus propios modelos de nombres, más agentes, y la documentación en m�
 
 ## 0.18.1 (2026-12-14)
 
-Latet 0.18.1 corrige lo que añadió la 0.18.0: la comprobación de los valores ficticios que quedan en una
-respuesta, y lo que guarda una aprobación de la empresa. Las tablas de un servidor no cambian
+Latet 0.18.1 hace que Codex vuelva a funcionar desde la 0.174, y corrige lo que añadió la 0.18.0: la
+comprobación de los valores ficticios que quedan en una respuesta, y lo que guarda una aprobación de la
+empresa. Las tablas de un servidor no cambian
 ([Operación del servidor](../concepts/server-operations/#actualizar-y-añadir-instancias)).
 
+- **Codex vuelve a funcionar a través de Latet desde la 0.174.** Latet rechazaba cada pregunta que Codex
+  enviaba a un modelo desde la 0.174.0, la versión del 04/12/2026, por dos cabeceras que no conocía:
+  `x-codex-exclude` y `x-codex-exclude-stream-fields`, con las que Codex pide al proveedor que deje
+  algunos campos fuera de su respuesta. Ahora Latet quita las dos, y las cuenta en el panel como las
+  demás cabeceras que quita: así el proveedor envía la respuesta entera, la que Latet lee y comprueba.
 - **Un elemento de una respuesta sin ID se comprueba como los demás.** En la API Responses, la de Codex,
   un proveedor da un ID a cada elemento de su respuesta, un mensaje o una llamada a una herramienta.
   Algunos proveedores compatibles con OpenAI no dan ninguno, o dan uno vacío, y Latet no distinguía dos
