@@ -912,9 +912,9 @@
       },
       "heldUnread": {
         "title": "Fermata: Latet non ha potuto controllare la risposta",
-        "happened": "Latet ha inviato la richiesta con i valori mascherati, e il modello ha risposto. Latet non ha potuto controllare per intero la risposta, o una sua chiamata a uno strumento: non ha potuto leggerla, oppure non poteva ancora controllarla (dopo un aggiornamento, mentre un server crea ancora le chiavi della sua cassaforte). La tua regola per queste chiamate è Blocca, quindi Latet ha fermato la risposta lì, prima che quello che non ha potuto controllare arrivasse all'agente.",
+        "happened": "Latet ha inviato la richiesta con i valori mascherati, e il modello ha risposto. Latet non ha potuto controllare per intero la risposta, o una sua chiamata a uno strumento: non ha potuto leggerla, oppure non poteva ancora controllarla (dopo un aggiornamento, mentre un server crea ancora le chiavi della sua cassaforte, oppure mentre il database della cassaforte non risponde). La tua regola per queste chiamate è Blocca, quindi Latet ha fermato la risposta lì, prima che quello che non ha potuto controllare arrivasse all'agente.",
         "meant": "Quello che veniva dopo quel punto non è arrivato all'agente, che ha ricevuto un errore con il motivo, mai con un valore.",
-        "todo": "Se la risposta è stata interrotta, o scritta in una forma che Latet non legge, chiedi all'agente di riprovare. Se Latet non poteva ancora controllarla, riprovare serve solo quando il controllo può girare: dopo un aggiornamento, quando il server ha creato le chiavi della sua cassaforte. Se questi stop ti intralciano, scegli Segnala in Regole: una risposta così allora prosegue, segnalata come non controllata."
+        "todo": "Se la risposta è stata interrotta, o scritta in una forma che Latet non legge, chiedi all'agente di riprovare. Se Latet non poteva ancora controllarla, riprovare serve solo quando il controllo può girare: dopo un aggiornamento, quando il server ha creato le chiavi della sua cassaforte, oppure quando il database della cassaforte risponde di nuovo. Se questi stop ti intralciano, scegli Segnala in Regole: una risposta così allora prosegue, segnalata come non controllata."
       },
       "other": {
         "title": "Non inviata",

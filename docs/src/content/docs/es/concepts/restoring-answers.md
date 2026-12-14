@@ -204,13 +204,15 @@ tamaños e identificadores:
 - **`name-part`** lee las personas que se mostraron a la conversación, nunca a nadie más, e informa de una
   parte que es una palabra corriente solo donde esa persona estaba en la petición a la que responde la
   respuesta.
-- **`not-checked`** cubre una respuesta, o el resto de una, que Latet no pudo leer mientras la petición
-  llevaba un valor ficticio: un tipo de contenido que no es ni un flujo de eventos ni JSON, un JSON que
-  no se analiza, un evento o una trama de WebSocket que no se analiza, un flujo que termina en medio de
-  un evento. Cubre también una conversación cuya caja fuerte no se pudo consultar: un almacén del
-  servidor que no respondió cuando se juzgaban los valores ficticios de la conversación, o una
-  dirección cuyo dominio no pudo buscar. Un texto que Latet deja pasar sin leerlo nunca se da por
-  limpio.
+- **`not-checked`** cubre una respuesta, o el resto de una, que Latet no pudo leer mientras la
+  petición llevaba un valor ficticio: un tipo de contenido que no es ni un flujo de eventos ni JSON,
+  un JSON que no se analiza, un evento o una trama de WebSocket que no se analiza, un flujo que
+  termina en medio de un evento. Cubre también una conversación cuya caja fuerte no se pudo
+  consultar: un almacén del servidor que no respondió cuando se juzgaban los valores ficticios de la
+  conversación, o una dirección cuyo dominio no pudo buscar. Con `hold` cubre un elemento de una
+  respuesta de Responses en streaming que no da ni un ID ni su lugar en la respuesta
+  (`output_index`), porque Latet no puede distinguirlo de otro. Un texto que Latet deja pasar sin
+  leerlo nunca se da por limpio.
 
 **Números en el JSON de una llamada.** Un valor ficticio que el modelo escribió como número JSON en los
 argumentos de una llamada a una herramienta (a través de la puerta de enlace) o en la entrada de una

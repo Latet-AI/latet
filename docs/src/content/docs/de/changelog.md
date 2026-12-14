@@ -17,6 +17,62 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.18.1 (2026-12-14)
+
+Mit Latet 0.18.1 funktioniert Codex ab 0.174 wieder, und die Version korrigiert, was 0.18.0 hinzugefügt
+hat: die Prüfung einer Antwort auf übrig gebliebene Ersatzwerte und das, was eine Freigabe des
+Unternehmens festhält. Die Tabellen eines Servers bleiben gleich
+([Serverbetrieb](../concepts/server-operations/#aktualisieren-und-instanzen-hinzufügen)).
+
+- **Codex ab 0.174 funktioniert wieder über Latet.** Latet lehnte seit 0.174.0, der Version vom
+  04.12.2026, jede Frage ab, die Codex an ein Modell sendete, wegen zweier Header, die es nicht kannte:
+  `x-codex-exclude` und `x-codex-exclude-stream-fields`, mit denen Codex den Anbieter bittet, einige
+  Felder aus seiner Antwort wegzulassen. Latet entfernt jetzt beide und zählt sie im Dashboard wie die
+  anderen Header, die es entfernt. So sendet der Anbieter die ganze Antwort, die Latet liest und prüft.
+- **Ein Element einer Antwort ohne ID wird geprüft wie die anderen.** In der Responses API, die Codex
+  spricht, gibt ein Anbieter jedem Element seiner Antwort, einer Nachricht oder einem Tool-Aufruf, eine
+  ID. Manche OpenAI-kompatiblen Anbieter geben keine oder eine leere, und Latet konnte zwei solche
+  Elemente nicht auseinanderhalten: Nach einem, das in Stücken kam, ging eines, das ganz kam, ungeprüft
+  hinaus, ebenso eine Nachricht, die erst am Ende der Antwort kam. Eine Stelle darin, an der ein
+  Ersatzwert übrig sein kann, wurde nicht gemeldet, und unter `leftovers: hold` erreichte ein
+  Tool-Aufruf mit einer solchen Stelle den Agenten, und erst danach schlug die Antwort fehl. Übrig
+  bleiben konnte ein Ersatzwert, also ein falscher Wert, nie ein echter. Latet unterscheidet diese
+  Elemente jetzt nach ihrem Platz in der Antwort und nach ihrem Inhalt. Unter `hold` stoppt in einer
+  Unterhaltung mit einem Ersatzwert ein Element einer gestreamten Antwort ohne ID und ohne Platz
+  (`output_index`) die Antwort, weil Latet es nicht prüfen kann: Bei einem Anbieter, der beides nicht
+  angibt, stoppt jede solche Antwort, und die passende Regel ist `report`. Auch die Argumente, die ein
+  Tool-Aufruf am Ende als Ganzes angibt, werden jetzt geprüft, wenn sie von den in Stücken gesendeten
+  abweichen, mit oder ohne ID: Bisher gingen sie ungeprüft hinaus. Siehe [Einen Tool-Aufruf
+  anhalten](../concepts/restoring-answers/#einen-tool-aufruf-anhalten).
+- **Codex über einen WebSocket: Runden, die fehlschlagen oder angehalten werden.** Eine Runde, die
+  mitten in den Argumenten eines Tool-Aufrufs fehlschlug, galt als sauber, obwohl Latet die
+  abgebrochenen Argumente nicht prüfen konnte: Mit `leftovers: report`, der Voreinstellung, wird sie
+  jetzt als `not-checked` gemeldet. Den Agenten hatte keines dieser Argumente erreicht, denn Latet hält
+  sie zurück, bis sie vollständig sind. Die nächste Runde derselben Verbindung konnte danach an ihrem
+  Ende gestoppt werden, wegen des Aufrufs, den die fehlgeschlagene Runde offen gelassen hatte: Jetzt
+  geht nichts von einer fehlgeschlagenen Runde in die nächste über. Eine Runde, die `leftovers: hold`
+  bei ihrem letzten Ereignis stoppte, zählte in den Metriken eines Servers
+  (`latet_agent_exchanges_total`) als zwei Austausche; jetzt zählt sie als einer.
+- **Das Dashboard nennt beide Gründe, aus denen eine Antwort noch nicht geprüft werden konnte.** Die
+  Karte einer deshalb gestoppten Antwort nannte nur ein Upgrade, solange ein Server die Schlüssel seines
+  Tresors noch erstellt. Sie nennt jetzt auch die Datenbank des Tresors, die nicht antwortet, und sagt,
+  wann ein neuer Versuch hilft.
+- **Was eine Freigabe festhält, verrät nicht mehr, wie viele Personen den Teil gesendet haben, mit Latet
+  Enterprise.** Seit 0.18.0 hält eine Freigabe des Unternehmens versiegelt fest, was ihre Entscheidung
+  geprüft hat, und die Länge des versiegelten Textes verriet jedem, der die Datenbank lesen kann,
+  ungefähr, wie viele Personen den neuen Teil gesendet hatten. Alle belegen jetzt dieselbe Größe,
+  256 KiB: etwa 134 MiB für 512 Freigaben, die Höchstzahl gleichzeitig geltender Freigaben eines
+  Unternehmens (eine abgelaufene oder widerrufene belegt ihren Platz noch 30 Tage). Eine Freigabe, die
+  0.18.0 erteilt hat, funktioniert wie bisher und bekommt diese Größe, wenn das Sicherheitsteam sie das
+  nächste Mal verlängert. Eine Instanz mit 0.18.0 kann eine Freigabe, die 0.18.1 erteilt oder verlängert
+  hat, nicht verlängern (`not-renewable`): Starten Sie jede Instanz mit 0.18.1. Wird eine Freigabe
+  verlängert, die seit dem Lesen der Liste entfernt wurde, lautet die Antwort jetzt, dass es sie nicht
+  mehr gibt (404), nicht, dass sie sich nicht verlängern lässt (409). Siehe [Zentrale
+  Freigaben](../enterprise/approvals/#neu-in-anfragen).
+- **Auf einem Server wartet eine kleine Unterhaltung mit Zahlen des strikten Datenmodus auf niemanden.**
+  Nach einer Änderung ihrer Werte warteten ihre Antworten hinter den langen Antworten anderer Personen.
+  Sie werden jetzt sofort geprüft, wie die jeder anderen kleinen Unterhaltung.
+
 ## 0.18.0 (2026-12-12)
 
 Latet 0.18.0 setzt die Ersatzwerte zurück, die ein Modell umgeschrieben hat, auf jedem Weg, und meldet,

@@ -881,9 +881,9 @@
       },
       "heldUnread": {
         "title": "Stopped: Latet could not check the answer",
-        "happened": "Latet sent the request with its values masked, and the model answered. Latet could not check the answer, or a tool call of it, whole: it could not read it, or could not check it yet (after an upgrade, while a server still makes its vault's keys). Your rule for such calls is Hold, so Latet stopped the answer there, before what it could not check reached the agent.",
+        "happened": "Latet sent the request with its values masked, and the model answered. Latet could not check the answer, or a tool call of it, whole: it could not read it, or could not check it yet (after an upgrade, while a server still makes its vault's keys, or while the vault's database does not answer). Your rule for such calls is Hold, so Latet stopped the answer there, before what it could not check reached the agent.",
         "meant": "What came after that point did not reach the agent, which got an error that names the reason, never a value.",
-        "todo": "If the answer was cut short, or written in a form Latet does not read, ask the agent to try again. If Latet could not check it yet, trying again helps only once the check can run: after an upgrade, once the server has made its vault's keys. If these stops get in your way, choose Report in Rules: such an answer then goes on, reported as not checked."
+        "todo": "If the answer was cut short, or written in a form Latet does not read, ask the agent to try again. If Latet could not check it yet, trying again helps only once the check can run: after an upgrade, once the server has made its vault's keys, or once the vault's database answers again. If these stops get in your way, choose Report in Rules: such an answer then goes on, reported as not checked."
       },
       "other": {
         "title": "Not sent",

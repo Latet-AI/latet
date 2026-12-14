@@ -127,6 +127,21 @@ CODEX_HEADERS = {
 }
 
 
+def test_codex_0_177_works_and_the_provider_leaves_nothing_out_of_its_stream():
+    """Codex 0.177.4 asks the provider to leave fields out of its stream (core/src/client.rs: x-codex-exclude,
+    x-codex-exclude-stream-fields). Latet refused every request of it for the two headers it did not know; it now takes
+    them off, so that the provider's stream holds every field Latet reads."""
+    asked = {
+        "x-codex-exclude": "tools",
+        "x-codex-exclude-stream-fields": "delta.sequence_number,reasoning.added.encrypted_content",
+    }
+    with gateway() as (client, transport, made, _mediator):
+        response = client.post("/openai/v1/responses", content=json.dumps(codex_body()), headers=CODEX_HEADERS | asked)
+        assert response.status_code == 200, response.text
+        assert counts(made) == (1, 1)
+        assert not {name.lower().decode() for name, _ in transport.sent[0].headers} & set(asked)
+
+
 def test_a_real_shaped_codex_body_leaves_without_its_client_metadata():
     body = codex_body()
     with gateway() as (client, transport, made, mediator):
@@ -660,9 +675,11 @@ async def test_websocket_handshake_removals_are_counted_once_the_provider_answer
         (b"x-codex-turn-metadata", TURN_METADATA.encode()),
         (b"x-codex-turn-state", b"opaque-routing-token"),
         (b"x-openai-subagent", b"review"),
+        (b"x-codex-exclude", b"tools"),
+        (b"x-codex-exclude-stream-fields", b"delta.sequence_number,reasoning.added.encrypted_content"),
     )
     async with socket_case(extra=extra) as case:
         assert len(case.handshakes) == 1
         sent = {name.lower() for name, _ in case.handshakes[0][1]}
-        assert not sent & {"x-codex-turn-metadata", "x-openai-subagent"} and "x-codex-turn-state" in sent
-        assert case.mediator.envelope_removed_headers == 2
+        assert not sent & {name.decode() for name, _ in extra if name != b"x-codex-turn-state"}
+        assert "x-codex-turn-state" in sent and case.mediator.envelope_removed_headers == 4

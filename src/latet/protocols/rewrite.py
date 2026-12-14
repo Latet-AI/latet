@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import bisect
 import copy
+import hashlib
 import json
 import logging
 import re
@@ -769,6 +770,9 @@ class _Stream:
         self.names: dict[Any, str] = {}
 
     def close(self) -> None:
+        for channel in self.channels.values():  # arguments never ended: what was kept of them goes (``finish``)
+            if channel.json_mode:
+                self.budget.release(channel.charge)
         self.channels.clear()
         self.names.clear()
 
@@ -1063,6 +1067,55 @@ def _input_of(item: dict[str, Any]) -> str | None:
     return None
 
 
+def _no_id(item_id: Any) -> bool:
+    """Whether ``item_id`` names no item: none, or an empty text, which some providers give every item (vLLM 0.10's
+    Responses stream)."""
+    return item_id is None or item_id == ""
+
+
+def _item_key(item_id: Any, output_index: Any) -> Any:
+    """What a Responses stream knows an item by: its id; with none, its place in the response's output (every event of
+    an item carries its ``output_index``, and `response.completed`'s ``output[i]`` is the item at ``i``), so that an
+    item with no id is never taken for another with none (Task 15's parked finding, review Important 1). An empty id is
+    none (``_no_id``). None where it gives neither: an item that cannot be told from another, checked wherever it is
+    met (fail closed)."""
+    if not _no_id(item_id):
+        return item_id
+    return ("index", output_index) if type(output_index) is int else None
+
+
+def _parts(item: dict[str, Any]) -> list[tuple[tuple[str, Any], str]]:
+    """The parts of a Responses item a check reads, each where a stream carries it (its channel's ``(sub, at)``: a
+    message's text by its ``content_index``, a call's input), with its text as given; a part with no text is none."""
+    if item.get("type") == "message":
+        content = item.get("content")
+        return [
+            (("content_index", at), part["text"])
+            for at, part in enumerate(content if isinstance(content, list) else [])
+            if isinstance(part, dict)
+            and part.get("type") in ("output_text", "text")
+            and isinstance(part.get("text"), str)
+            and part["text"]
+        ]
+    given = _input_of(item)
+    if given is None:
+        return []
+    itype = item.get("type")
+    sub = "args" if itype in ("function_call", "mcp_call") else "input" if itype == "custom_tool_call" else "action"
+    return [((sub, sub), given)]
+
+
+def _digest(text: str) -> bytes:
+    """What a text checked is kept as: its SHA-256, so that what an answer's items said is compared, never kept."""
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
+
+
+def _wire_at(key: Any) -> dict[str, Any]:
+    """Where an event Latet writes into the stream puts itself for the item ``key`` names (``_item_key``): its id, or
+    none and its place for an item known by its place alone."""
+    return {"item_id": None, "output_index": key[1]} if isinstance(key, tuple) else {"item_id": key}
+
+
 def restore_response_item(
     ctx: RestoreContext, item: dict[str, Any], remember: bool = False, *, whole: bool = False, checked: bool = False
 ) -> dict[str, Any]:
@@ -1106,19 +1159,19 @@ class ResponsesStream(_Stream):
         self.held: tuple[tuple, dict[str, Any], str] | None = None  # (channel, event, key)
         self.held_charge = 0
         self.seq_offset = 0
+        # Each of the three below knows an item by ``_item_key``: its id, or with none its place in the output.
         # The items a delta gave a block of: their blocks are checked as their channels end, an item's own end restoring
-        # them again unchecked (``restore_response_item``'s ``whole``).
+        # them again unchecked (``restore_response_item``'s ``whole``) where it says the same (``_met``).
         self.channelled: set[Any] = set()
-        # The items an `output_item.done` gave: under the rule "hold", the response's end checks only those it gives
-        # that were never seen (``_unseen``).
+        # The items an `output_item.done` gave: the response's end checks those it gives that were never seen
+        # (``_unseen``).
         self.seen: set[Any] = set()
-        # The tool calls whose input an event gave whole, no delta carrying it, checked there (a `.done`, or under the
-        # rule "hold" an `output_item.added`), by item id, with that input: a later event that gives the same input is
-        # not checked again, one that gives another (the whole after a part) is (re-review P2-42). A call with no id
-        # is never kept here: each event of one is checked.
-        self.whole_inputs: dict[Any, str] = {}
-        # The tool calls with no id an `output_item.done` gave, as given (``_unseen``, under the rule "report").
-        self.seen_unnamed: list[dict[str, Any]] = []
+        # What was checked of a tool call's input, and of any part of an item with no id: by ``(key, sub, at)``, its
+        # channel's key, the digest (``_digest``) of what it said last, given by deltas or whole. A later event that
+        # says the same there is not checked again; one that says another thing is (re-review P2-42, and re-review
+        # Important 1 of 0.18.1's Tasks 1 to 3). What is known by neither id nor place is never kept here: each event
+        # of it is checked.
+        self.checked_parts: dict[tuple[Any, str, Any], bytes] = {}
 
     def _emit_held(self, tail: str = "") -> list[dict[str, Any]]:
         if self.held is None:
@@ -1138,23 +1191,28 @@ class ResponsesStream(_Stream):
         delta (whether a digit follows is not known yet) and an exact one that needs a word's end are held so."""
         added: list[dict[str, Any]] = []
         for chan_key in [k for k, channel in self.channels.items() if not channel.json_mode]:
-            channel = self.channels.pop(chan_key)
-            tail = channel.flush()
-            channel.finish(self.ctx)
+            _, tail = self._end(chan_key)
             if not tail:
                 continue
             if self.held is not None and self.held[0] == chan_key:
                 _, event, key = self.held
                 event[key] = event[key] + tail
                 continue
-            item_id, sub, at = chan_key
+            item, sub, at = _wire_at(chan_key[0]), chan_key[1], chan_key[2]
             if sub == "content_index":
-                added.append(
-                    {"type": "response.output_text.delta", "item_id": item_id, "content_index": at, "delta": tail}
-                )
+                added.append({"type": "response.output_text.delta", **item, "content_index": at, "delta": tail})
             else:
-                added.append({"type": "response.custom_tool_call_input.delta", "item_id": item_id, "delta": tail})
+                added.append({"type": "response.custom_tool_call_input.delta", **item, "delta": tail})
         return added
+
+    def _end(self, chan_key: tuple[Any, str, Any]) -> tuple[str, str]:
+        """The channel ``chan_key`` ended and checked: all it was given, and what it still held back, restored."""
+        channel = self.channels.pop(chan_key)
+        said = "".join(channel.masked)
+        tail = channel.flush()
+        channel.finish(self.ctx)
+        self._keep(chan_key, said)
+        return said, tail
 
     def _renumber(self, event: dict[str, Any]) -> dict[str, Any]:
         if self.seq_offset and isinstance(event.get("sequence_number"), int):
@@ -1162,49 +1220,85 @@ class ResponsesStream(_Stream):
             event["sequence_number"] += self.seq_offset
         return event
 
-    def _ended_tools(self, item_id: Any = None, every: bool = False) -> list[dict[str, Any]]:
-        """Under the rule "hold" (fix round 1 of plan 2's Task 12a): the tool inputs still open of the item ``item_id``
+    def _ended_tools(self, item_key: Any = None, every: bool = False) -> list[dict[str, Any]]:
+        """Under the rule "hold" (fix round 1 of plan 2's Task 12a): the tool inputs still open of the item ``item_key``
         (of every item: ``every``) ended and checked now, as their own `.done` would end them, where a provider ends the
         item or the response without it: a call held then stops the answer at this event (``Guard.held``), and none of
         its input went out. What a clean one held goes out in the delta kept late, or in one of its own."""
         emitted: list[dict[str, Any]] = []
-        for chan_key in [k for k, c in self.channels.items() if c.tool and (every or k[0] == item_id)]:
-            channel = self.channels.pop(chan_key)
-            tail = channel.flush()
-            channel.finish(self.ctx)
+        for chan_key in [k for k, c in self.channels.items() if c.tool and (every or k[0] == item_key)]:
+            kind = "function_call_arguments" if self.channels[chan_key].json_mode else "custom_tool_call_input"
+            _, tail = self._end(chan_key)
             if self.held is not None and self.held[0] == chan_key:
                 emitted += self._emit_held(tail)
             elif tail:
-                kind = "function_call_arguments" if channel.json_mode else "custom_tool_call_input"
                 emitted += self._emit_held()
-                emitted.append({"type": f"response.{kind}.delta", "item_id": chan_key[0], "delta": tail})
+                emitted.append({"type": f"response.{kind}.delta", **_wire_at(chan_key[0]), "delta": tail})
         return emitted
 
-    def _unseen(self, item: Any) -> bool:
-        """Whether an item the response's end gives was never seen, so never checked: checked there under either rule
-        (final review, agent M3: checking changes no byte). A tool call with no id cannot be told from one seen before:
-        under the rule "hold" it is checked again, fail closed (Ruling P2-33); under "report", unless an item with no id
-        equal to it ended before, so that its places are not counted twice."""
+    def _unseen(self, item: Any, index: int) -> bool:
+        """Whether an item the response's end gives at ``index`` was never seen, so never checked: checked there under
+        either rule (final review, agent M3: checking changes no byte). An item is known by its id, or with none by its
+        place (``_item_key``: a message with no id given only there is checked, Task 15's parked finding); a tool call
+        with no id is checked again under the rule "hold" all the same, fail closed (Ruling P2-33)."""
         if not isinstance(item, dict):
             return False
-        item_id = item.get("id")
-        if item_id is None:
-            return item.get("type") in _TOOL_ITEMS and (self.ctx.holds or item not in self.seen_unnamed)
-        # A tool call checked whole before with this very input is not checked again; an item that gives no input (a
-        # message) is checked whenever it was not seen (re-review P2-44).
-        given = _input_of(item)
-        return (
-            item_id not in self.seen
-            and item_id not in self.channelled
-            and (given is None or self.whole_inputs.get(item_id) != given)
-        )
+        if _no_id(item.get("id")) and self.ctx.holds and item.get("type") in _TOOL_ITEMS:
+            return True
+        key = _item_key(item.get("id"), index)
+        parts = _parts(item)
+        if self._met(key, parts):
+            return False
+        # A message with an id, or an item that says nothing, is checked where no event gave it (re-review P2-44);
+        # what is compared by content, where nothing checked says the same: a provider may lay its end's items out
+        # otherwise than its stream.
+        return any(self._compared((key, *at)) for at, _ in parts) or key not in self.seen
+
+    def _compared(self, at: tuple[Any, str, Any]) -> bool:
+        """Whether the part ``at`` is passed over by what it says alone: a tool call's input, which no event may change
+        after its check, and any part of an item known by its place alone, as a provider may give one place to two
+        items. A message's text with an id is not: it is checked as its channel ends, and no rule holds it."""
+        return isinstance(at[0], tuple) or at[1] != "content_index"
+
+    def _met(self, key: Any, parts: list[tuple[tuple[str, Any], str]]) -> bool:
+        """Whether the item ``key``, which gives ``parts`` whole, was given by deltas or checked before, saying the
+        same where what it says is compared (``_compared``); else it is checked again, fail closed."""
+        if key is None:
+            return False
+        compared = [((key, *at), text) for at, text in parts if self._compared((key, *at))]
+        return all(self._was_checked(at, text) for at, text in compared) if compared else key in self.channelled
+
+    def _was_checked(self, at: tuple[Any, str, Any], text: str) -> bool:
+        """Whether the part ``at`` was checked saying ``text``, or is being given by deltas that say it so far: those
+        are checked as their channel ends. Not so a tool call's under the rule "hold", of which nothing goes out before
+        its check."""
+        channel = self.channels.get(at)
+        if channel is not None and not (channel.tool and self.ctx.holds) and "".join(channel.masked) == text:
+            return True
+        return at in self.checked_parts and self.checked_parts[at] == _digest(text)
+
+    def _keep(self, at: tuple[Any, str, Any], text: str) -> None:
+        """The part ``at`` checked, saying ``text``."""
+        if at[0] is not None and self._compared(at):
+            self.checked_parts[at] = _digest(text)
+
+    def _ending(self, at: tuple[Any, str, Any], text: Any) -> tuple[Any, str, Any]:
+        """The channel that the end of the part ``at``, which gives ``text`` whole, ends: its own; where it has none and
+        gives no id, the one of the place before, whose deltas, with no id either, said the same: vLLM 0.10.1 ends an
+        item at the place after the one it gave its deltas at. An end that says nothing tells no place from another."""
+        if text and at not in self.channels and isinstance(at[0], tuple):
+            before = (("index", at[0][1] - 1), *at[1:])
+            channel = self.channels.get(before)
+            if channel is not None and "".join(channel.masked) == text:
+                return before
+        return at
 
     def on_event(self, event: dict[str, Any]) -> list[dict[str, Any]] | None:
         etype = event.get("type", "")
         ended: list[dict[str, Any]] = []
         if self.ctx.holds:  # a call ended otherwise than by its `.done`: checked before anything of it goes out
             if etype == "response.output_item.done" and isinstance(event.get("item"), dict):
-                ended = self._ended_tools(event["item"].get("id"))
+                ended = self._ended_tools(_item_key(event["item"].get("id"), event.get("output_index")))
             elif etype in ("response.completed", "response.done", "response.incomplete"):
                 ended = self._ended_tools(every=True)
         if etype in ("response.completed", "response.done", "response.incomplete", "error") and any(
@@ -1213,13 +1307,15 @@ class ResponsesStream(_Stream):
             raise _unfinished()
         if etype in _RESPONSES_DELTAS:
             key, json_mode, sub = _RESPONSES_DELTAS[etype]
-            chan_key = (event.get("item_id"), sub, event.get(sub) if sub == "content_index" else sub)
+            item_key = _item_key(event.get("item_id"), event.get("output_index"))
+            chan_key = (item_key, sub, event.get(sub) if sub == "content_index" else sub)
             if chan_key not in self.channels:
-                name = self.names.get(event.get("item_id"), "")
+                name = self.names.get(item_key, "")
                 self.channels[chan_key] = _Channel(
                     self.ctx, json_mode, identity=chan_key, tool=sub != "content_index", name=name
                 )
-                self.channelled.add(event.get("item_id"))
+                if item_key is not None:  # one known by neither id nor place is checked again wherever it is met
+                    self.channelled.add(item_key)
             channel = self.channels[chan_key]
             out = dict(event)
             out[key] = channel.feed(event.get(key) or "")
@@ -1230,12 +1326,11 @@ class ResponsesStream(_Stream):
             return emitted
         if etype in _RESPONSES_DONE:
             key, json_mode, sub = _RESPONSES_DONE[etype]
-            chan_key = (event.get("item_id"), sub, event.get(sub) if sub == "content_index" else sub)
-            channel = self.channels.pop(chan_key, None)
+            item_key = _item_key(event.get("item_id"), event.get("output_index"))
+            own = (item_key, sub, event.get(sub) if sub == "content_index" else sub)
+            chan_key = self._ending(own, event.get(key))
             emitted: list[dict[str, Any]] = []
-            tail = channel.flush() if channel else ""
-            if channel:
-                channel.finish(self.ctx)
+            said, tail = self._end(chan_key) if chan_key in self.channels else (None, "")
             if self.held is not None and self.held[0] == chan_key:
                 emitted += self._emit_held(tail)
             else:
@@ -1247,29 +1342,33 @@ class ResponsesStream(_Stream):
                         synthetic["output_index"] = event["output_index"]
                     if sub == "content_index":
                         synthetic.update(output_index=event.get("output_index"), content_index=event.get(sub))
+                    if chan_key != own:
+                        synthetic.update(_wire_at(chan_key[0]))
                     if isinstance(event.get("sequence_number"), int):
                         synthetic["sequence_number"] = event["sequence_number"] + self.seq_offset
                         self.seq_offset += 1
                     emitted.append(synthetic)
             out = dict(event)
             if isinstance(event.get(key), str):
-                item_id = event.get("item_id")
-                value = event[key]
-                fresh = item_id is None or self.whole_inputs.get(item_id) != value
-                if channel is None and sub != "content_index" and item_id not in self.channelled and fresh:
-                    # A tool's input given whole in its own `.done`, no delta before it (final review, agent I1):
-                    # checked here, so that under the rule "hold" a call held stops the answer at this very event,
-                    # none of its input gone out; its item's end, giving the same input, restores it again unchecked.
-                    name = self.names.get(item_id, "")
+                value, tool = event[key], sub != "content_index"
+                # What its deltas said was checked as its channel ended. Checked here: a text its end gives otherwise;
+                # and a tool's input given whole in its own `.done`, no delta before it (final review, agent I1), so
+                # that under the rule "hold" a call held stops the answer at this very event, none of its input gone
+                # out. Its item's end, giving the same input, restores it again unchecked.
+                again = (
+                    said != value if said is not None else tool and not self._met(item_key, [((sub, own[2]), value)])
+                )
+                if again:
+                    name = self.names.get(item_key, "") if tool else ""
                     out[key] = (
                         self.ctx.json_block(value, name)
                         if json_mode
-                        else self.ctx.text_block(value, tool=True, name=name)
+                        else self.ctx.text_block(value, tool=tool, name=name)
                     )
-                    if item_id is not None:
-                        self.whole_inputs[item_id] = value
                 else:
-                    out[key] = self.ctx.json_text(event[key]) if json_mode else self.ctx.text(event[key])
+                    out[key] = self.ctx.json_text(value) if json_mode else self.ctx.text(value)
+                if again or chan_key != own:
+                    self._keep(own, value)
             emitted.append(self._renumber(out))
             return emitted
         ends = etype in ("response.completed", "response.done", "response.incomplete", "response.failed", "error")
@@ -1277,27 +1376,25 @@ class ResponsesStream(_Stream):
         emitted = ended + self._emit_held() + added
         out = event
         if etype in ("response.output_item.added", "response.output_item.done") and isinstance(event.get("item"), dict):
+            item_key = _item_key(event["item"].get("id"), event.get("output_index"))
             if _name(event["item"].get("name")):
-                self.names[event["item"].get("id")] = event["item"]["name"]
+                self.names[item_key] = event["item"]["name"]
             out = dict(event)
             done = etype.endswith(".done")
-            item_id = event["item"].get("id")
-            if done:
-                self.seen.add(item_id)
-                if item_id is None and event["item"].get("type") in _TOOL_ITEMS:
-                    self.seen_unnamed.append(event["item"])
-            given = _input_of(event["item"])
-            # Checked before with this very input (a `.done`, or the item as it was added): not checked again.
-            checked = item_id is not None and given is not None and self.whole_inputs.get(item_id) == given
-            whole = done and item_id not in self.channelled and not checked
-            if not done and self.ctx.holds and given is not None and item_id not in self.channelled and not checked:
-                # Under the rule "hold", a tool call whose item, as it is added, already carries its input (final
-                # review, agent I1): checked here, before any of it goes out; its end, or its `.done`, giving the same
-                # input restores it again unchecked, and another (the whole after a part) checks it again.
-                whole = True
-                if item_id is not None:
-                    self.whole_inputs[item_id] = given
-            out["item"] = restore_response_item(self.ctx, event["item"], remember=done, whole=whole, checked=checked)
+            if item_key is None and self.ctx.holds:  # an item that cannot be told from another: read as unread
+                self.ctx.unread()
+            if done and item_key is not None:
+                self.seen.add(item_key)
+            parts = _parts(event["item"])
+            met = self._met(item_key, parts)
+            # Under the rule "hold", a tool call whose item, as it is added, already carries its input is checked here
+            # too (final review, agent I1), before any of it goes out; its end, or its `.done`, giving the same input
+            # restores it again unchecked, and another (the whole after a part) checks it again.
+            whole = not met and (done or (self.ctx.holds and _input_of(event["item"]) is not None))
+            if whole:
+                for at, text in parts:
+                    self._keep((item_key, *at), text)
+            out["item"] = restore_response_item(self.ctx, event["item"], remember=done, whole=whole, checked=met)
         elif etype in ("response.content_part.added", "response.content_part.done") and isinstance(
             event.get("part"), dict
         ):
@@ -1313,7 +1410,10 @@ class ResponsesStream(_Stream):
                 out = dict(event)
                 out["response"] = {
                     **response,
-                    "output": [restore_response_item(self.ctx, i, whole=self._unseen(i)) for i in response["output"]],
+                    "output": [
+                        restore_response_item(self.ctx, item, whole=self._unseen(item, at))
+                        for at, item in enumerate(response["output"])
+                    ],
                 }
         out = self._renumber(out)
         if out is event and not emitted:
@@ -1334,8 +1434,7 @@ class ResponsesStream(_Stream):
         self.held_charge = 0
         self.channelled = set()
         self.seen = set()
-        self.whole_inputs = {}
-        self.seen_unnamed = []
+        self.checked_parts = {}
 
 
 def restore_response_body(ctx: RestoreContext, body: dict[str, Any]) -> dict[str, Any]:

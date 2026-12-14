@@ -11,7 +11,7 @@ import type { EngineInterface } from 'claude-code'
 
 const DEFAULT_BRIDGE = 'http://127.0.0.1:5283'
 // Kept equal to plugin.json and the Python package by the release check.
-const PLUGIN_VERSION = '0.18.0'
+const PLUGIN_VERSION = '0.18.1'
 const API = '/_latet/engine/v1/'
 // Tools whose arguments leave this machine (web, Anthropic-hosted connectors) or start another
 // model conversation: they keep the surrogates the model wrote.
@@ -572,7 +572,7 @@ function heldReasons(held: unknown): string[] | null {
  * with a place is reported, and held under the rule. Or, under the rule `leftovers: hold`, the reasons the daemon holds
  * it for: a place in it where a fake may be left, or a check of it that failed. A hold the plugin cannot read fails the
  * call, as a daemon that does not answer does. */
-async function restoreInput($, texts: string[], numbers: NumberLeaf[] = []): Promise<{ items: string[]; held: string[] | null }> {
+async function restoreInput($: EngineInterface, texts: string[], numbers: NumberLeaf[] = []): Promise<{ items: string[]; held: string[] | null }> {
   if (texts.length === 0 && numbers.length === 0) return { items: [], held: null }
   const checked = numbers.length > 0 ? { numbers: numbers.map((n) => n.text), exact: numbers.map((n) => n.exact) } : {}
   const result = await bridgeCall($, 'rehydrate', { items: texts, json: false, model: true, ...checked })

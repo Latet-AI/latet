@@ -206,12 +206,14 @@ dimensioni e identificativi:
   segnala una parte che è una parola comune solo dove quella persona era nella richiesta a cui
   risponde la risposta.
 - **`not-checked`** copre una risposta, o il resto di una, che Latet non ha potuto leggere mentre la
-  richiesta portava un valore fittizio: un tipo di contenuto che non è né un flusso di eventi né JSON,
-  un JSON che non si analizza, un evento o un frame WebSocket che non si analizza, un flusso che
-  finisce a metà di un evento. Copre anche una conversazione di cui non si è potuta interrogare la
-  cassaforte: un archivio del server che non ha risposto quando si giudicavano i valori fittizi della
-  conversazione, o un indirizzo di cui non si è potuto cercare il dominio. Il testo che Latet lascia
-  passare senza averlo letto non viene mai dato per pulito.
+  richiesta portava un valore fittizio: un tipo di contenuto che non è né un flusso di eventi né
+  JSON, un JSON che non si analizza, un evento o un frame WebSocket che non si analizza, un flusso
+  che finisce a metà di un evento. Copre anche una conversazione di cui non si è potuta interrogare
+  la cassaforte: un archivio del server che non ha risposto quando si giudicavano i valori fittizi
+  della conversazione, o un indirizzo di cui non si è potuto cercare il dominio. Con `hold` copre un
+  elemento di una risposta Responses in streaming che non dà né un ID né il suo posto nella risposta
+  (`output_index`), perché Latet non può distinguerlo da un altro. Il testo che Latet lascia passare
+  senza averlo letto non viene mai dato per pulito.
 
 **Numeri nel JSON di una chiamata.** Un valore fittizio che il modello ha scritto come numero JSON
 negli argomenti di una chiamata a uno strumento (attraverso il gateway) o nell'input di uno strumento

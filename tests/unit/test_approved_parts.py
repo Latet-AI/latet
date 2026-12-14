@@ -625,11 +625,25 @@ def test_what_an_approval_weighed_kept_apart_is_named_by_its_digest_alone():
     assert from_record(record) == apart and approved_parts.renewable(apart)
     assert approved_parts.kept_apart(apart) == (apart, None)  # a later write keeps nothing apart again
     assert approved_parts.weighed_opened(text, apart.weighed) == weighed
+    padded = approved_parts.weighed_padded(text)  # as the company's store seals it: one size, 256 KiB
+    assert len(padded) == approved_parts.WEIGHED_SIZE == 262_144 and padded.startswith(text.encode())
+    assert approved_parts.weighed_opened(padded.decode(), apart.weighed) == weighed
+    assert len(approved_parts.weighed_padded("x" * 20_000)) == approved_parts.WEIGHED_SIZE
+    assert len(approved_parts.weighed_padded("x" * 300_000)) == 2 * approved_parts.WEIGHED_SIZE
+    sealed_before = text + " " * (16_384 - len(text.encode()))  # as this release's first build sealed it: 16 KiB
+    assert approved_parts.weighed_opened(sealed_before, apart.weighed) == weighed
     other = approved_parts.weighed_text(approved_parts.weighed_kept({"u_emily": {"u_mark"}}, {}, {}, {}))
     overflowed = approved_parts.weighed_text(approved_parts.Weighed(overflowed=True))
     for wrong, named in (
         (other, apart.weighed),
         (text + " ", apart.weighed),
+        (sealed_before[:-1], apart.weighed),  # padded otherwise than exactly to a size it is sealed at
+        (sealed_before + " ", apart.weighed),
+        (padded.decode()[:-1], apart.weighed),
+        (padded.decode() + " ", apart.weighed),
+        (text + " " * (32_768 - len(text.encode())), apart.weighed),
+        (text + " " * (2 * 262_144 - len(text.encode())), apart.weighed),  # two of the size: never for this text
+        (padded.decode()[:-1] + "\t", apart.weighed),
         (overflowed, approved_parts.WeighedApart(_sha(overflowed))),
         ("[]", approved_parts.WeighedApart(_sha("[]"))),
         (json.dumps(record["weighed"]), approved_parts.WeighedApart(_sha(json.dumps(record["weighed"])))),

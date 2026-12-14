@@ -89,6 +89,14 @@ describe('an exchange the rule hold stopped', () => {
     expect(words).not.toContain(t('exchange.why.held.meant'))
   })
 
+  it('names, in its example of an answer not checked yet, both reasons: an upgrade and a vault that does not answer', () => {
+    for (const key of ['exchange.why.heldUnread.happened', 'exchange.why.heldUnread.todo']) {
+      const words = i18n.t(key, { lng: 'en' })
+      expect(words).toContain('upgrade')
+      expect(words).toContain("vault's database")
+    }
+  })
+
   it('says Blocked as a hold, never that nothing left', () => {
     const [blocked] = parseFlags(['blocked'])
     const held = text(render(h(FlagBadge, { flag: blocked!, held: true })))

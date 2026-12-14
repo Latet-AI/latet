@@ -193,12 +193,14 @@ A conversation is checked with rules sized for agents, which write logs, ports, 
   bare run of four or five digits of another kind is not reported.
 - **`name-part`** reads the people the conversation was shown, never anyone else, and reports a part
   that is an ordinary word only where that person was in the request the answer is to.
-- **`not-checked`** covers an answer, or the rest of one, that Latet could not read while the request
-  carried a fake: a content type that is neither a stream of events nor JSON, JSON that does not
-  parse, an event or a WebSocket frame that does not parse, a stream that ends in the middle of an
-  event. It also covers a conversation whose vault could not be asked: a server's store that did not
-  answer when the conversation's fakes were judged, or an address whose domain it could not look up.
-  Text Latet passes on unread is never answered clean.
+- **`not-checked`** covers an answer, or the rest of one, that Latet could not read while the
+  request carried a fake: a content type that is neither a stream of events nor JSON, JSON that does
+  not parse, an event or a WebSocket frame that does not parse, a stream that ends in the middle of
+  an event. It also covers a conversation whose vault could not be asked: a server's store that did
+  not answer when the conversation's fakes were judged, or an address whose domain it could not look
+  up. Under `hold`, it covers an item of a streamed Responses answer that gives neither an ID nor
+  its place in the answer (`output_index`), since Latet cannot tell it from another. Text Latet
+  passes on unread is never answered clean.
 
 **Numbers in a tool call's JSON.** A fake the model wrote as a JSON number in a tool call's arguments
 (through the gateway) or in a tool's input (Claude Code with the plugin) is never put back: the real

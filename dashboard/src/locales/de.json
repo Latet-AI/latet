@@ -881,9 +881,9 @@
       },
       "heldUnread": {
         "title": "Angehalten: Latet konnte die Antwort nicht prüfen",
-        "happened": "Latet hat die Anfrage mit maskierten Werten gesendet, und das Modell hat geantwortet. Latet konnte die Antwort oder einen ihrer Tool-Aufrufe nicht vollständig prüfen: Es konnte sie nicht lesen, oder es konnte sie noch nicht prüfen (nach einem Upgrade, solange ein Server die Schlüssel seines Tresors noch erstellt). Ihre Regel für solche Aufrufe ist Anhalten, daher hat Latet die Antwort dort gestoppt, bevor das, was es nicht prüfen konnte, den Agenten erreichte.",
+        "happened": "Latet hat die Anfrage mit maskierten Werten gesendet, und das Modell hat geantwortet. Latet konnte die Antwort oder einen ihrer Tool-Aufrufe nicht vollständig prüfen: Es konnte sie nicht lesen, oder es konnte sie noch nicht prüfen (nach einem Upgrade, solange ein Server die Schlüssel seines Tresors noch erstellt, oder solange die Datenbank des Tresors nicht antwortet). Ihre Regel für solche Aufrufe ist Anhalten, daher hat Latet die Antwort dort gestoppt, bevor das, was es nicht prüfen konnte, den Agenten erreichte.",
         "meant": "Was nach dieser Stelle kam, hat den Agenten nicht erreicht; er hat einen Fehler erhalten, der den Grund nennt, nie einen Wert.",
-        "todo": "Wurde die Antwort abgebrochen oder in einer Form geschrieben, die Latet nicht liest, bitten Sie den Agenten, es noch einmal zu versuchen. Konnte Latet sie noch nicht prüfen, hilft ein neuer Versuch erst, wenn die Prüfung laufen kann: nach einem Upgrade, sobald der Server die Schlüssel seines Tresors erstellt hat. Wenn Sie diese Stopps stören, wählen Sie unter Regeln Melden: Eine solche Antwort läuft dann weiter und wird als nicht geprüft gemeldet."
+        "todo": "Wurde die Antwort abgebrochen oder in einer Form geschrieben, die Latet nicht liest, bitten Sie den Agenten, es noch einmal zu versuchen. Konnte Latet sie noch nicht prüfen, hilft ein neuer Versuch erst, wenn die Prüfung laufen kann: nach einem Upgrade, sobald der Server die Schlüssel seines Tresors erstellt hat, oder sobald die Datenbank des Tresors wieder antwortet. Wenn Sie diese Stopps stören, wählen Sie unter Regeln Melden: Eine solche Antwort läuft dann weiter und wird als nicht geprüft gemeldet."
       },
       "other": {
         "title": "Nicht gesendet",

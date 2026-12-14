@@ -26,8 +26,8 @@ from websockets.sync.server import serve
 from latet.config import Config, IdentityConfig
 from latet.engine.build import build
 from latet.engine.masker import MaskReport
-from latet.engine.types import SlotKind
-from latet.engine.vault import Vault
+from latet.engine.types import EntityClass, SlotKind
+from latet.engine.vault import Entity, Vault
 from latet.gateway.app import GatewayConfig, create_app
 from latet.gateway.mediate import RESTORED_EVENTS_AT_ONCE, REWRITE, JSONTransform, Mediator, Prepared, SSETransform
 from latet.gateway.recorder import ResponseCapture
@@ -576,14 +576,24 @@ def test_an_event_stream_under_the_bound_is_restored_whole_whatever_its_encoding
 # --- one identity's answers and every other's -----------------------------------------------------------------------
 
 
-def _identity(values: int = 200):
-    """An identity's mediator and conversation, the conversation shown values of its vault (what its answers restore),
-    and a text with fakes in it, as the provider was sent it."""
+def _identity(values: int = 200, numbers: int = 0):
+    """An identity's mediator and conversation, the conversation shown values of its vault (what its answers restore)
+    and ``numbers`` `DATA` numbers of strict data mode (``vault.data_number``) besides, and a text with fakes in it, as
+    the provider was sent it."""
     built = build(Config(identity=IdentityConfig(enabled=False)), Vault(ROOT_KEY))
     mediator = Mediator(built.engine, built.verifier)
     session = built.engine.session("conv:answers")
     text = " ".join(f"ops{n}@acme-intra.it" for n in range(values))
-    return mediator, session, mediator.mask_value(text, SlotKind.USER_TEXT, session, MaskReport()).text
+    said = mediator.mask_value(text, SlotKind.USER_TEXT, session, MaskReport()).text
+    vault = built.engine.vault
+    shown = []
+    for n in range(numbers):
+        value, fake = f"{4500 + n}.25", f"{9974 + n}.76"
+        entity = Entity(vault.entity_id("DATA", value), "DATA", EntityClass.STRUCT, value, fake, 0, 0.0, "test", False)
+        vault.learn(entity)
+        shown.append(entity.id)
+    built.engine.show(session, shown)
+    return mediator, session, said
 
 
 def _tiny_events(said: str, count: int) -> bytes:
@@ -606,10 +616,14 @@ async def _relayed(transform, wire: bytes) -> bytes:
 
 
 @pytest.mark.timing
-async def test_one_identity_restoring_many_answers_leaves_another_identitys_small_answer_fast(monkeypatch):
+@pytest.mark.parametrize("numbers", [0, 3], ids=["values", "data-numbers"])
+async def test_one_identity_restoring_many_answers_leaves_another_identitys_small_answer_fast(monkeypatch, numbers):
     """An identity's answers are restored a bounded step at a time, one of its answers at a time on the event loop, the
     others waiting their turn: however many streams of tiny events it has, another identity's small answer waits for a
-    step or two, never for a step of each of its streams (16 such streams held every other identity seconds)."""
+    step or two, never for a step of each of its streams (16 such streams held every other identity seconds). The small
+    answer is checked on the loop, never sent to its engine's thread, whose turn waits behind the other identity's
+    steps (the public CI of 0.18.0): a conversation holding a few `DATA` numbers too (0.18.1's Task 5), whose tables
+    cost little more."""
     steps: list[tuple[str, int]] = []
     restore = SSETransform._events
 
@@ -619,7 +633,15 @@ async def test_one_identity_restoring_many_answers_leaves_another_identitys_smal
 
     monkeypatch.setattr(SSETransform, "_events", counted)
     heavy, session, said = _identity()
-    light, light_session, light_said = _identity(values=5)
+    light, light_session, light_said = _identity(values=5, numbers=numbers)
+    sent: list[str] = []
+    run = light.run
+
+    async def watched_run(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        sent.append(getattr(fn, "__name__", ""))
+        return await run(fn, *args, **kwargs)
+
+    monkeypatch.setattr(light, "run", watched_run)
     wire = _tiny_events(said[:20], 20_000)  # events of a few dozen bytes: each piece restored on the loop
     streams = [heavy.response_transform(Prepared(REWRITE, "chat", b"", session), "text/event-stream", "gzip")
                for _ in range(8)]  # fmt: skip
@@ -638,6 +660,7 @@ async def test_one_identity_restoring_many_answers_leaves_another_identitys_smal
         await asyncio.gather(*running, return_exceptions=True)
     assert b"[DONE]" in answer and not any(stream.stopped for stream in streams)
     assert max(count for who, count in steps if who == "heavy") <= RESTORED_EVENTS_AT_ONCE  # a bounded step
+    assert "run_pending" not in sent  # checked on the loop
     assert meanwhile <= 4  # a step or two of the heavy identity's, not one of each of its eight streams
     # The steps counted above are what holds; the clock only backs them up. 0.25 s went past on GitHub's Linux runner
     # (0.45 s), and a wait of a step of each stream was seconds.

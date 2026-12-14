@@ -208,13 +208,15 @@ ports, des tailles et des identifiants :
 - **`name-part`** lit les personnes qui ont été montrées à la conversation, jamais personne d'autre, et
   ne signale une partie qui est un mot ordinaire que là où cette personne était dans la requête à
   laquelle répond la réponse.
-- **`not-checked`** couvre une réponse, ou le reste d'une réponse, que Latet n'a pas pu lire alors que
-  la requête portait une valeur factice : un type de contenu qui n'est ni un flux d'événements ni du
-  JSON, un JSON qui ne s'analyse pas, un événement ou une trame WebSocket qui ne s'analyse pas, un flux
-  qui s'arrête au milieu d'un événement. Il couvre aussi une conversation dont le coffre-fort n'a pas
-  pu être interrogé : un stockage du serveur qui n'a pas répondu quand les valeurs factices de la
-  conversation étaient jugées, ou une adresse dont il n'a pas pu chercher le domaine. Un texte que
-  Latet laisse passer sans l'avoir lu n'est jamais donné pour propre.
+- **`not-checked`** couvre une réponse, ou le reste d'une réponse, que Latet n'a pas pu lire alors
+  que la requête portait une valeur factice : un type de contenu qui n'est ni un flux d'événements
+  ni du JSON, un JSON qui ne s'analyse pas, un événement ou une trame WebSocket qui ne s'analyse
+  pas, un flux qui s'arrête au milieu d'un événement. Il couvre aussi une conversation dont le
+  coffre-fort n'a pas pu être interrogé : un stockage du serveur qui n'a pas répondu quand les
+  valeurs factices de la conversation étaient jugées, ou une adresse dont il n'a pas pu chercher le
+  domaine. Avec `hold`, il couvre un élément d'une réponse Responses en streaming qui ne donne ni
+  identifiant ni place dans la réponse (`output_index`), car Latet ne peut pas le distinguer d'un
+  autre. Un texte que Latet laisse passer sans l'avoir lu n'est jamais donné pour propre.
 
 **Les nombres dans le JSON d'un appel d'outil.** Une valeur factice que le modèle a écrite comme nombre
 JSON dans les arguments d'un appel d'outil (par la passerelle) ou dans l'entrée d'un outil (Claude Code

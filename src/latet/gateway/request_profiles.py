@@ -264,6 +264,11 @@ _COMPACTIONS = frozenset({"auto", "manual", "reactive"})
 # Codex c1382380: x-openai-subagent is a subagent's kind or SubAgentSource::Other's free label (responses_metadata.rs:
 # 458-475), so removed.
 _CODEX_FREE = ("x-openai-subagent",)
+# Codex 0.177.4 core/src/client.rs (build_responses_headers, with_default_stream_exclusions) asks the provider to leave
+# fields out of its stream: "tools" and "usage.attribution" of the response, "delta.sequence_number" and
+# "reasoning.added.encrypted_content" of its events, or what a provider's http_headers names instead. Removed, so that
+# the stream holds every field Latet reads, whatever a later version asks to leave out.
+_CODEX_EXCLUSIONS = ("x-codex-exclude", "x-codex-exclude-stream-fields")
 # Codex c1382380 client.rs:2337-2352: x-codex-turn-state echoes the provider's own opaque sticky-routing token from the
 # turn's first answer, never the user's content: a base64url, hex or dotted token, at most 1024 characters.
 _TURN_STATE = re.compile(r"[A-Za-z0-9_.=-]{1,1024}")
@@ -280,8 +285,8 @@ FAMILY_REMOVABLE = {
     "gemini": ((), ("x-goog-api-client",)),
     # Codex c1382380 responses_metadata.rs:377-405: a compatibility copy of the body's client_metadata, holding the
     # repository's absolute path, its git remote URLs and HEAD (turn_metadata.rs:573-597). Never forwarded.
-    "openai": ((), ("x-codex-turn-metadata", *_CODEX_FREE)),
-    "chatgpt": ((), ("x-codex-turn-metadata", *_CODEX_FREE)),
+    "openai": ((), ("x-codex-turn-metadata", *_CODEX_FREE, *_CODEX_EXCLUSIONS)),
+    "chatgpt": ((), ("x-codex-turn-metadata", *_CODEX_FREE, *_CODEX_EXCLUSIONS)),
 }
 # Claude Code 2.1.316's gateway hint headers (CLAUDE_CODE_GATEWAY_HINT_HEADERS): a request class from its own mapping
 # (main, subagent, auxiliary, compaction, workflow) and a built-in agent's name, "custom" or "teammate".

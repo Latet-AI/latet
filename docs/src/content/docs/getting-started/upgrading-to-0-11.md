@@ -125,7 +125,7 @@ Latet takes these headers off a request before it sends it, whichever agent sent
 | Claude Code, in Anthropic's format (Anthropic, Bedrock, Vertex, a company gateway) | `x-claude-code-agent-id` and `x-claude-code-parent-agent-id`, a subagent's ids, which can carry its name; `x-claude-remote-session-id`, `x-claude-remote-container-id`, `x-claude-remote-session-origin` and `x-client-app`, which Claude Code copies from its environment; `x-claude-code-prev-tool-durations`, a gateway hint that names the tools that ran (an MCP server's own names among them); any other `x-claude-code-*` header, one Latet does not name yet |
 | Bedrock: the AWS SDK | `amz-sdk-*`, `x-amz-user-agent` |
 | Gemini: Google's client library | `x-goog-api-client` |
-| Codex, in OpenAI's format and ChatGPT's | `x-codex-turn-metadata`, which holds your repository's path, remotes and commit; `x-openai-subagent`, a subagent's kind or free label |
+| Codex, in OpenAI's format and ChatGPT's | `x-codex-turn-metadata`, which holds your repository's path, remotes and commit; `x-openai-subagent`, a subagent's kind or free label; `x-codex-exclude` and `x-codex-exclude-stream-fields`, by which Codex asks the provider to leave fields out of its answer |
 
 Latet's own `x-latet-*` headers never reach a provider either. A credential is never taken off. On a request
 Latet only checks (Claude Code, Bedrock, Vertex), the body leaves byte for byte: these headers are
@@ -600,7 +600,7 @@ all: a change to `config.yaml` would then apply without waiting for your approva
 put back the copy the upgrade to 0.11 took, which holds both files as they were before it:
 `latet upgrade --to` offers it as it goes back (it is in the data folder, in
 `backups/before-<version>-<time>`, named after the version installed, for example
-`before-0.18.0-…`). Without that copy (0.11 installed by the installer, which takes
+`before-0.18.1-…`). Without that copy (0.11 installed by the installer, which takes
 none), take the key out of both files before you go back: the `request_profile:` lines in
 `config.yaml`, and each `"request_profile": "…"` member in `config.reviewed.json`, keeping it valid
 JSON.

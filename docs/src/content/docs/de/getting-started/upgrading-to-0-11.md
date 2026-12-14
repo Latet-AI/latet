@@ -137,7 +137,7 @@ hat:
 | Claude Code, im Format von Anthropic (Anthropic, Bedrock, Vertex, ein Unternehmens-Gateway) | `x-claude-code-agent-id` und `x-claude-code-parent-agent-id`, die IDs eines Subagenten, die seinen Namen enthalten können; `x-claude-remote-session-id`, `x-claude-remote-container-id`, `x-claude-remote-session-origin` und `x-client-app`, die Claude Code aus seiner Umgebung übernimmt; `x-claude-code-prev-tool-durations`, ein Hinweis für Gateways, der die ausgeführten Tools nennt (darunter die eigenen Namen eines MCP-Servers); jeder andere `x-claude-code-*`-Header, den Latet nicht eigens nennt |
 | Bedrock: das AWS SDK | `amz-sdk-*`, `x-amz-user-agent` |
 | Gemini: die Clientbibliothek von Google | `x-goog-api-client` |
-| Codex, im Format von OpenAI und von ChatGPT | `x-codex-turn-metadata`, der Pfad, Remotes und Commit Ihres Repositorys enthält; `x-openai-subagent`, die Art oder eine freie Bezeichnung eines Subagenten |
+| Codex, im Format von OpenAI und von ChatGPT | `x-codex-turn-metadata`, der Pfad, Remotes und Commit Ihres Repositorys enthält; `x-openai-subagent`, die Art oder eine freie Bezeichnung eines Subagenten; `x-codex-exclude` und `x-codex-exclude-stream-fields`, mit denen Codex den Anbieter bittet, Felder aus seiner Antwort wegzulassen |
 
 Auch die eigenen `x-latet-*`-Header von Latet erreichen nie einen Anbieter. Zugangsdaten werden nie
 entfernt. Bei einer Anfrage, die Latet nur prüft (Claude Code, Bedrock, Vertex), verlässt der Body den
@@ -660,7 +660,7 @@ gäbe es keine freigegebenen Einstellungen: Eine Änderung an `config.yaml` wür
 Ihre Freigabe zu warten. Wenn Sie eines gewählt haben, spielen Sie die Kopie zurück, die das Upgrade
 auf 0.11 angelegt hat und die beide Dateien so enthält, wie sie vorher waren: `latet upgrade --to`
 bietet sie beim Zurückgehen an (sie liegt im Datenordner unter `backups/before-<Version>-<Zeit>`,
-benannt nach der installierten Version, zum Beispiel `before-0.18.0-…`). Ohne
+benannt nach der installierten Version, zum Beispiel `before-0.18.1-…`). Ohne
 diese Kopie (0.11 mit dem Installationsskript installiert, das keine anlegt) entfernen Sie den
 Schlüssel vor dem Zurückgehen aus beiden Dateien: die Zeilen `request_profile:` aus `config.yaml` und
 jedes Element `"request_profile": "…"` aus `config.reviewed.json`, sodass die Datei gültiges JSON bleibt.

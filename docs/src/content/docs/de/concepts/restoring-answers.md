@@ -214,12 +214,14 @@ und IDs schreiben:
   meldet einen Teil, der ein gewöhnliches Wort ist, nur dort, wo diese Person in der Anfrage war, auf
   die die Antwort folgt.
 - **`not-checked`** deckt eine Antwort oder ihren Rest ab, die Latet nicht lesen konnte, während die
-  Anfrage einen Ersatzwert trug: ein Inhaltstyp, der weder ein Ereignisstrom noch JSON ist, JSON, das
-  sich nicht parsen lässt, ein Ereignis oder ein WebSocket-Frame, das sich nicht parsen lässt, ein
-  Strom, der mitten in einem Ereignis endet. Es deckt auch eine Unterhaltung ab, deren Tresor nicht
-  gefragt werden konnte: ein Speicher des Servers, der nicht antwortete, als die Ersatzwerte der
-  Unterhaltung beurteilt wurden, oder eine Adresse, deren Domain er nicht nachschlagen konnte. Text,
-  den Latet ungelesen weitergibt, gilt nie als sauber.
+  Anfrage einen Ersatzwert trug: ein Inhaltstyp, der weder ein Ereignisstrom noch JSON ist, JSON,
+  das sich nicht parsen lässt, ein Ereignis oder ein WebSocket-Frame, das sich nicht parsen lässt,
+  ein Strom, der mitten in einem Ereignis endet. Es deckt auch eine Unterhaltung ab, deren Tresor
+  nicht gefragt werden konnte: ein Speicher des Servers, der nicht antwortete, als die Ersatzwerte
+  der Unterhaltung beurteilt wurden, oder eine Adresse, deren Domain er nicht nachschlagen konnte.
+  Unter `hold` deckt es ein Element einer gestreamten Responses-Antwort ab, das weder eine ID noch
+  seinen Platz in der Antwort (`output_index`) angibt, weil Latet es nicht von einem anderen
+  unterscheiden kann. Text, den Latet ungelesen weitergibt, gilt nie als sauber.
 
 **Zahlen im JSON eines Tool-Aufrufs.** Ein Ersatzwert, den das Modell als JSON-Zahl in die Argumente
 eines Tool-Aufrufs (über das Gateway) oder in die Eingabe eines Tools (Claude Code mit dem

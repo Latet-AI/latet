@@ -698,29 +698,57 @@ def _tables(scope: Iterable[Entity], regions: Sequence[str]) -> _Tables:
 
 # What the tables of a conversation's guard may be made of on the event loop, where a block of its answer is met there
 # before they are made (its entities changed since its request, or no request of it made them: ``Engine.ready_guard``;
-# ``rewrite.Guard``): TABLED_ON_LOOP entities at most, of TABLED_ON_LOOP_CHARS characters at most in all (their fakes
-# and values), none a `DATA` number (``vault.data_number``), whose rounded and cut forms cost by its decimals (32 of 30
-# decimals took 8 to 26 ms, of 100 decimals 73 ms). Measured at the bound for each type (32 entities of 64 characters,
-# one of 2,048, four of 512), the making holds the loop some 6 ms of work, 10 ms with a garbage collection in it: phone
-# numbers are the costliest (two readings of each by ``phonenumbers``), 32 of them 3.6 to 5.8 ms, written in escapes the
-# most; every other type (a person, a city, an organisation, an email, an IBAN, a card, a VAT number, an ID, a `DATA`
-# code or text, a custom value, a secret) 2.5 ms at most, most under 0.7 ms. The loop waits as long at most for the
-# engine's thread making the same tables (one making at a time: ``ConversationScope.tables``).
-# A conversation over them has its tables made on the engine's thread, as before. A block sent to that thread for so
-# little work waits for the thread to be given the interpreter while other identities' answers are restored on the loop,
-# a step of theirs after another (some 10 ms each for 256 tiny events): 0.2 ms of work held a small answer 20 to 140 ms.
+# ``rewrite.Guard``): TABLED_ON_LOOP entities at most, weighing TABLED_ON_LOOP_CHARS at most in all (``_weight``): the
+# characters of their fakes and values, and for a `DATA` number (``vault.data_number``) its rounded and cut forms
+# (``_shorter``, two at each precision shorter than its own), TABLED_FORM each and one more for each TABLED_FORM_CHARS
+# characters of them, the one search compiled of them past ONE_PASS_KEYS counted in (a form costs some 6 us; refused
+# whole before 0.18.1, 32 numbers of 30 decimals took 8 to 26 ms, of 100 decimals 73 ms, one of 3,000 decimals 284 ms).
+# Measured at the bound for each type (32 entities of 64 characters, one of 2,048, four of 512; `DATA` numbers of 4, 12
+# and 30 whole digits, 1 to 32 of them, each of the most decimals the bound lets them have, and mixed with phones), the
+# making holds the loop some 6 ms of work, 10 ms with a garbage collection in it: phone numbers are the costliest (two
+# readings of each by ``phonenumbers``), 32 of them 1.9 to 5.7 ms, written in escapes the most; `DATA` numbers 1.3 to
+# 3.6 ms, mixed with phones 2.3 ms at most; every other type (a person, a city, an organisation, an email, an IBAN, a
+# card, a VAT number, an ID, a `DATA` code or text, a custom value, a secret) 1.5 ms at most, most under 0.6 ms. The
+# loop waits as long at most for the engine's thread making the same tables (one making at a time:
+# ``ConversationScope.tables``). A conversation over them has its tables made on the engine's thread, as before. A block
+# sent to that thread for so little work waits for the thread to be given the interpreter while other identities'
+# answers are restored on the loop, a step of theirs after another (some 10 ms each for 256 tiny events): 0.2 ms of work
+# held a small answer 20 to 140 ms.
 TABLED_ON_LOOP = 32
 TABLED_ON_LOOP_CHARS = 2048
+TABLED_FORM = 4
+TABLED_FORM_CHARS = 64
+
+
+def _weight(entity: Entity) -> int:
+    """What making the tables of ``entity`` weighs, in characters (``TABLED_ON_LOOP_CHARS``): those of its fake and
+    value, and for a `DATA` number (``data_number``) its rounded and cut forms (``_shorter``), counted by its whole
+    digits and its decimals before any is made: two at each shorter precision at most, ``TABLED_FORM`` each, and one
+    more for each ``TABLED_FORM_CHARS`` characters they have in all."""
+    weight = len(entity.surrogate) + len(entity.original)
+    if weight > TABLED_ON_LOOP_CHARS:  # over the budget already: not read as a number (a long one costs its parse)
+        return weight
+    key = data_number(entity)
+    if key is None:
+        return weight
+    whole, _, decimals = key.partition(".")
+    forms = 2 * len(decimals)
+    # Kept `k` decimals of `d`, a form is the whole digits, a point and `k` decimals, cut and rounded (one more digit).
+    chars = forms * (len(whole) + 2) + len(decimals) * (len(decimals) - 1)
+    return weight + TABLED_FORM * forms + chars // TABLED_FORM_CHARS
 
 
 def light(entities: Sequence[Entity]) -> bool:
-    """Whether the tables of ``entities`` may be made on the event loop: ``TABLED_ON_LOOP`` entities at most, of
-    ``TABLED_ON_LOOP_CHARS`` characters at most in all, none a `DATA` number."""
+    """Whether the tables of ``entities`` may be made on the event loop: ``TABLED_ON_LOOP`` entities at most, weighing
+    ``TABLED_ON_LOOP_CHARS`` at most in all (``_weight``: a `DATA` number by its digits and decimals too)."""
     if len(entities) > TABLED_ON_LOOP:
         return False
-    if sum(len(entity.surrogate) + len(entity.original) for entity in entities) > TABLED_ON_LOOP_CHARS:
-        return False
-    return not any(data_number(entity) is not None for entity in entities)
+    weight = 0
+    for entity in entities:
+        weight += _weight(entity)
+        if weight > TABLED_ON_LOOP_CHARS:
+            return False
+    return True
 
 
 class ConversationScope(Sequence[Entity]):

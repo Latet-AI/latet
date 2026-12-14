@@ -138,7 +138,7 @@ Latet retire ces en-têtes d'une requête avant de l'envoyer, quel que soit l'ag
 | Claude Code, au format d'Anthropic (Anthropic, Bedrock, Vertex, une passerelle d'entreprise) | `x-claude-code-agent-id` et `x-claude-code-parent-agent-id`, les identifiants d'un sous-agent, qui peuvent contenir son nom ; `x-claude-remote-session-id`, `x-claude-remote-container-id`, `x-claude-remote-session-origin` et `x-client-app`, que Claude Code copie de son environnement ; `x-claude-code-prev-tool-durations`, une indication pour les passerelles qui nomme les outils exécutés (dont les noms propres d'un serveur MCP) ; tout autre en-tête `x-claude-code-*`, que Latet ne nomme pas encore |
 | Bedrock : le SDK d'AWS | `amz-sdk-*`, `x-amz-user-agent` |
 | Gemini : la bibliothèque cliente de Google | `x-goog-api-client` |
-| Codex, au format d'OpenAI et à celui de ChatGPT | `x-codex-turn-metadata`, qui contient le chemin, les remotes et le commit de votre dépôt ; `x-openai-subagent`, le type ou une étiquette libre d'un sous-agent |
+| Codex, au format d'OpenAI et à celui de ChatGPT | `x-codex-turn-metadata`, qui contient le chemin, les remotes et le commit de votre dépôt ; `x-openai-subagent`, le type ou une étiquette libre d'un sous-agent ; `x-codex-exclude` et `x-codex-exclude-stream-fields`, par lesquels Codex demande au fournisseur de laisser certains champs hors de sa réponse |
 
 Les en-têtes `x-latet-*` propres à Latet n'atteignent jamais un fournisseur non plus. Un identifiant
 n'est jamais retiré. Sur une requête que Latet ne fait que vérifier (Claude Code, Bedrock, Vertex), le
@@ -660,7 +660,7 @@ s'appliquerait alors sans attendre votre approbation. Si vous en avez choisi un,
 que la mise à jour vers la 0.11 a faite, qui contient les deux fichiers tels qu'ils étaient avant :
 `latet upgrade --to` la propose en revenant en arrière (elle se trouve dans le dossier de données,
 dans `backups/before-<version>-<heure>`, dont le nom reprend la version installée, par exemple
-`before-0.18.0-…`). Sans cette copie (la 0.11 installée par le script
+`before-0.18.1-…`). Sans cette copie (la 0.11 installée par le script
 d'installation, qui n'en fait aucune), retirez la clé des deux fichiers avant de revenir en arrière :
 les lignes `request_profile:` de `config.yaml`, et chaque membre `"request_profile": "…"` de
 `config.reviewed.json`, en le laissant en JSON valide.

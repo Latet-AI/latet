@@ -479,20 +479,28 @@ def _person(n: int, fake: str) -> Entity:
     return _entity(100 + n, "PERSON", f"Person{n} Real", fake)
 
 
+def _number(n: int, decimals: int) -> Entity:
+    """A `DATA` number of strict data mode of ``decimals`` decimals, its fake of as many."""
+    return _entity(
+        200 + n, "DATA", f"{4500 + n}." + "1" * decimals, f"{9974 + n}." + "7" * decimals, EntityClass.STRUCT
+    )
+
+
 @pytest.mark.parametrize(
     "scope",
     [
-        [MARIO, NUMBER],  # a `DATA` number: its rounded and cut forms cost by its decimals
+        [MARIO, _number(0, 300)],  # a `DATA` number of many decimals: its rounded and cut forms cost by them
+        [MARIO, *(_number(n, 30) for n in range(16))],  # `DATA` numbers whose forms are more than one search holds
         [_person(0, "Ettore " + "Zanardi " * 300)],  # past the characters a scope tabled on the loop holds
         [_person(n, f"Ettore Zanardi{n}") for n in range(33)],  # past the entities
     ],
-    ids=["data-number", "long-values", "many-entities"],
+    ids=["data-number-decimals", "data-numbers", "long-values", "many-entities"],
 )
 def test_a_small_conversation_whose_tables_cost_more_has_them_made_off_the_event_loop(monkeypatch, scope):
     """Fix round 1 of the fairness fix (its review's I1): what may be tabled on the loop is bounded by what the making
-    costs, not by the entities alone: 32 `DATA` numbers of 100 decimals took 73 ms there. A scope holding a `DATA`
-    number, or of more characters or entities than ``guard.light`` allows, has its blocks kept for the engine's thread,
-    `not-checked` until they are checked there."""
+    costs, not by the entities alone: 32 `DATA` numbers of 100 decimals took 73 ms there. A scope whose `DATA` numbers
+    weigh more than ``guard.light`` allows by their digits and decimals (0.18.1's Task 5), or of more characters or
+    entities, has its blocks kept for the engine's thread, `not-checked` until they are checked there."""
     made: list[bool] = []
     real = guard_module._tables
 
@@ -512,6 +520,24 @@ def test_a_small_conversations_tables_are_made_on_the_event_loop():
     guard = rewrite.Guard(ConversationScope([MARIO, LUCA, ACCOUNT, TOWN]), VAULT)
     _checked_on_a_loop(guard, ["Ettore wrote"])
     assert not guard.pending and [p.reason for p in guard.blocks[0].places] == ["name-part"]
+
+
+def test_a_small_conversation_holding_data_numbers_has_its_tables_made_on_the_event_loop(monkeypatch):
+    """0.18.1's Task 5: a conversation holding a few `DATA` numbers of a few decimals is weighed by what their rounded
+    and cut forms cost, not refused for holding one: its tables are made on the loop, its blocks checked there, a
+    number rounded reported (`9,975.78` for `9975.777777`), none sent to the engine's thread to wait its turn there."""
+    made: list[bool] = []
+    real = guard_module._tables
+
+    def watched(*args: Any) -> Any:
+        made.append(on_a_loop())
+        return real(*args)
+
+    monkeypatch.setattr(guard_module, "_tables", watched)
+    guard = rewrite.Guard(ConversationScope([MARIO, NUMBER, _number(0, 2), _number(1, 6), ACCOUNT]), VAULT)
+    _checked_on_a_loop(guard, ["Ettore wrote about 9,975.78", "and 9975.7778"])
+    assert made == [True] and not guard.pending
+    assert [[p.reason for p in block.places] for block in guard.blocks] == [["name-part", "number"], ["number"]]
 
 
 def test_tables_that_failed_to_be_made_are_not_made_again_on_the_event_loop(monkeypatch):

@@ -157,15 +157,16 @@ class ResponseFinalizer:
 
     def held(self, outcome: Outcome | None, code: str) -> None:
         """A turn sealed whole as its last frame came, then stopped at that frame by the rule "hold" (Ruling P2-30): its
-        request taken again, now that its answer's last blocks are checked, under ``code`` (stopped), its answer
-        omitted as one cut short. Nothing once its settlement began."""
+        request read again, now that its answer's last blocks are checked, under ``code`` (stopped), its answer
+        omitted as one cut short (``Recorder.held``: frozen once, as it was sealed, its exchange counted once). Nothing
+        once its settlement began."""
         if self.state != "SEALED" or outcome is None:
             return
         self.capture.omit("response-incomplete")
-        outcome.block_code = code
         outcome.error = self.capture.omission
         if self._recorder is not None:
-            self._request = self._recorder.freeze_request(outcome)
+            self._request = self._recorder.held(self._request, outcome, code)
+        outcome.block_code = code
 
     def rechecked(self, outcome: Outcome | None) -> None:
         """A turn sealed whole as its last frame came, whose last frame's own check then found blocks (a Responses item

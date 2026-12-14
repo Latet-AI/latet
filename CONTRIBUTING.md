@@ -65,7 +65,7 @@ uv run python scripts/gen_docs_anchors.py --check --root src/latet/docs
 uv run python scripts/check_docs_anchors.py --root src/latet/docs     # every dashboard link lands
 ```
 
-The check refuses a bundle above 30 MB zipped (it is about 24 MB with the Enterprise pages and their screenshots): the
+The check refuses a bundle above 40 MB zipped (it is about 30 MB with the Enterprise pages and their screenshots): the
 wheel carries it to every install. When new pages or pictures cross the limit, make the bundle lighter (pictures it can
 do without, as it does without the video) or raise `MAX_MB` in `scripts/check_docs_bundle.py` on purpose, saying why in
 the commit.
