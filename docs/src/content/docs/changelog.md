@@ -12,6 +12,30 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.18.2 (2026-12-17)
+
+Latet 0.18.2 corrects two ways in which a value could reach the provider in clear. A server's tables
+stay the same ([Server operations](../concepts/server-operations/#upgrading-and-adding-instances)).
+
+- **A value after a key a field rule names is read however it is written.** A `key=value` pair was
+  read only in a run of two or more on a line, and the final check read pairs the same way: a tool's
+  output holding only `pin=580274`, under a rule that makes `pin` secret, went out in clear. A key
+  that one of your field rules names, secret or masked, is now read alone too, and in the other ways a
+  value is written after a key, such as `pin = 580274`, `--pin 580274`, `pin: 580274` at the start of
+  a line, `os.environ["PIN"] = "580274"`, `<pin>580274</pin>` or JSON written inside a string; the
+  final check reads the same forms. A text of more than 2,000,000 characters is searched for these
+  keys too. Under a secret rule, code that uses the field's name can be read as its value, as
+  `string;` in the line `password: string;`: the page says how to avoid it. See [Field
+  rules](../concepts/production-data/#field-rules). Reported by
+  [@FusionOfFleshAndBone](https://github.com/FusionOfFleshAndBone).
+- **Claude Code: the summary of a compaction is masked.** Since Claude Code 2.1.350, the summary a
+  compaction leaves ends with the path of the session's transcript, which holds your user name on the
+  computer. The plugin let that summary through as it was, as the model's own text: the daemon's final
+  check then stopped the turn after `/compact` (in an interactive session, every later turn until
+  `/clear`), and a second compaction, which sends the history in a request of its own, sent the user
+  name to the provider in clear. The plugin now masks the summary as it masks the rest of a request,
+  and withholds it when the daemon cannot mask it.
+
 ## 0.18.1 (2026-12-14)
 
 Latet 0.18.1 makes Codex 0.174 and later work again, and corrects what 0.18.0 added: the check of an

@@ -16,6 +16,33 @@ Lo que viene después está en la [hoja de ruta](../roadmap/): un rechazo claro 
 las herramientas MCP enmascaradas antes de que Claude Code las lea, un instalador firmado para
 Windows, tus propios modelos de nombres, más agentes, y la documentación en más idiomas.
 
+## 0.18.2 (2026-12-17)
+
+Latet 0.18.2 corrige dos maneras en que un valor podía llegar en claro al proveedor. Las tablas de un
+servidor no cambian ([Operación del
+servidor](../concepts/server-operations/#actualizar-y-añadir-instancias)).
+
+- **Un valor tras una clave que nombra una regla de campo se lee, se escriba como se escriba.** Un par
+  `key=value` solo se leía en una serie de dos o más en una línea, y la comprobación final leía los
+  pares de la misma manera: la salida de una herramienta que solo contenía `pin=580274`, con una regla
+  que hace secreto `pin`, salía en claro. Una clave que nombra una de tus reglas de campo, secreta o
+  enmascarada, se lee ahora también aislada, y en las otras maneras de escribir un valor tras una
+  clave, como `pin = 580274`, `--pin 580274`, `pin: 580274` al principio de una línea,
+  `os.environ["PIN"] = "580274"`, `<pin>580274</pin>` o JSON escrito dentro de una cadena; la
+  comprobación final lee las mismas formas. En un texto de más de 2.000.000 de caracteres también se
+  buscan estas claves. Con una regla secreta, el código que usa el nombre del campo puede leerse como
+  su valor, como `string;` en la línea `password: string;`: la página explica cómo evitarlo. Consulta
+  [Reglas de campo](../concepts/production-data/#reglas-de-campo). Informado por
+  [@FusionOfFleshAndBone](https://github.com/FusionOfFleshAndBone).
+- **Claude Code: el resumen de una compactación se enmascara.** Desde Claude Code 2.1.350, el resumen
+  que deja una compactación termina con la ruta de la transcripción de la sesión, que contiene tu
+  nombre de usuario en el ordenador. El plugin dejaba pasar ese resumen tal cual, como texto del
+  modelo: la comprobación final del daemon detenía entonces el turno que sigue a `/compact` (en una
+  sesión interactiva, cada turno siguiente hasta `/clear`), y una segunda compactación, que envía el
+  historial en una petición propia, enviaba el nombre de usuario en claro al proveedor. El plugin
+  enmascara ahora el resumen como enmascara el resto de una petición, y lo retiene cuando el daemon no
+  puede enmascararlo.
+
 ## 0.18.1 (2026-12-14)
 
 Latet 0.18.1 hace que Codex vuelva a funcionar desde la 0.174, y corrige lo que añadió la 0.18.0: la

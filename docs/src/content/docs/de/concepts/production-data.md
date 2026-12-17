@@ -24,11 +24,17 @@ sagt, welche Werte darin stehen. Drei Dinge nutzen das:
 - **Tabellen:** psql, CSV, TSV und mit `;` getrennte, Markdown, HTML sowie die Tabellen im
   Accessibility-Snapshot eines Browsers (`columnheader`, `cell`) und mit Rahmenzeichen gezeichnete
   Tabellen (`console.table` von Node, der Unicode-Stil von psql).
-- **`key=value`-Paare:** zwei oder mehr in einer Zeile, wie in einem Log. Ein Wert ohne Anführungszeichen endet
-  am ersten Leerzeichen, außer eine Telefonnummer steht am Anfang: Deren Gruppen gehören dann dazu
-  (`phone=+39 347 123 4567`).
+- **`key=value`-Paare:** zwei oder mehr in einer Zeile, wie in einem Log. Einen Schlüssel, den eine
+  [Feldregel](#feldregeln) nennt, liest Latet auch allein und in den anderen Schreibweisen eines Werts
+  nach seinem Schlüssel, etwa `pin = 580274`, `--pin 580274`, `pin: 580274`, `<pin>580274</pin>`
+  oder JSON in einem String; ohne eine solche Regel bleibt ein einzelnes Paar Text, wie ein Satz, der
+  ein `=` enthält. Ein Wert ohne Anführungszeichen endet am ersten Leerzeichen, außer eine
+  Telefonnummer steht am Anfang: Deren Gruppen gehören dann dazu (`phone=+39 347 123 4567`).
 - **JSON:** ein ganzes Dokument Wert für Wert, jeder mit seinem Pfad (`items[].sku`); ein Fragment
   `"key": value` in anderem Text, etwa in einer Log-Zeile, anhand seines Schlüssels.
+
+Einen Text von mehr als 2.000.000 Zeichen liest Latet nicht nach Strukturen; die Schlüssel, die Ihre
+Feldregeln nennen, sucht es darin trotzdem.
 
 ## Geheime Spalten
 
@@ -240,6 +246,67 @@ Für ein Feld werden Ihre erste Regel, die darauf passt (zuerst Ihre Einstellung
 dann Ihre globalen Regeln), und die erste der `latet.yaml` des Projekts, die darauf passt,
 verglichen: Es gilt die strengere (geschwärzt, dann maskiert, dann im Klartext), bei gleicher
 Strenge Ihre.
+
+In einem Text findet eine Regel den Wert nach ihrem Schlüssel in jeder dieser Schreibweisen, allein
+in seiner Zeile oder inmitten von anderem Text:
+
+| Geschrieben als | Bei einer Regel für `pin` |
+| --- | --- |
+| Paar | `pin=580274`, `PIN='580274'`, `pin = "580274"`, `if pin == "580274"`, `pin := "580274"`, `PIN = b"580274"` |
+| Option eines Befehls | `--pin=580274`, `-pin=580274`, `--pin 580274`, `java -Dpin=580274` |
+| Schlüssel in Anführungszeichen oder eckigen Klammern | `os.environ["PIN"] = "580274"`, `config['pin'] = '580274'`, `{'pin': '580274'}`, `'pin' => '580274'` |
+| Schlüssel mit Doppelpunkt am Anfang einer Zeile | `pin: 580274`, `PIN:580274`, `- pin: "580274"  # monatlich`, `* PIN: 580274`, `1. PIN: 580274`, `**PIN:** 580274` |
+| JSON in einem String, mit `\` vor den Anführungszeichen | `{\"pin\": \"580274\"}`, `{\"pin\":580274}`, `{\\\"pin\\\": \\\"580274\\\"}`, `pin=\"580274\"` |
+| XML-Tag in einer Zeile | `<pin>580274</pin>`, `<cfg:pin type="code">580274</cfg:pin>` |
+
+Auch `export PIN=`, `$env:PIN=`, `$pin =`, das `?pin=` einer Webadresse und ein Attribut sind Paare,
+und einen Schlüssel mit einem Pfad (`printer.pin`) nennt die Regel über seinen letzten Teil, wie bei
+einem JSON-Schlüssel. Vor einem Schlüssel am Anfang einer Zeile dürfen seine Einrückung, das `- `
+einer Liste, ein Aufzählungszeichen von Markdown (`*`, `+`, `1.`), die Nummer, die ein Lesewerkzeug
+der Zeile gibt, und der Fettdruck von Markdown stehen; sein Wert reicht bis zum Ende der Zeile oder
+bis zu ihrem Kommentar. In einem JSON-String beginnen auch sein Anfang und ein als `\n`
+geschriebener Zeilenumbruch eine Zeile, und der Wert endet mit dem String oder mit seiner Zeile:
+`{"stdout": "pin: 580274"}`. Ein geschütztes Leerzeichen um das `=` oder den Doppelpunkt zählt als
+Leerzeichen. Bei einem String mit Präfix ist der String der Wert, das Präfix bleibt, wie es ist
+(`PIN = b"580274"`, `f'580274'`). Der Wert eines Tags reicht bis zu dem Tag, das ihn in derselben
+Zeile schließt; fehlt dieses, gilt das Wort direkt nach dem Tag als Wert (`<pin>580274` in einer
+abgeschnittenen Zeile). Einen Wert in Anführungszeichen mit `\` davor liest Latet nach einem
+Schlüssel, den eine Regel nennt, in jeder dieser Schreibweisen, wie im String eines Befehls
+(`pin=\"580274\"`). Wie ein Wert auch aussieht, er gehört der Regel: Bei einer Regel für `pin` wird
+auch das `int` von `pin: int` maskiert. Was nichts aussagt, behandelt Latet nicht als Wert, wie in
+jedem Feld: `null`, `None`, `nil`, `true`, `false`, `n/a` und Striche (`--`) bleiben im Klartext.
+Eine Regel, deren Name auch ein HTML-Element ist (`code`, `title`, `label`, `time`), maskiert den
+Text dieses Elements auch auf einer Webseite, wenn er in einer Zeile steht.
+
+Bei einer geheimen Regel können Code oder Text, die den Namen des Felds verwenden, etwa ein
+Listenpunkt, als dessen Wert gelesen werden. Bei einer geheimen Regel für `password` liest Latet in
+der Zeile `password: string;` eines TypeScript-Interfaces `string;` als Passwort; bei einer geheimen
+Regel für `code` liest es aus `<code>npm install</code>` den Text `npm install`; bei einer geheimen
+Regel für `token` liest es aus dem Listenpunkt `1. Token: copy it from the settings page` den Text
+`copy it from the settings page`. Von da an ist dieser Text ein Geheimnis, das Latet kennt: Er wird
+überall maskiert, wo er vorkommt, und eine Anfrage, die ihn noch im Klartext enthält, wird
+blockiert, auch in anderen Sitzungen. Um das zu vermeiden, benennen Sie die Regel enger
+(`db_password` statt `password`) oder lassen Sie das Feld maskiert statt geheim. Ist es schon
+geschehen, ändern Sie die Regel so und wählen Sie für den Wert auf der Seite **Tresor** *Vergessen*:
+Dann maskiert und blockiert Latet ihn nicht mehr.
+
+Manche Schreibweisen liest Latet nicht, mit Regel oder ohne: einen YAML-Block (`pin: |`, der Wert in
+den Zeilen darunter), einen Doppelpunkt mitten in einer Zeile (`def check(pin: int)`,
+`Enter the pin: 580274`), einen Schlüssel und sein `=` in zwei Zeilen, einen Schlüssel direkt nach
+einem `/` (`/pin:580274`, `/srv/pin=580274`), ein Tag, dessen Wert in eigenen Zeilen steht, `!=`
+(`if pin != "580274"`), einen String in drei Anführungszeichen (`PIN = """580274"""`) und einen Wert
+in Klammern (`pin=(580274)`). In einer JSON-Zeile endet ein Wert an einer Escape-Sequenz, die ihn
+beendet, sobald sie gelesen ist: einem Zeilenumbruch, einem Tabulator oder einem Anführungszeichen
+(`\n`, `\t`, `\"`). `pin=C:\temp` wird dort also als `C:` gelesen, während eine andere
+Escape-Sequenz, etwa `\/` für einen Schrägstrich, zum Wert gehört. Eine Zeile, die nur mit einer
+eckigen Klammer oder einem Anführungszeichen beginnt, wie eine Logzeile (`[INFO] ...`) oder eine
+CSV-Zeile, ist keine JSON-Zeile: Ein Backslash gehört dort zum Wert. Einen Schlüssel, den keine
+Regel nennt, liest Latet nur wie bisher: in einer Folge von Paaren und in einem Fragment
+`"key": value`.
+
+Diese Schlüssel sucht Latet in einem Text jeder Länge, in einem einzigen Durchgang, wie viele Regeln
+es auch gibt: Über 2.000.000 Zeichen, wo Tabellen, JSON und Folgen von Paaren nicht mehr gelesen
+werden, sind sie alles, was gesucht wird.
 
 ## Die Spalten wählen, die im Klartext bleiben
 

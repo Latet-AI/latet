@@ -44,7 +44,7 @@ function bridge(
     if (path === 'rehydrate' && body.model && (body.numbers ?? []).includes('393136976854')) {
       reply = { items: body.items, restored: 0, leftovers: { ambiguous: 1 }, held: ['ambiguous'] }
     }
-    if (path === 'ping') reply = { ok: true, version: '0.18.1' }
+    if (path === 'ping') reply = { ok: true, version: '0.18.2' }
     if (path === 'outbound') {
       const fake = body.values.some((v) => v.includes('FAKE-999'))
       reply = fake ? { found: ['PERSON'], reason: `Latet stopped this ${body.tool} call.` } : { found: [], reason: null }
@@ -453,7 +453,7 @@ function liveBridge(on, decide: 'approve' | 'reject', calls: string[] = [], view
     calls.push(path)
     const body = e.init?.body ? JSON.parse(e.init.body) : {}
     let reply: unknown = { pending: 'b1', viewers, ...(path === 'mask' ? extra : {}) } // who decides: said by `mask` alone
-    if (path === 'ping') reply = { ok: true, version: '0.18.1' }
+    if (path === 'ping') reply = { ok: true, version: '0.18.2' }
     if (path === 'route-check') reply = { ok: true, reason: null, toast: null }
     if (path === 'instructions') reply = { findings: [] }
     if (path === 'approvals/wait') {
@@ -737,7 +737,7 @@ test('an image result is refused when the daemon cannot mask it', async ($, on) 
   on('http.fetch', ($, e) => {
     if (down) return { deny: 'connection refused' }
     const path = e.url.split('/_latet/engine/v1/')[1]
-    if (path === 'ping') return { value: { status: 200, ok: true, headers: {}, text: '{"version":"0.18.1"}' } }
+    if (path === 'ping') return { value: { status: 200, ok: true, headers: {}, text: '{"version":"0.18.2"}' } }
     if (path === 'route-check') return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
     if (path === 'instructions') return { value: { status: 200, ok: true, headers: {}, text: '{"findings":[]}' } }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ items: [], restored: 0 }) } }
@@ -748,6 +748,51 @@ test('an image result is refused when the daemon cannot mask it', async ($, on) 
   })
   await startLocal($, on)
   expect((await $.tool.call({ tool: 'Read', file_path: 'shot.png' })).deny).toContain('could not mask the images')
+})
+
+// Claude Code (2.1.350) ends a compaction's summary row with the path of the session's transcript, which holds the
+// user's folder: the row is masked as any other a request carries, or the next turn is stopped and a later compaction
+// sends it as it is (that request has no turn.step).
+const SUMMARY = 'The invoice was paid.\n\nread the full transcript at: C:\\Users\\SECRET-123\\.claude\\projects\\s.jsonl'
+
+test('a compaction\'s summary row is masked before Claude Code keeps it', async ($, on) => {
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, false, bodies)
+  let kept: unknown[] = []
+  on('session.append', ($, e, next) => {
+    kept = e.message.content
+    return next(e)
+  })
+  await startLocal($, on, calls, bodies)
+  await $.session.append({
+    message: { type: 'user', role: 'user', content: [{ type: 'text', text: SUMMARY }] },
+    door: 'compaction',
+    uuid: 'row-summary',
+  })
+  expect(JSON.stringify(kept)).toContain('Users\\\\FAKE-999')
+  expect(JSON.stringify(kept)).not.toContain('SECRET-123')
+  const sent = bodies[calls.indexOf('mask')] as { items: Array<{ kind: string }> }
+  expect(sent.items.map((item) => item.kind)).toEqual(['attachment'])
+})
+
+test('a compaction\'s summary row is withheld when the daemon cannot mask it', async ($, on) => {
+  let down = false
+  bridge(on, [], () => down)
+  let kept: unknown[] = []
+  on('session.append', ($, e, next) => {
+    kept = e.message.content
+    return next(e)
+  })
+  await startLocal($, on)
+  down = true
+  await $.session.append({
+    message: { type: 'user', role: 'user', content: [{ type: 'text', text: SUMMARY }] },
+    door: 'compaction',
+    uuid: 'row-summary',
+  })
+  expect(JSON.stringify(kept)).toContain('withheld by Latet')
+  expect(JSON.stringify(kept)).not.toContain('SECRET-123')
 })
 
 test('a pasted image is left out and a masked copy is offered to read', async ($, on) => {
@@ -827,7 +872,7 @@ function checking(on, status: number, calls: string[] = []) {
     calls.push(path)
     const body = e.init?.body ? JSON.parse(e.init.body) : {}
     if (path === 'route-check') return { value: { status, ok: status < 300, headers: {}, text: '{"error":"no"}' } }
-    let reply: unknown = { ok: true, version: '0.18.1', findings: [] }
+    let reply: unknown = { ok: true, version: '0.18.2', findings: [] }
     if (path === 'mask') reply = { items: body.items.map((i) => ({ text: i.text.replaceAll('SECRET-123', 'FAKE-999'), count: 1 })) }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(reply) } }
   })

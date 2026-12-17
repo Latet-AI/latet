@@ -16,6 +16,33 @@ Cosa arriva dopo è nella [roadmap](../roadmap/): un rifiuto esplicito dalla mod
 strumenti MCP mascherati prima che Claude Code li legga, un installer firmato per Windows, i tuoi
 modelli dei nomi, altri agenti, e la documentazione in altre lingue.
 
+## 0.18.2 (2026-12-17)
+
+Latet 0.18.2 corregge due modi in cui un valore poteva arrivare al provider in chiaro. Le tabelle di
+un server restano uguali ([Gestione del
+server](../concepts/server-operations/#aggiornare-e-aggiungere-istanze)).
+
+- **Il valore dopo una chiave nominata da una regola di campo viene letto comunque sia scritto.** Una
+  coppia `key=value` veniva letta solo in una serie di due o più su una riga, e il controllo finale
+  leggeva le coppie allo stesso modo: l'output di uno strumento con solo `pin=580274`, con una regola
+  che rende `pin` segreto, usciva in chiaro. Una chiave nominata da una delle tue regole di campo,
+  segreta o mascherata, ora viene letta anche da sola, e negli altri modi in cui si scrive un valore
+  dopo una chiave, come `pin = 580274`, `--pin 580274`, `pin: 580274` a inizio riga,
+  `os.environ["PIN"] = "580274"`, `<pin>580274</pin>` o del JSON scritto dentro una stringa; il
+  controllo finale legge le stesse forme. In un testo di più di 2.000.000 di caratteri queste chiavi
+  vengono cercate comunque. Con una regola segreta, il codice che usa il nome del campo può essere
+  letto come il suo valore, come `string;` nella riga `password: string;`: la pagina spiega come
+  evitarlo. Vedi [Regole di campo](../concepts/production-data/#regole-di-campo). Segnalato da
+  [@FusionOfFleshAndBone](https://github.com/FusionOfFleshAndBone).
+- **Claude Code: il riassunto di una compattazione viene mascherato.** Da Claude Code 2.1.350 il
+  riassunto lasciato da una compattazione finisce con il percorso della trascrizione della sessione,
+  che contiene il tuo nome utente sul computer. Il plugin lasciava passare quel riassunto così
+  com'era, come testo del modello: il controllo finale del daemon fermava allora il turno dopo
+  `/compact` (in una sessione interattiva, ogni turno successivo fino a `/clear`), e una seconda
+  compattazione, che manda la cronologia in una richiesta a sé, mandava il nome utente al provider in
+  chiaro. Ora il plugin maschera il riassunto come maschera il resto di una richiesta, e lo trattiene
+  quando il daemon non può mascherarlo.
+
 ## 0.18.1 (2026-12-14)
 
 Latet 0.18.1 fa funzionare di nuovo Codex dalla 0.174 in poi, e corregge ciò che la 0.18.0 ha aggiunto:

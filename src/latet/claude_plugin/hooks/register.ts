@@ -11,7 +11,7 @@ import type { EngineInterface } from 'claude-code'
 
 const DEFAULT_BRIDGE = 'http://127.0.0.1:5283'
 // Kept equal to plugin.json and the Python package by the release check.
-const PLUGIN_VERSION = '0.18.1'
+const PLUGIN_VERSION = '0.18.2'
 const API = '/_latet/engine/v1/'
 // Tools whose arguments leave this machine (web, Anthropic-hosted connectors) or start another
 // model conversation: they keep the surrogates the model wrote.
@@ -21,8 +21,10 @@ const KEEP_SURROGATES = /^(?:WebFetch|WebSearch|Task|Agent|SendMessage|mcp__clau
 const OUTSIDE = /^(?:WebFetch|WebSearch|mcp__claude_ai_.*)$/
 // Fields of a tool.call event that are Claude Code's own, not the tool's arguments.
 const PINNED = new Set(['tool', 'tool_use_id', 'agentId', 'turnId'])
-// Rows the model produced, or that no request carries: nothing to mask.
-const SKIP_DOORS = new Set(['response', 'compaction', 'notice'])
+// Rows the model produced, or that no request carries: nothing to mask. A compaction's summary is not among them:
+// Claude Code (2.1.350) ends it with the path of the session's transcript, under the user's folder, and a later
+// compaction sends it with no turn.step to check it.
+const SKIP_DOORS = new Set(['response', 'notice'])
 const WITHHELD = '[withheld by Latet: the local daemon did not answer, or failed on it, so this content was not sent]'
 const RENDER_CACHE_LIMIT = 2000
 const TOOL_NAMES_LIMIT = 2000

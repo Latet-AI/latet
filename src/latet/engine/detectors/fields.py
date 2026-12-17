@@ -13,8 +13,9 @@ everywhere, so ``admin`` in a table leaves ``admin`` in code alone. Values of on
 stay in clear: they say little, and a fake that short could not be told apart in an answer.
 
 The structures found in a text are psql, CSV, TSV, markdown and HTML tables, the tables of a
-browser's accessibility snapshot, lines of ``key=value`` pairs and ``"key": value`` fragments. A
-JSON document's values are masked one by one, each with its path (``items[].sku``).
+browser's accessibility snapshot, lines of ``key=value`` pairs and ``"key": value`` fragments. A JSON document's
+values are masked one by one, each with its path (``items[].sku``). A key a field rule names is read in more forms,
+alone on its line too, and in a text of any length (``_NamedKeys``).
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ import bisect
 import fnmatch
 import re
 import urllib.parse
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -104,6 +105,7 @@ class Cell:
     end: int
     field: str
     markup: bool = False  # an attribute inside a tag of markup (``<a class="btn">``)
+    alone: bool = False  # read because a field rule names its key (``_NamedKeys``), alone on its line or not
 
 
 def _lines(text: str) -> list[tuple[int, str]]:
@@ -380,7 +382,8 @@ def _kv_pairs(line: str, regions: Sequence[str]) -> list[tuple[re.Match[str], in
 
 
 def _key_values(lines: list[tuple[int, str]], regions: Sequence[str] = DEFAULT_PHONE_REGIONS) -> list[Cell]:
-    """``key=value`` pairs on log lines (two or more, apart by spaces only) and ``"key": value``."""
+    """``key=value`` pairs on log lines (two or more, apart by spaces only, so that a sentence holding an ``=`` is no
+    data) and ``"key": value``. A key a field rule names is read alone too, and in more forms (``_NamedKeys``)."""
     cells: list[Cell] = []
     for base, line in lines:
         if "=" in line:
@@ -434,11 +437,453 @@ def _kv_cell(base: int, line: str, m: re.Match[str], end: int, angles: tuple[lis
     return Cell(base + m.start(group), base + (m.end(group) if group == 3 else end), m.group(1), markup)
 
 
-def cells(text: str, regions: Sequence[str] = DEFAULT_PHONE_REGIONS) -> list[Cell]:
+# --- a key your field rules name, in any form ------------------------------------------------------------------------
+
+_KEY_CHAR = rb"[\w.\-]"  # a character of a key, of the text's UTF-8 read byte by byte (RE2's Latin-1)
+_KEY_STAR = rb"(?:[\w.\-]|[\x80-\xff])*"  # a rule's `*` inside a key: a letter of any alphabet too
+_BARE_VALUE = re.compile(r"[^\s&,;\"'<>()\[\]{}]+")  # a value not in quotes, as a pair's (``_KV``)
+# A value not in quotes after a key whose quotes are escaped (JSON written inside a string): up to the backslash of an
+# escape too (``{\"pin\":580274\n``).
+_BARE_ESCAPED = re.compile(r"[^\s&,;\"'<>()\[\]{}\\]+")
+_IN_QUOTES = {q: re.compile(rf"(?:[^{q}\\\n]++|\\.)*+") for q in ("'", '"')}  # up to the quote that closes it
+_COMMENT = re.compile(r"[ \t]#")  # a YAML value's comment
+_BLOCK = re.compile(r"[|>][+-]?[1-9]?[+-]?[ \t\r]*")  # what begins a YAML block (``pin: |``): its value is below
+_PREFIX = re.compile(r"[bBrRuUfF]{1,2}(?=[\"'])")  # a string's prefix (``b"..."``, ``rb'...'``, ``f"..."``)
+# Where a value read from a line's start inside a JSON string ends (``_heads_line``): at a quote, the backslashes that
+# escape it left out, or at an escape of a line break or a tab, its letter blanked out (``escapes.blanked``) or not;
+# the backslashes written as two each before it are the value's.
+_STRING_END = re.compile(r'(?<!\\)((?:\\\\)*)(?:\\?"|\\[nrt ])')
+# The blanks around a sign and after a YAML key's colon, a no-break space too (``pin\u00a0=``, ``PIN\u202f:``).
+_BLANKS = (" ", "\t", "\u00a0", "\u202f")
+# A line of JSON, as a document written undecoded holds it (``_Lines.json``): after its blanks, ``{"``, ``["`` or
+# ``[{``, a member's key (``"stdout":``), or a string alone on its line (as jq writes one, its comma after it).
+_JSON_STRING = r'"(?:[^"\\\n]++|\\.)*+"'
+_JSON_LINE = re.compile(r'[ \t]*(?:\{[ \t]*"|\[[ \t]*["{]|' + _JSON_STRING + r"[ \t]*(?::|,?[ \t]*\r?\Z))")
+# What JSON never writes: a backslash written alone before a character it escapes none of (``\U``, ``\7``). A line that
+# holds one is no line of JSON. A space after it is an escape's letter blanked out (``escapes.blanked``).
+_NOT_JSON_ESCAPE = re.compile(r'(?<!\\)(?:\\\\)*+\\[^"\\/bfnrtu ]')
+# The escapes of JSON's a value on a line of JSON stops at (``_before_escape``): those whose character ends a value not
+# in quotes once read (a line break, a tab, a form feed, a quote), or an escape's letter blanked out. The others are the
+# value's: a slash (``\/``, as PHP writes one), a backspace, a character written as ``\u`` and four hex digits (as
+# Python writes a letter past ASCII). The value goes on after each once read: stopped there, its tail left in clear.
+_JSON_ESCAPES = '"nrtf '
+_BLANK_BYTES = rb"(?:[ \t]|\xc2\xa0|\xe2\x80\xaf)*"
+# A tag that closes one of XML (``</pin>``), its name in group 1.
+_CLOSING_TAG = re.compile(r"</([^\s<>/]+)[ \t]*>")
+# What a line may hold before a YAML key: its indentation, a list's ``- `` (markdown's ``* ``, ``+ ``, ``1. ``, ``1) ``
+# too), and the number a read tool gives the line (``files._NUMBERED``).
+_LINE_HEAD = re.compile(r"(?:[ \t]*\d+(?:\t|→|\| ))?[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?")
+_HEAD_CHARS = frozenset(" \t-*+.)0123456789→|")
+_NOT_HEADING, _HEADS_LINE, _HEADS_STRING = range(3)  # where a key stands (``_heads_line``)
+# The bytes of UTF-8 that continue a character, the others begin one: a byte's place to a character's (``_Chars``).
+_CONTINUING = bytes(range(0x80, 0xC0))
+
+
+_PAIR, _DASHED, _TAG = range(3)  # the forms ``_keys_pattern`` finds a key in, by the group that holds it
+
+
+def _keys_pattern(names: Sequence[str]) -> bytes:
+    """One pattern for the keys of all ``names``: a key the text writes (in small letters) whose whole or last part a
+    name could match (``*``: any characters of a key), followed by what begins a value written after it. Its first
+    group is a key followed by ``=`` or ``:`` (after the quote and the bracket that close it, the quote escaped or not,
+    markdown's bold, and blanks): ``pin=``, ``PIN='``, ``pin = ``, ``pin: ``, ``os.environ["PIN"] =``, ``{\\"pin\\": ``,
+    ``**PIN**:``; its second, a key with a dash before it, followed by a blank: ``--pin 580274``; its third, the name of
+    a tag of XML that opens it, after its namespace's prefix: ``<pin>``, ``<cfg:pin type="code">``. It finds more than
+    the rules name, never less (``_NamedKeys.cells`` asks the rules)."""
+    alternatives = sorted({b"".join(_KEY_STAR if c == "*" else re2.escape(_utf8(c)) for c in n.lower()) for n in names})
+    key = _KEY_CHAR + rb"*(?:" + b"|".join(alternatives) + b")"
+    return (
+        rb"(" + key + rb")(?:\\*[\"'])?\]?(?:\*\*)?" + _BLANK_BYTES + rb"[=:]"
+        rb"|(-" + key + rb")[ \t]"
+        rb"|<((?:" + _KEY_CHAR + rb"+:)?" + key + rb")[ \t/>]"
+    )
+
+
+def _compiled_keys(names: Sequence[str]) -> list[Any]:
+    """``_keys_pattern`` compiled: one pattern, or for rules too many for one (thousands of long names), the fewest
+    that hold them, each of half the names of the one too large."""
+    try:
+        return [re2.compile(_keys_pattern(names), quiet_options(encoding=re2.Options.Encoding.LATIN1))]
+    except re2.error:
+        if len(names) == 1:
+            raise
+        half = len(names) // 2
+        return _compiled_keys(names[:half]) + _compiled_keys(names[half:])
+
+
+class _Chars:
+    """The place of a character of ``text`` from the place of a byte of its UTF-8 (``_utf8``), asked in order: the bytes
+    between two places are counted once, a character for each byte that begins one."""
+
+    def __init__(self, data: bytes, length: int) -> None:
+        self.data = data
+        self.same = len(data) == length  # all ASCII: a byte is a character
+        self.byte = self.char = 0
+
+    def at(self, byte: int) -> int:
+        if self.same:
+            return byte
+        if byte < self.byte:  # asked out of order: counted again from the start
+            self.byte = self.char = 0
+        self.char += len(self.data[self.byte : byte].translate(None, _CONTINUING))
+        self.byte = byte
+        return self.char
+
+
+class _NamedKeys:
+    """The keys your field rules name (a rule that masks its field's values: ``mask: false`` names none), found in a
+    text in one pass whatever the number of rules, with the value written after each, in each form one is written in:
+
+    - a pair, its value in quotes or not: ``pin=580274``, ``PIN='580274'``, ``pin="580274"``, blanks around its ``=``
+      (``pin = 580274``, a no-break space too), and ``==``, ``===``, ``:=``, ``=>``; a string with a prefix, the
+      string the value (``PIN = b"580274"``, ``f'580274'``);
+    - an option: ``--pin=580274``, ``-pin=580274``, ``-Dpin=580274`` (Java's), ``--pin 580274``;
+    - a key in quotes, in brackets or not: ``os.environ["PIN"] = "580274"``, ``config['pin'] = '580274'``,
+      ``{'pin': '580274'}``, ``'pin' => '580274'``;
+    - a YAML key at its line's start (after its indentation, a list's ``- `` or markdown's bullet, a read tool's line
+      number, markdown's bold): ``pin: 580274``, ``PIN:580274``, ``* PIN: 580274``, ``**PIN:** 580274``, its value to
+      the line's end or its comment; a line's start inside a JSON string read as written too (``_heads_line``);
+    - JSON written inside a string, its quotes escaped once or more: ``{\\"pin\\": \\"580274\\"}``,
+      ``{\\"pin\\":580274}``, ``{\\\\\\"pin\\\\\\": ...}``; a value in quotes escaped so is read the same after
+      any key a rule names (``pin=\\"580274\\"``);
+    - a tag of XML, on one line: ``<pin>580274</pin>``, ``<cfg:pin type="code">580274</cfg:pin>``, its value up to the
+      tag that closes it, or without one on its line the word written right after it (``<pin>580274``);
+    - and so ``export PIN=``, ``$env:PIN=``, ``$pin = ``, ``self.pin = ``, a URL's query, an attribute, a path
+      (``printer.pin=``, named by its last part as a rule names a field).
+
+    A pair alone on its line is read so, which a pair no rule names never is (a sentence holding an ``=`` is no data).
+    The value is the rule's statement whatever it looks like (``pin: int``): only what says nothing (``None``, ``true``,
+    as any field's: ``FieldDetector._value``) stays in clear. A key no rule names is read in none of these forms. Read
+    in none either: a YAML block (``pin: |``, its value on the lines below, its marker no value), a colon inside a line
+    (``Enter the pin: 580274``), a key and its ``=`` on two lines, a key after a ``/`` (``/pin:580274``,
+    ``/srv/pin=580274``), a tag whose value is on lines of its own, ``!=``, a string in three quotes
+    (``PIN = \"\"\"580274\"\"\"``), a value in brackets (``pin=(580274)``)."""
+
+    def __init__(self, names: Sequence[str]) -> None:
+        self.patterns = _compiled_keys(list(names))
+
+    def cells(self, text: str, masks: Callable[[str], bool], regions: Sequence[str]) -> list[Cell]:
+        """The values in ``text`` of the keys whose values a rule masks (``masks``), each read once (a key inside a
+        value read is not looked at). In time in proportion to the text, whatever its length: RE2 looks for every name
+        at once, in the text in small letters (``İ`` alone is two in small letters: it stands as ``i``), and each key it
+        finds is read where it stands."""
+        lowered = text.replace("\u0130", "i").lower()
+        data = _utf8(lowered)
+        found: list[tuple[int, int, int]] = []
+        for pattern in self.patterns:
+            for m in pattern.finditer(data):
+                form = _PAIR if m.start(1) >= 0 else _DASHED if m.start(2) >= 0 else _TAG
+                found.append((m.start(form + 1), m.end(form + 1), form))
+        if len(self.patterns) > 1:
+            found.sort()
+        chars = _Chars(data, len(text))
+        lines = _Lines(text)
+        out: list[Cell] = []
+        after = 0
+        for start, end, form in found:
+            key_start = chars.at(start)
+            if key_start < after:
+                continue
+            key_end = chars.at(end)
+            if form == _TAG:
+                cell = _tag_value(text, key_start, key_end, masks, lines)
+            else:
+                cell = _named_value(text, key_start, key_end, form == _DASHED, masks, regions, lines)
+            if cell is not None:
+                out.append(cell)
+                after = cell.end
+        return out
+
+
+def _named_value(
+    text: str,
+    start: int,
+    end: int,
+    dashed: bool,
+    masks: Callable[[str], bool],
+    regions: Sequence[str],
+    lines: _Lines,
+) -> Cell | None:
+    """The value written after the key ``text[start:end]`` (``_NamedKeys``), if a rule masks the key's values and the
+    value is written in a form read here; ``dashed``: the key has a dash before it, and a blank after it."""
+    before = text[start - 1] if start else "\n"
+    if before == "/":
+        return None  # a part of a path (``/srv/pin=``), as a pair's key is never read after one (``_KV``)
+    escapes = _escapes(text, start - 1) if before in ("'", '"') else 0
+    if escapes and not text.startswith("\\" * escapes + before, end):
+        escapes = 0  # its quote escaped before it, not after it
+    quoted = before in ("'", '"') and text.startswith(before, end + escapes)
+    token = text[start:end]
+    key = token if quoted else token.lstrip("-")
+    dashes = len(token) - len(key)
+    java = False
+    if not key:
+        return None
+    if not masks(key):
+        if dashes == 1 and key.startswith("D") and len(key) > 1 and masks(key[1:]):
+            key, java = key[1:], True  # -Dpin=580274
+        elif not dashes and not quoted and key[0] in "nrt" and _escapes(text, start) % 2 and masks(key[1:]):
+            # The letter of an escape before it, a line break or a tab written in a JSON string (``\\npin=``).
+            start, key = start + 1, key[1:]
+        else:
+            return None
+    bold = start >= 2 and not quoted and text.startswith("**", start - 2)  # markdown's ``**PIN:**``
+    at = end
+    if quoted:
+        at += escapes + 1
+        if text.startswith("]", at):
+            at += 1
+    elif bold and text.startswith("**", at):
+        at += 2  # **PIN**: 580274
+    sign = _blanks(text, at)
+    char = text[sign : sign + 1]
+    yaml = _NOT_HEADING
+    if char == "=":
+        begins = sign + 1
+        while begins < sign + 3 and text.startswith("=", begins):
+            begins += 1  # == and ===: a comparison reads its value
+        if begins == sign + 1 and text.startswith(">", begins):
+            begins += 1  # =>
+    elif char == ":":
+        begins = sign + 1
+        if text.startswith("=", begins):
+            begins += 1  # :=
+        elif not quoted:
+            # A key not in quotes before a colon is YAML's, alone at its line's start (a line written inside a JSON
+            # string too), its colon followed by a blank or not (``PIN:580274``): a colon in a line
+            # (``def check(pin: int)``, a sentence) reads nothing.
+            yaml = _heads_line(text, start - 2 if bold else start)
+            if dashes or yaml == _NOT_HEADING:
+                return None
+            if bold and text.startswith("**", begins):
+                begins += 2  # **PIN:** 580274
+    elif dashed and not java and sign > at and char not in ("", "-", "\r", "\n"):
+        begins = sign  # --pin 580274: the next word, if it is no option
+    else:
+        return None
+    value = _blanks(text, begins)
+    first = text[value : value + 1]
+    if first in ("", "\r", "\n"):
+        return None
+    if yaml and value == begins and first == "\\" and _escape_letter(text, value) in ("n", "r", "t", " "):
+        return None  # ``pin:\n``: a line break (or a tab) written as an escape right after the colon, no value
+    if (prefix := _PREFIX.match(text, value)) is not None:
+        value = prefix.end()  # a string with a prefix (``b"580274"``): the string is the value, its prefix as written
+    lead = value
+    while text.startswith("\\", lead):
+        lead += 1
+    level, opens = lead - value, text[lead : lead + 1]
+    if opens in ("'", '"'):
+        inside = lead + 1
+        if level:  # in quotes escaped (``\\"580274\\"``): up to the quote escaped as they are
+            return Cell(inside, _escaped_end(text, inside, opens, level, lines.end(inside)), key, alone=True)
+        closes = _IN_QUOTES[opens].match(text, inside)
+        stop = closes.end() if closes is not None else inside  # never closed: to the line's end
+        return Cell(inside, stop, key, alone=True)
+    if yaml:
+        stop = lines.end(value)
+        if yaml == _HEADS_STRING and (closes := _STRING_END.search(text, value, stop)) is not None:
+            # A line of a JSON string: to the string's end or its next line.
+            stop = closes.start() if closes.group(0).endswith('"') else closes.end(1)
+        comment = _COMMENT.search(text, value, stop)
+        stop = comment.start() if comment is not None else stop
+        if _BLOCK.fullmatch(text, value, stop):
+            return None  # a YAML block: its value is on the lines below, not read
+        return Cell(value, stop, key, alone=True)
+    bare = (_BARE_ESCAPED if escapes else _BARE_VALUE).match(text, value)
+    if bare is None:
+        return None
+    stop = bare.end()
+    if not escapes and not quoted and lines.json(value):
+        # A pair written inside a string on a line of JSON: a backslash written alone begins an escape, and the value
+        # stops at one that ends it once read (``\\n``, ``\\"``), as the string's reading ends it; at one it goes on
+        # after (``\\/``), and at two backslashes (``C:\\\\temp``), it does not. After a key in quotes, JSON's bare
+        # value holds no backslash: YAML's (``"pin": C:\\temp``).
+        stop = _before_escape(text, value, stop)
+        if stop <= value:
+            return None
+    phone = phone_end(text, value, regions, limit=stop)  # a phone number's groups, as a pair's (``_kv_pairs``)
+    return Cell(value, phone if phone is not None and phone > stop else stop, key, alone=True)
+
+
+def _escapes(text: str, at: int, start: int = 0) -> int:
+    """How many backslashes are written right before ``at``, from ``start`` on."""
+    begins = at
+    while begins > start and text[begins - 1] == "\\":
+        begins -= 1
+    return at - begins
+
+
+def _escaped_end(text: str, inside: int, quote: str, level: int, stop: int) -> int:
+    """Where a value in quotes escaped ``level`` times, from ``inside``, ends: before the quote that closes it and its
+    ``level`` backslashes (``\\"`` in JSON written in a string, ``\\\\\\"`` in one written in a string twice). A quote
+    closes it when the run of backslashes before it is ``level`` long, give or take a multiple of ``2 * (level + 1)``:
+    the others are the value's own, escaped as it is (in JSON written in a string, ``\\\\\\"`` is a quote of the value's
+    own). Never closed: to ``stop``, its line's end."""
+    period = 2 * (level + 1)
+    at = inside
+    while (closes := text.find(quote, at, stop)) >= 0:
+        if _escapes(text, closes, inside) % period == level:
+            return closes - level
+        at = closes + 1
+    return stop
+
+
+class _Lines:
+    """The line of ``text`` the keys found in it (``_NamedKeys.cells``, in order) stand on: where it ends, the ``>``
+    after a place on it, the tags that close one of XML on it (``</pin>``), each looked through once whatever the number
+    of keys on the line, so that a text of one line of megabytes is read in time in proportion to it."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.start = self.stop = -1
+        self.after = self.angle = -1  # the last ``>`` looked for: from ``after``, at ``angle`` (-1: none on the line)
+        self.closing: dict[str, list[int]] | None = None
+        self.json_line: bool | None = None
+
+    def end(self, at: int) -> int:
+        """Where the line ``at`` is on ends."""
+        if not self.start <= at <= self.stop:
+            stop = self.text.find("\n", at)
+            self.start, self.stop = at, len(self.text) if stop < 0 else stop
+            self.after = self.angle = -1
+            self.closing = self.json_line = None
+        return self.stop
+
+    def json(self, at: int) -> bool:
+        """Whether the line ``at`` is on is JSON's, as a document written undecoded holds it: it begins as JSON does
+        (``_JSON_LINE``), and holds no backslash JSON never writes (``_NOT_JSON_ESCAPE``). A log line's prefix
+        (``[INFO]``, ``[2026-12-17 10:00:01]``) and a CSV row (``"note","..."``) are no line of JSON."""
+        stop = self.end(at)
+        if self.json_line is None:
+            begins = self.text.rfind("\n", 0, at) + 1
+            self.json_line = (
+                _JSON_LINE.match(self.text, begins, stop) is not None
+                and _NOT_JSON_ESCAPE.search(self.text, begins, stop) is None
+            )
+        return self.json_line
+
+    def angle_after(self, at: int) -> int:
+        """Where the first ``>`` from ``at`` on its line is, or -1."""
+        stop = self.end(at)
+        if self.after < 0 or at < self.after or (self.angle >= 0 and self.angle < at):
+            self.after, self.angle = at, self.text.find(">", at, stop)
+        return self.angle
+
+    def closing_after(self, name: str, at: int) -> int:
+        """Where the first tag that closes ``name`` (in small letters) from ``at`` on its line begins, or -1."""
+        stop = self.end(at)
+        if self.closing is None:
+            self.closing = {}
+            for m in _CLOSING_TAG.finditer(self.text, self.start, stop):
+                self.closing.setdefault(m.group(1).lower(), []).append(m.start())
+        places = self.closing.get(name, [])
+        i = bisect.bisect_left(places, at)
+        return places[i] if i < len(places) else -1
+
+
+def _tag_value(text: str, start: int, end: int, masks: Callable[[str], bool], lines: _Lines) -> Cell | None:
+    """The value of the tag of XML whose name is ``text[start:end]`` (``_NamedKeys``), if a rule masks the values of
+    its name (after its namespace's prefix): up to the tag that closes it on its line, the blanks around it left, or
+    without one, the word written right after it (``<pin>580274``, a line cut short). A tag that holds nothing
+    (``<pin/>``, ``<pin></pin>``), its value on lines of its own, or a word after a blank (``unlock <pin> [--force]``,
+    a placeholder) reads nothing."""
+    name = text[start:end]
+    key = name.rpartition(":")[2]
+    if not key or not masks(key):
+        return None
+    opens = lines.angle_after(end)
+    if opens < 0 or text[opens - 1] == "/":
+        return None  # never closed on its line, or a tag that holds nothing
+    value = opens + 1
+    closes = lines.closing_after(name.lower(), value)
+    if closes >= 0:
+        begins, ends = _blanks(text, value), closes
+        while ends > begins and text[ends - 1] in " \t":
+            ends -= 1
+        return Cell(begins, ends, key, alone=True) if ends > begins else None
+    bare = _BARE_VALUE.match(text, value)
+    return Cell(value, bare.end(), key, alone=True) if bare is not None else None
+
+
+def _blanks(text: str, at: int) -> int:
+    """Where the blanks (spaces, tabs, no-break spaces) from ``at`` end."""
+    while text.startswith(_BLANKS, at):
+        at += 1
+    return at
+
+
+def _before_escape(text: str, start: int, stop: int) -> int:
+    """Where the first escape between ``start`` and ``stop`` that ends a value once read begins (the last backslash of a
+    run of odd length, before one of ``_JSON_ESCAPES``: ``\\n``, ``\\t``, ``\\"``), or ``stop``. Backslashes written as
+    two are the value's, and so is an escape the value goes on after once read (``\\/``)."""
+    at = text.find("\\", start, stop)
+    while at >= 0:
+        run = at
+        while run < stop and text[run] == "\\":
+            run += 1
+        if (run - at) % 2 and (escaped := text[run : run + 1]) and escaped in _JSON_ESCAPES:
+            return run - 1
+        at = text.find("\\", run, stop)
+    return stop
+
+
+def _escape_letter(text: str, at: int) -> str:
+    """The character a run of backslashes from ``at`` escapes, if the run is of odd length, or ``""``."""
+    run = at
+    while text.startswith("\\", run):
+        run += 1
+    return text[run : run + 1] if (run - at) % 2 else ""
+
+
+def _heads_line(text: str, start: int) -> int:
+    """Whether a key that begins at ``start`` heads its line, only its indentation, a list's ``- `` (or markdown's
+    bullet) or a read tool's number of the line before it (``_LINE_HEAD``): ``_HEADS_LINE`` at a line's start;
+    ``_HEADS_STRING`` at the start of a line written inside a JSON string, the text read as written: after the quote
+    that opens a string (after a key's colon, a list's bracket or a comma: ``{"stdout": "pin: 580274"}``), or after
+    a line break written as an escape (``\\n``, ``\\r``, or its letter blanked out: ``escapes.blanked``)."""
+    head = start
+    while head and text[head - 1] in _HEAD_CHARS:
+        head -= 1
+    if _LINE_HEAD.fullmatch(text, head, start) is None:
+        return _NOT_HEADING
+    if head == 0 or text[head - 1] == "\n":
+        return _HEADS_LINE
+    last = text[head - 1]
+    if last == "\\" and _escapes(text, head) % 2:
+        return _HEADS_STRING  # an escape whose letter is blanked out
+    if last in "nr" and _escapes(text, head - 1) % 2:
+        return _HEADS_STRING
+    if last == '"':
+        at = head - 1 - _escapes(text, head - 1)
+        while at and text[at - 1] in " \t":
+            at -= 1
+        if at and text[at - 1] in ":[,":
+            return _HEADS_STRING
+    return _NOT_HEADING
+
+
+@dataclass(frozen=True, slots=True)
+class _Named:
+    """The keys your field rules name (``keys``), and whether the rule a key falls under masks its values
+    (``masks``)."""
+
+    keys: _NamedKeys
+    masks: Callable[[str], bool]
+
+    def cells(self, text: str, regions: Sequence[str]) -> list[Cell]:
+        return self.keys.cells(text, self.masks, regions)
+
+
+def cells(text: str, regions: Sequence[str] = DEFAULT_PHONE_REGIONS, named: _Named | None = None) -> list[Cell]:
     """Every value of a structure found in ``text``, with the name of its field. ``regions``: those of the phone numbers
-    a ``key=value`` value takes in whole (``phone_regions``)."""
-    if not text or len(text) > _MAX_TEXT:
+    a ``key=value`` value takes in whole (``phone_regions``). ``named``: the keys your field rules name, whose values
+    are read in each form one is written in after a key (``_NamedKeys``), in a text of any length: above
+    ``_MAX_TEXT`` they are all that is looked for."""
+    if not text:
         return []
+    if len(text) > _MAX_TEXT:
+        return named.cells(text, regions) if named is not None else []
     lines = _lines(text)
     out: list[Cell] = []
     used: set[int] = set()
@@ -465,6 +910,10 @@ def cells(text: str, regions: Sequence[str] = DEFAULT_PHONE_REGIONS) -> list[Cel
     # On every line, a table's rows too: a cell can hold key=value pairs or JSON (psql's jsonb, a string console.table
     # prints), whose secret names say what they hold where the cell's column says nothing (the masking merges both).
     out += _key_values(lines, regions)
+    if named is not None:
+        # Each value once: a run's pair and a "key": value fragment a rule names are read above too.
+        seen = {(cell.start, cell.end, cell.field) for cell in out}
+        out += [cell for cell in named.cells(text, regions) if (cell.start, cell.end, cell.field) not in seen]
     return out
 
 
@@ -522,8 +971,46 @@ def _pattern(name: str) -> Any:
     interpreter for good on a long field. It reads the UTF-8 of the name and of a field (``_utf8``), each byte as itself
     (Latin-1): a character's bytes begin where no other character's are inside, so the stars between the name's
     characters take whole characters of the field, a half of one (a lone surrogate) too, as Python's re read them."""
-    pattern = b"".join(b".*" if c == "*" else re2.escape(_utf8(c)) for c in name.lower())
-    return re2.compile(pattern, quiet_options(encoding=re2.Options.Encoding.LATIN1, dot_nl=True))
+    return re2.compile(_name_pattern(name), quiet_options(encoding=re2.Options.Encoding.LATIN1, dot_nl=True))
+
+
+def _name_pattern(name: str) -> bytes:
+    return b"".join(b".*" if c == "*" else re2.escape(_utf8(c)) for c in name.lower())
+
+
+class _FirstRule:
+    """Field rules of one layer, in order (``FieldDetector._rule``), and the first whose name matches a field's name or
+    its last part: found by matching one pattern of half of them, then of a half of that half, matches in proportion
+    to the logarithm of their number where each rule was matched in turn. A key of each of two hundred thousand lines,
+    a text above 2,000,000 characters holds (``_NamedKeys``), was matched against each of a repository's two hundred
+    rules: minutes. A half whose names are too many for one pattern is looked into by its own halves."""
+
+    def __init__(self, rules: Sequence[tuple[Any, FieldRule]]) -> None:
+        self.rule = rules[0] if len(rules) == 1 else None
+        half = len(rules) // 2
+        self.halves = (_FirstRule(rules[:half]), _FirstRule(rules[half:])) if self.rule is None else None
+        self.any = _any_of([rule.name for _, rule in rules]) if self.rule is None else None
+
+    def first(self, name: bytes, last: bytes) -> FieldRule | None:
+        if self.rule is not None:
+            regex, rule = self.rule
+            return rule if regex.fullmatch(name) is not None or regex.fullmatch(last) is not None else None
+        if self.halves is None or (
+            self.any is not None and self.any.fullmatch(name) is None and self.any.fullmatch(last) is None
+        ):
+            return None
+        found = self.halves[0].first(name, last)
+        return found if found is not None else self.halves[1].first(name, last)
+
+
+def _any_of(names: Sequence[str]) -> Any:
+    """A pattern that matches what any of the rules ``names`` matches (``_pattern``), or None where they are too many
+    for one."""
+    pattern = b"|".join(b"(?:" + _name_pattern(name) + b")" for name in names)
+    try:
+        return re2.compile(pattern, quiet_options(encoding=re2.Options.Encoding.LATIN1, dot_nl=True))
+    except re2.error:
+        return None
 
 
 def strict_covers(
@@ -636,6 +1123,11 @@ class FieldDetector:
         self.phone_regions = tuple(phone_regions)
         self.rules = [(_pattern(r.name), r) for r in rules]
         self.layered = any(r._layer for r in rules)
+        # Each layer's rules, in order: the first that matches a field in each (``_rule``).
+        layers = sorted({r._layer for r in rules})
+        self.firsts = [(layer, _FirstRule([(p, r) for p, r in self.rules if r._layer == layer])) for layer in layers]
+        masking = [r.name for r in rules if r.mask]
+        self.keys = _NamedKeys(masking) if masking else None
         self.policies = dict(policies or {})
         self.strict = strict
         self.tools = [t.lower() for t in tools]
@@ -651,16 +1143,10 @@ class FieldDetector:
             return None
         name, last = _utf8(field.lower()), _utf8(_last(field).lower())
         if not self.layered:
-            for regex, rule in self.rules:
-                if regex.fullmatch(name) is not None or regex.fullmatch(last) is not None:
-                    return rule
-            return None
-        firsts: dict[int, FieldRule] = {}
-        for regex, rule in self.rules:
-            if rule._layer not in firsts and (regex.fullmatch(name) is not None or regex.fullmatch(last) is not None):
-                firsts[rule._layer] = rule
+            return self.firsts[0][1].first(name, last)
+        firsts = [rule for _, layer in self.firsts if (rule := layer.first(name, last)) is not None]
         # By layer, yours first: max keeps the first of the strictest.
-        return max((firsts[layer] for layer in sorted(firsts)), key=self._rank, default=None)
+        return max(firsts, key=self._rank, default=None)
 
     def _rank(self, rule: FieldRule) -> tuple[int, bool]:
         """How strict a rule is: its values in clear (`mask: false`, or of a type let through), masked, or redacted,
@@ -719,9 +1205,24 @@ class FieldDetector:
             # snapshot's: ``apart``): each line's pairs, read where the line names a secret, as each text alone is read.
             found = _key_values([(at, line) for at, line in _lines(text) if _secretish(line)], self.phone_regions)
         else:
-            found = cells(text, self.phone_regions)
+            found = cells(text, self.phone_regions, self._names(known))
         for cell in found:
             yield from self._value(text, cell.start, cell.end, cell.field, strict, known, cell.markup)
+
+    def _names(self, known: dict[str, _Field]) -> _Named | None:
+        """The keys your field rules name (``_NamedKeys``), each asked whether the rule it falls under masks its values,
+        as the rule matches any field (``*``, any case, a path by its last part, the stricter of the layers' rules:
+        ``_rule``): a rule that keeps its field in clear (``mask: false``) gives its key nothing to mask, and does not
+        name it. None without such a rule. Each key is read once in a text (``known``), as its values are
+        (``_about``)."""
+        if self.keys is None:
+            return None
+
+        def masks(key: str) -> bool:
+            rule = self._about(key, known).rule
+            return rule is not None and rule.mask
+
+        return _Named(self.keys, masks)
 
     def _file(self, text: str, path: str, known: dict[str, _Field], edited: bool = False) -> Iterator[Span]:
         """A file a rule of `data_files` names, as a read tool returned it, or an edit tool its lines (``edited``, after
@@ -740,7 +1241,7 @@ class FieldDetector:
         if self.rules or _secretish(view.text):
             found += [
                 span
-                for cell in cells(view.text, self.phone_regions)
+                for cell in cells(view.text, self.phone_regions, self._names(known))
                 for span in self._value(view.text, cell.start, cell.end, cell.field, False, known, cell.markup)
             ]
         for span in found:
@@ -776,16 +1277,19 @@ class FieldDetector:
 
         The value is masked whole when a field rule or a secret name says so, or in strict mode when
         it is one line. A longer text (a command's output, a note) is read for structures instead.
+
+        A line whose only structures are pairs alone that a field rule names (``Cell.alone``) is masked whole in strict
+        mode all the same, each pair's value by its rule inside it: read for its rule, a pair alone is no reason to
+        leave the rest of the line in clear, which strict data mode masked before such a pair was read.
         """
         about = self._about(field, known)
         if about.rule is not None or about.kind is not None:
             yield from self._value(text, 0, len(text), field, strict, known)
             return
-        found = cells(text, self.phone_regions) if strict or self.rules or _secretish(text) else []
-        if found:
-            for cell in found:
-                yield from self._value(text, cell.start, cell.end, cell.field, strict, known, cell.markup)
-        elif strict and "\n" not in text.strip():
+        found = cells(text, self.phone_regions, self._names(known)) if strict or self.rules or _secretish(text) else []
+        for cell in found:
+            yield from self._value(text, cell.start, cell.end, cell.field, strict, known, cell.markup)
+        if strict and "\n" not in text.strip() and all(cell.alone for cell in found):
             yield from self._value(text, 0, len(text), field, strict, known)
 
     def _value(

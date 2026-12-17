@@ -120,12 +120,12 @@ def _no_send_capability(item: object) -> None:
     and S4 (``validate_frame``); nor does a decision of another request pass with it as its arena."""
     http = envelope_of(HTTP_SCOPE, "http", "anthropic")
     handshake = envelope_of({"type": "websocket", "path": "/chatgpt/v1/responses", "headers": []}, "ws-handshake", "x")
-    minted = len(outcome._MINTED)
+    minted = list(outcome._MINTED)  # held: an earlier test's decisions, collected meanwhile, would lower the count
     with pytest.raises(TypeError):
         outcome.decide(item, http)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         outcome.finalize(item, http, current(), ResponsePlan())  # type: ignore[arg-type]
-    assert len(outcome._MINTED) == minted  # nothing minted of it
+    assert len(outcome._MINTED) == len(minted)  # nothing minted of it
     with pytest.raises(NotSendable) as refused:
         outcome.sendable(item, None, http)
     assert refused.value.code == "not-a-decision"

@@ -24,11 +24,17 @@ valores. Hay tres cosas que lo aprovechan:
 - **Tablas:** psql, CSV, TSV y separadas por `;`, markdown, HTML, y las tablas de la instantánea de
   accesibilidad de un navegador (`columnheader`, `cell`), y las tablas dibujadas con caracteres de
   recuadro (`console.table` de Node, el estilo unicode de psql).
-- **Pares `key=value`:** dos o más en una línea, como en un registro. Un valor sin comillas termina en su
-  primer espacio, salvo un número de teléfono que lo empiece: entonces incluye sus grupos
-  (`phone=+39 347 123 4567`).
+- **Pares `key=value`:** dos o más en una línea, como en un registro. Una clave que una
+  [regla de campo](#reglas-de-campo) nombra se lee también aislada, y en las otras maneras de escribir
+  un valor tras una clave, como `pin = 580274`, `--pin 580274`, `pin: 580274`, `<pin>580274</pin>` o
+  un JSON escrito dentro de una cadena; sin una regla, un par aislado queda como texto, como una frase
+  que contiene un `=`. Un valor sin comillas termina en su primer espacio, salvo un número de teléfono
+  que lo empiece: entonces incluye sus grupos (`phone=+39 347 123 4567`).
 - **JSON:** un documento entero valor a valor, cada uno con su ruta (`items[].sku`); un fragmento
   `"key": value` dentro de otro texto, como una línea de registro, por su clave.
+
+Un texto de más de 2.000.000 de caracteres no se lee en busca de estructuras; las claves que nombran
+tus reglas de campo se buscan en él de todos modos.
 
 ## Columnas secretas
 
@@ -242,6 +248,66 @@ Para un campo se comparan tu primera regla que coincide con él (primero tus aju
 proyecto, luego tus reglas globales) y la primera del `latet.yaml` del proyecto que coincide con él:
 se aplica la más estricta (suprimido, luego enmascarado, luego en claro), y la tuya si son igual de
 estrictas.
+
+En un texto, una regla encuentra el valor escrito tras su clave de cada una de estas maneras, aislado
+en su línea o entre otro texto:
+
+| Escrito como | Con una regla para `pin` |
+| --- | --- |
+| Un par | `pin=580274`, `PIN='580274'`, `pin = "580274"`, `if pin == "580274"`, `pin := "580274"`, `PIN = b"580274"` |
+| Una opción de un comando | `--pin=580274`, `-pin=580274`, `--pin 580274`, `java -Dpin=580274` |
+| Una clave entre comillas o corchetes | `os.environ["PIN"] = "580274"`, `config['pin'] = '580274'`, `{'pin': '580274'}`, `'pin' => '580274'` |
+| Una clave con dos puntos al principio de una línea | `pin: 580274`, `PIN:580274`, `- pin: "580274"  # mensual`, `* PIN: 580274`, `1. PIN: 580274`, `**PIN:** 580274` |
+| Un JSON escrito dentro de una cadena, con sus comillas escapadas | `{\"pin\": \"580274\"}`, `{\"pin\":580274}`, `{\\\"pin\\\": \\\"580274\\\"}`, `pin=\"580274\"` |
+| Una etiqueta XML, en una línea | `<pin>580274</pin>`, `<cfg:pin type="code">580274</cfg:pin>` |
+
+También son pares `export PIN=`, `$env:PIN=`, `$pin =`, el `?pin=` de una dirección web y un
+atributo, y una clave con una ruta (`printer.pin`) se nombra por su última parte, como una clave
+JSON. Una clave al principio de una línea puede ir tras su sangría, el `- ` de una lista, una viñeta
+de markdown (`*`, `+`, `1.`), el número que una herramienta de lectura da a la línea y la negrita de
+markdown; su valor llega hasta el final de la línea o hasta su comentario. Dentro de una cadena
+JSON, su inicio y un salto de línea escrito como `\n` también empiezan una línea, y el valor termina
+con la cadena o con su línea: `{"stdout": "pin: 580274"}`. Un espacio de no separación alrededor del
+`=` o de los dos puntos cuenta como un espacio. Una cadena con un prefijo es el valor, con el
+prefijo tal cual (`PIN = b"580274"`, `f'580274'`). El valor de una etiqueta llega hasta la etiqueta
+que la cierra en la misma línea; sin ella, el valor es la palabra escrita justo después de la
+etiqueta (`<pin>580274`, en una línea cortada). Un valor entre comillas escapadas con una barra
+invertida se lee tras una clave que una regla nombra, en cualquiera de estas maneras, como en la
+cadena de un comando (`pin=\"580274\"`). Tenga el aspecto que tenga, el valor es de la regla: con
+una regla para `pin`, también se enmascara el `int` de `pin: int`. Lo que no dice nada no se trata
+como un valor, como en cualquier campo: `null`, `None`, `nil`, `true`, `false`, `n/a` y los guiones
+(`--`) quedan en claro. Una regla cuyo nombre es también un elemento de HTML (`code`, `title`,
+`label`, `time`) enmascara también el texto de ese elemento en una página web, cuando cabe en una
+línea.
+
+Con una regla secreta, el código o el texto que usa el nombre del campo, como un elemento de una
+lista, puede leerse como su valor. Con una regla secreta para `password`, en la línea
+`password: string;` de una interfaz de TypeScript se lee `string;` como la contraseña; con una regla
+secreta para `code`, de `<code>npm install</code>` se lee `npm install`; con una regla secreta para
+`token`, del elemento de lista `1. Token: copy it from the settings page` se lee
+`copy it from the settings page`. Desde ese momento ese texto es un secreto que Latet conoce: se
+enmascara dondequiera que aparezca, y una petición que aún lo contenga en claro se bloquea, también
+en otras sesiones. Para evitarlo, dale a la regla un nombre más preciso (`db_password` en lugar de
+`password`), o deja el campo enmascarado en lugar de secreto. Si ya ha pasado, cambia así la regla y
+elige *Olvidar* para el valor en la página **Caja fuerte**: Latet deja de enmascararlo y de
+bloquearlo.
+
+Algunas maneras de escribir un valor no se leen, con una regla o sin ella: un bloque YAML (`pin: |`,
+con su valor en las líneas de abajo), los dos puntos en medio de una línea (`def check(pin: int)`,
+`Enter the pin: 580274`), una clave y su `=` en dos líneas, una clave justo después de una `/`
+(`/pin:580274`, `/srv/pin=580274`), una etiqueta cuyo valor está en líneas propias, `!=`
+(`if pin != "580274"`), una cadena entre tres comillas (`PIN = """580274"""`) y un valor entre
+paréntesis (`pin=(580274)`). En una línea de JSON, un valor acaba en un escape que, una vez leído,
+lo termina: un salto de línea, un tabulador o unas comillas (`\n`, `\t`, `\"`). Por eso ahí
+`pin=C:\temp` se lee como `C:`, mientras que otro escape, como `\/` para una barra, forma parte del
+valor. Una línea que solo empieza por un corchete o unas comillas, como una línea de registro
+(`[INFO] ...`) o de un CSV, no es una línea de JSON: ahí una barra invertida forma parte del valor.
+Una clave que ninguna regla nombra solo se lee como antes: en una serie de pares y en un fragmento
+`"key": value`.
+
+Estas claves se buscan en un texto de cualquier longitud, en una sola pasada sea cual sea el número
+de reglas: por encima de 2.000.000 de caracteres, donde ya no se leen tablas, JSON ni series de
+pares, son lo único que se busca.
 
 ## Elegir las columnas que dejar en claro
 
