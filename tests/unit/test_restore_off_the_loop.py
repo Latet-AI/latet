@@ -29,6 +29,7 @@ from latet.gateway.mediate import Mediator, WSResponseRewriter
 from latet.gateway.routes import Upstream
 from latet.protocols.sse import StreamDecoder
 
+from ..collected import as_a_server_is
 from ..conftest import ROOT_KEY
 
 MIB = 2**20
@@ -52,7 +53,9 @@ def _said(stand_in: str, size: int) -> tuple[str, str]:
 
 @contextlib.asynccontextmanager
 async def _ticking() -> AsyncIterator[list[float]]:
-    """How long each turn of the event loop took, told by a task that asks for one every 5 ms."""
+    """How long each turn of the event loop took, told by a task that asks for one every 5 ms; Python's collections of
+    memory as a server runs them (``as_a_server_is``), so that a full one goes over what is made while it ticks and not
+    over every object of the tests before (on 0.18.2's CI one held the loop 0.97 s, then 0.86 s)."""
     gaps: list[float] = []
     done = asyncio.Event()
 
@@ -64,13 +67,14 @@ async def _ticking() -> AsyncIterator[list[float]]:
             gaps.append(now - last)
             last = now
 
-    task = asyncio.create_task(tick())
-    await asyncio.sleep(0.02)
-    try:
-        yield gaps
-    finally:
-        done.set()
-        await task
+    with as_a_server_is():
+        task = asyncio.create_task(tick())
+        await asyncio.sleep(0.02)
+        try:
+            yield gaps
+        finally:
+            done.set()
+            await task
 
 
 class _Provider:

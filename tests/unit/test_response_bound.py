@@ -37,6 +37,7 @@ from latet.protocols.codec import MEMBERS_KEPT
 from latet.protocols.rewrite import RestoreContext
 from latet.protocols.sse import MAX_DECODED, ResponseError, ResponseTooLarge, SSEParser, StreamDecoder
 
+from ..collected import as_a_server_is
 from ..conftest import ROOT_KEY
 
 ENCODINGS = ["gzip", "deflate", "br", "zstd"]
@@ -645,25 +646,28 @@ async def test_one_identity_restoring_many_answers_leaves_another_identitys_smal
     wire = _tiny_events(said[:20], 20_000)  # events of a few dozen bytes: each piece restored on the loop
     streams = [heavy.response_transform(Prepared(REWRITE, "chat", b"", session), "text/event-stream", "gzip")
                for _ in range(8)]  # fmt: skip
-    running = [asyncio.ensure_future(_relayed(stream, wire)) for stream in streams]
-    try:
-        await asyncio.sleep(0.05)  # its answers are being restored
-        small = light.response_transform(Prepared(REWRITE, "chat", b"", light_session), "text/event-stream", "gzip")
-        first = len(steps)
-        started = time.perf_counter()
-        answer = await _relayed(small, _tiny_events(light_said[:30], 3))
-        took = time.perf_counter() - started
-        meanwhile = [who for who, _ in steps[first:]].count("heavy")
-    finally:
-        for task in running:
-            task.cancel()
-        await asyncio.gather(*running, return_exceptions=True)
+    # A full collection goes over what the identities' answers make, not over every object of the tests before: one that
+    # came due in the small answer's time (on Python 3.12, 3 runs in 10 on the developer's computer) made it wait 1.04 s
+    # and 1.30 s on 0.18.2's CI, where it takes 0.01 s.
+    with as_a_server_is():
+        running = [asyncio.ensure_future(_relayed(stream, wire)) for stream in streams]
+        try:
+            await asyncio.sleep(0.05)  # its answers are being restored
+            small = light.response_transform(Prepared(REWRITE, "chat", b"", light_session), "text/event-stream", "gzip")
+            first = len(steps)
+            started = time.perf_counter()
+            answer = await _relayed(small, _tiny_events(light_said[:30], 3))
+            took = time.perf_counter() - started
+            meanwhile = [who for who, _ in steps[first:]].count("heavy")
+        finally:
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
     assert b"[DONE]" in answer and not any(stream.stopped for stream in streams)
     assert max(count for who, count in steps if who == "heavy") <= RESTORED_EVENTS_AT_ONCE  # a bounded step
     assert "run_pending" not in sent  # checked on the loop
     assert meanwhile <= 4  # a step or two of the heavy identity's, not one of each of its eight streams
-    # The steps counted above are what holds; the clock only backs them up. 0.25 s went past on GitHub's Linux runner
-    # (0.45 s), and a wait of a step of each stream was seconds.
+    # The steps counted above are what holds; the clock only backs them up. A wait of a step of each stream was seconds.
     assert took < 1.0
 
 
