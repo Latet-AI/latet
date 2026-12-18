@@ -23,10 +23,17 @@ things use that:
 - **Tables:** psql, CSV, TSV and `;`-separated, markdown, HTML, and the tables of a browser's
   accessibility snapshot (`columnheader`, `cell`), and the tables drawn with box characters (Node's
   `console.table`, psql's unicode style).
-- **`key=value` pairs:** two or more on a line, as in a log. An unquoted value ends at its first space,
-  except a phone number that begins it, whose groups it takes in (`phone=+39 347 123 4567`).
+- **`key=value` pairs:** two or more on a line, as in a log. A key a [field rule](#field-rules)
+  names is read alone too, and in the other ways a value is written after a key, such as
+  `pin = 580274`, `--pin 580274`, `pin: 580274`, `<pin>580274</pin>` or JSON written inside a
+  string; without a rule, a pair alone is left as text, as a sentence holding an `=` is. An unquoted
+  value ends at its first space, except a phone number that begins it, whose groups it takes in
+  (`phone=+39 347 123 4567`).
 - **JSON:** a whole document value by value, each with its path (`items[].sku`); a `"key": value`
   fragment inside other text, such as a log line, by its key.
+
+A text of more than 2,000,000 characters is not read for structures; the keys your field rules name
+are still looked for in it.
 
 ## Secret columns
 
@@ -220,6 +227,59 @@ fields:
 For a field, your first rule that matches it (your settings for a project first, then your global
 rules) and the first of the project's `latet.yaml` that matches it are weighed: the stricter applies
 (redacted, then masked, then in clear), yours when they are as strict.
+
+In a text, a rule finds the value written after its key in any of these ways, alone on its line or
+among other text:
+
+| Written as | Under a rule for `pin` |
+| --- | --- |
+| A pair | `pin=580274`, `PIN='580274'`, `pin = "580274"`, `if pin == "580274"`, `pin := "580274"`, `PIN = b"580274"` |
+| A command's option | `--pin=580274`, `-pin=580274`, `--pin 580274`, `java -Dpin=580274` |
+| A key in quotes or brackets | `os.environ["PIN"] = "580274"`, `config['pin'] = '580274'`, `{'pin': '580274'}`, `'pin' => '580274'` |
+| A key and its colon at the start of a line | `pin: 580274`, `PIN:580274`, `- pin: "580274"  # monthly`, `* PIN: 580274`, `1. PIN: 580274`, `**PIN:** 580274` |
+| JSON written inside a string, its quotes escaped | `{\"pin\": \"580274\"}`, `{\"pin\":580274}`, `{\\\"pin\\\": \\\"580274\\\"}`, `pin=\"580274\"` |
+| A tag of XML, on one line | `<pin>580274</pin>`, `<cfg:pin type="code">580274</cfg:pin>` |
+
+`export PIN=`, `$env:PIN=`, `$pin =`, a web address's `?pin=` and an attribute are pairs too, and a
+key with a path (`printer.pin`) is named by its last part, as a JSON key is. A key at the start of a
+line may follow its indentation, a list's `- `, a markdown bullet (`*`, `+`, `1.`), the number a
+read tool gives its line, and markdown's bold; its value runs to the end of the line or to its
+comment. Inside a JSON string, the string's start and a line break written as `\n` begin a line too,
+and the value ends with the string or with its line: `{"stdout": "pin: 580274"}`. A no-break space
+around the `=` or the colon counts as a blank. A string with a prefix is the value, its prefix left
+as written (`PIN = b"580274"`, `f'580274'`). A tag's value runs to the tag that closes it on the
+same line; without one, the word written right after the tag is the value (`<pin>580274`, in a line
+cut short). A value in quotes escaped with a backslash is read after a key a rule names, in any of
+these forms, as in a command's string (`pin=\"580274\"`). Whatever a value looks like, it is the
+rule's: under a rule for `pin`, the `int` of `pin: int` is masked too. What says nothing is not
+treated as a value, as in any field: `null`, `None`, `nil`, `true`, `false`, `n/a` and dashes (`--`)
+stay in clear. A rule whose name is also an element of HTML (`code`, `title`, `label`, `time`) masks
+that element's text in a web page too, when it is on one line.
+
+Under a secret rule, code or text that uses the field's name, such as a list item, can be read as
+its value. With a secret rule for `password`, in the line `password: string;` of a TypeScript
+interface, `string;` is read as the password; with a secret rule for `code`,
+`<code>npm install</code>` gives `npm install`; with a secret rule for `token`, the list item
+`1. Token: copy it from the settings page` gives `copy it from the settings page`. From then on that
+text is a secret Latet knows: it is masked wherever it appears, and a request that still holds it in
+clear is blocked, in other sessions too. To avoid this, name the rule more narrowly (`db_password`
+rather than `password`), or keep the field masked rather than secret. If it has already happened,
+change the rule so and *Forget* the value on the **Vault** page: Latet then stops masking and
+blocking it.
+
+Some ways of writing a value are not read, with a rule or without: a YAML block (`pin: |`, its value
+on the lines below), a colon inside a line (`def check(pin: int)`, `Enter the pin: 580274`), a key
+and its `=` on two lines, a key right after a `/` (`/pin:580274`, `/srv/pin=580274`), a tag whose
+value is on lines of its own, `!=` (`if pin != "580274"`), a string in three quotes
+(`PIN = """580274"""`) and a value in brackets (`pin=(580274)`). On a line of JSON, a value ends at
+an escape that ends it once read: a line break, a tab or a quote (`\n`, `\t`, `\"`). So
+`pin=C:\temp` there is read as `C:`, while another escape, such as `\/` for a slash, is part of the
+value. A line that only begins with a bracket or a quote, as a log line (`[INFO] ...`) or a CSV row
+does, is no line of JSON: a backslash there is part of the value. A key no rule names is read only
+as before: in a run of pairs and in a `"key": value` fragment.
+
+These keys are looked for in a text of any length, in one pass whatever the number of rules: above
+2,000,000 characters, where tables, JSON and runs of pairs are no longer read, they are all that is.
 
 ## Choosing the columns to keep in clear
 

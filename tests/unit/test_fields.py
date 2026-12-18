@@ -208,6 +208,436 @@ def test_key_values_and_json_fragments():
     }
 
 
+# A pair alone on its line is read where a field rule of yours names its key (a secret rule's or one that only masks):
+# `pin=580274` as a tool's whole output, under a secret rule for `pin`, left in clear and passed the final check.
+LONE_RULES = [
+    FieldRule(name="pin", secret=True),
+    FieldRule(name="note_*", type="note"),
+    FieldRule(name="phone"),
+    FieldRule(name="kept", mask=False),
+]
+SECRET_PIN = ("580274", "FIELD", EntityClass.SECRET, "field:pin")
+
+
+def _lone(text: str, rules=LONE_RULES, **ctx) -> list[tuple[str, str, EntityClass, str]]:
+    detector = FieldDetector(rules)
+    found = detector.detect(text, DetectContext(SlotKind.TOOL_RESULT, tool="Bash", **ctx))
+    return [(text[s.start : s.end], s.etype, s.eclass, s.rule) for s in found]
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("pin=580274", [SECRET_PIN]),
+        ('pin="580274"', [SECRET_PIN]),
+        ("PIN=580274", [SECRET_PIN]),
+        ("  pin=580274  \n", [SECRET_PIN]),
+        ("exit 0\npin=580274\ndone", [SECRET_PIN]),
+        ("Set pin=580274 for the loop.", [SECRET_PIN]),
+        ("pin=580274 shift=night", [SECRET_PIN]),  # the run of two, read as before
+        ("pin=42", [("42", "FIELD", EntityClass.SECRET, "field:pin")]),  # a secret's value however short, as in a run
+        ("note_interne=richiamare", [("richiamare", "NOTE", EntityClass.STRUCT, "field:note_*")]),
+        ('Note_Interne="cliente VIP"', [("cliente VIP", "NOTE", EntityClass.STRUCT, "field:note_*")]),
+        ("phone=+39 347 123 4567", [("+39 347 123 4567", "FIELD", EntityClass.STRUCT, "field:phone")]),
+        ("account.pin=580274", [SECRET_PIN]),  # a key with a path, named by its last part as a rule names it
+    ],
+)
+def test_a_lone_pair_is_read_where_a_field_rule_names_its_key(text, found):
+    assert _lone(text) == found
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "single=1 only",
+        "code=ROSSI-88123",
+        "Set x=5 for the loop.",
+        "kept=ROSSI-88123",  # a rule that keeps its field in clear gives its pair alone nothing to mask
+        "pin=",  # no value
+        "pinned=580274",  # a rule names its field whole: `pin` is not `pinned`
+    ],
+)
+def test_a_lone_pair_no_rule_masks_stays_unread(text):
+    assert _lone(text) == []
+    assert _lone(text, rules=[]) == []
+
+
+def test_a_lone_pair_is_read_with_no_rule_as_before():
+    """Without a rule, the structures of a text are as before: a pair alone is no structure, a sentence with an `=`
+    neither."""
+    assert _by_field("pin=580274") == {}
+    assert _by_field("Set x=5 for the loop.") == {}
+    assert _by_field("pin=580274 shift=night") == {"pin": ["580274"], "shift": ["night"]}
+
+
+def test_a_lone_pair_a_rule_names_is_read_in_a_json_value_a_joined_text_and_a_named_file():
+    """Wherever a text is read for its structures with rules of yours: a JSON document's value (a command's output
+    under ``stdout``), texts joined to be read at once, a file a rule of `data_files` names."""
+    assert _lone("pin=580274", field="stdout") == [SECRET_PIN]
+    assert _lone("first text\n\npin=580274", joined=True) == [SECRET_PIN]
+    detector = FieldDetector(LONE_RULES, files=["*.txt"])
+    read = "     1\tpin=580274\n"
+    ctx = DetectContext(SlotKind.TOOL_RESULT, tool="Read", source="/home/u/notes.txt")
+    spans = [(read[s.start : s.end], s.eclass, s.rule) for s in detector.detect(read, ctx)]
+    assert ("580274", EntityClass.SECRET, "field:pin") in spans
+
+
+def test_a_lone_pair_of_a_secret_rule_is_masked_and_stopped_in_clear():
+    """Through the masking and the final check: the pair alone masked as the run of two, the masked text passing the
+    check, and the pair left in clear stopping it."""
+    mediator, session = _mediator(fields=[FieldRule(name="pin", secret=True)], identity=IdentityConfig(enabled=False))
+    out = _mask(mediator, session, "pin=580274")
+    assert "580274" not in out.text
+    assert [(r.etype, r.eclass, r.rule) for r in out.replacements] == [("FIELD", EntityClass.SECRET, "field:pin")]
+    assert mediator.verifier.verify([(out.text, SlotKind.TOOL_RESULT, False)], "gw|s").blocking == []
+    [leak] = mediator.verifier.verify([("pin=580274", SlotKind.TOOL_RESULT, False)], "gw|s").blocking
+    assert (leak.etype, leak.preview) == ("FIELD", "FIELD[6]")
+
+
+# Strict data mode masks a JSON document's value of one line whole when no structure is found in it. A pair alone that a
+# rule names is a structure now, and is no reason to leave the rest of the line in clear.
+STRICT_MEMO = "project Coral-Lantern-4417 pin=580274"
+
+
+def _strict_leaf(text: str) -> set[tuple[str, str, EntityClass, str]]:
+    detector = FieldDetector([FieldRule(name="pin", secret=True)], strict=True)
+    found = detector.detect(text, DetectContext(SlotKind.TOOL_RESULT, tool="query", field="memo"))
+    return {(text[s.start : s.end], s.etype, s.eclass, s.rule) for s in found}
+
+
+def test_in_strict_mode_a_value_of_one_line_with_a_lone_pair_a_rule_names_is_masked_whole():
+    """The value whole as strict data mode's, and the pin by its own rule inside it; a run of pairs, a value of more
+    than one line, and the mode off are read as before."""
+    pin = ("580274", "FIELD", EntityClass.SECRET, "field:pin")
+    assert _strict_leaf(STRICT_MEMO) == {(STRICT_MEMO, "DATA", EntityClass.STRUCT, "strict:memo"), pin}
+    assert _strict_leaf(f"{STRICT_MEMO} lot=7731") == {pin, ("7731", "DATA", EntityClass.STRUCT, "strict:lot")}
+    assert _strict_leaf("project Coral-Lantern-4417\npin=580274") == {pin}
+    assert _lone(STRICT_MEMO, field="memo") == [pin]
+
+
+def test_in_strict_mode_the_value_leaves_masked_whole_and_its_pin_with_a_fake_of_its_own():
+    """Through the masking: nothing of the value leaves in clear, the pin's fake is its own (a secret's), and the
+    document in clear stops the final check."""
+    mediator, session = _mediator(
+        data="strict", fields=[FieldRule(name="pin", secret=True)], identity=IdentityConfig(enabled=False)
+    )
+    document = json.dumps({"memo": STRICT_MEMO, "rows": 3})
+    out = _mask(mediator, session, document, tool="query")
+    memo = json.loads(out.text)["memo"]
+    assert not {"project", "Coral", "Lantern", "4417", "580274"} & set(re.split(r"[\s=-]", memo))
+    fake = mediator.engine.vault.by_original("580274")
+    assert fake is not None and (fake.etype, fake.eclass) == ("FIELD", EntityClass.SECRET)
+    assert fake.surrogate in memo
+    assert mediator.verifier.verify([(out.text, SlotKind.TOOL_RESULT, False)], "gw|s").blocking == []
+    [leak] = mediator.verifier.verify([(document, SlotKind.TOOL_RESULT, False)], "gw|s").blocking
+    assert (leak.etype, leak.preview) == ("FIELD", "FIELD[6]")
+
+
+# A key a field rule of yours names is read in each form a value is written after a key in, alone or among others, by
+# one pass that looks only for the keys the rules name: in a text of any length, above 2,000,000 characters too, where
+# no other structure is looked for. A key no rule names is read in no form it was not read in before.
+NAMED_RULES = [
+    FieldRule(name="pin", secret=True),
+    FieldRule(name="note_*", type="note"),
+    FieldRule(name="kept", mask=False),
+]
+PIN_RULE = "field:pin"
+
+
+def _named(text: str, rules=NAMED_RULES, **ctx) -> list[tuple[str, str]]:
+    detector = FieldDetector(rules)
+    found = detector.detect(text, DetectContext(SlotKind.TOOL_RESULT, tool="Bash", **ctx))
+    return [(text[s.start : s.end], s.rule) for s in found]
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("PIN='580274'", "580274"),
+        ("lp-admin --pin=580274 --tray 2", "580274"),
+        ("lp-admin -pin=580274", "580274"),
+        ("java -Dpin=580274 -jar printer.jar", "580274"),
+        ("java -Dprinter.pin=580274 -jar printer.jar", "580274"),  # a path, named by its last part
+        ("lp-admin --pin 580274 --tray 2", "580274"),
+        ('lp-admin --pin "580 274" --tray 2', "580 274"),
+        ("pin = 580274", "580274"),
+        ("pin\t=\t580274", "580274"),
+        ("Set pin = 580274 before printing.", "580274"),
+        ('if pin == "580274":', "580274"),
+        ('pin := "580274"', "580274"),
+        ("pin: 580274", "580274"),
+        ("printer:\n  pin: 580274\n  tray: 2", "580274"),
+        ("printers:\n  - pin: 580274", "580274"),
+        ('pin: "580274"  # rotated monthly', "580274"),
+        ("pin: 580274 # rotated monthly", "580274"),
+        ("pin: correct horse battery", "correct horse battery"),  # a YAML value runs to its line's end
+        ("     1→printer:\n     2→  pin: 580274", "580274"),  # a read tool's numbered lines
+        ("     2\tpin: 580274", "580274"),
+        ('os.environ["PIN"] = "580274"', "580274"),
+        ("config['pin'] = '580274'", "580274"),
+        ('ENV["PIN"]="580274"', "580274"),
+        ("{'pin': '580274', 'tray': 2}", "580274"),
+        ('{"pin": "580274"}', "580274"),  # read before as a fragment, and found once
+        ("'pin' => '580274',", "580274"),
+        ("$pin = '580274';", "580274"),
+        ("self.pin = 580274", "580274"),
+        ("pin='58\\'0274'", "58\\'0274"),  # an escaped quote inside the quotes
+        ('pin="580274', "580274"),  # a quote never closed: to the line's end
+        ("pin=580274", "580274"),  # a pair alone, as since this version's first change
+        ("pin=580274 shift=night", "580274"),  # a run of two, as before, found once
+        ("    pin: int", "int"),  # a bare type is a value all the same: the rule is your statement
+        # JSON written inside a string, its quotes escaped: once, twice, its value in quotes or not.
+        (r'INFO body="{\"pin\": \"580274\", \"tray\": 2}"', "580274"),
+        (r"{\"pin\" : \"580274\"}", "580274"),
+        (r"{\"pin\":580274,\"tray\":2}", "580274"),
+        (r"{\"pin\":580274}", "580274"),
+        (r"{\"pin\": \"58\\\"0274\"}", r"58\\\"0274"),  # a quote of the value's own, escaped once more
+        (r"{\"pin\": \"580274\\\\\"}", r"580274\\\\"),  # a backslash at the value's end, escaped twice
+        (r'event="{\"body\": \"{\\\"pin\\\": \\\"580274\\\"}\"}"', "580274"),
+        (r"{\\\"pin\\\":580274}", "580274"),
+        (r"{\'pin\': \'580274\'}", "580274"),
+        (r"{\"pin\": \"580274", "580274"),  # never closed: to the line's end
+        (r"pin=\"580274\"", "580274"),  # quotes escaped after a key a rule names: a shell's string
+        (r'echo "pin=\"580274\""', "580274"),
+        # A tag of XML, on one line: its value up to the tag that closes it.
+        ("<printer><pin>580274</pin><tray>2</tray></printer>", "580274"),
+        ('<pin type="code" rotated="monthly">580274</pin>', "580274"),
+        ("<PIN>580274</PIN>", "580274"),
+        ("<pin> 580 274 </pin>", "580 274"),
+        ("<pin>58&amp;0274</pin>", "58&amp;0274"),
+        ("<cfg:pin>580274</cfg:pin>", "580274"),  # a namespace's prefix
+        ("<printer.pin>580274</printer.pin>", "580274"),
+        ("<pin>580274</ pin>", "580274"),  # no tag closes it: the word written after it
+        ("<pin>580274", "580274"),
+        # A string with a prefix: the string is the value, its prefix left as written.
+        ('PIN = b"580274"', "580274"),
+        ("PIN = rb'580274'", "580274"),
+        ('pin=f"580274"', "580274"),
+        ("pin = u'580274'", "580274"),
+        ('pin = BR"580274"', "580274"),
+        # What people and models write: a colon with no blank at a line's start, markdown's bullets and bold keys,
+        # a no-break space around the sign.
+        ("PIN:580274", "580274"),
+        ("* PIN: 580274", "580274"),
+        ("+ PIN: 580274", "580274"),
+        ("1. PIN: 580274", "580274"),
+        ("12) PIN: 580274", "580274"),
+        ("**PIN:** 580274", "580274"),
+        ("**PIN**: 580274", "580274"),
+        ("- **PIN:** 580274", "580274"),
+        ("**PIN** = 580274", "580274"),
+        ("pin\u00a0=\u00a0580274", "580274"),
+        ("PIN\u00a0: 580274", "580274"),
+        ("pin:\u00a0580274", "580274"),
+        ("PIN\u202f: 580274", "580274"),
+        # A line's start inside a JSON string, as the final check reads a document undecoded: after the string's
+        # quote, after a line break written as an escape; the value up to the string's end or the next line.
+        ('{"stdout": "pin: 580274"}', "580274"),
+        ('{"stdout": "pin: 580274", "code": 0}', "580274"),
+        ('["  pin: 580274", "tray: 2"]', "580274"),
+        (r'{"content": "db:\n  pin: 580274\n  host: x"}', "580274"),
+        (r'{"content": "db:\r\n  - pin: 580274\r\n"}', "580274"),
+        (r'{"stdout": "line one\npin=580274\nline three"}', "580274"),
+        (r'{"stdout": "line one\tpin=580274"}', "580274"),
+        (r"{\"stdout\": \"pin: 580274\", \"code\": 0}", "580274"),
+        # A line that begins with a bracket or a quote and is no line of JSON (a log line's prefix, a CSV row, a JSON
+        # string's text decoded): a backslash is the value's.
+        (r"[2026-12-17 10:00:01] connect pin=Xy\7kq580274Lm", r"Xy\7kq580274Lm"),
+        (r'"note","pin=Xy\7kq580274Lm"', r"Xy\7kq580274Lm"),
+        (r"[INFO] pin=\Sec580274Ret", r"\Sec580274Ret"),
+        (r"[2026-12-17 10:00:01] connect pin=Qp\Zr580274", r"Qp\Zr580274"),
+        (r'["worker-1"] pin=C:\Users\a580274\key.pem', r"C:\Users\a580274\key.pem"),  # `\U` is no JSON escape
+        (r'{"stdout": "[INFO] pin=Qp\\Zr580274"}', r"Qp\\Zr580274"),  # a backslash JSON writes as two
+        (r'{"log": "[INFO] loaded pin=C:\\Users\\a580274\\id_rsa"}', r"C:\\Users\\a580274\\id_rsa"),
+        # YAML's key in quotes: JSON's bare value holds no backslash.
+        (r'"pin": C:\temp\new580274', r"C:\temp\new580274"),
+        # A line of JSON: a value ends at an escape JSON writes.
+        (r'"line one\npin=580274\nnext"', "580274"),  # a JSON string alone on its line, as jq writes one
+        (r'  "stdout": "a pin=580274\tb",', "580274"),
+        (r'[{"log": "pin=580274\r\nx"}]', "580274"),
+        (r'{ "log": "pin=580274\"x" }', "580274"),
+        (r'{"msg": "pin=580274\fnext"}', "580274"),
+        # An escape the value goes on after once read is the value's: a slash (as PHP writes one), a character written
+        # as `\u` and four hex digits (as Python writes a letter past ASCII), a backspace.
+        (r'{"level":"info","msg":"auth ok pin=Hn4\/Lq580274+Vd=="}', r"Hn4\/Lq580274+Vd=="),
+        ('{"level":"info","msg":"user pin=Jos\\u00e9580274Ry"}', "Jos\\u00e9580274Ry"),
+        (r'{"msg": "pin=Kd\b580274Wq"}', r"Kd\b580274Wq"),
+    ],
+)
+def test_a_key_a_field_rule_names_is_read_in_each_form(text, value):
+    assert _named(text) == [(value, PIN_RULE)]
+    assert _named(text, rules=[]) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ('note_interne = "richiamare domani"', "richiamare domani"),
+        ("NOTE_INTERNE: richiamare domani", "richiamare domani"),
+        ("lp-admin --note_interne richiamare", "richiamare"),
+        (r"{\"Note_Interne\": \"richiamare domani\"}", "richiamare domani"),
+        ("<note_interne>richiamare domani</note_interne>", "richiamare domani"),
+    ],
+)
+def test_a_key_a_rule_that_only_masks_names_is_read_by_its_own_matching(text, value):
+    assert _named(text) == [(value, "field:note_*")]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "def check(pin: int) -> bool:",  # a colon inside a line: a YAML key begins its line
+        "lp-admin --pin --tray 2",  # an option, not a value
+        "lp-admin --pin",
+        "pin:",
+        "pin =",
+        "pin = None",  # a value that says nothing, as any field's
+        "pin: true",
+        "pinned = 580274",  # a rule names its field whole
+        "spin: 580274",
+        "pin_code = 580274",
+        "kept = ROSSI-88123",  # a rule that keeps its field in clear
+        "kept: ROSSI-88123",
+        "Set x = 5 for the loop.",  # no rule names `x`
+        "x: 5",
+        r"{\"x\": \"5\"}",
+        "<x>5</x>",
+        "<pinned>580274</pinned>",
+        "<kept>ROSSI-88123</kept>",
+        r"{\"kept\": \"ROSSI-88123\"}",
+        "<pin/>",  # a tag that holds nothing
+        '<pin type="code" />',
+        "<pin></pin>",
+        "Usage: unlock <pin> [--force]",  # a placeholder: nothing written right after it
+        "<pin>\n  580274\n</pin>",  # a tag's value on lines of its own
+        "<pin>null</pin>",  # values that say nothing, as any field's
+        r"{\"pin\": null}",
+        "pin = null",
+        "pin: false",
+        "pin=n/a",
+        "pin: ---",
+        # Read in no form, as the documentation says: a YAML block's value (its marker `|` or `>` is no value either),
+        # a colon inside a line, a key and its `=` on two lines, a key after a `/`.
+        "pin: |\n  580274",
+        "pin: >-\n  580274",
+        "pin: |2  # rotated monthly\n  580274",
+        "Enter the pin: 580274",
+        "pin\n= 580274",
+        "/pin:580274",
+        "/srv/pin=580274",
+        # Nor these, as the documentation says: a comparison that says the value is another, a string of three
+        # quotes, a value in brackets.
+        'if pin != "580274":',
+        'PIN = """580274"""',
+        "pin=(580274)",
+        # A line's start is no JSON string's quote after anything but a key's colon, a list's bracket or a comma.
+        '{"pin: 580274": 1}',
+        'msg="pin: 580274"',
+        "**pin",  # bold with no colon
+        "pin:\n580274",
+        r'{"stdout": "x\\npin: 580274"}',  # a backslash written as one, then the letter n: no line break
+        # A key heading its line with no blank after its colon, then an escape: a line break or a tab, no value.
+        r"pin:\n",
+        r"PIN:\r\nnext",
+        r"- pin:\t580274",
+    ],
+)
+def test_a_key_no_rule_masks_is_read_in_no_new_form(text):
+    assert _named(text) == []
+
+
+def test_a_key_a_rule_names_is_read_whatever_characters_the_text_holds():
+    """A half of a character (a lone surrogate), a letter of another alphabet before the key, a capital whose small
+    letter is two characters (``İ``): the value is found where it is."""
+    assert _named("\ud83d pin = 580274") == [("580274", PIN_RULE)]
+    assert _named("é pin = 580274") == [("580274", PIN_RULE)]
+    assert _named("İİ pin = 580274 İ") == [("580274", PIN_RULE)]
+    assert _named("CÓDIGO = 580274", rules=[FieldRule(name="código", secret=True)]) == [("580274", "field:código")]
+
+
+def _over_the_limit(*lines: str) -> str:
+    block = "".join(f"2026-12-17 10:{i % 60:02d} INFO printed job {i}\n" for i in range(200))
+    text = block * (fields._MAX_TEXT // len(block) + 1)
+    middle = len(text) // 2
+    return "\n".join(lines) + "\n" + text[:middle] + "\n".join(lines) + "\n" + text[middle:]
+
+
+def test_above_two_million_characters_only_the_keys_a_rule_names_are_read():
+    """No structure is looked for in a text that long, but the keys your field rules name are, in each form; without
+    rules, or in a text no rule names a key of, nothing is read, as before."""
+    text = _over_the_limit("pin: 580274", "lp-admin --pin=580275", "shift=night user=mrossi")
+    assert len(text) > fields._MAX_TEXT
+    assert sorted(_named(text)) == [("580274", PIN_RULE)] * 2 + [("580275", PIN_RULE)] * 2
+    assert _named(text, rules=[]) == []
+    assert cells(text) == []
+    assert _named(_over_the_limit("shift=night user=mrossi", "badge: TESSERA-40917")) == []
+
+
+def test_above_two_million_characters_a_key_a_rule_names_is_read_in_escaped_json_and_in_a_tag():
+    text = _over_the_limit(r'INFO body="{\"pin\": \"580274\"}"', "<printer><pin>580275</pin></printer>")
+    assert sorted(_named(text)) == [("580274", PIN_RULE)] * 2 + [("580275", PIN_RULE)] * 2
+    assert _named(_over_the_limit(r'INFO body="{\"x\": \"5\"}"', "<x>5</x>")) == []
+
+
+def test_a_key_a_rule_names_is_read_by_one_pass_whatever_the_number_of_rules():
+    """Two hundred rules, the one for `pin` the last: the key is found, by one pattern made of all their names."""
+    rules = [FieldRule(name=f"field_{i}_*") for i in range(199)] + [FieldRule(name="pin", secret=True)]
+    assert _named("pin = 580274", rules=rules) == [("580274", PIN_RULE)]
+    assert _named("field_7_a: ROSSI-88123", rules=rules) == [("ROSSI-88123", "field:field_7_*")]
+
+
+def _first_by_turns(detector: FieldDetector, field: str) -> FieldRule | None:
+    """A field's rule as 0.18.1 found it, each rule matched in turn: the first of each layer, the stricter of those."""
+    name, last = fields._utf8(field.lower()), fields._utf8(fields._last(field).lower())
+    firsts: dict[int, FieldRule] = {}
+    for regex, rule in detector.rules:
+        if rule._layer not in firsts and (regex.fullmatch(name) is not None or regex.fullmatch(last) is not None):
+            firsts[rule._layer] = rule
+    return max((firsts[layer] for layer in sorted(firsts)), key=detector._rank, default=None)
+
+
+@hypothesis_settings(max_examples=300, deadline=None)
+@given(
+    names=st.lists(st.text(alphabet="ab*.", min_size=1, max_size=4), min_size=1, max_size=24),
+    layers=st.lists(st.integers(0, 2), max_size=24),
+    field=st.text(alphabet="abAB.", max_size=6),
+)
+def test_a_fields_rule_found_by_halves_is_the_one_each_rule_matched_in_turn_finds(names, layers, field):
+    """The first rule of each layer that matches the field, by its name or its last part, the stricter of them: the
+    same rule as when every rule was matched in turn."""
+    rules = []
+    for i, name in enumerate(names):
+        rule = FieldRule(name=name, mask=i % 3 != 2, secret=i % 2 == 0)
+        rule._layer = layers[i] if i < len(layers) else 0
+        rules.append(rule)
+    detector = FieldDetector(rules)
+    assert detector._rule(field) is _first_by_turns(detector, field)
+
+
+def test_rules_too_many_for_one_pattern_are_looked_into_by_halves(monkeypatch):
+    """No pattern holds all the rules: a field's rule is found all the same, and so are the keys they name."""
+    monkeypatch.setattr(fields, "_any_of", lambda names: None)
+    real = fields._keys_pattern
+    monkeypatch.setattr(fields, "_keys_pattern", lambda names: real(names) if len(names) == 1 else b"(")
+    rules = [FieldRule(name=f"field_{i}_*") for i in range(9)] + [FieldRule(name="pin", secret=True)]
+    detector = FieldDetector(rules)
+    assert detector.keys is not None and len(detector.keys.patterns) == len(rules)
+    assert detector._rule("field_7_a") is rules[7] and detector._rule("pin") is rules[9]
+    assert detector._rule("other") is None
+    text = "field_7_a: ROSSI-88123\nlp-admin --pin 580274 --field_2_b=Amber-Quarry"
+    assert _named(text, rules=rules) == [
+        ("ROSSI-88123", "field:field_7_*"),
+        ("580274", PIN_RULE),
+        ("Amber-Quarry", "field:field_2_*"),
+    ]
+
+
+def test_in_strict_mode_a_value_of_one_line_with_a_key_a_rule_names_in_another_form_is_masked_whole():
+    memo = "project Coral-Lantern-4417 --pin 580274"
+    pin = ("580274", "FIELD", EntityClass.SECRET, "field:pin")
+    assert _strict_leaf(memo) == {(memo, "DATA", EntityClass.STRUCT, "strict:memo"), pin}
+
+
 def test_json_values_with_their_paths():
     seen = []
 

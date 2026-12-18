@@ -24,11 +24,18 @@ suoi valori. Tre cose lo sfruttano:
 - **Tabelle:** psql, CSV, TSV e separate da `;`, markdown, HTML, e le tabelle dello snapshot di
   accessibilità di un browser (`columnheader`, `cell`), e le tabelle disegnate con caratteri di
   riquadro (`console.table` di Node, lo stile unicode di psql).
-- **Coppie `key=value`:** due o più su una riga, come in un log. Un valore senza virgolette termina al suo
-  primo spazio, tranne un numero di telefono che lo inizia: ne comprende allora i gruppi
+- **Coppie `key=value`:** due o più su una riga, come in un log. Una chiave che una
+  [regola di campo](#regole-di-campo) nomina viene letta anche da sola, e negli altri modi in cui si
+  scrive un valore dopo una chiave, come `pin = 580274`, `--pin 580274`, `pin: 580274`,
+  `<pin>580274</pin>` o un JSON scritto dentro una stringa; senza una regola, una coppia da sola resta
+  testo, come una frase che contiene un `=`. Un valore senza virgolette termina al suo primo spazio,
+  tranne un numero di telefono che lo inizia: ne comprende allora i gruppi
   (`phone=+39 347 123 4567`).
 - **JSON:** un documento intero valore per valore, ognuno con il suo percorso (`items[].sku`); un
   frammento `"key": value` dentro un altro testo, come una riga di log, in base alla sua chiave.
+
+Un testo di più di 2.000.000 di caratteri non viene letto per le sue strutture; le chiavi che le tue
+regole di campo nominano vi vengono cercate comunque.
 
 ## Colonne segrete
 
@@ -238,6 +245,65 @@ Per un campo si confrontano la tua prima regola che gli corrisponde (prima le tu
 un progetto, poi le tue regole globali) e la prima del `latet.yaml` del progetto che gli
 corrisponde: si applica la più severa (oscurato, poi mascherato, poi in chiaro), la tua a parità di
 severità.
+
+In un testo, una regola trova il valore scritto dopo la sua chiave in ognuno di questi modi, da solo
+sulla sua riga o in mezzo ad altro testo:
+
+| Scritto come | Con una regola per `pin` |
+| --- | --- |
+| Una coppia | `pin=580274`, `PIN='580274'`, `pin = "580274"`, `if pin == "580274"`, `pin := "580274"`, `PIN = b"580274"` |
+| Un'opzione di un comando | `--pin=580274`, `-pin=580274`, `--pin 580274`, `java -Dpin=580274` |
+| Una chiave tra virgolette o parentesi quadre | `os.environ["PIN"] = "580274"`, `config['pin'] = '580274'`, `{'pin': '580274'}`, `'pin' => '580274'` |
+| Una chiave con i due punti all'inizio di una riga | `pin: 580274`, `PIN:580274`, `- pin: "580274"  # mensile`, `* PIN: 580274`, `1. PIN: 580274`, `**PIN:** 580274` |
+| Un JSON scritto dentro una stringa, le virgolette precedute da `\` | `{\"pin\": \"580274\"}`, `{\"pin\":580274}`, `{\\\"pin\\\": \\\"580274\\\"}`, `pin=\"580274\"` |
+| Un tag XML, su una riga | `<pin>580274</pin>`, `<cfg:pin type="code">580274</cfg:pin>` |
+
+Anche `export PIN=`, `$env:PIN=`, `$pin =`, il `?pin=` di un indirizzo web e un attributo sono
+coppie, e una chiave con un percorso (`printer.pin`) viene indicata dalla sua ultima parte, come una
+chiave JSON. Una chiave all'inizio di una riga può seguire il suo rientro, il `- ` di un elenco, un
+punto elenco di markdown (`*`, `+`, `1.`), il numero che uno strumento di lettura dà alla riga e il
+grassetto di markdown; il suo valore arriva fino alla fine della riga o al suo commento. Dentro una
+stringa JSON, il suo inizio e un a capo scritto come `\n` iniziano anch'essi una riga, e il valore
+finisce con la stringa o con la sua riga: `{"stdout": "pin: 580274"}`. Uno spazio indivisibile
+intorno all'`=` o ai due punti conta come uno spazio. Una stringa con un prefisso è il valore, con
+il prefisso lasciato com'è (`PIN = b"580274"`, `f'580274'`). Il valore di un tag arriva fino al tag
+che lo chiude sulla stessa riga; senza quello, il valore è la parola scritta subito dopo il tag
+(`<pin>580274`, in una riga tagliata). Un valore tra virgolette precedute da una barra rovesciata
+viene letto dopo una chiave che una regola nomina, in ognuno di questi modi, come nella stringa di
+un comando (`pin=\"580274\"`). Qualunque aspetto abbia, il valore è della regola: con una regola per
+`pin`, anche l'`int` di `pin: int` viene mascherato. Ciò che non dice nulla non viene trattato come
+un valore, come in ogni campo: `null`, `None`, `nil`, `true`, `false`, `n/a` e i trattini (`--`)
+restano in chiaro. Una regola il cui nome è anche un elemento HTML (`code`, `title`, `label`,
+`time`) maschera il testo di quell'elemento anche in una pagina web, quando sta su una riga.
+
+Con una regola segreta, il codice o il testo che usa il nome del campo, come una voce di un elenco,
+può essere letto come il suo valore. Con una regola segreta per `password`, nella riga
+`password: string;` di un'interfaccia TypeScript `string;` viene letto come la password; con una
+regola segreta per `code`, da `<code>npm install</code>` viene letto `npm install`; con una regola
+segreta per `token`, dalla voce di elenco `1. Token: copy it from the settings page` viene letto
+`copy it from the settings page`. Da quel momento quel testo è un segreto che Latet conosce: viene
+mascherato ovunque compaia, e una richiesta che lo contiene ancora in chiaro viene bloccata, anche
+in altre sessioni. Per evitarlo, dai alla regola un nome più preciso (`db_password` invece di
+`password`), oppure lascia il campo mascherato invece che segreto. Se è già successo, cambia così la
+regola e usa *Dimentica* sul valore nella pagina **Cassaforte**: Latet smette di mascherarlo e di
+bloccarlo.
+
+Alcuni modi di scrivere un valore non vengono letti, con una regola o senza: un blocco YAML
+(`pin: |`, con il valore sulle righe sotto), i due punti dentro una riga (`def check(pin: int)`,
+`Enter the pin: 580274`), una chiave e il suo `=` su due righe, una chiave subito dopo una `/`
+(`/pin:580274`, `/srv/pin=580274`), un tag il cui valore sta su righe proprie, `!=`
+(`if pin != "580274"`), una stringa tra tre virgolette (`PIN = """580274"""`) e un valore tra
+parentesi (`pin=(580274)`). Su una riga di JSON un valore finisce a un escape che, una volta letto,
+lo chiude: un a capo, una tabulazione o una virgoletta (`\n`, `\t`, `\"`). Lì `pin=C:\temp` viene
+quindi letto come `C:`, mentre un altro escape, come `\/` per una barra, fa parte del valore. Una
+riga che inizia soltanto con una parentesi quadra o una virgoletta, come una riga di log
+(`[INFO] ...`) o di un CSV, non è una riga di JSON: lì una barra rovesciata fa parte del valore.
+Una chiave che nessuna regola nomina viene letta solo come prima: in una serie di coppie e in un
+frammento `"key": value`.
+
+Queste chiavi vengono cercate in un testo di qualsiasi lunghezza, in un solo passaggio qualunque sia
+il numero delle regole: oltre 2.000.000 di caratteri, dove tabelle, JSON e serie di coppie non
+vengono più lette, sono tutto ciò che si cerca.
 
 ## Scegliere le colonne da lasciare in chiaro
 

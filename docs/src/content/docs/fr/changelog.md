@@ -18,6 +18,33 @@ auto, les outils MCP masqués avant que Claude Code ne les lise, un programme d'
 pour Windows, vos propres modèles de noms, d'autres agents, et la documentation dans d'autres
 langues.
 
+## 0.18.2 (2026-12-17)
+
+Latet 0.18.2 corrige deux façons dont une valeur pouvait arriver en clair au fournisseur. Les tables
+d'un serveur restent les mêmes ([Exploitation du
+serveur](../concepts/server-operations/#mettre-à-jour-et-ajouter-des-instances)).
+
+- **Une valeur après une clé qu'une règle de champ nomme est lue, quelle que soit la façon dont elle
+  est écrite.** Une paire `key=value` n'était lue que dans une suite de deux ou plus sur une ligne, et
+  la vérification finale lisait les paires de la même façon : la sortie d'un outil qui ne contenait
+  que `pin=580274`, sous une règle qui rend `pin` secret, partait en clair. Une clé que nomme l'une de
+  vos règles de champ, secrète ou masquée, est désormais lue seule aussi, et dans les autres façons
+  d'écrire une valeur après une clé, comme `pin = 580274`, `--pin 580274`, `pin: 580274` en début de
+  ligne, `os.environ["PIN"] = "580274"`, `<pin>580274</pin>` ou du JSON écrit dans une chaîne ; la
+  vérification finale lit les mêmes formes. Un texte de plus de 2 000 000 de caractères est lui aussi
+  parcouru à la recherche de ces clés. Sous une règle secrète, du code qui utilise le nom du champ
+  peut être lu comme sa valeur, comme `string;` dans la ligne `password: string;` : la page explique
+  comment l'éviter. Voir [Règles de champ](../concepts/production-data/#règles-de-champ). Signalé par
+  [@FusionOfFleshAndBone](https://github.com/FusionOfFleshAndBone).
+- **Claude Code : le résumé d'une compaction est masqué.** Depuis Claude Code 2.1.350, le résumé que
+  laisse une compaction se termine par le chemin de la transcription de la session, qui contient votre
+  nom d'utilisateur sur l'ordinateur. Le plugin laissait passer ce résumé tel quel, comme texte du
+  modèle : la vérification finale du daemon arrêtait alors le tour qui suit `/compact` (dans une
+  session interactive, chaque tour suivant jusqu'à `/clear`), et une deuxième compaction, qui envoie
+  l'historique dans une requête à part, envoyait le nom d'utilisateur en clair au fournisseur. Le
+  plugin masque désormais le résumé comme il masque le reste d'une requête, et le retient quand le
+  daemon ne peut pas le masquer.
+
 ## 0.18.1 (2026-12-14)
 
 Latet 0.18.1 fait de nouveau fonctionner Codex à partir de la 0.174, et corrige ce que la 0.18.0 a

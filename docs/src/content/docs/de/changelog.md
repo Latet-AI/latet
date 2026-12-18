@@ -17,6 +17,34 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.18.2 (2026-12-17)
+
+Latet 0.18.2 korrigiert zwei Wege, auf denen ein Wert im Klartext an den Anbieter gelangen konnte. Die
+Tabellen eines Servers bleiben gleich
+([Serverbetrieb](../concepts/server-operations/#aktualisieren-und-instanzen-hinzufügen)).
+
+- **Ein Wert nach einem Schlüssel, den eine Feldregel nennt, wird gelesen, wie auch immer er
+  geschrieben ist.** Ein `key=value`-Paar wurde nur in einer Folge von zwei oder mehr in einer Zeile
+  gelesen, und die abschließende Prüfung las Paare ebenso: Die Ausgabe eines Werkzeugs, die nur
+  `pin=580274` enthielt, ging unter einer Regel, die `pin` geheim macht, im Klartext hinaus. Einen
+  Schlüssel, den eine Ihrer Feldregeln nennt, geheim oder maskiert, liest Latet jetzt auch allein und
+  in den anderen Schreibweisen eines Werts nach einem Schlüssel, etwa `pin = 580274`, `--pin 580274`,
+  `pin: 580274` am Zeilenanfang, `os.environ["PIN"] = "580274"`, `<pin>580274</pin>` oder JSON, das in
+  einer Zeichenkette steht; die abschließende Prüfung liest dieselben Formen. Ein Text von mehr als
+  2.000.000 Zeichen wird ebenfalls nach diesen Schlüsseln durchsucht. Unter einer geheimen Regel kann
+  Code, der den Namen des Felds verwendet, als dessen Wert gelesen werden, etwa `string;` in der Zeile
+  `password: string;`: Die Seite erklärt, wie man das vermeidet. Siehe
+  [Feldregeln](../concepts/production-data/#feldregeln). Gemeldet von
+  [@FusionOfFleshAndBone](https://github.com/FusionOfFleshAndBone).
+- **Claude Code: Die Zusammenfassung einer Kompaktierung wird maskiert.** Seit Claude Code 2.1.350
+  endet die Zusammenfassung, die eine Kompaktierung hinterlässt, mit dem Pfad des Protokolls der
+  Sitzung, und dieser enthält Ihren Benutzernamen auf dem Computer. Das Plugin ließ diese
+  Zusammenfassung unverändert durch, als eigenen Text des Modells: Die abschließende Prüfung des
+  Daemons hielt dann die Runde nach `/compact` an (in einer interaktiven Sitzung jede weitere Runde
+  bis `/clear`), und eine zweite Kompaktierung, die den Verlauf in einer eigenen Anfrage sendet,
+  schickte den Benutzernamen im Klartext an den Anbieter. Das Plugin maskiert die Zusammenfassung
+  jetzt wie den Rest einer Anfrage und hält sie zurück, wenn der Daemon sie nicht maskieren kann.
+
 ## 0.18.1 (2026-12-14)
 
 Mit Latet 0.18.1 funktioniert Codex ab 0.174 wieder, und die Version korrigiert, was 0.18.0 hinzugefügt
