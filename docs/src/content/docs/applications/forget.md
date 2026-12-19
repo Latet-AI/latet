@@ -85,7 +85,10 @@ unknown)`. A token without the permission gets 403.
 - **What the key's agents left in Latet.** When the key's first token serves agents through the
   gateway, the value's entry also leaves their conversations, and the key's history loses the texts,
   the model's answers and the local reviewer's findings that named it, with its old fake. An agent
-  that sends an earlier message again gets it masked anew, with the new fake.
+  that sends an earlier message again gets it masked anew, with the new fake. Since Latet 0.19.0,
+  Latet also drops what it kept of the model's answers that named the value, by which it sent such an
+  answer back to the model as the model wrote it: sent again, the answer is read as a new text, and
+  may carry the value in clear. Start the agent's conversation anew after a forget.
 - **Its old fake restores nothing, and no other value ever gets it.** A log line masked before keeps
   the old fake, and unmask leaves it as it is. The fake is retired: the vault keeps its keyed hash
   alone, tied to no entry, for as long as the vault, so it is never drawn again for another value and
@@ -110,8 +113,7 @@ What stays:
 - the masked texts that already left Latet, in your log service or your index, which hold the old
   fake and which you delete there if they should go;
 - in Valkey, sealed, for a week after their last use: the texts of the key's agents' conversations as
-  they left and the model's answers as it wrote them, which hold the old fake, never the value. An
-  earlier message sent again is masked anew; an answer of the model goes back to it as it wrote it;
+  they left, which hold the old fake, never the value. An earlier message sent again is masked anew;
 - for a week after a conversation's last use at most, the old entry's id in that conversation of the
   key's agents (a keyed hash of the value, never the value), when Valkey did not answer right after
   the forget, or when an instance missed the message that tells of it (Valkey keeps no message) and

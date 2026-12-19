@@ -12,6 +12,7 @@ import contextlib
 import hmac
 import logging
 import re
+import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
@@ -19,6 +20,7 @@ from functools import partial
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
@@ -28,14 +30,15 @@ from starlette.types import Receive, Scope, Send
 from latet import __version__
 from latet.bridge.launch_controls import LocalLaunchControls
 from latet.bridge.review import inline_review
-from latet.engine import wellformed
+from latet.engine import json_numbers, wellformed
 from latet.engine.guard import Place
+from latet.engine.json_numbers import plain
 from latet.engine.masker import MaskReport
 from latet.engine.pipeline import LRU, Session
-from latet.engine.rehydrate import restore_checked
+from latet.engine.rehydrate import Restored, restore_checked
 from latet.engine.response_guard import safe_text
 from latet.engine.types import SlotKind
-from latet.engine.vault import MaskingError
+from latet.engine.vault import MarkFailed, MaskingError
 from latet.engine.verifier import VerifyResult
 from latet.gateway import local_launch, outbound, request_policy
 from latet.gateway.approvals import HOLD, Batch, Decision
@@ -43,7 +46,7 @@ from latet.gateway.aws import AwsCredentialStore
 from latet.gateway.body_coverage import PROTECTED_LAUNCH, declared_string_safe
 from latet.gateway.launch_ingress import flat_launch_json, valid_launch_scope
 from latet.gateway.launch_keys import HeldLaunch, LaunchControls, LaunchPrepare, LaunchRefused, LocalLaunchKeys
-from latet.gateway.mediate import LiveItem, Masked, Mediator, ReviewItem
+from latet.gateway.mediate import LiveItem, Masked, Mediator, ReviewItem, fakes_in
 from latet.gateway.outcome import TOOL_INPUT_PATH, Observation, ObservedText, observed
 from latet.gateway.recorder import Outcome, Recorder
 from latet.gateway.request_audit import RequestAudit, emit_advisory
@@ -51,7 +54,16 @@ from latet.gateway.sigv4 import AwsCredentials
 from latet.integrations.routes import check_claude_route
 from latet.logline import Paced, described
 from latet.protocols.base import ImageRef, bounded_source
-from latet.protocols.rewrite import Checked, Guard, held_reasons, leftover_counts, tool_restored
+from latet.protocols.rewrite import (
+    Checked,
+    Guard,
+    NumbersBack,
+    given_back,
+    held_reasons,
+    leftover_counts,
+    marking,
+    tool_restored,
+)
 from latet.vision.masking import WITHHELD, ImageWork
 
 if TYPE_CHECKING:
@@ -126,6 +138,13 @@ def _kind(value: Any) -> SlotKind:
     return _KINDS.get(str(value), SlotKind.OTHER)
 
 
+def numbers_back(data: dict[str, Any]) -> bool:
+    """Whether the hook says that the tool calls of the session's answers put numbers back (``numbers_back``, in each
+    ``mask`` and ``rehydrate`` call; design section 4, "Who asks"): ``true`` alone says yes. Its silence says no: an
+    older hook, which an open Claude Code session keeps after an update, puts no number back."""
+    return data.get("numbers_back") is True
+
+
 # The output of a command you run with ! in Claude Code (bash mode), as it puts it in the conversation.
 _COMMAND_OUTPUT = re.compile(r"\s*<bash-(?:stdout|stderr)>")
 
@@ -147,8 +166,9 @@ def a_store_not_answering(error: BaseException) -> bool:
     """Whether ``error`` is a store that did not answer, in time or at all: a server's Valkey (redis-py's connection
     and timeout errors, a full pool among them) or PostgreSQL (psycopg's operational errors, its pool's timeout), or a
     connection that timed out or broke; what the plugin's bridge and the applications API answer 503. Their drivers are
-    a server's alone: looked for only when they are there."""
-    kinds: list[type[BaseException]] = [TimeoutError, ConnectionError]
+    a server's alone: looked for only when they are there. And the marks of values given back that a store could not
+    write (``MarkFailed``): the plugin denies the call, nothing of its values restored."""
+    kinds: list[type[BaseException]] = [TimeoutError, ConnectionError, MarkFailed]
     with contextlib.suppress(ImportError):
         from redis.exceptions import ConnectionError as ValkeyGone
         from redis.exceptions import TimeoutError as ValkeyTimeout
@@ -163,6 +183,66 @@ def a_store_not_answering(error: BaseException) -> bool:
 
 def _session_key(session: Any) -> str:
     return f"cc:{session}" if isinstance(session, str) and session else "cc:unknown"
+
+
+# The base URL Claude Code sends to while each cloud's switch is on (``routes._route_problem``'s order), and the name of
+# the cloud's own address, where none is set.
+_CLOUD_BASES = (
+    ("CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL", "bedrock"),
+    ("CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_VERTEX_BASE_URL", "vertex"),
+    ("CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_FOUNDRY_BASE_URL", "foundry"),
+)
+# The provider of a computer's plugin session this daemon read no route check of (it started since): a name no base URL
+# gives. The session's records under it are this daemon's, each made for the provider of its last route check, since
+# Claude Code changes its base URL only at a start or a resume, which this daemon checks and names. Nothing leaves in
+# clear for it in any case: a route check lets a session go on only with a model on this computer or Latet's own
+# address, whose gateway checks Claude Code's requests itself by each route's provider (``Mediator``'s VERIFY mode, its
+# ``gw|`` records, ``provider_name``). A Latet server names every session by its own host (``server_upstream``).
+UNKNOWN_PROVIDER = "plugin:"
+
+
+def plugin_upstream(facts: dict[str, Any]) -> str:
+    """The provider a plugin's session sends to, as its route check's facts say (Claude Code's variables): the host of
+    the base URL Claude Code uses, ``plugin:<host>`` (its port too; never its path, its query or a user), the cloud's
+    own address by its name where its switch is on and no base URL is set (``plugin:bedrock``), Anthropic's where none
+    is (``plugin:anthropic``). What the record of what the conversation sent names (``Verifier.sent``): a session
+    resumed with another base URL is another provider. An address that cannot be read is no provider's
+    (``UNKNOWN_PROVIDER``)."""
+    given = facts.get("env")
+    given = given if isinstance(given, dict) else {}
+    env = {k: v for k, v in given.items() if isinstance(k, str) and isinstance(v, str)}
+    url, default = env.get("ANTHROPIC_BASE_URL"), "anthropic"
+    for switch, variable, cloud in _CLOUD_BASES:
+        if env.get(switch, "").strip().lower() in ("1", "true", "yes", "on"):
+            url, default = env.get(variable), cloud
+            break
+    if not url:
+        return f"plugin:{default}"
+    host = _named_host(url)
+    return f"plugin:{host}" if host else UNKNOWN_PROVIDER
+
+
+def server_upstream(url: str) -> str:
+    """The provider of every plugin session of a space on a Latet server whose address is ``url``: its host,
+    ``plugin:<host>``, the only one the server's route check lets a session send to (``check_claude_route``'s
+    ``server_origin``). Worked out from the server's address alone, it is the same whatever instance of the server read
+    the session's route check, or answers its calls, and the record they share names one provider."""
+    host = _named_host(url)
+    return f"plugin:{host}" if host else UNKNOWN_PROVIDER
+
+
+def _named_host(url: str) -> str | None:
+    """The host of an address, its port too (an IPv6 host in brackets), never its path, its query or a user; None for
+    one that cannot be read."""
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    host = f"[{host}]" if ":" in host else host
+    return f"{host}:{port}" if port else host
 
 
 def _launch_marked(data: dict[str, Any]) -> bool:
@@ -192,8 +272,9 @@ def held_input_words(reasons: list[str]) -> str:
 # Why a request is stopped when its values in clear come from the conversation as Claude Code had it.
 HISTORY_REASON = (
     "stopped by the Claude Code plugin: this conversation already held values in clear before Latet "
-    "checked it (it began before Latet was on, or was resumed from then), and every request sends that "
-    "history again. Start a new conversation (/clear): from there everything is masked as it comes in"
+    "checked it (it began before Latet was on, or was resumed from then or with another base URL), and "
+    "every request sends that history again. Start a new conversation (/clear): from there everything is "
+    "masked as it comes in"
 )
 
 
@@ -392,6 +473,19 @@ class Bridge:
         # Each conversation's entities masked for the first time since the model last answered (its request's: design
         # revision item 15), and whether a tool call of that answer was restored since (``_current``), by its key.
         self._currents: LRU[str, tuple[frozenset[str], bool]] = LRU(1024)
+        # A computer's: each conversation's provider, by its key, as its last route check here named it
+        # (``plugin_upstream``): what the record of what it sent names (``Verifier.sent``); ``UNKNOWN_PROVIDER`` where
+        # it read none. A server's instances name it by the server's address alone (``server_upstream``).
+        self._providers: LRU[str, str] = LRU(1024)
+        # The provider every conversation's record names, chosen as the bridge is built (``_provider``): a Latet
+        # server's own address, the same for all of its instances (``server_upstream``); on a computer none, and each
+        # conversation's is its last route check's.
+        self._upstream: str = server_upstream(on_server.url) if on_server is not None else ""
+        # What the ping says of this process's start, a new one at each (0.19.0's Task 5, fix round 1): a computer's
+        # conversations live in its memory, so a daemon that started since the plugin's session did knows nothing of
+        # it, and the plugin asks the scope of its history again. A server's live in Valkey and outlive any instance:
+        # it says none, since one instance's start would read as a change at each ping that lands on another.
+        self._started: dict[str, str] = {"started": secrets.token_hex(16)} if on_server is None else {}
 
     def _current(self, key: str, new: frozenset[str] | None = None) -> frozenset[str]:
         """The entities masked for the first time in a conversation's request, as the plugin masks it a hook at a time:
@@ -405,6 +499,11 @@ class Bridge:
         else:
             self._currents.put(key, (given, True))
         return given
+
+    def _provider(self, key: str) -> str:
+        """The provider of the conversation ``key``: on a Latet server, the server's own (``server_upstream``); on a
+        computer, as its last route check here named it (``_providers``)."""
+        return self._upstream or self._providers.get(key) or UNKNOWN_PROVIDER
 
     def _authorized(self, request: Request) -> bool:
         if "origin" in request.headers or request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
@@ -519,6 +618,9 @@ class Bridge:
         except _ProtectedRequest:
             return _protected_request()
         if verdict.ok:
+            # Its provider from now on, at its start and at each resume: another base URL is another provider (a Latet
+            # server's records name its own address, ``_upstream``, whatever this one says).
+            self._providers.put(_session_key(data.get("session")), plugin_upstream(data))
             await self.mediator.run_bridge(self._session, data)
         if not verdict.ok:
             emit_advisory(self.request_audit, 4, reason_present=verdict.reason is not None)
@@ -572,7 +674,7 @@ class Bridge:
     async def ping(self, request: Request) -> Response:
         if not self._authorized(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
-        return JSONResponse({"ok": True, "version": __version__})
+        return JSONResponse({"ok": True, "version": __version__, **self._started})
 
     def _authorize_launch(self, request: Request, *, hold: bool = False) -> None:
         if not valid_launch_scope(request.scope, hold=hold):
@@ -691,10 +793,12 @@ class Bridge:
             return self._launch_failure(error)
 
     async def mask(self, request: Request) -> Response:
-        """``{session, items: [{text, kind?, path?, tool?, from_model?, json?}]}`` → ``{items: [{text, count}]}``.
+        """``{session, items: [{text, kind?, path?, tool?, from_model?, json?}], numbers_back?: bool}`` → ``{items:
+        [{text, count}]}``.
 
         ``tool`` names the tool a tool result comes from (strict data mode leaves the files it read
-        alone). An item the dump guard withheld also says ``withheld: true``; one the local reviewer
+        alone). ``numbers_back``: whether the tool calls of the session's answers put numbers back (``numbers_back``;
+        absent, no). An item the dump guard withheld also says ``withheld: true``; one the local reviewer
         stopped says why in ``blocked``, and its text is a notice instead.
 
         With the Live Reviewer on, new texts wait for you: the answer is ``{pending, viewers, decides, deciders}``
@@ -1057,46 +1161,68 @@ class Bridge:
         reviews: list[ReviewItem] = []
         live_config = self.mediator.live_config(session)
         live: list[LiveItem] = []
-        call = self.mediator.call()
+        provider = self._provider(session.key)  # a text leaves as it left only to the provider it left to
+        call = self.mediator.call(numbers_back=numbers_back(data), upstream=provider)
         texts: list[tuple[int, int, Masked, ImageWork | None, SlotKind, str | None, str | None, bool, bool]] = []
-        for index, item in enumerate(data.get("items") or []):
-            text = item.get("text") if isinstance(item, dict) else None
-            work: ImageWork | None = None
-            if isinstance(item, dict) and isinstance(item.get("image"), dict):
-                work, entry = self._image(session, item)
-                if work is None or work.slot is None:
-                    out.append(entry)
+        items = data.get("items") or []
+        # The amounts a prompt types in clear stay in what follows it, and in the session, which the plugin's calls
+        # carry no history of (design section 4, "And it stays from there on").
+        said = [
+            (item["text"], _kind(item.get("kind")), bool(item.get("from_model")))
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+            else ("", SlotKind.OTHER, False)
+            for item in items
+        ]
+        typed = self.mediator.typed_before(session, said, call.numbers_back)
+        # The known lines of its texts the last step reads them in (a person's, a system prompt, a model's), asked of
+        # the conversations at once, as a request's are (``Engine.reading_lines``).
+        engine = self.mediator.engine
+        lined = [
+            text
+            for (text, kind, from_model), item in zip(said, items, strict=True)
+            if text and not item.get("json") and engine.reads_lines(kind, from_model=from_model)
+        ]
+        with engine.reading_lines(lined):
+            for index, item in enumerate(items):
+                text = item.get("text") if isinstance(item, dict) else None
+                work: ImageWork | None = None
+                if isinstance(item, dict) and isinstance(item.get("image"), dict):
+                    work, entry = self._image(session, item)
+                    if work is None or work.slot is None:
+                        out.append(entry)
+                        continue
+                    text = work.text
+                if not isinstance(text, str):
+                    out.append({"text": text, "count": 0})
                     continue
-                text = work.text
-            if not isinstance(text, str):
-                out.append({"text": text, "count": 0})
-                continue
-            kind = SlotKind.IMAGE_TEXT if work is not None else _kind(item.get("kind"))
-            path = bounded_source(item.get("path"))  # where an output came from, no longer than a request's can be
-            tool = item.get("tool") if isinstance(item.get("tool"), str) else None
-            if kind in (SlotKind.ATTACHMENT, SlotKind.OTHER) and tool is None and _COMMAND_OUTPUT.match(text):
-                # A command you ran with ! in Claude Code: its output, which Claude Code puts among your texts, is the
-                # Bash tool's all the same (strict data mode masks its values). A prompt stays a prompt.
-                kind, tool = SlotKind.TOOL_RESULT, "Bash"
-            from_model = bool(item.get("from_model"))
-            json_mode = bool(item.get("json"))
-            if work is not None:
-                _screen_text(text, json_mode=json_mode)
-            done = self.mediator.mask_value(
-                text,
-                kind,
-                session,
-                report,
-                from_model=from_model,
-                path=path,
-                tool=tool,
-                json_mode=json_mode,
-                keep_surrogates=True,
-                call=call,
-            )
-            texts.append((index, len(out), done, work, kind, path, tool, from_model, json_mode))
-            out.append({})
-        self.mediator.settle(call)  # a text masked before a later one of the call taught the vault a value in it
+                kind = SlotKind.IMAGE_TEXT if work is not None else _kind(item.get("kind"))
+                # Where an output came from, no longer than a request's can be.
+                path = bounded_source(item.get("path"))
+                tool = item.get("tool") if isinstance(item.get("tool"), str) else None
+                if kind in (SlotKind.ATTACHMENT, SlotKind.OTHER) and tool is None and _COMMAND_OUTPUT.match(text):
+                    # A command you ran with ! in Claude Code: its output, which Claude Code puts among your texts, is
+                    # the Bash tool's all the same (strict data mode masks its values). A prompt stays a prompt.
+                    kind, tool = SlotKind.TOOL_RESULT, "Bash"
+                from_model = bool(item.get("from_model"))
+                json_mode = bool(item.get("json"))
+                if work is not None:
+                    _screen_text(text, json_mode=json_mode)
+                done = self.mediator.mask_value(
+                    text,
+                    kind,
+                    session,
+                    report,
+                    from_model=from_model,
+                    path=path,
+                    tool=tool,
+                    json_mode=json_mode,
+                    keep_surrogates=True,
+                    call=call,
+                    typed=typed[index],
+                )
+                texts.append((index, len(out), done, work, kind, path, tool, from_model, json_mode))
+                out.append({})
+            self.mediator.settle(call)  # a text masked before a later one of the call taught the vault a value in it
         self._current(session.key, call.current())
         for index, at, done, work, kind, path, tool, from_model, json_mode in texts:
             _screen_text(done.text, json_mode=json_mode)
@@ -1109,14 +1235,16 @@ class Bridge:
             if config is not None and masker is not None:
                 review = self.mediator.review_item(
                     config, masker, index, kind, done, tool=tool, path=path, json_mode=json_mode,
-                    from_model=from_model, image=work, left=partial(self.mediator.verifier.sent, session.key),
+                    from_model=from_model, image=work,
+                    left=partial(self.mediator.verifier.sent, session.key, upstream=provider),
+                    numbers_back=call.numbers_back,
                 )  # fmt: skip
                 if review is not None:
                     reviews.append(review)
             if live_config is not None:
                 waits = self.mediator.live_item(
                     live_config, session, index, kind, done, tool=tool, path=path, json_mode=json_mode,
-                    from_model=from_model,
+                    from_model=from_model, upstream=provider, numbers_back=call.numbers_back,
                 )  # fmt: skip
                 if waits is not None:
                     waits.image = work
@@ -1139,13 +1267,18 @@ class Bridge:
         return work, {"_work": work, "count": 0}
 
     async def rehydrate(self, request: Request) -> Response:
-        """``{session, items: [str], json?: bool, model?: bool, numbers?: [str], exact?: [bool]}`` → ``{items: [str],
-        restored: int, leftovers: {reason: count}, held?: [reason]}``. ``model``: the items are a tool call's input, as
-        the model wrote it, restored before the tool runs; ``numbers``, its numbers, checked and never restored
-        (``_number_leaves``). ``leftovers``: the places in the items where a fake of the conversation may still be, by
-        reason (plan 2's Task 10b), `not-checked` for an item that could not be checked. ``held``: under the rule "hold"
-        (``leftovers: hold``, Task 12a), a tool call's input with such a place, its reasons: the plugin denies the call,
-        and the items come back as they were given, nothing restored in them."""
+        """``{session, items: [str], json?: bool, model?: bool, numbers?: [str], exact?: [bool], shown?: "assistant",
+        numbers_back?: bool}`` → ``{items: [str], restored: int, leftovers: {reason: count}, numbers?: [str | null],
+        held?: [reason]}``. ``model``: the items are a tool call's input, as the model wrote it, restored before the
+        tool runs; ``numbers``, its numbers, checked, and each answered in the answer's ``numbers``: its value's plain
+        text where it is put back as a number, else null (``_number_leaves``); ``numbers_back``, whether the calls put
+        numbers back (``numbers_back``; absent, no: every number is answered null, as an older hook's are). ``shown``:
+        the items are an assistant's text on the screen. The values both put back are marked as given back before the
+        answer (``_mark``); a tool's output on the screen marks none. ``leftovers``: the places in the items where a
+        fake of the conversation may still be, by reason (plan 2's Task 10b), `not-checked` for an item that could not
+        be checked. ``held``: under the rule "hold" (``leftovers: hold``, Task 12a), a tool call's input with such a
+        place, its reasons: the plugin denies the call, and the items come back as they were given, nothing restored in
+        them, every number answered null."""
         data, error = await self._guard(request, session_fields=True)
         if error is not None:
             return error
@@ -1157,8 +1290,10 @@ class Bridge:
 
     def _rehydrated(self, data: dict[str, Any]) -> JSONResponse:
         """In the bridge's thread: the texts restored, and the answer rendered there."""
-        out, total, checked, held = self._restored(data)
+        out, total, checked, held, numbers = self._restored(data)
         answer: dict[str, Any] = {"items": out, "restored": total, "leftovers": leftover_counts(checked)}
+        if numbers is not None:
+            answer["numbers"] = [None] * len(numbers) if held else numbers
         if held:
             answer.update(items=list(data.get("items") or []), restored=0, held=held_reasons(checked))
         return _rendered(answer)
@@ -1173,15 +1308,18 @@ class Bridge:
         )
 
     def _rehydrate(self, data: dict[str, Any]) -> tuple[list[Any], int, list[Checked | None]]:
-        """``_restored`` without whether the input is held."""
-        out, total, checked, _ = self._restored(data)
+        """``_restored`` without whether the input is held, nor its numbers' answers."""
+        out, total, checked, _, _ = self._restored(data)
         return out, total, checked
 
-    def _restored(self, data: dict[str, Any]) -> tuple[list[Any], int, list[Checked | None], bool]:
+    def _restored(
+        self, data: dict[str, Any]
+    ) -> tuple[list[Any], int, list[Checked | None], bool, list[str | None] | None]:
         """The items restored, how many values were put back in them, and each item as the guard read it once
         restored (``rewrite.Guard``, plan 2's Task 10a: the places where a fake of the conversation may still be; None
-        for an item that is no text), for the report (Task 10b); and whether a tool call's input is held (``_holds``).
-        A tool call's input (``model``) with a place is recorded (``_tool_input``)."""
+        for an item that is no text), for the report (Task 10b); whether a tool call's input is held (``_holds``); and
+        each of its numbers answered (``_number_leaves``: None where it gave none as a list). A tool call's input
+        (``model``) with a place is recorded (``_tool_input``)."""
         items = data.get("items") or []
         json_mode = bool(data.get("json"))
         for text in items:
@@ -1208,6 +1346,10 @@ class Bridge:
         scope = self.engine.number_scope(session, current) if tool else ()
         # Each item checked as a block of the conversation's answer is (``guard.conversation_leftovers``), here.
         guard = Guard(self.engine.guard_scope(session), self.engine.vault, undecided=session.leftovers_unchecked)
+        # What the model wrote marks the values it puts back (a tool call's input, an assistant's text on the screen);
+        # a tool's output shown there never left as a fake the model used.
+        marks = marking(self.engine.vault) if tool or data.get("shown") == "assistant" else None
+        given: list[str] = []
         out: list[Any] = []
         checked: list[Checked | None] = []
         total = 0
@@ -1222,14 +1364,32 @@ class Bridge:
                 done = restore_checked(text, restores, tries=tries)
             _screen_text(done.text, json_mode=json_mode)
             total += len(done.ids)
+            given += given_back(done, marks)
             out.append(done.text)
             checked.append(guard.checked(done, tool, current, text))
+        numbers: list[str | None] | None = None
         if tool:
-            checked += self._number_leaves(data, session, restores, scope, current, guard, tries)
+            blocks, numbers, put = self._number_leaves(data, session, restores, scope, current, guard, tries, marks)
+            checked += blocks
+            given += put
+            total += sum(number is not None for number in numbers or ())
         held = self._holds(data, checked, session)
         if tool:
             self._tool_input(data.get("session"), session, checked, held=held)
-        return out, total, checked, held
+        if not held:  # a held input goes back as it was given: nothing of it restored
+            self._mark(given)
+        return out, total, checked, held, numbers
+
+    def _mark(self, ids: list[str]) -> None:
+        """The values of ``ids`` not marked yet, marked as given back before the answer goes back (``Vault.mark``),
+        here on the bridge's thread, in one write: one that cannot be written raises ``MarkFailed``, answered 503
+        (``_or_503``), so that the plugin denies the call, or shows the text as the model wrote it. Their automata are
+        compiled after, on the marks' own thread (``Mediator.compile_marks``)."""
+        vault = self.engine.vault
+        new = sorted({entity_id for entity_id in ids if not vault.is_marked(entity_id)})
+        if new:
+            vault.mark(new)
+            self.mediator.compile_marks()
 
     def _number_leaves(
         self,
@@ -1240,22 +1400,38 @@ class Bridge:
         current: frozenset[str],
         guard: Guard,
         tries: Any,
-    ) -> list[Checked]:
-        """The numbers of a tool call's input (``numbers``: each as the hook wrote its JSON number, ``String(value)``;
-        ``exact``: whether those are the model's digits, false for a whole number past 2^53, which the JSON reader of
-        Claude Code may have rounded), each checked as a block of the input: never restored, since a number put back
-        would go back to the provider in clear with the conversation (the hook masks a tool input's strings alone, as
-        the gateway leaves a tool call's JSON numbers as written: ``rewrite.tool_restored``), and reported `ambiguous`
-        where a fake of the conversation may be in it (plan 2's Task 13, defect D3): one the restores would put back
-        (the model's digits only), one whose digits are a fake's key but for its leading zeros (a landline `06...`
-        written as a number), one equal as a number to a fake's key of digits (digits that may have been rounded);
-        else the guard's places in it. One not written as a JSON number, or numbers given otherwise, is `not-checked`
-        (fail closed)."""
+        marks: Callable[[str, str], bool] | None,
+    ) -> tuple[list[Checked], list[str | None] | None, list[str]]:
+        """The numbers of a tool call's input (``numbers``: each as the hook wrote its JSON number, ``String(value)`` in
+        JavaScript, so that the model's `2145.10` comes as `2145.1` and its `4500.0` as `4500`; ``exact``: whether those
+        are the model's digits, false for a whole number past 2^53, which the JSON reader of Claude Code may have
+        rounded, for a fraction whose text still has more than 15 digits, and for one written with an exponent; the
+        forms that reader changes into a plain number come as it, exact: the model's `2.1451e3`, or a fraction of more
+        than 15 digits that rounds to a fake, comes as `2145.1`, and is put back as the right value), each checked as a
+        block of the input and answered, one answer for each: the value's plain text (``json_numbers.plain``: `4500` for
+        the fake `2145.1` of `4500.00`) where it is put back as a number, else None; and the ids of the values put back
+        that mark as given back (``marking``), which ``_restored`` marks before the answer goes (``_mark``). None for
+        the answers where ``numbers`` is no list.
+
+        A number is put back (design section 6, 0.19.0's Task 13) where the hook says that the session's calls put
+        numbers back (``numbers_back``: an older hook says nothing, and none is), it is the model's digits (``exact``),
+        and the gateway's own test holds (``rewrite.NumbersBack``, its eight conditions), the vault marking the value
+        (an API key's vault marks nothing, and puts no number back). The test reads the number as the model wrote it
+        where JavaScript dropped the zeros that end its decimals (``NumbersBack.as_written``: `2145.10` for `2145.1`,
+        the one fake of the conversation it is, as the step read that fake when it hid the value: Task 13's review), and
+        puts back none where the fakes of two values of the conversation are its number. Its block is the value's,
+        checked as the gateway checks a number put back. Any other is never put back, since it would go back to the
+        provider in clear with the conversation, and is reported `ambiguous` where a fake of the conversation may be in
+        it (plan 2's Task 13, defect D3): one the restores would put back (the model's digits only), one whose digits
+        are a fake's key but for its leading zeros (a landline `06...` written as a number), one equal as a number to a
+        fake's key of digits (digits that may have been rounded); else the guard's places in it. One not written as a
+        JSON number, or numbers given otherwise, is `not-checked` (fail closed)."""
         numbers = data.get("numbers")
         if numbers is None:
-            return []
+            return [], None, []
         if not isinstance(numbers, list):
-            return [Checked(True, [Place("", "", 0, 0, "not-checked")])]
+            return [Checked(True, [Place("", "", 0, 0, "not-checked")])], None, []
+        answers: list[str | None] = [None] * len(numbers)
         given = data.get("exact")
         exact = given if isinstance(given, list) and len(given) == len(numbers) else [False] * len(numbers)
         regions = self.engine.vault.phone_regions
@@ -1268,7 +1444,14 @@ class Bridge:
                     _screen_text(text)
                 else:
                     _screen_echo(text)
-            return [Checked(True, [Place("", "", 0, 0, "not-checked")])]
+            return [Checked(True, [Place("", "", 0, 0, "not-checked")])], answers, []
+        # What a number is put back by: the gateway's own (``NumbersBack``), where the hook says the calls put numbers
+        # back and the vault marks the values given back.
+        back = (
+            NumbersBack(session, guard.scope, True, marks)
+            if marks is not None and numbers_back(data) and json_numbers.NUMBERS_PUT_BACK
+            else None
+        )
         # A conversation none of whose fakes holds a digit has none a number may be: its numbers are only read for
         # their form (final review, agent I2). Else each is looked up against its keys of digits in sets made once
         # for the call, so that a number costs the same whatever the conversation holds (``_number_fake``).
@@ -1282,8 +1465,9 @@ class Bridge:
                 else:
                     floats.setdefault(float(key), entities[0])
         blocks: list[Checked] = []
+        put: list[str] = []
         read = 0
-        for text, certain in zip(numbers, exact, strict=True):
+        for at, (text, certain) in enumerate(zip(numbers, exact, strict=True)):
             if not isinstance(text, str) or _JSON_NUMBER.fullmatch(text) is None:
                 _screen_echo(text)
                 size = len(text) if isinstance(text, str) else 0
@@ -1296,12 +1480,23 @@ class Bridge:
                 blocks.append(Checked(True, [Place("", "", 0, 0, "not-checked")]))
                 break
             read += 1
+            done = None
+            token = back.as_written(text) if back is not None and certain is True else None
+            if back is not None and token is not None:
+                done, _, _ = tool_restored(token, restores, scope, current, document=True, tries=tries, numbers=back)
+                answer = plain(done.text) if done.ids else None
+                if answer is not None:
+                    _screen_text(answer)
+                    answers[at] = answer
+                    put += given_back(done, marks)
+                    blocks.append(guard.checked(done, True, current, text))
+                    continue
             block = guard.checked(restore_checked(text, []), True, current, text)
-            found = self._number_fake(text, certain is True, zeros, floats, restores, scope, current, tries)
+            found = self._number_fake(text, certain is True, zeros, floats, restores, scope, current, tries, done)
             if found is not None and not any(place.reason == "ambiguous" for place in block.places):
                 block.places = [Place(found.etype, found.eclass.name, 0, len(text), "ambiguous")]
             blocks.append(block)
-        return blocks
+        return blocks, answers, put
 
     def _number_fake(
         self,
@@ -1313,15 +1508,17 @@ class Bridge:
         scope: Any,
         current: frozenset[str],
         tries: Any,
+        done: Restored | None = None,
     ) -> Any:
         """The entity whose fake a tool input's number ``text`` may be (``_number_leaves``), or None: ``zeros`` and
         ``floats``, the conversation's keys of digits, by their digits without leading zeros (those that have some)
-        and as numbers (the others)."""
+        and as numbers (the others). ``done``: ``text`` restored already, where it was read for a number put back
+        (its matches then among its refusals), restored here else."""
         vault = self.engine.vault
         if certain:
-            if scope:
+            if done is None and scope:
                 done, _, _ = tool_restored(text, restores, scope, current, document=False, tries=tries)
-            else:
+            elif done is None:
                 done = restore_checked(text, restores, tries=tries)
             for entity_id in [*done.ids, *(refusal.entity_id for refusal in done.refused)]:
                 if (entity := vault.get(entity_id)) is not None:
@@ -1351,8 +1548,9 @@ class Bridge:
         self.recorder.finish(outcome)
 
     async def scope(self, request: Request) -> Response:
-        """``{session, items: [str]}``: register the surrogates found in these texts with the session
-        (a resumed conversation whose history is already in surrogate space)."""
+        """``{session, items: [str], unread?: true}``: register the surrogates found in these texts with the session
+        (a resumed conversation whose history is already in surrogate space). ``unread``: its history holds texts
+        Latet has not read as they were written (``Session.history_unread``); absent, it was read, as before 0.19.0."""
         data, error = await self._guard(request, session_fields=True)
         if error is not None:
             return error
@@ -1367,6 +1565,8 @@ class Bridge:
         for text in items:
             _screen_text(text)
         session = self._session(data)
+        if data.get("unread") is True:
+            self.engine.unread_history(session)
         vault = self.engine.vault
         before = len(session.entity_ids)
         found: list[str] = []
@@ -1454,7 +1654,16 @@ class Bridge:
                 slots.append((work.text, SlotKind.IMAGE_TEXT, False))
         verifier = self.mediator.verifier
         written = partial(verifier.written, session.key)  # what the model wrote, exactly so, leaves
-        return verifier.verify(slots, key, scope=self.engine.scope(session), written=written), slots
+        scope = self.engine.scope(session)
+        # A card's or a phone's fake of the vault written as its digits alone leaves, wherever the turn holds it: the
+        # last step writes one in a tool's result where the hook's calls put numbers back, and the model's calls hold
+        # their numbers as it wrote them (``fakes_in``, the gateway's own judgment: Task 12's review, M3).
+        fakes = fakes_in(self.engine.vault, (text for text, _, _ in slots))
+        # What left before in it, and what is recorded as sent now, is what left to its provider.
+        result = verifier.verify(
+            slots, key, scope=scope, written=written, upstream=self._provider(key), fakes_written=fakes
+        )
+        return result, slots
 
     def _record_block(
         self, session_id: Any, key: str, slots: list[tuple[str, SlotKind, bool]], result: Any, inherited: bool

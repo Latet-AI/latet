@@ -248,44 +248,51 @@ A connection pooler must preserve required PostgreSQL startup `options`.
 
 ### Sizing Valkey
 
-The per-identity byte budgets are 32 MiB for texts as they left, 64 MiB for the approval
-queue and 16 MiB for referenced feed events. Their sum, **112 MiB, is not a total memory
-ceiling**. Other families are limited by entry count, so their record sizes also matter.
-Conversation storage permits 1,000,000 fields and approved texts across at most 10,000
-conversations. Checked and recorded block marks each permit 200,000 entries; reverse
-texts and response mappings each permit 50,000, AWS sessions 200 and dashboard sessions
-10 per person.
-Reverse texts are model outputs remembered so they can be recognized when sent back
-in a later request.
+The per-identity byte budgets are 32 MiB for texts as they left, 32 MiB for the model's
+texts, 32 MiB for their lines, 64 MiB for the approval queue and 16 MiB for referenced feed
+events. Their sum, **176 MiB, is not a total memory ceiling**. Other families are limited by
+entry count, so their record sizes also matter. Conversation storage permits 1,000,000 fields
+and approved texts across at most 10,000 conversations. Checked and recorded block marks
+each permit 200,000 entries; the model's texts and their lines 50,000 each within their
+budgets; the notes that the model wrote a text and response mappings each 50,000, AWS sessions
+200 and dashboard sessions 10 per person.
+The model's texts are its outputs Latet restored, remembered so they can be recognized when
+sent back in a later request, with the ids of the values restored in them; their lines are
+those of 16 characters or more that held a value Latet gave back, each kept by a keyed hash
+with the ids of those values ([once a value is given back](../production-data/#once-a-value-is-given-back)).
+Both are kept a week after their last use. The notes that the model wrote a text, which the
+final check reads, are kept an hour. So that a *Forget* finds them, each record of a model's
+text and each line is also listed by the ids of the vault's entries it names
+(`records-named:`, `lines-named:`, and a list beside each record's size): those ids are in
+clear in Valkey, as the ids of a conversation's entries already are; the texts and the lines
+are sealed.
 
 The following are planning examples, not measured usage. Conversation entries are assumed
 to occupy 256 bytes each and block marks 192 bytes each. Other sizes are encoded plaintext:
 the estimates add the 30-byte encryption frame, allocation rounding and 256 bytes of
-estimated key/index overhead. The three byte budgets already count that overhead.
+estimated key/index overhead. The five byte budgets already count that overhead.
 
 | Family | Moderate example | Count-saturated example, same record sizes |
 | --- | --- | --- |
-| Texts / queue / events | 8 / 8 / 1 MiB | 32 / 64 / 16 MiB |
+| Texts / model's texts / their lines / queue / events | 8 / 8 / 2 / 8 / 1 MiB | 32 / 32 / 32 / 64 / 16 MiB |
 | Conversation entries | 20,000 at 256 bytes | 1,000,000 at 256 bytes |
 | Checked / recorded marks | 10,000 each at 192 bytes | 200,000 each at 192 bytes |
-| Reverse texts | 5,000 at 2 KiB | 50,000 at 2 KiB |
+| Notes that the model wrote a text | 5,000 at 1 byte | 50,000 at 1 byte |
 | Response mappings | 5,000 at 64 bytes | 50,000 at 64 bytes |
 | AWS sessions | 10 at 2 KiB | 200 at 2 KiB |
 | Dashboard sessions | 2 at 128 bytes | 10 at 128 bytes |
-| **Modeled subtotal per identity** | **40.76 MiB** | **581.75 MiB** |
+| **Modeled subtotal per identity** | **38.70 MiB** | **525.21 MiB** |
 
-With an illustrative 50% reserve these become 61.13 and 872.62 MiB per identity, or
-about 5.97 and 85.22 GiB for 100 identities. Budget separately for Valkey's base memory,
+With an illustrative 50% reserve these become 58.05 and 787.81 MiB per identity, or
+about 5.67 and 76.93 GiB for 100 identities. Budget separately for Valkey's base memory,
 connections, replication/persistence and any remaining structures or fragmentation that
 exceed that reserve. Count identities whose data is still retained, not just those
 making requests now. Application-process caches and OCR models need separate RAM.
 
 The saturated example is **not an absolute worst case**: its small record sizes are
-assumptions. The writer's 4 MiB waiting queue does not cap the persistent reverse family
-at 4 MiB. A succession of nearly 4 MiB records can approach an adverse envelope of
-195 GiB for 50,000 reverse records alone, before other families. This is a loose
-source-derived estimate, not a measured workload or total quota. A long conversation
-key or folder can also exceed the assumed entry size. Keep `noeviction`, monitor actual
+assumptions. The model's texts and their lines are bounded in bytes, as the texts as they
+left are; the families bounded by count alone are not, and a long conversation key or folder
+can exceed the assumed entry size. Keep `noeviction`, monitor actual
 record sizes and occupancy, and plan for the admitted workload; do not promise a compact
 per-identity memory ceiling from the entry counts alone.
 
@@ -567,6 +574,20 @@ back as the value of the newer fake. That takes an IBAN or a card number of 12 d
 more, whose newer fake shares the old one's letters and digits with a chance near one in
 10<sup>12</sup>, or a newer fake that the call's `shown` holds: a phone number never comes back from
 another layout without `shown`.
+
+**To 0.19.0.** Latet 0.19.0's tables change. Migration 022 adds a table where a person's vault keeps
+which of its entries Latet gave back to an agent ([once a value is given
+back](../production-data/#once-a-value-is-given-back)): each entry's id and the count of the
+change that marked it, nothing of a value, the mark going with its entry. Stop every instance, run
+`latet server migrate` once with 0.19.0, and start them all with it: no instance of an earlier release
+starts on the new tables. To go back to Latet 0.18, restore the copy taken before the upgrade, as for any
+release whose tables change: the marks made since are not in it, and a later upgrade to 0.19.0 does
+not look for those values. Valkey keeps the model's texts and their lines a week
+from now on, within their budgets ([sizing Valkey](#sizing-valkey)). What Latet 0.18 kept of the texts a
+conversation already sent names no provider, and 0.19.0 reads it as nothing sent: through the
+gateway such a text is masked anew the next time, and Claude Code, which the gateway only checks,
+stops a conversation whose history holds a value Latet learnt after that text was sent, until
+`/clear`, once after the upgrade.
 
 **A release that declares something approved before** (its changelog says so): replace every instance
 together. An instance of the older release still holds such a part for an approval, while the newer one

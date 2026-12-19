@@ -12,6 +12,7 @@ import pytest
 from starlette.requests import Request
 
 from latet.bridge import api as bridge_api
+from latet.gateway.app import OnServer
 from latet.server import spaces
 
 
@@ -31,7 +32,9 @@ class _Credentials:
 @pytest.mark.parametrize("ending", ["space", "client", "expired"])
 async def test_real_bridge_hold_distinguishes_space_end_client_loss_and_credential_end(monkeypatch, ending):
     aws = _Credentials()
-    bridge = bridge_api.Bridge(SimpleNamespace(engine=None), "", aws=aws, on_server=SimpleNamespace(identity="one"))
+    # A space's bridge on a server: the server's address names the provider of its records (``server_upstream``).
+    on_server = OnServer("https://latet.example", "one")
+    bridge = bridge_api.Bridge(SimpleNamespace(engine=None), "", aws=aws, on_server=on_server)
     scope = {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.4"},

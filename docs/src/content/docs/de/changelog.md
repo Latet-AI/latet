@@ -17,6 +17,173 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.19.0 (2026-12-19)
+
+Latet 0.19.0 gibt einem Tool die echte Zahl, wo das Modell einen Ersatzwert als Zahl in einen
+Tool-Aufruf geschrieben hat, und hält einen zurückgegebenen Wert davon ab, im Klartext hinauszugehen,
+wenn er in einem anderen Text zurückkommt. Auf einem Server ändern sich die Tabellen: Lesen Sie
+**Aktualisieren** am Ende dieser Liste, bevor Sie einen aktualisieren.
+
+- **Ein zurückgegebener Wert bleibt maskiert, wo er zurückkommt.** Der strikte Datenmodus maskiert
+  einen Wert in seiner Tabelle, seinem JSON-Dokument oder seinen `key=value`-Paaren, und Latet setzt
+  den echten Wert wieder ein, wenn das Modell seinen Ersatzwert in eine Antwort oder einen
+  Tool-Aufruf schreibt. Bis 0.18.2 erkannte Latet einen solchen Wert nur im exakten Text wieder, den
+  es wiederhergestellt hatte: Er ging mit einer späteren Anfrage im Klartext hinaus, sobald er
+  anders zurückkam, etwa in der Antwort des Modells mit einer Zeile, die der Agent hinzugefügt hat,
+  in einem Argument mit einem zusätzlichen Leerzeichen, im selben Verlauf nach einem Neustart des
+  Daemons, in einer angehaltenen und dann fortgesetzten Antwort, in der Zusammenfassung einer
+  Kompaktierung, im Prompt eines Subagenten, in einem System-Prompt oder einer Memory-Datei, in
+  einer Datei, die der Agent geschrieben und wieder gelesen hat, oder in einem Tool, das ihn in
+  Prosa wiederholt; auf einem Server auch in einer Antwort, die nicht innerhalb der Stunde
+  zurückgesendet wurde. Jetzt markiert Latet jeden Wert, den es zurückgibt, bevor die Antwort, die
+  ihn enthält, den Agenten erreicht, und sucht die markierten Werte als letzten Schritt der
+  Maskierung jeder Anfrage, in einem Projekt, das den strikten Datenmodus, Feldregeln oder Dateien
+  und Webadressen nutzt, die als Daten gelten, und in einer Unterhaltung, der einer ihrer Werte
+  gezeigt wurde: einen Code oder eine Wortfolge (`AFT-8659-3438`,
+  `HIV positive, refused the treatment`), wo auch immer sie zurückkommen, auch in Dateien und
+  Web-Ergebnissen; einen Betrag dort, wo das Modell ihn schreibt, und dort, wo ein Tool ihn in einer
+  Unterhaltung wiederholt, der er gezeigt wurde; eine ganze Zahl mit 4 Ziffern, ein Wort oder ein
+  Datum dort, wo das Modell sie in einer solchen Unterhaltung schreibt. Dasselbe gilt für die Werte
+  einer Feldregel, die maskiert, und von Dateien und Webadressen, die als Daten gelten.
+  Telefonnummern und Kartennummern, die als bloße Ziffern wieder eingesetzt wurden, werden in jedem
+  Projekt gesucht. Was weiterhin im Klartext hinausgeht: jeder andere zurückgegebene Wert in einem
+  Projekt ohne strikten Datenmodus, Feldregeln oder Dateien und Webadressen, die als Daten gelten,
+  in einer Unterhaltung, der keiner ihrer Werte gezeigt wurde; ein Betrag, den Sie tippen, und
+  derselbe Betrag danach; ein Betrag oder eine ganze Zahl in einer Datei, die in einer anderen
+  Unterhaltung gelesen wird; ein Wort oder ein Datum, das ein Tool wiederholt; ein Wert, den ein
+  Tool verändert hat, etwa eine Summe; und die anderen Fälle unter [was im Klartext
+  bleibt](../concepts/production-data/#was-im-klartext-bleibt). Siehe [Wenn ein Wert zurückgegeben
+  wurde](../concepts/production-data/#wenn-ein-wert-zurückgegeben-wurde).
+- **Die echte Zahl in einem Tool-Aufruf.** Ein Ersatzwert, den das Modell als JSON-Zahl in einen
+  Tool-Aufruf schreibt, kommt als der Wert zurück, sodass das Tool `4500.0` erhält, wo das Modell
+  `2145.1` geschrieben hat. Seit 0.18.0 blieb eine solche Zahl der Ersatzwert und wurde gemeldet.
+  Sie kommt zurück, wenn sie schlicht mit dem Vorzeichen des Ersatzwerts geschrieben ist, mindestens
+  4 Ziffern hat, ihren Wert in einem Programm behält, das Zahlen als Double liest, und nicht mehr
+  Nachkommastellen braucht, als das Modell geschrieben hat; jede andere bleibt der Ersatzwert und
+  wird gemeldet, etwa eine gekürzte Zahl (`2145`), eine mit 3 Ziffern oder eine Kartennummer mit 19
+  Ziffern. Auf jedem Protokoll, gestreamt oder ganz, über das Gateway und in Claude Code mit dem
+  Plugin; nicht, wo von der API von Gemini die Argumente stückweise gestreamt angefordert werden,
+  und nicht für die Agenten, die das Token eines API-Schlüssels bedient; dort bleibt eine
+  Telefonnummer oder Kartennummer, die ein Tool als bloße Ziffern wiederholt, so, wie das Tool sie
+  geschrieben hat. Ein Betrag des strikten Datenmodus, mit anderen Trennzeichen in der Zeichenkette
+  eines Tool-Aufrufs geschrieben, kommt jetzt in jeder Runde der Unterhaltung zurück, nicht nur in
+  der Runde, die ihn gezeigt hat. Siehe [Zahlen in einem
+  Tool-Aufruf](../concepts/restoring-answers/#zahlen-in-einem-tool-aufruf).
+- **Claude Code: Auch das Plugin setzt Zahlen wieder ein.** Claude Code 2.1.350 behält einen
+  Tool-Aufruf nachweislich so, wie das Modell ihn geschrieben hat, und sendet diesen zurück, nie die
+  Zahl, die das Tool erhalten hat: in der laufenden Unterhaltung, mit `--resume` und `--continue`, in
+  der Anfrage einer Kompaktierung, in einem Subagenten und im Transkript. Daher schreibt der Hook des
+  Plugins die Zahlen, die der Daemon wieder einsetzt, in die Eingabe des Tools und prüft in jeder
+  Runde, dass jede Kopie eines solchen Aufrufs noch die Zahl des Modells enthält: Eine, die eine
+  andere enthält, stoppt die Anfrage, mit einer Meldung, die sagt, mit `/clear` eine neue
+  Unterhaltung zu beginnen, und der Hook setzt für den Rest dieser Sitzung keine Zahl mehr wieder ein.
+  Latet prüft die neueste Version von Claude Code so jeden Tag. Das Plugin setzt Zahlen nur mit einem
+  Daemon ab 0.19.0 wieder ein, und eine Sitzung von Claude Code, die während des Updates offen blieb,
+  behält das Plugin, mit dem sie gestartet wurde: Starten Sie sie neu. Ein Tool-Aufruf, dessen
+  Eingabe als JSON-Zahl 16 Ziffern enthält, die sich als Kartennummer lesen, stoppt jetzt die
+  Anfrage, auch im Code-Tab von Claude Desktop; in einer Zeichenkette gehen solche Ziffern wie bisher
+  durch. Was der Hook nicht sieht und was die tägliche Prüfung nicht ausführt, steht unter [In Claude
+  Code](../concepts/restoring-answers/#zahlen-in-einem-tool-aufruf).
+- **Eine Anfrage, die das Plugin stoppt, sagt in der Unterhaltung, warum.** Wenn das Plugin für
+  Claude Code eine Anfrage stoppt (ein Weg an Latet vorbei, eine Kopie eines Tool-Aufrufs mit einer
+  anderen Zahl, ein Wert im Klartext, eine Unterhaltung aus der Zeit vor Latet, ein Latet-Server,
+  der fehlgeschlagen ist oder abgelehnt hat, ein Daemon, der nicht geantwortet hat), ist seine
+  Meldung jetzt auch der Text der Runde: `claude -p` gibt sie aus, und `--output-format json` legt
+  sie in `result`, wo ein solcher Lauf vorher nichts ausgab. Der Lauf endet weiterhin mit `0`, ein
+  Skript erkennt eine gestoppte Anfrage also an ihrer Meldung. Die Unterhaltung behält die Meldung
+  als Antwort der Runde, und eine spätere Anfrage sendet sie mit dem Verlauf: Die Meldung nennt
+  keinen Wert.
+- **Ein bereits gesendeter Text gilt nur für seinen Anbieter als gesendet.** Ein Text von Ihnen oder
+  von einem Tool, den eine Unterhaltung bereits gesendet hat, geht so hinaus, wie er hinausging, damit
+  der Cache des Anbieters hält. Was Latet davon aufbewahrte, nannte keinen Anbieter: Eine Sitzung, die
+  von einem lokalen Modell zu einem in der Cloud wechselte, sendete dem Cloud-Anbieter im Klartext
+  einen Wert, den Latet inzwischen gelernt hatte, jeder Art, die kein Geheimnis ist. Die Aufzeichnung
+  nennt jetzt den Anbieter: Über das Gateway wird ein solcher Text für einen anderen neu maskiert, und
+  in Claude Code stoppt eine Unterhaltung, die mit einer anderen Base-URL fortgesetzt wird, bis
+  `/clear`, wie ihre Meldungen sagen. Amazon Bedrock und Google Vertex gelten jeweils als ein
+  Anbieter, gleich welche Region, welches Konto oder welches Projekt.
+- **Der neue Ersatzwert einer Zahl sieht nie wie eine aus, die man von selbst schreibt.** Eine Zahl
+  des strikten Datenmodus oder einer Feldregel erhält einen Ersatzwert, der, als Zahl gelesen, nie
+  ein Vielfaches von 100, eine Zweierpotenz, eine Jahreszahl von 1900 bis 2100 oder ein bekannter
+  Port ist (`2000`, `8080.0`): Ein eigenes `"limit": 2000` oder `"port": 8080` des Modells wird
+  dann nie für einen Ersatzwert gehalten und durch einen Wert ersetzt. Von den 9.000 ganzen Zahlen
+  mit 4 Ziffern bleiben 8.591 als Ersatzwerte. Bereits gezogene Ersatzwerte bleiben, wie sie sind.
+- **Was Latet von den Antworten des Modells aufbewahrt.** Latet merkt sich die Texte des Modells, die
+  es wiederhergestellt hat, damit das Modell zurückbekommt, was es geschrieben hat, und jetzt mit
+  ihnen die in jedem wiederhergestellten Werte, die einer neuen Unterhaltung gezeigt werden, die einen
+  solchen Text sendet, damit dessen Ersatzwerte weiterhin zurückkommen; und über einen
+  schlüsselabhängigen Hash jede Zeile mit mindestens 16 Zeichen, die einen zurückgegebenen Wert
+  enthielt. Auf einem Server halten sie eine Woche nach ihrer letzten Verwendung (in 0.18 hielten die
+  Texte des Modells eine Stunde), innerhalb von je 32 MiB pro Identität
+  ([Valkey dimensionieren](../concepts/server-operations/#valkey-dimensionieren)).
+- **Vergessen entfernt auch die Markierung des Werts**, mit den Aufzeichnungen der Texte des Modells
+  und der Zeilen, die ihn nannten: Nichts vom Wert wird aufbewahrt. Eine Unterhaltung, die
+  weitergeht, kann ihn erneut senden, beginnen Sie daher eine neue ([Tresor](../dashboard/#tresor)).
+  Für die Agenten, die das Token eines API-Schlüssels bedient, wird eine Antwort des Modells, die den
+  Wert nannte, dann als neuer Text gelesen ([was entfernt wird](../applications/forget/#was-entfernt-wird)).
+- **Die API für Anwendungen markiert nichts.** Eine Anwendung hat beide Texte: Senden Sie dem Modell
+  die maskierten Texte und seine eigenen Antworten zurück, nie die wiederhergestellten ([zweimal
+  maskiert, zweimal
+  wiederhergestellt](../applications/#zweimal-maskiert-zweimal-wiederhergestellt)). Die Agenten, die
+  das Token eines API-Schlüssels über das Gateway bedient, arbeiten wie in 0.18: Nichts, was ihnen
+  zurückgegeben wird, wird markiert, und in ihren Tool-Aufrufen wird keine Zahl wieder eingesetzt.
+- **Was es kostet.** Latet liest jeden Text, den es sendet, ein weiteres Mal, nach den Werten, die
+  es zurückgegeben hat. Gemessen gegen 0.18.1, neben 100.000 zurückgegebenen Werten: Mit
+  eingeschaltetem striktem Datenmodus dauert dieses Lesen etwa 48 ms bei einem Tool-Ergebnis von
+  1,1 MB mit 24.000 Zahlen, und ein Verlauf von 1.400 Tool-Aufrufen braucht beim ersten Mal das
+  1,27-Fache zum Maskieren (13,4 s gegenüber 10,6); mit ausgeschaltetem striktem Datenmodus braucht
+  der Verlauf beim ersten Mal das 1,08- bis 1,17-Fache und das Ergebnis das 1,04- bis 1,17-Fache.
+  Auf einem Rechner braucht die nächste Anfrage einer Unterhaltung, die Latet liest, während das
+  Modell die letzte beantwortet, das 1,03- bis 1,04-Fache, und etwa 30 ms mehr für ein Ergebnis von
+  1,1 MB, sobald der Unterhaltung ein Wert gezeigt wurde, den der strikte Datenmodus maskiert. Eine
+  fortgesetzte Unterhaltung mit 200 Tool-Aufrufen, neben 3.000 zurückgegebenen Werten, braucht bei
+  ihrer ersten Anfrage das 1,12- bis 1,16-Fache (das 1,20- bis 1,33-Fache, sobald der Unterhaltung
+  ein Wert gezeigt wurde, den der strikte Datenmodus maskiert), und eine gestreamte Antwort etwa das
+  1,15-Fache, für die Zahlen ihrer Tool-Aufrufe. Die 200 Werte einer Antwort zu markieren dauert auf
+  einem Rechner etwa 4 ms (7 ms in einem Tresor, der bereits 100.000 markiert hat) und auf einem
+  Server mit PostgreSQL 34 ms; die Lesestrukturen von 100.000 markierten Werten belegen etwa 18 MB
+  Speicher. Die JSON-Ausgabe eines Tools, die der strikte Datenmodus oder eine Feldregel maskiert,
+  geht jetzt so hinaus, wie das Tool sie geschrieben hat, mit ihren Leerzeichen und Zeilenumbrüchen,
+  statt kompakt, damit sie vor und nach der Rückgabe eines Werts durch Latet gleich hinausgeht und
+  der Cache des Anbieters hält: Eine eingerückte Ausgabe von 1,64 MB geht mit 1,65 MB hinaus, wo sie
+  kompakt geschrieben mit 1,03 MB hinausging, etwa 60 % mehr Tokens.
+- **Aktualisieren.** Beginnen Sie eine neue Unterhaltung, wo Latet vor dem Update Werte des strikten
+  Datenmodus zurückgegeben hat: Sie haben keine Markierung, und eine Unterhaltung, die weitergeht,
+  kann sie im Klartext senden. Starten Sie auch Claude Code neu: Eine Sitzung, die offen blieb,
+  behält das Plugin, mit dem sie gestartet wurde, und dieses markiert nichts, was Ihnen der Text
+  einer Antwort auf dem Bildschirm zeigt. Auf einem Rechner erhält der Tresor nur eine Tabelle dazu,
+  und `latet upgrade --to` kehrt wie bisher zu 0.18 zurück: Ein Wert, der dort vergessen wird,
+  verliert auch seine Markierung. Auf einem Server ändern sich die
+  Tabellen (Migration 022): Legen Sie mit `pg_dump` eine Kopie der Datenbank an, stoppen Sie alle
+  Instanzen, führen Sie `latet server migrate` einmal mit 0.19.0 aus und starten Sie sie alle damit;
+  ein Server kehrt nur über diese Kopie zu 0.18 zurück. Was 0.18 von den Texten aufbewahrte, die
+  eine Unterhaltung gesendet hat, nennt keinen Anbieter und wird als nichts Gesendetes gelesen: Über
+  das Gateway wird ein solcher Text neu maskiert, und in Claude Code über das Gateway des Servers
+  stoppt eine Unterhaltung, deren Verlauf einen Wert enthält, den Latet nach dem Senden des Texts
+  gelernt hat, einmal, bis `/clear`. Siehe
+  [Serverbetrieb](../concepts/server-operations/#aktualisieren-und-instanzen-hinzufügen).
+- **Eine Unterhaltung, die wegen ihres Verlaufs gestoppt wurde.** Die Meldung, die Claude Code zeigt,
+  und die des Dashboards nennen jetzt unter den Ursachen eine Unterhaltung, die mit einer anderen
+  Base-URL fortgesetzt wurde.
+- **Eine Änderung, die Feldregeln neu anordnet, wartet auf Freigabe, wenn sie ein Feld weniger
+  maskiert.** Latet maskiert ein Feld nach der ersten Ihrer Feldregeln, deren Name zum Feld passt,
+  zu seinem ganzen Namen oder zu seinem letzten Teil: Steht `customer.*` über `notes`, folgt das
+  Feld `customer.notes` der Regel `customer.*`. Bis 0.18.2 wurde eine Änderung nur mit der ersten
+  Regel jedes Namens verglichen; eine Regel, die über eine andere Regel für dasselbe Feld
+  verschoben wurde, galt daher sofort, auch wenn die Werte dieses Felds danach im Klartext
+  hinausgingen (ein Typ, dessen Richtlinie `allow` ist, oder `mask: false`) oder nicht mehr als
+  Geheimnis oder nur noch unter einer weniger strengen Richtlinie maskiert wurden. Eine dort
+  eingefügte Regel galt ebenfalls sofort, wenn sie die Werte nicht mehr als Geheimnis oder nur noch
+  unter einer weniger strengen Richtlinie maskierte (eine, die sie im Klartext ließ, wartete schon
+  damals auf Freigabe). Eine solche Änderung wartet jetzt auf Ihre Freigabe, mit dem Grund
+  `field rules: changed or removed`, wie jede andere Änderung, die den Schutz verringert.
+- **Eine Feldregel, die nur geheim wird, wartet nicht mehr auf Freigabe.** Bis 0.18.2 galt eine
+  Änderung, die eine Feldregel mit einem Typ, dessen Richtlinie `allow` ist, geheim macht und sonst
+  nichts an ihr ändert, als eine, die mehr im Klartext lässt, und wartete auf Freigabe. Mit Latet
+  Enterprise macht die Untergrenze des Unternehmens eine solche Regel geheim, wo sie eines der
+  geheimen Felder des Unternehmens nennen kann. Von dem, was Ihre Richtlinien maskieren, lässt die
+  Regel nichts zusätzlich im Klartext, und die Änderung gilt jetzt sofort.
+
 ## 0.18.2 (2026-12-17)
 
 Latet 0.18.2 korrigiert zwei Wege, auf denen ein Wert im Klartext an den Anbieter gelangen konnte. Die

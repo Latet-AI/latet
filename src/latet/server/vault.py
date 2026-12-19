@@ -69,6 +69,13 @@ in the background, for the entries kept before (``backfill_loose``), when a coun
 for them (``_loose_index``), PostgreSQL is asked only for the keys and words one of whose prints it holds
 (``loose_present``), the rows deciding the answer (the revision of 2026-12-09, item 4c).
 
+Beside the entries, ``vault_marks`` (migration 022, notes/tool-numbers-design.md section 3) keeps which of them had
+their value given back to an agent, by id, each with the count of the marks' own counter (owner ``<id>:marks``) that
+marked it (``save_marks``): moved last in the mark's transaction, so that another instance reads the marks by it
+(``marks_since``), at each refresh of its vault (``current`` reads it with the vault's count), and none committed after
+a later one is missed. A mark goes with its entry (the foreign key); a forget moves the count of forgets, by which an
+instance reads its marks whole again. An API key's vault marks nothing. Ids and counts alone, never a value.
+
 A change the other instances must hear of (a value kept, the rule of one, a value forgotten) bumps the identity's change
 counter (``change_counters``) in its own transaction, and is told once committed, with that count: ``changed(kind,
 entity_id, counter)``, kind ``entity``, ``rule`` or ``forgotten``. The statement that moves the count stamps the word
@@ -104,7 +111,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, ClassVar, Final, LiteralString, NamedTuple
@@ -590,6 +597,52 @@ _COUNT: Final = (
     " SELECT counter FROM c"
 )
 
+# --- the marks (``vault_marks``, migration 022; notes/tool-numbers-design.md section 3) ------------------------------
+# The entries asked for that the vault holds, held (FOR KEY SHARE) in the order of ``seq``, as every write of several
+# entries holds them, while their marks are written: a forget of one waits for the mark, or the mark for the forget,
+# which leaves its entry out (P6: no mark of an entry that is gone, and no error of the foreign key). Marked once each,
+# with a count of 0 the transaction's count replaces (``_MARK_COUNT``). Each entry held, and whether it was marked now.
+_MARKS: Final = (
+    "WITH held AS (SELECT id, seq FROM vault_entities WHERE identity_id = %s AND id = ANY(%s)"
+    " ORDER BY seq FOR KEY SHARE),"
+    " added AS (INSERT INTO vault_marks (identity_id, entity_id, counted) SELECT %s, id, 0 FROM held ORDER BY seq"
+    " ON CONFLICT DO NOTHING RETURNING entity_id)"
+    " SELECT h.id, a.entity_id IS NOT NULL FROM held h LEFT JOIN added a ON a.entity_id = h.id ORDER BY h.seq"
+)
+# The marks' own count (owner ``<id>:marks``, ``marks_owner``), moved last in the mark's transaction, as ``_COUNT``
+# moves the vault's: its row stays locked until the mark commits, so the counts follow the order the marks commit in,
+# and a reader that reads a count has every mark up to it. The same statement stamps the marks it counts with it.
+_MARK_COUNT: Final = (
+    "WITH c AS (INSERT INTO change_counters (owner, counter) VALUES (%s, 1)"
+    " ON CONFLICT (owner) DO UPDATE SET counter = change_counters.counter + 1 RETURNING counter),"
+    " s AS (UPDATE vault_marks SET counted = (SELECT counter FROM c)"
+    " WHERE identity_id = %s AND entity_id = ANY(%s::text[]))"
+    " SELECT counter FROM c"
+)
+# The marks' count, the count of forgets, and the marks counted past a count and up to the first, in one snapshot: every
+# mark when the count of forgets is not the one given (a forget took its entry's mark with it since it was read). In
+# the order they were marked, by their count, those of one write by their ids, as the vault holds them (``Vault.mark``):
+# it finds the one marked first of several entries of one number first (design section 4).
+_MARKS_SINCE: Final = (
+    "WITH c AS (SELECT COALESCE((SELECT counter FROM change_counters WHERE owner = %s), 0) AS marks,"
+    " COALESCE((SELECT counter FROM change_counters WHERE owner = %s), 0) AS gone)"
+    " SELECT c.marks, c.gone, m.entity_id FROM c LEFT JOIN vault_marks m ON m.identity_id = %s"
+    " AND m.counted > CASE WHEN c.gone <> %s THEN 0 ELSE %s END AND m.counted <= c.marks"
+    " ORDER BY m.counted, m.entity_id"
+)
+# What a refresh reads (``current``), in one round trip: the vault's count, its marks' and its forgets'.
+_COUNTERS: Final = (
+    "SELECT (SELECT counter FROM change_counters WHERE owner = %s),"
+    " (SELECT counter FROM change_counters WHERE owner = %s),"
+    " (SELECT counter FROM change_counters WHERE owner = %s)"
+)
+
+
+def marks_owner(identity_id: str) -> str:
+    """Whose count of ``change_counters`` an identity's marks are (``PgVaultStore.save_marks``)."""
+    return f"{identity_id}:marks"
+
+
 # --- the loose keys (``vault_loose``, migration 020; notes/leftover-fakes-design.md section 1) -----------------------
 # The kinds a key is hashed under (``loose_hash``): a fake's full key and national number, a value's, a word of a
 # person's fake. A retired key keeps its fake row's hash: ``retired-full`` is found under ``fake-full``'s.
@@ -923,6 +976,12 @@ class PgVaultStore:
         # (``loose_complete``): until then, its loose keys are not all known (``backfill_loose`` makes them, in the
         # fills' thread of a server's spaces). The values kept here keep it true.
         self.loose_ready = False
+        # The count of its marks and the count of forgets, the highest that a refresh read (``current``); and the
+        # count of forgets as its marks were last read (``marks_since``; -1, never): whether the marks a vault holds
+        # are behind the store's (``marks_behind``).
+        self._marks_lock = threading.Lock()
+        self._marks_seen = (0, 0)
+        self._marks_gone = -1
 
     @property
     def freshness(self) -> tuple[int, int]:
@@ -1551,6 +1610,69 @@ class PgVaultStore:
             self._written = max(self._written, int(row[0]))
         return int(row[0])
 
+    # --- the marks (latet.state.protocols.KeyVaultStore; notes/tool-numbers-design.md section 3) -----------------
+
+    def save_marks(self, entity_ids: Sequence[str]) -> tuple[int, list[str]]:
+        """``KeyVaultStore.save_marks``: the entries of ``entity_ids`` the vault holds marked, in one transaction of its
+        own (never a call's kept together: a mark is committed before the value it marks goes out), each held while
+        it is marked (``_MARKS``: an entry a forget deleted meanwhile is left out, with no error), the marks' count
+        moved last (``_mark_count``) when one is new; committed, then told to the other instances (``changed``: kind
+        ``marks``, no entry's id, the count). The count it committed (0: none new), and the ids of ``entity_ids``
+        marked, in their order. An API key's store (``forgets_values``) refuses, in words that name no value."""
+        if self.forgets_values:
+            raise RuntimeError("an API key's vault marks nothing: its applications hold both texts")
+        asked = list(dict.fromkeys(entity_ids))
+        if not asked:
+            return 0, []
+        count = 0
+        with self.db.transaction() as conn:
+            rows = conn.execute(_MARKS, (self.identity, asked, self.identity)).fetchall()
+            added = [str(entity_id) for entity_id, new in rows if new]
+            if added:
+                count = self._mark_count(conn, added)
+        if count:
+            self._changed("marks", None, count)
+        held = {str(entity_id) for entity_id, _ in rows}
+        return count, [entity_id for entity_id in asked if entity_id in held]
+
+    def _mark_count(self, conn: Connection[Any], entity_ids: list[str]) -> int:
+        """Move the marks' count by one in ``conn``'s transaction, last, and stamp the marks of ``entity_ids`` with the
+        count it reaches (``_MARK_COUNT``): the count the marks are read by and told with."""
+        row = conn.execute(_MARK_COUNT, (marks_owner(self.identity), self.identity, entity_ids)).fetchone()
+        assert row is not None  # RETURNING gives the row it counted
+        return int(row[0])
+
+    def marks_since(self, count: int) -> tuple[int, list[str], bool]:
+        """``KeyVaultStore.marks_since``: the marks' count, and the entries marked past ``count`` and up to it, in one
+        statement (``_MARKS_SINCE``); every mark, and True, when ``count`` is 0 or the count of forgets moved since this
+        store last read its marks (a forget's mark went with its entry: the reader holds the ones read alone)."""
+        with self._marks_lock:
+            seen = self._marks_gone
+        with self._autocommit() as conn:
+            args = (marks_owner(self.identity), gone_owner(self.identity), self.identity, seen, max(0, count))
+            rows = conn.execute(_MARKS_SINCE, args).fetchall()
+        marks, gone = (int(rows[0][0]), int(rows[0][1])) if rows else (0, 0)
+        self._marks_read(marks, gone, gone)
+        ids = [str(row[2]) for row in rows if row[2] is not None]
+        return marks, ids, count <= 0 or gone != seen
+
+    def marks_behind(self, count: int) -> bool:
+        """Whether the marks a vault read up to ``count`` are behind the store's, by what its refresh read last
+        (``current``): marks committed past ``count``, or a forget since its marks were last read (``marks_since``),
+        whose entry's mark went with it."""
+        with self._marks_lock:
+            marks, gone = self._marks_seen
+            return marks > count or gone > self._marks_gone
+
+    def _marks_read(self, marks: int, gone: int, read: int | None = None) -> None:
+        """The marks' count and the count of forgets read (``current``, ``marks_since``), the highest kept; ``read``:
+        the count of forgets the marks were read at (``marks_since``)."""
+        with self._marks_lock:
+            seen = self._marks_seen
+            self._marks_seen = (max(seen[0], marks), max(seen[1], gone))
+            if read is not None:
+                self._marks_gone = max(self._marks_gone, read)
+
     # --- an API key's vault, read as it is needed (latet.state.protocols.KeyVaultStore) ---------------
 
     def _word(self, role: Role, word: str | None) -> bytes | None:
@@ -1813,21 +1935,30 @@ class PgVaultStore:
 
         The counter is authoritative even with no index: negative engine caches and an open call's final check
         need to notice remote commits. A local transaction reads through its own connection, never publishing
-        its uncommitted rows into the process index or cache.
+        its uncommitted rows into the process index or cache. Read with the counts of the vault's marks and of its
+        forgets, in the same statement: whether a vault's marks are behind (``marks_behind``) asks nothing more.
         """
         if self._closed.is_set():
             raise psycopg.OperationalError("the vault store is closed")
         # No store lock while waiting for a pool connection: a transaction owning the last connection may
         # itself be doing this final check. PrintIndex serializes its own catch-ups and only publishes arrays.
         index, joined = self.index, self._joined()
+        alone = joined is None or joined.conn is None
+        # The vault's count, with its marks' and its forgets' (``marks_behind``), in the one round trip a refresh made
+        # for the vault's alone: a local transaction's own reads through its own connection.
+        with self._autocommit() if alone else self._connection() as conn:
+            args = (self.identity, marks_owner(self.identity), gone_owner(self.identity))
+            row = conn.execute(_COUNTERS, args).fetchone()
+        counter, marks, gone = (int(value or 0) for value in row) if row is not None else (0, 0, 0)
+        self._marks_read(marks, gone)
         indexed = False
-        if index is not None and index.ready and (joined is None or joined.conn is None):
+        if index is not None and index.ready and alone:
             try:
                 if index.told < index.watermark:
                     # Built, or caught up by a caller that told no cache (``told`` moves before the watermark): what
                     # its rows named is not known here.
                     index.tell(self._cache, self._telling)
-                index.catch_up(cache=self._cache, named=self._telling)
+                index.catch_up(counter, cache=self._cache, named=self._telling)
                 with self._index_lock:
                     if self.index is index:
                         self._counter_seen = max(self._counter_seen, index.watermark)
@@ -1837,23 +1968,19 @@ class PgVaultStore:
                 with self._telling(None):
                     index.ready = False
                     self._cache.clear()
-        if not indexed:
-            # A detached catch-up certifies no published index. Read the authority without the publication lock;
-            # lookups below reject any replacement whose watermark is behind this observed counter.
-            with self._connection() as conn:
-                row = conn.execute("SELECT counter FROM change_counters WHERE owner = %s", (self.identity,)).fetchone()
-            counter = int(row[0]) if row else 0
-            if counter > self._counter_seen:
-                # A count read alone names nothing: a vault that sees it confirms its whole memory.
-                with self._telling(None):
-                    # The cache is read only while the published index is ready and its watermark is at least this
-                    # counter (``bounded_words``), and every catch-up of that index tells the cache what its rows name:
-                    # past this counter, the cache waits for the index to catch up, and is told then. With no index
-                    # ready, nothing tells it.
-                    ready = self.index
-                    if ready is None or not ready.ready:
-                        self._cache.clear()
-                    self._counter_seen = max(self._counter_seen, counter)
+        # A detached catch-up certifies no published index. The authority read above, without the publication lock;
+        # lookups below reject any replacement whose watermark is behind this observed counter.
+        if not indexed and counter > self._counter_seen:
+            # A count read alone names nothing: a vault that sees it confirms its whole memory.
+            with self._telling(None):
+                # The cache is read only while the published index is ready and its watermark is at least this
+                # counter (``bounded_words``), and every catch-up of that index tells the cache what its rows name:
+                # past this counter, the cache waits for the index to catch up, and is told then. With no index
+                # ready, nothing tells it.
+                ready = self.index
+                if ready is None or not ready.ready:
+                    self._cache.clear()
+                self._counter_seen = max(self._counter_seen, counter)
         now = self.freshness
         changed = now != self._observed
         self._observed = now

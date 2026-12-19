@@ -29,6 +29,16 @@ données originales peuvent d'abord atteindre ce serveur. Cela couvre :
   d'outils. L'entrée des embeddings aussi. Une vérification finale lit ensuite ces textes avant
   l'envoi de la requête, comme en mode client.
 
+Une valeur que le mode données strict ou une règle de champ a masquée, une fois que Latet l'a remise
+en place pour l'agent dans une réponse ou un appel d'outil, est cherchée dans les requêtes suivantes
+des deux modes, partout où elle revient sous une forme que Latet sait reconnaître : un code ou une
+phrase dans ce que le modèle, vous ou un outil avez écrit, un montant là où le modèle l'a écrit ou
+là où un outil le répète. Cela vaut dans un projet qui utilise le mode données strict, des règles de
+champ, ou des fichiers et adresses web qui comptent comme données, et dans une conversation à
+laquelle une de leurs valeurs a été montrée ; ailleurs, seuls les numéros de téléphone et de carte
+remis en place sous forme de chiffres seuls sont cherchés ([une fois une valeur
+rendue](../production-data/#une-fois-une-valeur-rendue)).
+
 En mode passerelle, les originaux sont remis en place dans les réponses, les flux et les arguments
 d'outils là où Latet s'exécute : sur la machine pour un usage local, ou sur le serveur pour une
 passerelle connectée. Le plugin de Claude Code les remet en place dans les arguments d'outils et dans
@@ -110,6 +120,13 @@ le [modèle local de noms](../../getting-started/installation/) facultatif ou le
 [relecteur local](../llm-review/), tous deux sans garantie ; sans eux, seuls votre propre nom d'auteur
 git, vos termes et les valeurs déjà présentes dans le coffre-fort sont masqués. Les dates de
 naissance ne sont pas détectées. La détection a toujours des faux négatifs.
+
+**Des données de production rendues, sous certaines formes.** Une valeur du mode données strict est
+masquée dans sa structure. Une fois que Latet l'a rendue à l'agent, il la cherche aussi dans les
+textes suivants, mais pas sous toutes les formes : un montant que vous tapez, un nombre entier de 4
+chiffres dans une autre conversation, un mot ou une date qu'un outil répète, un total calculé par un
+outil, entre autres, sortent en clair. [Ce qui reste en clair](../production-data/#ce-qui-reste-en-clair)
+les énumère.
 
 **Images.** Avec la [reconnaissance de texte](../images/) facultative, le texte d'une capture d'écran
 est lu sur votre machine et chaque valeur trouvée est recouverte par sa valeur factice. C'est sans
@@ -305,7 +322,11 @@ vraie valeur. Exécutez l'agent dans un bac à sable quand il en a besoin.
 à partir de là, mais les tours précédents, déjà parvenus chez Anthropic avec le nom en clair, sont
 renvoyés avec chaque requête. Latet les signale dans le tableau de bord au lieu de les bloquer : ils
 ont déjà été envoyés, et les bloquer arrêterait la conversation. Commencez une nouvelle conversation
-pour les laisser derrière vous.
+pour les laisser derrière vous. Ils ne comptent comme envoyés qu'au fournisseur qu'ils ont atteint :
+une conversation reprise avec une autre URL de base les envoie à un fournisseur qui ne les a jamais
+eus, donc dans Claude Code elle s'arrête jusqu'à `/clear`, et par la passerelle ils sont masqués à
+nouveau. Amazon Bedrock et Google Vertex comptent chacun comme un seul fournisseur : ce qui a été
+envoyé à une région, un compte ou un projet compte comme envoyé à tous les autres de ce cloud.
 
 **Données envoyées auparavant.** Tout ce qui a été envoyé avant l'installation de Latet ou, avant la
 0.11, depuis un projet où il était désactivé, se trouve déjà chez le fournisseur. Vos agents gardent

@@ -501,6 +501,102 @@ def test_helper_refuses_numbers_in_a_shape_the_hook_never_sends(helper_bound, nu
     assert helper_bound.sent == []
 
 
+_NUMBERS = {
+    **_INPUT,
+    "items": ["owned-masked"],
+    "numbers": ["2145.1", "42"],
+    "exact": [True, True],
+    "numbers_back": True,
+}
+
+
+def test_helper_passes_on_the_numbers_a_tool_inputs_answer_puts_back(helper_bound, monkeypatch):
+    """0.19.0's Task 13: the server answers each number of a tool call's input, its value's plain text where it is put
+    back, else null; the answer reaches the plugin as it was given, which writes each at its path."""
+    answered = {"items": ["owned-masked"], "restored": 1, "leftovers": {}, "numbers": ["4500", None]}
+    monkeypatch.setitem(_RESPONSES, "rehydrate", answered)
+    code, result = helper_bound.invoke(helper_bound.envelope("rehydrate", _NUMBERS))
+    assert code == 0 and result["response"]["numbers"] == ["4500", None]
+    assert helper_bound.sent == [("rehydrate", _NUMBERS)]
+
+
+@pytest.mark.parametrize(
+    "numbers",
+    ["4500", ["4500"], ["4500", None, None], [4500, None], ["4500", True], ["4.5e3", None], ["4500 ", None], ["", None],
+     ["04500", None], ["+4500", None], ["4500.", None], ["٤٥٠٠", None], ["1" * 41, None]],
+    ids=str,
+)  # fmt: skip
+def test_helper_refuses_numbers_answered_in_a_shape_the_server_never_answers(helper_bound, monkeypatch, numbers):
+    """Each answer a plain number (design section 6, condition 2: ASCII digits, a `-` its only sign, no exponent) or
+    null, one for each number the hook sent: anything else fails the call closed, as a hold of another shape does."""
+    answered = {"items": ["owned-masked"], "restored": 0, "leftovers": {}, "numbers": numbers}
+    monkeypatch.setitem(_RESPONSES, "rehydrate", answered)
+    code, result = helper_bound.invoke(helper_bound.envelope("rehydrate", _NUMBERS))
+    assert code == 2 and result == {"v": 1, "ok": False, "code": "response"}
+
+
+def test_helper_refuses_numbers_answered_to_a_call_that_sent_none(helper_bound, monkeypatch):
+    monkeypatch.setitem(_RESPONSES, "rehydrate", {"items": ["owned-masked"], "restored": 0, "numbers": ["4500"]})
+    code, result = helper_bound.invoke(helper_bound.envelope("rehydrate", _INPUT))
+    assert code == 2 and result == {"v": 1, "ok": False, "code": "response"}
+
+
+def test_helper_passes_on_an_assistants_text_shown(helper_bound, monkeypatch):
+    """An assistant's text on the screen (0.19.0's Task 4): ``shown`` reaches the server, which marks the values it
+    puts back as given back."""
+    given = {**_INPUT, "shown": "assistant"}
+    monkeypatch.setitem(_RESPONSES, "rehydrate", {"items": ["owned-masked"], "restored": 0, "leftovers": {}})
+    code, _ = helper_bound.invoke(helper_bound.envelope("rehydrate", given))
+    assert code == 0 and helper_bound.sent == [("rehydrate", given)]
+
+
+@pytest.mark.parametrize("shown", ["tool", True, None, ["assistant"]], ids=str)
+def test_helper_refuses_shown_in_a_shape_the_hook_never_sends(helper_bound, shown):
+    code, result = helper_bound.invoke(helper_bound.envelope("rehydrate", {**_INPUT, "shown": shown}))
+    assert code == 2 and result == {"v": 1, "ok": False, "code": "bad_input"}
+    assert helper_bound.sent == []
+
+
+_MASKED = {**_SESSION, "items": [{"text": "owned-text", "kind": "tool_result"}]}
+
+
+@pytest.mark.parametrize("operation", ["mask", "rehydrate"])
+@pytest.mark.parametrize("said", [True, False])
+def test_helper_passes_on_numbers_back(helper_bound, monkeypatch, operation, said):
+    """Whether the calls of the answer put numbers back (0.19.0's Task 5): the hook says it in each call, ``true`` or
+    ``false``, and the server reads its silence as no."""
+    given = {**(_MASKED if operation == "mask" else _INPUT), "numbers_back": said}
+    if operation == "rehydrate":
+        monkeypatch.setitem(_RESPONSES, "rehydrate", {"items": ["owned-masked"], "restored": 0, "leftovers": {}})
+    code, _ = helper_bound.invoke(helper_bound.envelope(operation, given))
+    assert code == 0 and helper_bound.sent == [(operation, given)]
+
+
+@pytest.mark.parametrize("operation", ["mask", "rehydrate"])
+@pytest.mark.parametrize("said", ["true", 1, None, [True]], ids=str)
+def test_helper_refuses_numbers_back_in_another_shape(helper_bound, operation, said):
+    given = {**(_MASKED if operation == "mask" else _INPUT), "numbers_back": said}
+    code, result = helper_bound.invoke(helper_bound.envelope(operation, given))
+    assert code == 2 and result == {"v": 1, "ok": False, "code": "bad_input"}
+    assert helper_bound.sent == []
+
+
+def test_helper_passes_on_a_history_unread(helper_bound):
+    """A resumed session's history holds texts Latet did not read (0.19.0's Task 5): the scope's ``unread`` reaches
+    the server."""
+    given = {**_SESSION, "items": ["owned-masked"], "unread": True}
+    code, _ = helper_bound.invoke(helper_bound.envelope("scope", given))
+    assert code == 0 and helper_bound.sent == [("scope", given)]
+
+
+@pytest.mark.parametrize("unread", [False, "true", 1, None, [True]], ids=str)
+def test_helper_refuses_unread_in_another_shape(helper_bound, unread):
+    given = {**_SESSION, "items": ["owned-masked"], "unread": unread}
+    code, result = helper_bound.invoke(helper_bound.envelope("scope", given))
+    assert code == 2 and result == {"v": 1, "ok": False, "code": "bad_input"}
+    assert helper_bound.sent == []
+
+
 @pytest.mark.parametrize("held", [[], "ambiguous", [7], ["Mario Rossi"], None], ids=str)
 def test_helper_refuses_a_hold_in_a_shape_the_server_never_answers(helper_bound, monkeypatch, held):
     monkeypatch.setitem(_RESPONSES, "rehydrate", {**_HELD, "held": held})

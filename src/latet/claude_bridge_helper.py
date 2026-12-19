@@ -139,9 +139,9 @@ def _body(operation: str, body: Any) -> None:
             "client_agent_base",
             "anthropic_base_url",
         },
-        "mask": {"items"},
-        "rehydrate": {"items", "json", "model", "numbers", "exact"},
-        "scope": {"items"},
+        "mask": {"items", "numbers_back"},
+        "rehydrate": {"items", "json", "model", "numbers", "exact", "shown", "numbers_back"},
+        "scope": {"items", "unread"},
         "verify": {"slots", "images", "history"},
         "instructions": set(),
         "approvals/wait": {"id"},
@@ -180,6 +180,15 @@ def _body(operation: str, body: Any) -> None:
                 ):
                     raise ValueError
     if operation == "rehydrate" and any(key in body and type(body[key]) is not bool for key in ("json", "model")):
+        raise ValueError
+    # An assistant's text on the screen (``Bridge.rehydrate``): its one value.
+    if operation == "rehydrate" and "shown" in body and body["shown"] != "assistant":
+        raise ValueError
+    # Whether the calls of the session's answers put numbers back (``Bridge.mask``, ``Bridge.rehydrate``): a boolean.
+    if operation in ("mask", "rehydrate") and "numbers_back" in body and type(body["numbers_back"]) is not bool:
+        raise ValueError
+    # A resumed session's history holds texts Latet has not read (``Bridge.scope``): its one value.
+    if operation == "scope" and "unread" in body and body["unread"] is not True:
         raise ValueError
     # A tool input's numbers, each as the hook wrote its JSON number, and whether those are the model's digits.
     if (
@@ -281,6 +290,22 @@ def _response(operation: str, value: Any, body: Any) -> None:
     # Under the rule "hold" (``leftovers: hold``): the reasons a tool call's input is held for, each a code.
     if operation == "rehydrate" and "held" in value and not _held(value["held"]):
         raise ValueError
+    # A tool input's numbers answered (0.19.0's Task 13): one for each the hook sent, a plain number or null.
+    if operation == "rehydrate" and "numbers" in value and not _numbers(value["numbers"], body.get("numbers") or []):
+        raise ValueError
+
+
+# A number put back, as the server answers it: its value's plain text (design section 6, condition 2), ASCII digits, a
+# `-` its only sign, no exponent and no zero before another digit at its start; 40 digits at most on each side.
+_PLAIN_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]{0,39})(?:\.[0-9]{1,40})?")
+
+
+def _numbers(numbers: object, sent: list[Any]) -> bool:
+    return (
+        isinstance(numbers, list)
+        and len(numbers) == len(sent)
+        and all(number is None or (isinstance(number, str) and _PLAIN_NUMBER.fullmatch(number)) for number in numbers)
+    )
 
 
 def _held(held: object) -> bool:

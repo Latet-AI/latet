@@ -114,6 +114,31 @@ def pytest_ignore_collect(collection_path, config):
     return None
 
 
+def _no_events_left_by_a_tool_gone() -> None:
+    """The events of every tool of ``sys.monitoring`` that nobody holds now turned off. After a property test fails,
+    Hypothesis's explain phase traces lines as tool 3 and frees it (``hypothesis.internal.scrutineer.Tracer``, 6.168)
+    without turning its line events off, which ``free_tool_id`` leaves on before Python 3.14: every line of Python run
+    afterwards, by every later test of the run, goes through the instrumentation with nobody listening. In 0.19.0's
+    whole suite the floor's property test failed at the 132nd file of 686, and later the step on a megabyte took 62.8 ms
+    (44 alone), a change at the projects' cap 0.86 s (0.33) and a latet.yaml nested too deep more than the repository
+    helper's 2 s (0.6): each failed. A tool still held (a debugger, coverage) is left as it is."""
+    monitoring = sys.monitoring
+    for tool in range(6):  # the tool ids there are
+        if monitoring.get_tool(tool) is None and monitoring.get_events(tool) != monitoring.events.NO_EVENTS:
+            monitoring.use_tool_id(tool, "latet tests")
+            monitoring.set_events(tool, monitoring.events.NO_EVENTS)
+            monitoring.free_tool_id(tool)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    """Each test, then whatever a failing property test's explanation left on (``_no_events_left_by_a_tool_gone``)."""
+    try:
+        return (yield)
+    finally:
+        _no_events_left_by_a_tool_gone()
+
+
 @pytest.fixture(autouse=True)
 def isolated_homes():
     """A fresh home for every test, before nested fixtures can remove an agent-specific override."""

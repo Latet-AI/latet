@@ -182,6 +182,17 @@ masqué par l'API puis envoyé à un modèle par la passerelle de Latet y est ma
 réponse du modèle revient avec les valeurs factices de l'API. C'est pourquoi une application RAG
 envoie le texte masqué directement au modèle et restaure la réponse par l'API ([RAG](rag/)).
 
+Quand une conversation avec le modèle continue, renvoyez-lui les textes masqués : vos prompts masqués
+et les réponses du modèle telles qu'il les a écrites, avec leurs valeurs factices, jamais les
+versions restaurées. Une application détient les deux textes, aussi le coffre-fort d'une clé d'API ne
+marque-t-il pas les valeurs qu'il rend, comme le fait la conversation d'un agent par la passerelle
+([une fois une valeur rendue](../concepts/production-data/#une-fois-une-valeur-rendue)) : masquée de
+nouveau, une réponse restaurée serait masquée comme un texte nouveau, et une valeur que le mode
+données strict a masquée dans un tableau sortirait en clair dans la prose. Les agents que le jeton
+d'une clé d'API sert par la passerelle partagent ce coffre-fort : rien de ce qui leur est rendu n'est
+marqué non plus, et une valeur factice que le modèle écrit comme nombre JSON dans un appel d'outil
+reste la valeur factice, signalée, comme dans Latet 0.18.
+
 ## La réponse d'un modèle
 
 La restauration remet en place une valeur factice là où le texte la contient telle qu'elle a été

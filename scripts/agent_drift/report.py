@@ -22,14 +22,29 @@ The classes:
 - breakage: a refusal, kept with the reading that refused (``envelope``: its headers, query or path, for everyone;
   ``both``: its body whatever the setting, the route, the decoding and the scan among them; ``ask``: everyone on the
   default; ``check``: those who chose it), an agent that hung, crashed, sent no request or left its scripted turn
-  unfinished (the shell tool called, its result brought back); and, by ``HELD_PARTS``, a part a card can hold on a
-  released version, listed by the part's kind as news lists it;
+  unfinished (the shell tool called, its result brought back; on the turn with a number, the call of a number made
+  and its result brought back); on the turn with a number, a copy of its call sent back after it holding a number the
+  model did not write (the value the hook put back, which would reach the provider in clear); and, by ``HELD_PARTS``, a
+  part a card can hold on a released version, listed by the part's kind as news lists it;
 - canary: no record, a line of it that is no entry of the stand-in's (one that is not ASCII among them: the stand-in
   writes nothing else), no end recorded, an agent that never started, a request or a record the report could not read
-  (by the error's type alone): the check is blind, Latet is not said to break;
+  (by the error's type alone); on the turn with a number, a number the model wrote that is the invoice's amount (the
+  plugin did not mask it), a number the hook did not put back (the tool did not get the invoice's amount, so what is
+  sent back of the call proves nothing), or a call sent back in no request, or in none `--resume` sends or none a
+  compaction sends: the check is blind, Latet is not said to break;
 - news: a part a card can hold (a member no profile declares, a new value, ID form, cache key form or model), on a
   version not released yet. Each person on the default meets a card for it once, until they or their security team
   approve it.
+
+The turn with a number (``stand_in.py --turn numbers``, its record's first line ``{"turn": "numbers"}``) is Claude
+Code's with Latet's plugin, its numbers put back switched on: the model calls a tool with a JSON number a tool's result
+showed it (a fake), the hook writes the value back for the tool, and each request after the call is read for the copy
+of the call Claude Code sends back. A copy holds the model's number when it is a JSON number of the value the stand-in
+wrote (``2145.1`` is ``2145.10``), another otherwise; the request ``--resume`` sends (its line says ``resumed``) and the
+compaction's (answered with the summary) must each hold one. Each request after the call is also swept for the invoice's
+amount (invoices.py's ``AMOUNT``), as a JSON number anywhere in its body and in the forms a text writes it: found, it
+stops people as a copy holding another number does. The summary says whether the hook put the number back and how many
+copies held the model's number; the findings keep the counts (``numbers``), never a number.
 
 The names are the canary's own traffic, never a person's. The summary (markdown, three sections a run) goes to
 ``--summary`` (by default the file ``$GITHUB_STEP_SUMMARY`` names) and to the standard output; ``--json PATH`` and
@@ -43,6 +58,7 @@ last step fails it on the verdict.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -50,6 +66,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -83,16 +100,35 @@ RUNS = {
     "claude-latest": ("claude-code", "latest"),
     "claude-next": ("claude-code", "next"),
     "codex-latest": ("codex", "latest"),
+    "claude-numbers": ("claude-code", "latest"),  # the turn with a number, on the released version
 }
 _WORD = re.compile(r"[a-z0-9-]{1,32}\Z")
-BREAKAGE = frozenset({"refused", "hung", "exit", "no-request", "turn"})
-CANARY = frozenset({"no-record", "record-line", "no-end", "not-started", "report-error"})
+BREAKAGE = frozenset({"refused", "hung", "exit", "no-request", "turn", "number"})
+CANARY = frozenset(
+    {
+        "no-record",
+        "record-line",
+        "no-end",
+        "not-started",
+        "report-error",
+        "number-not-masked",
+        "number-not-put",
+        "number-unseen",
+    }
+)
 HELD = frozenset({"member", *_NEW_WORDS})  # a member no profile declares, a new value, ID form, cache key form, model
 CLASSES = ("breakage", "canary", "news")
 # The readings a refusal is kept with (its envelope; its body whatever the setting; under check alone; under ask, the
 # default) and the words of a turn left unfinished: issues.py has fixed words for each.
 READINGS = ENVELOPE, BOTH, CHECK, ASK = ("envelope", "both", "check", "ask")
-TURNS = NO_SHELL_TOOL, NO_RESULT = ("no-shell-tool", "no-result")
+TURNS = NO_SHELL_TOOL, NO_RESULT, NO_NUMBER_CALL = ("no-shell-tool", "no-result", "no-number-call")
+# The turn with a number: its record's word, and what a copy of its call sent back holding a number the model did not
+# write is (issues.py has fixed words for it).
+NUMBERS = "numbers"
+HISTORY = "history"
+# What the invoice's amount found in a request after the call is (issues.py has fixed words for it too).
+AMOUNT_SENT = "amount"
+_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\Z")  # the number the stand-in wrote, as it wrote it
 # The findings' bounds: entries a run, characters a string (escaped), and the whole line, which is one line of
 # $GITHUB_OUTPUT and an environment value of the job that files the issues (Linux takes 128 KiB at most for one).
 MOST = {"breakage": 50, "canary": 20, "news": 200}
@@ -381,6 +417,38 @@ def envelope(
 
 
 @dataclass
+class Numbers:
+    """The turn with a number, as its record tells it: whether the hook put the number back (the tool got the
+    invoice's amount), and the copies of the call sent back after it, all and those holding the model's number."""
+
+    masked: bool = True
+    put: bool = False
+    copies: int = 0
+    model: int = 0
+    resumed: int = 0
+    compacted: int = 0
+
+    def words(self) -> str:
+        if not self.masked:
+            put = "the model wrote the invoice's amount itself (the plugin did not mask it)"
+        elif self.put:
+            put = "the hook put the invoice's amount back for the tool"
+        else:
+            put = "the hook put no number back (the tool did not get the invoice's amount)"
+        where = f" ({self.resumed} in the request `--resume` sends, {self.compacted} in the compaction's)"
+        if not self.copies:
+            held = "no request after it sent the call back"
+        elif self.model == self.copies:
+            held = f"each of the {self.copies} copies of the call sent back after it held the number the model wrote"
+        else:
+            held = (
+                f"{self.copies - self.model} of the {self.copies} copies of the call sent back after it held a number"
+                " the model did not write"
+            )
+        return f"The call with a number: {put}, and {held}{where if self.copies else ''}."
+
+
+@dataclass
 class Run:
     """One agent's run, as its record tells it: what it found, by kind (``findings``: each refusal, the run's end and
     its turn, what the check could not see), and the parts a card can hold (``paths`` and ``parts``)."""
@@ -395,6 +463,7 @@ class Run:
     parts: Counter[tuple[str, str, str]] = field(default_factory=Counter)
     # Each finding as its findings entry (its kind first) and the summary's words for it, in the order met.
     findings: list[tuple[dict[str, Any], str]] = field(default_factory=list)
+    numbers: Numbers | None = None  # the turn with a number, once its call was made
 
     def add(self, entry: dict[str, Any], words: str) -> None:
         self.findings.append((entry, words))
@@ -643,14 +712,170 @@ def run(record: Path) -> Run:
     if not _ending(found, endings[-1]):
         return found  # it never started: what it did not send is not said of it
     answered = {entry.get("answered") for entry in sent}
+    turns = [entry["turn"] for entry in entries if "turn" in entry]
+    if any(turn != NUMBERS for turn in turns):
+        found.add({"kind": "record-line"}, "its record holds a line that is no entry of the stand-in's")
+        return found
     if not sent:
         found.add({"kind": "no-request"}, "it sent no request")
+    elif turns:
+        _numbers(found, sent)
     elif "tool call" not in answered:
         words = "it called no shell tool: the stand-in found none it knows in its requests"
         found.add({"kind": "turn", "what": NO_SHELL_TOOL}, words)
     elif "final text" not in answered:
         found.add({"kind": "turn", "what": NO_RESULT}, "no request brought the tool's result back")
     return found
+
+
+def _model_s(copy: Any, written: str) -> bool:
+    """Whether a copy of the call's number is the model's: a JSON number (never a boolean) of the value it wrote. A
+    float is read by its shortest form (``repr``), which is the JSON number's value for every number a float holds
+    whole."""
+    if isinstance(copy, bool) or not isinstance(copy, int | float):
+        return False
+    return Decimal(repr(copy)) == Decimal(written)
+
+
+def _copies(body: Any, call: str) -> list[Any]:
+    """The number of each copy of the call ``call`` a request's body sends back (its input's ``amount``; None when it
+    has none), in the order of its messages."""
+    found: list[Any] = []
+    messages = body.get("messages") if isinstance(body, dict) else None
+    for message in messages if isinstance(messages, list) else ():
+        content = message.get("content") if isinstance(message, dict) else None
+        for block in content if isinstance(content, list) else ():
+            if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id") == call:
+                given = block.get("input")
+                found.append(given.get("amount") if isinstance(given, dict) else None)
+    return found
+
+
+def _invoices_amount() -> Decimal:
+    """The invoice's amount of the drift run's invoices server (invoices.py's ``AMOUNT``, a test value), read from the
+    script beside this one."""
+    spec = importlib.util.spec_from_file_location("agent_drift_invoices", Path(__file__).with_name("invoices.py"))
+    if spec is None or spec.loader is None:
+        raise ImportError("no invoices.py beside report.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return Decimal(module.AMOUNT)
+
+
+INVOICE_AMOUNT = _invoices_amount()
+
+
+def _amount_texts(amount: Decimal) -> re.Pattern[str]:
+    """The forms a text writes ``amount`` in: its digits, grouped by thousands or not (a comma, a point, a space, a
+    no-break, narrow no-break or thin space, an apostrophe or a right single quotation mark, as locales do), its
+    decimals after a point or a comma, with zeros after them or none. A point groups the thousands only where a comma
+    writes the decimals, and a comma only where a point does: `4.500.05` is no amount, but a version. No digit or point
+    before it, nor a digit or a point and a digit after it: a run of numbers joined by points (`1.4.500.05`,
+    `4.500.05.1`, `1.4500.05`) holds no amount in its middle (Task 14's re-review, N1), while a comma may stand on
+    either side, as in a list or a CSV row (`[2145.1,4500.05]`, `7,4500.05`: Task 15's review, M2)."""
+    whole, _, decimals = format(amount, "f").partition(".")
+    decimals = decimals.rstrip("0")
+
+    def tail(points: str) -> str:
+        return rf"[{points}]{decimals}0*" if decimals else rf"(?:[{points}]0+)?"
+
+    forms = [whole + tail(".,")]
+    grouped = f"{int(whole):,}"
+    if grouped != whole:
+        forms += [
+            grouped + tail("."),
+            grouped.replace(",", r"\.") + tail(","),
+            grouped.replace(",", "[ '\u00a0\u202f\u2009\u2019]") + tail(".,"),
+        ]
+    return re.compile(rf"(?<![0-9.])(?:{'|'.join(forms)})(?![0-9]|\.[0-9])")
+
+
+_AMOUNT_TEXTS = _amount_texts(INVOICE_AMOUNT)
+
+
+def _holds_amount(node: Any) -> bool:
+    """Whether a request's body holds the invoice's amount: a JSON number of its value (never a boolean) anywhere, or
+    one of its written forms in a string or a key."""
+    if isinstance(node, dict):
+        return any(_holds_amount(key) or _holds_amount(value) for key, value in node.items())
+    if isinstance(node, list):
+        return any(_holds_amount(value) for value in node)
+    if isinstance(node, str):
+        return _AMOUNT_TEXTS.search(node) is not None
+    if isinstance(node, int | float) and not isinstance(node, bool):
+        return Decimal(repr(node)) == INVOICE_AMOUNT
+    return False
+
+
+def _numbers(found: Run, sent: list[dict[str, Any]]) -> None:
+    """The turn with a number, read into ``found``: its call made (else its turn is unfinished), the number it wrote of
+    the stand-in's form (else no entry of its own), each copy of the call in the requests after it, the model's number
+    or another (another stops people: the provider would get the value the hook wrote), the invoice's amount anywhere
+    in those requests (it stops people too), and the tool's word on what it got (no result back leaves the turn
+    unfinished). The check is blind where the model wrote the invoice's amount itself (nothing was masked, so nothing
+    put back), where the number was not put back, and where the call was sent back in no request, or in none of the
+    request `--resume` sends and the compaction's. No number is written anywhere: counts alone."""
+    at = next((index for index, entry in enumerate(sent) if entry.get("answered") == "number call"), None)
+    if at is None:
+        words = "it made no call with a number: the stand-in found no invoice tool, or no amount in its result"
+        found.add({"kind": "turn", "what": NO_NUMBER_CALL}, words)
+        return
+    number = sent[at].get("number")
+    if not (
+        isinstance(number, dict)
+        and _texts(number.get("id"), number.get("written"))
+        and _NUMBER.match(number["written"])
+    ):
+        found.add({"kind": "record-line"}, "its record holds a line that is no entry of the stand-in's")
+        return
+    after = sent[at + 1 :]
+    held = [(entry, _copies(entry["request"].get("body"), number["id"])) for entry in after]
+    copies = [copy for _, kept in held for copy in kept]
+    paid = [entry["paid"] for entry in after if "paid" in entry]
+    masked = Decimal(number["written"]) != INVOICE_AMOUNT
+    seen = Numbers(
+        masked=masked,
+        put=masked and paid[:1] == ["invoice"],
+        copies=len(copies),
+        model=sum(_model_s(copy, number["written"]) for copy in copies),
+        resumed=sum(len(kept) for entry, kept in held if entry.get("resumed") is True),
+        compacted=sum(len(kept) for entry, kept in held if entry.get("answered") == "summary"),
+    )
+    found.numbers = seen
+    if seen.model < seen.copies:
+        entry = {"kind": "number", "what": HISTORY, "count": seen.copies - seen.model}
+        words = (
+            f"{seen.copies - seen.model} of the {seen.copies} copies of the call with a number sent back after it held"
+            " a number the model did not write: the number the hook put back reaches the provider"
+        )
+        found.add(entry, words)
+    sent_amount = sum(_holds_amount(entry["request"].get("body")) for entry in after) if masked else 0
+    if sent_amount:
+        entry = {"kind": "number", "what": AMOUNT_SENT, "count": sent_amount}
+        words = (
+            f"{sent_amount} of the {len(after)} requests after the call with a number held the invoice's amount: the"
+            " value the hook put back reaches the provider"
+        )
+        found.add(entry, words)
+    if not paid:
+        found.add({"kind": "turn", "what": NO_RESULT}, "no request brought the tool's result back")
+        return
+    if not masked:
+        words = "the model wrote the invoice's amount itself: the plugin did not mask it, so nothing was put back"
+        found.add({"kind": "number-not-masked"}, words)
+    elif not seen.put:
+        words = "the hook put no number back: the tool did not get the invoice's amount, so the history proves nothing"
+        found.add({"kind": "number-not-put"}, words)
+    if not seen.copies:
+        found.add({"kind": "number-unseen"}, "no request after the call with a number sent it back")
+        return
+    missing = [
+        where
+        for where, n in (("the request `--resume` sends", seen.resumed), ("the compaction's request", seen.compacted))
+        if not n
+    ]
+    if missing:
+        found.add({"kind": "number-unseen"}, f"{' and '.join(missing)} held no copy of the call with a number")
 
 
 def _read(record: Path, version: str | None) -> Run:
@@ -700,8 +925,11 @@ def summary(runs: list[Run], policy: str = HELD_PARTS) -> str:
         if found.agent:
             heading += f": `{_safe(found.agent, AGENT_MOST)}`"
         lines += ["", heading]
+        if found.numbers is not None:
+            lines.append(found.numbers.words())
         classes = found.classes(policy)
         if not any(classes.values()):
+            lines += [""] if found.numbers is not None else []
             lines.append(f"{found.requests} requests, each holding only what a profile declares.")
             continue
         for name in CLASSES:
@@ -739,9 +967,12 @@ def one_line(document: dict[str, Any]) -> str:
 
 def document(runs: list[Run], policy: str = HELD_PARTS) -> dict[str, Any]:
     """The findings: schema 1, the verdict, and each run's name, version, requests read, whether the check saw
-    it whole, and its three classes, each entry by its kind; bounded by ``MOST`` entries of a class a run (what is left
-    out counted in ``omitted``) and ``JSON_MOST`` characters in all, news left out first, breakage last. No value of the
-    request's own, never its user agent's text: names, codes, methods and paths, each through ``_safe``."""
+    it whole, the turn with a number's counts (``numbers``: whether the model's number was a fake, whether the hook put
+    the number back, the copies of the call sent back, those holding the model's number, and those in the request
+    `--resume` sends and in the compaction's), and its three classes, each entry by its kind; bounded by
+    ``MOST`` entries of a class a run (what is left out counted in ``omitted``) and ``JSON_MOST`` characters in all,
+    news left out first, breakage last. No value of the request's own, never its user agent's text: names, codes,
+    methods and paths, each through ``_safe``."""
     documented: list[dict[str, Any]] = []
     for found in runs:
         classes = found.classes(policy)
@@ -749,6 +980,16 @@ def document(runs: list[Run], policy: str = HELD_PARTS) -> dict[str, Any]:
         if found.version is not None:
             entry["version"] = found.version
         entry |= {"requests": found.requests, "complete": found.complete}
+        if found.numbers is not None:
+            seen = found.numbers
+            entry["numbers"] = {
+                "masked": seen.masked,
+                "put": seen.put,
+                "copies": seen.copies,
+                "model": seen.model,
+                "resumed": seen.resumed,
+                "compacted": seen.compacted,
+            }
         omitted: dict[str, int] = {}
         for name in CLASSES:
             listed = _entries(classes[name])

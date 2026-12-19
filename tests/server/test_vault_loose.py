@@ -613,3 +613,24 @@ def test_a_servers_vault_restores_a_regrouped_fake_from_the_table(store):
         Place("", "", 0, len(text), "not-checked"),
         Place("IBAN", "PII", start, start + len(compact), "ambiguous"),
     ]
+
+
+def test_a_persons_vault_reads_a_cards_fake_by_its_digits_from_its_store(server):
+    """The final check of a request lets a model's call's number through where it is a card's or a phone's fake of the
+    vault written as its digits alone (``mediate._fakes_digits``, the coordinator's amendment of Task 11's fix round
+    1): on a person's vault that holds none of its values in memory, read from its store's loose keys in one call; a
+    card it does not know, and the value's own digits, are none; and none is while its loose keys are not all made."""
+    from latet.gateway.mediate import _fakes_digits
+
+    person, _ = server.identities.add_person("Emily Carter")
+    store = PgVaultStore(server.db, person.id, ROOT_KEY)
+    store.loose_complete()
+    card = StoredVault(ROOT_KEY, store).intern("CREDIT_CARD", EntityClass.PII, "4539 1488 0343 6467")
+    fake = loose_key(card.surrogate)
+    assert store.loose_complete()
+    vault = StoredVault(ROOT_KEY, store, working=0, held_at_most=0)
+    assert vault.in_memory(card.id) is None  # its store alone holds it
+    texts = [fake, f"{fake}.0", "4111111111111111", "4539148803436467", "2"]
+    assert _fakes_digits(vault, texts) == {fake, f"{fake}.0"}
+    store.loose_ready = False
+    assert _fakes_digits(vault, texts) == set()

@@ -18,6 +18,169 @@ auto, les outils MCP masqués avant que Claude Code ne les lise, un programme d'
 pour Windows, vos propres modèles de noms, d'autres agents, et la documentation dans d'autres
 langues.
 
+## 0.19.0 (2026-12-19)
+
+Latet 0.19.0 donne à un outil le vrai nombre là où le modèle a écrit une valeur factice comme nombre
+dans un appel d'outil, et empêche une valeur rendue de sortir en clair quand elle revient dans un
+autre texte. Sur un serveur, les tables changent : lisez **Mise à jour** à la fin de cette liste avant
+d'en mettre un à jour.
+
+- **Une valeur rendue reste masquée là où elle revient.** Le mode données strict masque une valeur
+  dans son tableau, son document JSON ou ses paires `key=value`, et Latet remet la vraie valeur en
+  place quand le modèle écrit sa valeur factice dans une réponse ou un appel d'outil. Jusqu'à la
+  0.18.2, Latet ne reconnaissait une telle valeur que dans le texte exact qu'il avait restauré :
+  elle sortait en clair avec une requête ultérieure chaque fois qu'elle revenait autrement, comme
+  dans la réponse du modèle avec une ligne ajoutée par l'agent, un argument avec une espace en plus,
+  le même historique après un redémarrage du daemon, une réponse interrompue puis reprise, le résumé
+  d'une compaction, le prompt d'un sous-agent, un prompt système ou un fichier de mémoire, un
+  fichier que l'agent a écrit puis relu, ou un outil qui la répète dans de la prose ; sur un
+  serveur, aussi une réponse non renvoyée dans l'heure. Latet marque désormais chaque valeur qu'il
+  rend, avant que la réponse qui la contient n'atteigne l'agent, et cherche les valeurs marquées
+  comme dernière étape du masquage de chaque requête, dans un projet qui utilise le mode données
+  strict, des règles de champ, ou des fichiers et adresses web qui comptent comme données, et dans
+  une conversation à laquelle une de leurs valeurs a été montrée : un code ou une phrase
+  (`AFT-8659-3438`, `HIV positive, refused the treatment`) partout où ils reviennent, dans les
+  fichiers et les résultats web aussi ; un montant là où le modèle l'écrit, et là où un outil le
+  répète dans une conversation à laquelle il a été montré ; un nombre entier de 4 chiffres, un mot
+  ou une date là où le modèle les écrit dans une telle conversation. Il en va de même pour les
+  valeurs d'une règle de champ qui masque, et des fichiers et adresses web qui comptent comme
+  données. Les numéros de téléphone et de carte remis en place sous forme de chiffres seuls sont
+  cherchés dans chaque projet. Ce qui sort encore en clair : toute autre valeur rendue, dans un
+  projet sans mode données strict, règles de champ, ni fichiers et adresses web qui comptent comme
+  données, dans une conversation à laquelle aucune de leurs valeurs n'a été montrée ; un montant que
+  vous tapez, et le même montant après lui ; un montant ou un nombre entier dans un fichier lu dans
+  une autre conversation ; un mot ou une date qu'un outil répète ; une valeur qu'un outil a changée,
+  comme un total ; et les autres cas énumérés dans [ce qui reste en
+  clair](../concepts/production-data/#ce-qui-reste-en-clair). Voir [Une fois une valeur
+  rendue](../concepts/production-data/#une-fois-une-valeur-rendue).
+- **Le vrai nombre dans un appel d'outil.** Une valeur factice que le modèle écrit comme nombre JSON
+  dans un appel d'outil revient comme la valeur, si bien que l'outil reçoit `4500.0` là où le modèle
+  a écrit `2145.1`. Depuis la 0.18.0, un tel nombre restait la valeur factice et il était signalé.
+  Il revient quand il est écrit simplement avec le signe de la valeur factice, a au moins 4
+  chiffres, garde sa valeur dans un programme qui lit les nombres comme des doubles, et ne demande
+  pas plus de décimales que le modèle n'en a écrit ; tout autre reste la valeur factice et il est
+  signalé, comme un nombre tronqué (`2145`), un nombre de 3 chiffres, ou un numéro de carte de 19
+  chiffres. Sur chaque protocole, en flux ou entier, par la passerelle, et dans Claude Code avec le
+  plugin ; pas là où l'on demande à l'API de Gemini les arguments en flux par morceaux, ni pour les
+  agents que sert le jeton d'une clé d'API ; là, un numéro de téléphone ou de carte qu'un outil
+  répète sous forme de chiffres seuls reste tel que l'outil l'a écrit. Un montant du mode données
+  strict écrit avec d'autres séparateurs dans la chaîne d'un appel d'outil revient désormais à
+  n'importe quel tour de la conversation, pas seulement au tour qui l'a montré. Voir [Nombres dans
+  un appel d'outil](../concepts/restoring-answers/#nombres-dans-un-appel-doutil).
+- **Claude Code : le plugin remet aussi les nombres en place.** On a constaté que Claude Code
+  2.1.350 garde un appel d'outil tel que le modèle l'a écrit et renvoie celui-ci, jamais le nombre que
+  l'outil a reçu : en direct, avec `--resume` et `--continue`, dans la requête d'une compaction, dans
+  un sous-agent et dans la transcription. Le hook du plugin écrit donc dans l'entrée de l'outil les
+  nombres que le daemon remet en place, et vérifie à chaque tour que chaque copie d'un tel appel
+  contient toujours le nombre du modèle : une copie qui en contient un autre arrête la requête, avec
+  un message qui dit de commencer une nouvelle conversation avec `/clear`, et le hook ne remet plus
+  aucun nombre en place pour le reste de cette session. Latet vérifie ainsi chaque jour la dernière
+  version de Claude Code. Le plugin ne remet les nombres en place qu'avec un daemon 0.19.0 ou plus
+  récent, et une session de Claude Code restée ouverte pendant la mise à jour garde le plugin avec
+  lequel elle a démarré : redémarrez-la. Un appel d'outil dont l'entrée contient, comme nombre JSON,
+  16 chiffres qui se lisent comme un numéro de carte arrête désormais la requête, dans l'onglet Code
+  de Claude Desktop aussi ; dans une chaîne, de tels chiffres passent comme avant. Ce que le hook ne
+  voit pas, et ce que la vérification quotidienne n'exécute pas, est énuméré sous [Dans Claude
+  Code](../concepts/restoring-answers/#nombres-dans-un-appel-doutil).
+- **Une requête que le plugin arrête dit pourquoi dans la conversation.** Quand le plugin de Claude
+  Code arrête une requête (un chemin qui contourne Latet, une copie d'un appel d'outil qui contient
+  un autre nombre, une valeur en clair, une conversation d'avant Latet, un serveur Latet qui a
+  échoué ou refusé, un daemon qui n'a pas répondu), son message est désormais aussi le texte du
+  tour : `claude -p` l'affiche, et `--output-format json` le met dans `result`, là où une telle
+  exécution n'affichait rien auparavant. L'exécution se termine toujours avec `0`, si bien qu'un
+  script reconnaît une requête arrêtée à son message. La conversation garde le message comme réponse
+  du tour, et une requête ultérieure l'envoie avec l'historique : il ne nomme aucune valeur.
+- **Un texte déjà envoyé ne compte comme envoyé qu'à son fournisseur.** Un texte de vous ou d'un outil
+  qu'une conversation a déjà envoyé part tel qu'il était parti, afin que le cache du fournisseur
+  tienne. Ce que Latet en gardait ne nommait aucun fournisseur : une session passée d'un modèle local
+  à un modèle dans le cloud envoyait au fournisseur cloud, en clair, une valeur que Latet avait apprise
+  entre-temps, de toute sorte qui n'est pas un secret. L'enregistrement nomme désormais le fournisseur :
+  par la passerelle, un tel texte est masqué à nouveau pour un autre fournisseur, et dans Claude Code
+  une conversation reprise avec une autre URL de base s'arrête jusqu'à `/clear`, comme le disent ses
+  messages. Amazon Bedrock et Google Vertex comptent chacun comme un seul fournisseur, quels que
+  soient la région, le compte ou le projet.
+- **La nouvelle valeur factice d'un nombre ne ressemble jamais à un nombre qu'on écrit de soi-même.**
+  Un nombre du mode données strict ou d'une règle de champ reçoit une valeur factice qui, lue comme un
+  nombre, n'est jamais un multiple de 100, une puissance de 2, une année de 1900 à 2100 ou un port
+  connu (`2000`, `8080.0`) : un `"limit": 2000` ou un `"port": 8080` propre au modèle n'est alors
+  jamais pris pour une valeur factice et remplacé par une valeur. Sur les 9 000 nombres entiers de 4
+  chiffres, 8 591 restent comme valeurs factices. Les valeurs factices tirées auparavant restent telles
+  qu'elles sont.
+- **Ce que Latet garde des réponses du modèle.** Latet retient les textes du modèle qu'il a restaurés,
+  afin que le modèle reçoive en retour ce qu'il a écrit, et désormais avec eux les valeurs restaurées
+  dans chacun, qui sont montrées à une nouvelle conversation qui envoie un tel texte, afin que ses
+  valeurs factices reviennent toujours ; et, par un hachage à clé, chaque ligne d'au moins 16
+  caractères qui contenait une valeur rendue. Sur un serveur, ils durent une semaine après leur
+  dernière utilisation (dans la 0.18, les textes du modèle duraient une heure), dans 32 Mio chacun par
+  identité ([dimensionner Valkey](../concepts/server-operations/#dimensionner-valkey)).
+- **Oublier retire aussi la marque de la valeur**, avec les enregistrements des textes du modèle et
+  des lignes qui la nommaient : rien de la valeur n'est gardé. Une conversation qui continue peut
+  l'envoyer de nouveau, alors commencez-en une nouvelle ([Coffre-fort](../dashboard/#coffre-fort)).
+  Pour les agents que sert le jeton d'une clé d'API, une réponse du modèle qui nommait la valeur est
+  alors lue comme un texte nouveau ([ce qui est retiré](../applications/forget/#ce-qui-est-retiré)).
+- **L'API pour les applications ne marque rien.** Une application détient les deux textes : renvoyez
+  au modèle les textes masqués et ses propres réponses, jamais les versions restaurées ([masqué deux
+  fois, restauré deux fois](../applications/#masqué-deux-fois-restauré-deux-fois)). Les agents que
+  sert le jeton d'une clé d'API par la passerelle fonctionnent comme dans la 0.18 : rien de ce qui
+  leur est rendu n'est marqué, et aucun nombre n'est remis en place dans leurs appels d'outils.
+- **Ce que cela coûte.** Latet lit chaque texte qu'il envoie une fois de plus, à la recherche des
+  valeurs qu'il a rendues. Mesuré par rapport à la 0.18.1, à côté de 100 000 valeurs rendues : avec
+  le mode données strict activé, cette lecture prend environ 48 ms sur un résultat d'outil de 1,1 Mo
+  avec 24 000 nombres, et un historique de 1 400 appels d'outils met 1,27 fois plus de temps à être
+  masqué la première fois (13,4 s contre 10,6) ; avec le mode données strict désactivé, l'historique
+  met de 1,08 à 1,17 fois plus de temps la première fois, et le résultat de 1,04 à 1,17. Sur une
+  machine, la requête suivante d'une conversation, que Latet lit pendant que le modèle répond à la
+  dernière, prend de 1,03 à 1,04 fois plus de temps, et environ 30 ms de plus pour un résultat de
+  1,1 Mo une fois qu'une valeur que le mode données strict masque a été montrée à la conversation.
+  Une conversation reprise de 200 appels d'outils, à côté de 3 000 valeurs rendues, prend de 1,12 à
+  1,16 fois plus de temps à sa première requête (de 1,20 à 1,33 une fois qu'une valeur que le mode
+  données strict masque a été montrée à la conversation), et une réponse en flux environ 1,15 fois,
+  pour les nombres de ses appels d'outils. Marquer les 200 valeurs d'une réponse prend environ 4 ms
+  sur une machine (7 ms dans un coffre-fort qui en a déjà marqué 100 000) et 34 ms sur un serveur
+  avec PostgreSQL ; les lectures de 100 000 valeurs marquées occupent environ 18 Mo de mémoire. La
+  sortie JSON d'un outil que le mode données strict ou une règle de champ masque sort désormais
+  telle que l'outil l'a écrite, avec ses espaces et ses retours à la ligne, plutôt que compacte,
+  afin qu'elle sorte de la même façon avant et après que Latet rend une valeur, et que le cache du
+  fournisseur tienne : une sortie indentée de 1,64 Mo sort à 1,65 Mo, là où, écrite compacte, elle
+  sortait à 1,03 Mo, soit environ 60 % de tokens en plus.
+- **Mise à jour.** Commencez une nouvelle conversation là où Latet a rendu des valeurs du mode données
+  strict avant la mise à jour : elles n'ont pas de marque, et une conversation qui continue peut les
+  envoyer en clair. Relancez aussi Claude Code : une session restée ouverte garde le plugin avec
+  lequel elle a démarré, qui ne marque rien de ce que le texte d'une réponse vous montre à l'écran.
+  Sur une machine, le coffre-fort gagne seulement une table, et
+  `latet upgrade --to` revient à la 0.18 comme avant : une valeur oubliée là-bas perd aussi sa
+  marque. Sur un serveur, les tables changent (migration
+  022) : faites une copie de la base de données avec `pg_dump`, arrêtez toutes les instances,
+  exécutez `latet server migrate` une fois avec la 0.19.0 et redémarrez-les toutes avec elle ; un
+  serveur ne revient à la 0.18 qu'à partir de cette copie. Ce que la 0.18 gardait des textes qu'une
+  conversation a envoyés ne nomme aucun fournisseur et est lu comme rien d'envoyé : par la passerelle,
+  un tel texte est masqué à nouveau, et dans Claude Code par la passerelle du serveur, une
+  conversation dont l'historique contient une valeur que Latet a apprise après l'envoi du texte
+  s'arrête une fois, jusqu'à `/clear`. Voir [Exploitation du
+  serveur](../concepts/server-operations/#mettre-à-jour-et-ajouter-des-instances).
+- **Une conversation arrêtée à cause de son historique.** Le message qu'affiche Claude Code, et celui
+  du tableau de bord, nomment désormais parmi les causes une conversation reprise avec une autre URL
+  de base.
+- **Une modification qui change l'ordre des règles de champ attend votre approbation quand elle
+  masque moins un champ.** Latet masque un champ selon la première de vos règles de champ dont le
+  nom correspond au champ, à son nom entier ou à sa dernière partie : avec `customer.*` au-dessus de
+  `notes`, le champ `customer.notes` suit `customer.*`. Jusqu'à la 0.18.2, une modification n'était
+  comparée qu'à la première règle de chaque nom : une règle déplacée au-dessus d'une autre qui nomme
+  le même champ s'appliquait donc aussitôt, même quand les valeurs de ce champ partaient ensuite en
+  clair (un type dont la politique est `allow`, ou `mask: false`), n'étaient plus masquées comme un
+  secret ou l'étaient selon une politique moins stricte. Une règle ajoutée au-dessus de l'autre
+  s'appliquait elle aussi aussitôt quand elle ne les masquait plus comme un secret, ou les masquait
+  selon une politique moins stricte (une règle qui les laissait en clair attendait déjà votre
+  approbation). Une telle modification attend désormais votre approbation, avec la raison
+  `field rules: changed or removed`, comme toute autre modification qui réduit la protection.
+- **Une règle de champ qui devient seulement secrète n'attend plus d'approbation.** Jusqu'à la
+  0.18.2, une modification qui rend secrète une règle de champ d'un type dont la politique est
+  `allow`, sans rien y changer d'autre, était prise pour une modification qui laisse plus en clair,
+  et attendait une approbation. Avec Latet Enterprise, le plancher de l'entreprise rend une telle
+  règle secrète là où elle peut nommer l'un des champs secrets de l'entreprise. De ce que vos
+  politiques masquent, la règle ne laisse rien de plus en clair, et la modification s'applique
+  désormais aussitôt.
+
 ## 0.18.2 (2026-12-17)
 
 Latet 0.18.2 corrige deux façons dont une valeur pouvait arriver en clair au fournisseur. Les tables

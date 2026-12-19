@@ -79,9 +79,13 @@ A workflow that answers support messages with a model:
    person first.
 
 The model sees fakes only, the same ones across the messages of one customer, and the customer reads
-the real values. Do not give an AI agent the Unmask operation as a tool: it would hand the model the
-very values masking keeps from it, and an agent reads only a node's first output, so the items of
-Needs Review would never reach it.
+the real values. Where the model keeps a conversation (an AI Agent with memory), its memory should
+hold the masked message and the answer as the model wrote it, never the output of Unmask: the
+applications API does not mark the values it gives back, so a restored answer masked again can let a
+value of strict data mode out in clear
+([masked twice, unmasked twice](../#masked-twice-unmasked-twice)). Do not give an AI agent the Unmask
+operation as a tool: it would hand the model the very values masking keeps from it, and an agent
+reads only a node's first output, so the items of Needs Review would never reach it.
 
 ## Fakes the model rewrote
 

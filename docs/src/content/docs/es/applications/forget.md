@@ -91,7 +91,11 @@ Python, `latet.forget([...])` envía una lista más larga en varias llamadas y d
   agentes a través de la puerta de enlace, la entrada del valor sale también de sus conversaciones, y
   el historial de la clave pierde los textos, las respuestas del modelo y los hallazgos del revisor
   local que lo nombraban, con su valor ficticio antiguo. Un mensaje anterior que un agente envía de
-  nuevo se enmascara otra vez, con el valor ficticio nuevo.
+  nuevo se enmascara otra vez, con el valor ficticio nuevo. Desde Latet 0.19.0, Latet quita también
+  lo que guardaba de las respuestas del modelo que nombraban el valor, con lo que devolvía una
+  respuesta así al modelo tal como el modelo la había escrito: enviada de nuevo, la respuesta se lee
+  como un texto nuevo, y puede llevar el valor en claro. Empieza de nuevo la conversación del agente
+  después de un olvido.
 - **Su valor ficticio antiguo ya no restaura nada, y ningún otro valor lo recibe nunca.** Una línea de
   registro enmascarada antes conserva el valor ficticio antiguo, y la restauración la deja como está.
   El valor ficticio se retira: la caja fuerte guarda solo su hash con clave, sin ninguna entrada,
@@ -119,9 +123,8 @@ Qué queda:
 - los textos enmascarados que ya salieron de Latet, en tu servicio de registros o en tu índice, que
   contienen el valor ficticio antiguo y que borras allí si deben desaparecer;
 - en Valkey, sellados, durante una semana después de su último uso: los textos de las conversaciones
-  de los agentes de la clave tal como salieron y las respuestas del modelo tal como las escribió, que
-  contienen el valor ficticio antiguo, nunca el valor. Un mensaje anterior enviado de nuevo se
-  enmascara otra vez; una respuesta del modelo vuelve al modelo tal como la escribió;
+  de los agentes de la clave tal como salieron, que contienen el valor ficticio antiguo, nunca el
+  valor. Un mensaje anterior enviado de nuevo se enmascara otra vez;
 - durante una semana como mucho después del último uso de una conversación, el identificador de la
   entrada antigua en esa conversación de los agentes de la clave (un hash con clave del valor, nunca el
   valor), cuando Valkey no respondió justo después del olvido, o cuando una instancia perdió el mensaje

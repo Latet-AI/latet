@@ -322,7 +322,7 @@
     },
     "history": {
       "label": "Aus dem Verlauf",
-      "help": "Die Werte im Klartext standen im Verlauf dieser Unterhaltung, den Latet nie maskiert hat: Die Unterhaltung begann, bevor Latet aktiv war, oder wurde aus dieser Zeit fortgesetzt. Claude Code sendet diesen Verlauf mit jeder Anfrage, beginnen Sie daher eine neue Unterhaltung (/clear)."
+      "help": "Die Werte im Klartext standen im Verlauf dieser Unterhaltung, den Latet nie maskiert hat: Die Unterhaltung begann, bevor Latet aktiv war, oder wurde aus dieser Zeit oder mit einer anderen Base-URL fortgesetzt. Claude Code sendet diesen Verlauf mit jeder Anfrage, beginnen Sie daher eine neue Unterhaltung (/clear)."
     },
     "image": {
       "label": "Bild",
@@ -830,7 +830,7 @@
       },
       "history": {
         "title": "Diese Unterhaltung ist gestoppt",
-        "happened": "Die Unterhaltung enthält Werte im Klartext aus der Zeit, bevor Latet sie maskiert hat, denn sie begann, bevor Latet aktiv war, oder wurde aus dieser Zeit fortgesetzt. Claude Code sendet mit jeder Anfrage den ganzen Verlauf, daher hat das Plugin sie gestoppt.",
+        "happened": "Die Unterhaltung enthält Werte im Klartext aus der Zeit, bevor Latet sie maskiert hat, denn sie begann, bevor Latet aktiv war, oder wurde aus dieser Zeit oder mit einer anderen Base-URL fortgesetzt. Claude Code sendet mit jeder Anfrage den ganzen Verlauf, daher hat das Plugin sie gestoppt.",
         "meant": "Nichts davon hat Ihren Rechner verlassen, und jede Anfrage dieser Unterhaltung wird hier gestoppt.",
         "todo": "Beginnen Sie in Claude Code eine neue Unterhaltung (/clear): Ab dann wird alles maskiert, sobald es hinzukommt."
       },

@@ -171,7 +171,8 @@ async def _registered_launch_folder_is_reachable(client, mediator, folder):
 
     headers = {"x-latet-token": BRIDGE_KEY}
     ping = await client.get("/_latet/engine/v1/ping", headers=headers)
-    assert ping.status_code == 200 and ping.json() == {"ok": True, "version": __version__}
+    answer = ping.json()  # and the start of the daemon's process (0.19.0's Task 5, fix round 1)
+    assert ping.status_code == 200 and answer == {"ok": True, "version": __version__, "started": answer.get("started")}
     scoped = await client.post(
         "/_latet/engine/v1/scope",
         headers=headers,

@@ -9,7 +9,7 @@ from latet.bridge.api import Bridge
 from latet.config import Config, IdentityConfig, LiveReview
 from latet.engine.build import build
 from latet.engine.masker import MaskReport
-from latet.engine.types import SlotKind
+from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Vault
 from latet.gateway.approvals import Decision
 from latet.gateway.mediate import LiveItem, Masked, Mediator, WSResponseRewriter
@@ -34,9 +34,9 @@ class Recording(LocalConversations):
         super().__init__()
         self.updates: list[tuple[str, frozenset[str], str | None, frozenset[str]]] = []
 
-    def update(self, session, shown=()):
+    def update(self, session, shown=(), typed=()):
         self.updates.append(_held(session))
-        super().update(session, shown)
+        super().update(session, shown, typed)
 
 
 @pytest.fixture
@@ -202,5 +202,28 @@ def test_a_websocket_answer_names_its_conversation_once_it_holds_a_value_as_an_a
 
 def test_what_the_model_wrote_is_kept_by_its_restored_form(wired):
     kept, engine, _ = wired
-    engine.remember_model_output("You said: mail Rachel.Huang@fourthcoffee.example", "You said: mail emily")
+    engine.remember_model_output("You said: mail Rachel.Huang@fourthcoffee.example", "You said: mail emily", [])
     assert kept.recall(engine._key("R", "You said: mail emily")) == "You said: mail Rachel.Huang@fourthcoffee.example"
+
+
+def test_what_the_model_wrote_is_kept_with_the_ids_restored_in_it_and_its_lines_that_hold_a_given_value(wired):
+    """The record of a model's text keeps the ids restored in it, each once; each of its lines of ``KNOWN_LINE_CHARS``
+    characters or more that holds a given value (one that marks: a strict value) is kept by its keyed hash with the
+    ids restored in it; a line that holds none (an address, which never marks), a short one, one with nothing restored,
+    none. Nothing of a text with nothing restored."""
+    kept, engine, _ = wired
+    address = _known_address(kept, engine)
+    code = engine.vault.intern("DATA", EntityClass.STRUCT, "AFT-8659-3438", rule="strict:data")
+    masked = f"Paid {code.surrogate} today.\nWrite to {address.surrogate} now\nAgain {code.surrogate}\nNothing to restore here."
+    restored = (
+        f"Paid AFT-8659-3438 today.\nWrite to {address.original} now\nAgain AFT-8659-3438\nNothing to restore here."
+    )
+    engine.remember_model_output(masked, restored, [code.id, address.id, code.id])
+    assert kept.recall(engine._key("R", restored)) == masked
+    assert kept.recall_ids(engine._key("R", restored)) == (code.id, address.id)
+    lines = ["Paid AFT-8659-3438 today.", f"Write to {address.original} now", "Nothing to restore here."]
+    assert kept.recall_lines([engine._key("L", line) for line in lines]) == [(code.id,), None, None]
+    assert kept.recall_lines([engine._key("L", "Again AFT-8659-3438")]) == [(code.id,)]
+    engine.remember_model_output("Nothing restored, AFT-8659-3438.", "Nothing restored, AFT-8659-3438.", [code.id])
+    assert kept.recall(engine._key("R", "Nothing restored, AFT-8659-3438.")) is None
+    assert kept.recall_lines([engine._key("L", "Nothing restored, AFT-8659-3438.")]) == [None]

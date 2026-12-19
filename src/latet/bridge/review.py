@@ -76,7 +76,24 @@ def _apply_review(
     limit: str | None,
 ) -> list[str]:
     """In the bridge's thread: what the reviewer answered, applied to the items of ``out`` (``limit``: the time the
-    review was given, in words, when it was not ``llm_review.budget_ms``)."""
+    review was given, in words, when it was not ``llm_review.budget_ms``), their known lines asked at once
+    (``Mediator.lines_of``)."""
+    with mediator.engine.reading_lines(mediator.lines_of(reviews)):
+        return _applied_review(mediator, session, config, reviews, answers, out, degraded, background, limit)
+
+
+def _applied_review(
+    mediator: Mediator,
+    session: Session,
+    config: Any,
+    reviews: list[ReviewItem],
+    answers: dict[int, Answer],
+    out: list[dict[str, Any]],
+    degraded: list[str],
+    background: bool,
+    limit: str | None,
+) -> list[str]:
+    """``_apply_review``, within the reading of its items' known lines."""
     masker = mediator._masker(session)
     report = MaskReport()
     live = background and mediator.live_config(session) is not None  # a failed review goes to you then

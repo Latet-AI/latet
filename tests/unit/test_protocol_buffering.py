@@ -25,7 +25,7 @@ ORIGINAL = "emily.carter@acme.com"
 PROTOCOLS = ["chat", "anthropic", "responses"]
 
 
-def _context(remember=lambda masked, restored: None, original=ORIGINAL, fake=FAKE):
+def _context(remember=lambda masked, restored, ids, places: None, original=ORIGINAL, fake=FAKE):
     text = Restore(fake, original, "owner-id", False)
     encoded = Restore(json.dumps(fake)[1:-1], json.dumps(original)[1:-1], "owner-id", False)
     return RestoreContext([text], [encoded], remember)
@@ -323,7 +323,7 @@ def test_text_channels_still_release_text_before_their_finish(protocol):
 @pytest.mark.parametrize("ending", ["finish", "eof"])
 def test_incomplete_held_arguments_end_once_without_payload_or_provenance(protocol, ending):
     remembered = []
-    transform = SSETransform(protocol, _context(lambda m, r: remembered.append((m, r))), None, lambda rid: None)
+    transform = SSETransform(protocol, _context(lambda m, r, *_: remembered.append((m, r))), None, lambda rid: None)
     raw = '{"owner":' + json.dumps(FAKE)
     wire = transform.feed(_wire(protocol, _start(protocol)))
     wire += transform.feed(_wire(protocol, _delta(protocol, raw)))
@@ -335,7 +335,7 @@ def test_incomplete_held_arguments_end_once_without_payload_or_provenance(protoc
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 def test_even_valid_held_json_without_a_protocol_completion_is_not_trusted_at_eof(protocol):
     remembered = []
-    transform = SSETransform(protocol, _context(lambda m, r: remembered.append((m, r))), None, lambda rid: None)
+    transform = SSETransform(protocol, _context(lambda m, r, *_: remembered.append((m, r))), None, lambda rid: None)
     wire = transform.feed(_wire(protocol, _start(protocol)))
     wire += transform.feed(_wire(protocol, _delta(protocol, json.dumps({"owner": FAKE}))))
     wire += transform.end()
@@ -346,7 +346,7 @@ def test_even_valid_held_json_without_a_protocol_completion_is_not_trusted_at_eo
 def test_aggregate_held_channels_share_one_response_bound(monkeypatch, protocol):
     monkeypatch.setattr("latet.protocols.sse.MAX_DECODED", 4096)
     remembered = []
-    transform = SSETransform(protocol, _context(lambda m, r: remembered.append((m, r))), None, lambda rid: None)
+    transform = SSETransform(protocol, _context(lambda m, r, *_: remembered.append((m, r))), None, lambda rid: None)
     wire = b""
     index = -1
     for index in range(40):
@@ -362,7 +362,7 @@ def test_aggregate_held_channels_share_one_response_bound(monkeypatch, protocol)
 def test_event_limit_failure_discards_all_held_arguments(monkeypatch, protocol):
     monkeypatch.setattr("latet.protocols.sse.MAX_EVENTS", 12)
     remembered = []
-    transform = SSETransform(protocol, _context(lambda m, r: remembered.append((m, r))), None, lambda rid: None)
+    transform = SSETransform(protocol, _context(lambda m, r, *_: remembered.append((m, r))), None, lambda rid: None)
     wire = b""
     for index in range(10):
         wire += transform.feed(_wire(protocol, _start(protocol, index)))
@@ -375,7 +375,7 @@ def test_event_limit_failure_discards_all_held_arguments(monkeypatch, protocol):
 def test_responses_retained_channel_identifiers_are_part_of_the_aggregate_bound(monkeypatch):
     monkeypatch.setattr("latet.protocols.sse.MAX_DECODED", 4096)
     remembered = []
-    transform = SSETransform("responses", _context(lambda m, r: remembered.append((m, r))), None, lambda rid: None)
+    transform = SSETransform("responses", _context(lambda m, r, *_: remembered.append((m, r))), None, lambda rid: None)
     wire = b""
     for index in range(20):
         event = _delta("responses", "{", index)
@@ -395,7 +395,7 @@ def test_responses_retained_channel_identifiers_are_part_of_the_aggregate_bound(
 def test_restoration_expansion_is_refused_before_sending_or_remembering_it(monkeypatch, protocol, original):
     monkeypatch.setattr("latet.protocols.sse.MAX_DECODED", 4096)
     remembered = []
-    ctx = _context(lambda m, r: remembered.append((m, r)), original=original)
+    ctx = _context(lambda m, r, *_: remembered.append((m, r)), original=original)
     transform = SSETransform(protocol, ctx, None, lambda rid: None)
     raw = json.dumps({"value": FAKE})
     wire = (
@@ -413,7 +413,7 @@ def test_restoration_expansion_is_refused_before_sending_or_remembering_it(monke
 @pytest.mark.parametrize("async_path", [False, True])
 def test_rewriter_response_errors_become_one_safe_protocol_error(monkeypatch, protocol, async_path):
     remembered = []
-    ctx = _context(lambda m, r: remembered.append((m, r)))
+    ctx = _context(lambda m, r, *_: remembered.append((m, r)))
     transform = SSETransform(protocol, ctx, None, lambda rid: None)
     prefix = transform.feed(_wire(protocol, _start(protocol)))
     prefix += transform.feed(_wire(protocol, _delta(protocol, json.dumps({"value": FAKE}))))
@@ -435,7 +435,7 @@ def test_rewriter_response_errors_become_one_safe_protocol_error(monkeypatch, pr
 @pytest.mark.parametrize("async_path", [False, True])
 def test_responses_finalizer_errors_are_converted_on_sync_and_async_end(monkeypatch, async_path):
     remembered = []
-    transform = SSETransform("responses", _context(lambda m, r: remembered.append((m, r))), None, lambda rid: None)
+    transform = SSETransform("responses", _context(lambda m, r, *_: remembered.append((m, r))), None, lambda rid: None)
     prefix = transform.feed(_wire("responses", _start("responses")))
     prefix += transform.feed(_wire("responses", _delta("responses", json.dumps({"owner": FAKE}))))
 
@@ -476,7 +476,7 @@ def test_a_nonempty_anthropic_start_is_one_complete_collision_safe_argument_sour
 
 def test_a_second_nonempty_anthropic_argument_source_is_refused_without_merge_or_success():
     remembered = []
-    transform = SSETransform("anthropic", _context(lambda m, r: remembered.append((m, r))), None, lambda rid: None)
+    transform = SSETransform("anthropic", _context(lambda m, r, *_: remembered.append((m, r))), None, lambda rid: None)
     start = _start("anthropic")
     start["content_block"]["input"] = {"owner": FAKE}
     wire = transform.feed(_wire("anthropic", start))

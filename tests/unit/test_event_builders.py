@@ -304,6 +304,11 @@ def test_why_a_request_was_stopped_is_a_code(summary, code):
     assert stop_code(summary) == code and code in STOP_CODES
 
 
+def test_a_conversation_stopped_for_its_history_is_told_both_causes():
+    # 0.19.0: a conversation resumed with another base URL sends its history to another provider, and stops so too.
+    assert "it began before Latet was on" in HISTORY_REASON and "with another base URL" in HISTORY_REASON
+
+
 @pytest.mark.parametrize(
     "words",
     [

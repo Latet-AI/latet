@@ -6,6 +6,11 @@ an entry kept before Latet 0.9.10 recorded it).
 Every statement names the columns it reads and writes, as 0.9.9's do: a vault with a column more, of a later Latet's,
 stays one an earlier Latet opens, and its new entries say nothing of how they were found (NULL).
 
+Which entries' values were given back to an agent is kept in a table of its own beside them (``marks``: an entry's id
+and the write that marked it, never a value), not in a column: an earlier Latet opens the vault as before. A mark is
+written only from the entry that is there and goes with it on Forget, in one transaction, so that a value forgotten and
+met again (its id the same keyed hash of it) has none; one left by an earlier Latet's Forget goes as the vault opens.
+
 The approved new parts (``state.local.LocalParts``) are kept here too, each sealed whole (it holds a request's value, a
 member's name, its place) and bound to its id and to the write that made it, which the counter's own sealed row names:
 a row written back over a later write of it is never read. So are the cards that wait for a person (``gateway.cards``),
@@ -100,11 +105,24 @@ CREATE TABLE IF NOT EXISTS card_counters (
     ended INTEGER,                 -- when its card was decided or dropped, kept 30 days; NULL while its row lasts
     data BLOB NOT NULL             -- sealed JSON, bound to its id: the counter and the end
 );
+CREATE TABLE IF NOT EXISTS marks (
+    id TEXT PRIMARY KEY,           -- an entry's id (a keyed hash, never a value) whose value was given back to an agent
+    counted INTEGER NOT NULL       -- the write that marked it: each one more than the last
+);
+-- An entry's mark goes with it, whoever deletes it: also a Forget of an earlier Latet (0.18, after a downgrade), which
+-- knows no marks but runs what the vault holds, so that the value met again there, its id the same keyed hash, is no
+-- marked one back on 0.19 (0.19.0's final review, Minor 8).
+CREATE TRIGGER IF NOT EXISTS marks_go_with_their_entry AFTER DELETE ON entities
+BEGIN
+    DELETE FROM marks WHERE id = OLD.id;
+END;
 """
 _REVIEW_DAYS = 90  # a text not resent for this long is reviewed again if it ever comes back
 _ENTITY = "SELECT id, etype, eclass, original, surrogate, counter, created, rule, decoded"
 FORGET = "DELETE FROM entities WHERE id = ?"  # what Forget does to a vault: this one, and its upgrade copies'
 FORGET_ANSWER = "DELETE FROM reviews WHERE key = ?"  # and to the local reviewer's answers that hold a value forgotten
+FORGET_MARK = "DELETE FROM marks WHERE id = ?"  # and to the mark of a value forgotten, where the vault keeps marks
+_IDS_AT_ONCE = 500  # the ids one statement names at most (SQLite's parameters were bounded at 999 before 3.32)
 _SETTLE_WAIT_MS = 250  # how long writing the journal into the file waits for another program's read (``settle``)
 _BUSY_MS = 5000  # the stores' own wait on another program (sqlite3.connect's five seconds)
 # What the parts' counter row is sealed with beside its JSON: its own name, so that no other sealed bytes stand in it.
@@ -259,6 +277,8 @@ class Store:
         # What forgetting a value does to the upgrade copies' vaults too (``upgrade_copies.Follow``): this computer's
         # vault alone has one, given by ``state.local.local_backends``.
         self.copies: Follow | None = None
+        # The count of the last write of marks (``save_marks``), read as the vault opens: one process writes them.
+        self._marks_counted = 0
         try:
             self._prepare()
         except BaseException:  # not a vault (a file damaged, or of something else): its file is not held open
@@ -278,6 +298,10 @@ class Store:
         for entity_id, rule in self._db.execute(named).fetchall():
             if modules.kept(rule) != rule:
                 self._db.execute("UPDATE entities SET rule = ? WHERE id = ?", (modules.kept(rule), entity_id))
+        # The marks of entries an earlier Latet forgot, which knows no marks: gone, so that the value met again has
+        # none (``save_marks``).
+        self._db.execute("DELETE FROM marks WHERE id NOT IN (SELECT id FROM entities)")
+        self._marks_counted = self._db.execute("SELECT COALESCE(MAX(counted), 0) FROM marks").fetchone()[0]
 
     def seal(self, text: str, bound: bytes | None = None) -> bytes:
         """``text`` sealed with the vault's key; ``bound``: what else it is sealed with (AES-GCM's associated data),
@@ -648,14 +672,59 @@ class Store:
                 settle(self._db)
         return counter
 
+    def save_marks(self, ids: Sequence[str]) -> list[str]:
+        """Mark the entries of ``ids`` as given back to an agent (``Vault.mark``'s ``on_mark``), in one transaction,
+        each from the entry that is there (``INSERT ... SELECT``): an entry forgotten meanwhile is marked nowhere, so
+        the value met again, its id the same keyed hash of it, has no mark. Those marked now hold the write's count, one
+        more than this process's last; one marked before keeps its own. Answers the ids of ``ids`` whose entry is
+        there, each marked now or before, in their order."""
+        wanted = list(dict.fromkeys(ids))
+        if not wanted:
+            return []
+        found: set[str] = set()
+        with self._lock:
+            counted = self._marks_counted + 1
+            added = 0
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                for start in range(0, len(wanted), _IDS_AT_ONCE):
+                    chunk = wanted[start : start + _IDS_AT_ONCE]
+                    places = ", ".join("?" * len(chunk))
+                    now = self._db.execute(
+                        f"INSERT OR IGNORE INTO marks (id, counted) SELECT id, ? FROM entities WHERE id IN ({places})",  # noqa: S608
+                        (counted, *chunk),
+                    ).rowcount
+                    added += now
+                    if now == len(chunk):  # each there and marked now: an answer's new values, read no more
+                        found.update(chunk)
+                        continue
+                    rows = self._db.execute(f"SELECT id FROM entities WHERE id IN ({places})", chunk)  # noqa: S608
+                    found.update(str(row[0]) for row in rows)
+                self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+            if added:
+                self._marks_counted = counted
+        return [entity_id for entity_id in wanted if entity_id in found]
+
+    def load_marks(self) -> list[str]:
+        """The ids of the entries marked as given back to an agent (``save_marks``), read as the vault opens, in the
+        order they were marked: by the write that marked them, those of one write by their ids, as the vault holds them
+        (``Vault.mark``; it finds the one marked first of several entries of one number first, design section 4)."""
+        with self._lock:
+            return [str(row[0]) for row in self._db.execute("SELECT id FROM marks ORDER BY counted, id").fetchall()]
+
     def forget_entity(self, entity_id: str) -> None:
         """Forget a value: here, and in every copy `latet upgrade` took of this vault (``copies``)."""
         self.forget_entities([entity_id])
 
-    def forget_entities(self, entity_ids: Iterable[str]) -> None:
-        """Forget values at once (the names today's filters reject, at the start), and the local reviewer's answers
-        that hold one: here, then in every copy `latet upgrade` took of this vault, each opened once for all of them
-        (``copies``)."""
+    def forget_entities(self, entity_ids: Iterable[str], *, copies: bool = True) -> None:
+        """Forget values at once (the names today's filters reject, at the start), their marks, and the local
+        reviewer's answers that hold one: here, then in every copy `latet upgrade` took of this vault, each opened once
+        for all of them (``forget_in_copies``). ``copies`` False: here alone, the copies left to the caller's
+        ``forget_in_copies`` (``Runtime.forget``, which does them once the vault's marks are free again)."""
         ids = list(dict.fromkeys(entity_ids))
         if not ids:
             return
@@ -663,10 +732,12 @@ class Store:
             # The local reviewer's answers that hold one of the values go with them (read again if their text comes
             # back): opened before the values go.
             answers = answers_holding(self._db, self._aead, opened_values(self._db, self._aead, ids))
-            # The values and their answers in one transaction: never a value gone while an answer still holds it.
+            # The values, their marks and their answers in one transaction: never a value gone while an answer still
+            # holds it, nor a mark left for it (``save_marks`` marks only an entry that is there).
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 self._db.executemany(FORGET, [(entity_id,) for entity_id in ids])
+                self._db.executemany(FORGET_MARK, [(entity_id,) for entity_id in ids])
                 self._db.executemany(FORGET_ANSWER, [(key,) for key in answers])
                 self._db.execute("COMMIT")
             except BaseException:
@@ -674,8 +745,15 @@ class Store:
                     self._db.execute("ROLLBACK")
                 raise
             settle(self._db)  # what was deleted, overwritten, into the file; never fails the Forget
+        if copies:
+            self.forget_in_copies(ids)
+
+    def forget_in_copies(self, entity_ids: Iterable[str]) -> None:
+        """``forget_entities``' part in the copies `latet upgrade` took of this vault, alone (``copies``): each opened,
+        its digests made again, and one another process holds waited for, seconds at worst. Never fails the Forget:
+        what cannot be done to a copy now is done the next time, and before it is put back."""
         if self.copies is not None:
-            self.copies.forget_entities(ids)
+            self.copies.forget_entities(entity_ids)
 
     def close(self) -> None:
         with self._lock:

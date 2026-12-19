@@ -16,6 +16,165 @@ Cosa arriva dopo è nella [roadmap](../roadmap/): un rifiuto esplicito dalla mod
 strumenti MCP mascherati prima che Claude Code li legga, un installer firmato per Windows, i tuoi
 modelli dei nomi, altri agenti, e la documentazione in altre lingue.
 
+## 0.19.0 (2026-12-19)
+
+Latet 0.19.0 dà a uno strumento il numero reale dove il modello ha scritto un valore fittizio come
+numero in una chiamata, e impedisce che un valore restituito esca in chiaro quando torna in un altro
+testo. Su un server le tabelle cambiano: leggi **Aggiornamento** in fondo a questo elenco prima di
+aggiornarne uno.
+
+- **Un valore restituito resta mascherato dove torna.** La modalità dati rigorosa maschera un valore
+  nella sua tabella, nel suo documento JSON o nelle sue coppie `key=value`, e Latet rimette a posto
+  il valore reale quando il modello ne scrive il valore fittizio in una risposta o in una chiamata a
+  uno strumento. Fino alla 0.18.2 Latet riconosceva un valore così solo nel testo esatto che aveva
+  ripristinato: usciva in chiaro con una richiesta successiva ogni volta che tornava in un altro
+  modo, come nella risposta del modello con una riga aggiunta dall'agente, in un argomento con uno
+  spazio in più, nella stessa cronologia dopo un riavvio del daemon, in una risposta interrotta e
+  poi ripresa, nel riassunto di una compattazione, nel prompt di un subagente, in un prompt di
+  sistema o in un file di memoria, in un file che l'agente ha scritto e riletto, o in uno strumento
+  che lo ripete nella prosa; su un server, anche in una risposta non rimandata entro l'ora. Ora
+  Latet marca ogni valore che restituisce, prima che la risposta che lo contiene arrivi all'agente,
+  e cerca i valori marcati come ultimo passo del mascheramento di ogni richiesta, in un progetto che
+  usa la modalità dati rigorosa, regole di campo, o file e indirizzi web che contano come dati, e in
+  una conversazione a cui è stato mostrato uno dei loro valori: un codice o una frase
+  (`AFT-8659-3438`, `HIV positive, refused the treatment`) ovunque torni, anche in file e risultati
+  web; un importo dove lo scrive il modello, e dove lo ripete uno strumento in una conversazione a
+  cui è stato mostrato; un numero intero di 4 cifre, una parola o una data dove li scrive il modello
+  in una conversazione così. Lo stesso vale per i valori di una regola di campo che maschera, e di
+  file e indirizzi web che contano come dati. I numeri di telefono e di carta rimessi a posto come
+  sole cifre vengono cercati in ogni progetto. Ciò che esce ancora in chiaro: ogni altro valore
+  restituito, in un progetto senza modalità dati rigorosa, regole di campo, o file e indirizzi web
+  che contano come dati, in una conversazione a cui non è stato mostrato nessuno dei loro valori; un
+  importo che scrivi tu, e lo stesso importo dopo di esso; un importo o un numero intero in un file
+  letto in un'altra conversazione; una parola o una data che uno strumento ripete; un valore che uno
+  strumento ha cambiato, come un totale; e gli altri casi elencati in [cosa resta in
+  chiaro](../concepts/production-data/#cosa-resta-in-chiaro). Vedi [Quando un valore viene
+  restituito](../concepts/production-data/#quando-un-valore-viene-restituito).
+- **Il numero reale in una chiamata a uno strumento.** Un valore fittizio che il modello scrive come
+  numero JSON in una chiamata torna come il valore, così lo strumento riceve `4500.0` dove il
+  modello ha scritto `2145.1`. Dalla 0.18.0 un numero così restava il valore fittizio e veniva
+  segnalato. Torna quando è scritto in modo semplice con il segno del valore fittizio, ha almeno 4
+  cifre, mantiene il suo valore in un programma che legge i numeri come double, e non richiede più
+  decimali di quelli scritti dal modello; ogni altro resta il valore fittizio e viene segnalato,
+  come un numero troncato (`2145`), uno di 3 cifre, o un numero di carta di 19 cifre. Su ogni
+  protocollo, in streaming o intero, attraverso il gateway, e in Claude Code con il plugin; non dove
+  all'API di Gemini si chiedono gli argomenti in streaming a pezzi, né per gli agenti serviti dal
+  token di una chiave API; lì un numero di telefono o di carta che uno strumento ripete come sole
+  cifre resta come l'ha scritto lo strumento. Un importo della modalità dati rigorosa scritto con
+  altri separatori nella stringa di una chiamata ora torna a qualsiasi turno della conversazione,
+  non solo al turno che l'ha mostrato. Vedi [Numeri in una chiamata a uno
+  strumento](../concepts/restoring-answers/#numeri-in-una-chiamata-a-uno-strumento).
+- **Claude Code: anche il plugin rimette a posto i numeri.** Si è visto che Claude Code 2.1.350
+  conserva una chiamata come l'ha scritta il modello e rimanda quella, mai il numero che ha ricevuto lo
+  strumento: dal vivo, con `--resume` e `--continue`, nella richiesta di una compattazione, in un
+  subagente e nella trascrizione. Quindi l'hook del plugin scrive nell'input dello strumento i numeri
+  che il daemon rimette a posto, e controlla a ogni turno che ogni copia di una chiamata così contenga
+  ancora il numero del modello: una che ne contiene un altro ferma la richiesta, con un messaggio che
+  dice di iniziare una nuova conversazione con `/clear`, e l'hook non rimette a posto più nessun
+  numero per il resto di quella sessione. Latet controlla così ogni giorno l'ultima versione di Claude
+  Code. Il plugin rimette a posto i numeri solo con un daemon 0.19.0 o successivo, e una sessione di
+  Claude Code rimasta aperta durante l'aggiornamento mantiene il plugin con cui è partita: riavviala.
+  Una chiamata il cui input contiene, come numero JSON, 16 cifre che si leggono come un numero di
+  carta ora ferma la richiesta, anche nella scheda Code di Claude Desktop; in una stringa, cifre così
+  passano come prima. Ciò che l'hook non vede, e ciò che il controllo quotidiano non esegue, è
+  elencato sotto [In Claude
+  Code](../concepts/restoring-answers/#numeri-in-una-chiamata-a-uno-strumento).
+- **Una richiesta fermata dal plugin dice perché nella conversazione.** Quando il plugin di Claude
+  Code ferma una richiesta (un percorso che aggira Latet, una copia di una chiamata a uno strumento
+  che contiene un altro numero, un valore in chiaro, una conversazione di prima di Latet, un server
+  Latet che ha fallito o rifiutato, un daemon che non ha risposto), il suo messaggio ora è anche il
+  testo del turno: `claude -p` lo stampa, e `--output-format json` lo mette in `result`, dove prima
+  un'esecuzione così non stampava nulla. L'esecuzione termina comunque con `0`, quindi uno script
+  riconosce una richiesta fermata dal suo messaggio. La conversazione conserva il messaggio come
+  risposta del turno, e una richiesta successiva lo invia con la cronologia: non nomina nessun
+  valore.
+- **Un testo già inviato conta come inviato solo al suo provider.** Un tuo testo o quello di uno
+  strumento che una conversazione ha già inviato esce come era uscito, così che la cache del provider
+  regga. Ciò che Latet ne teneva non nominava nessun provider: una sessione spostata da un modello
+  locale a uno nel cloud mandava al provider cloud, in chiaro, un valore che Latet aveva imparato nel
+  frattempo, di qualsiasi tipo non segreto. Ora il registro nomina il provider: attraverso il gateway
+  un testo così viene mascherato da capo per un altro provider, e in Claude Code una conversazione
+  ripresa con un altro URL di base si ferma fino a `/clear`, come dicono i suoi messaggi. Amazon
+  Bedrock e Google Vertex contano ciascuno come un solo provider, qualunque siano la regione,
+  l'account o il progetto.
+- **Il nuovo valore fittizio di un numero non sembra mai uno che si scrive da sé.** Un numero della
+  modalità dati rigorosa o di una regola di campo riceve un valore fittizio che, letto come numero,
+  non è mai un multiplo di 100, una potenza di 2, un anno dal 1900 al 2100 o una porta nota (`2000`,
+  `8080.0`): un `"limit": 2000` o un `"port": 8080` scritti dal modello non vengono quindi mai presi
+  per un valore fittizio e sostituiti con un valore. Dei 9.000 numeri interi di 4 cifre, 8.591 restano
+  come valori fittizi. I valori fittizi già estratti restano come sono.
+- **Ciò che Latet tiene delle risposte del modello.** Latet ricorda i testi del modello che ha
+  ripristinato, così che il modello riceva di nuovo ciò che ha scritto, e ora insieme a questi i
+  valori ripristinati in ciascuno, che vengono mostrati a una nuova conversazione che invia un testo
+  così, perché i suoi valori fittizi tornino comunque; e, con un hash con chiave, ogni riga di almeno
+  16 caratteri che conteneva un valore restituito. Su un server durano una settimana dal loro ultimo
+  uso (nella 0.18 i testi del modello duravano un'ora), entro 32 MiB ciascuno per identità
+  ([dimensionare Valkey](../concepts/server-operations/#dimensionare-valkey)).
+- **Dimentica toglie anche la marcatura del valore**, con i registri dei testi del modello e delle
+  righe che lo nominavano: del valore non si conserva nulla. Una conversazione che prosegue può
+  inviarlo di nuovo, quindi iniziane una nuova ([Cassaforte](../dashboard/#cassaforte)). Per gli
+  agenti serviti dal token di una chiave API, una risposta del modello che nominava il valore viene
+  poi letta come un testo nuovo ([che cosa toglie](../applications/forget/#che-cosa-toglie)).
+- **L'API per le applicazioni non marca nulla.** Un'applicazione ha entrambi i testi: rimanda al
+  modello i testi mascherati e le sue stesse risposte, mai quelli ripristinati ([mascherato due volte,
+  ripristinato due volte](../applications/#mascherato-due-volte-ripristinato-due-volte)). Gli agenti
+  serviti dal token di una chiave API attraverso il gateway funzionano come nella 0.18: niente di ciò
+  che viene loro restituito viene marcato, e nessun numero viene rimesso a posto nelle loro chiamate.
+- **Quanto costa.** Latet legge ogni testo che invia una volta in più, per i valori che ha
+  restituito. Misurato rispetto alla 0.18.1, accanto a 100.000 valori restituiti: con la modalità
+  dati rigorosa attiva, quella lettura richiede circa 48 ms sul risultato di uno strumento di 1,1 MB
+  con 24.000 numeri, e una cronologia di 1.400 chiamate impiega 1,27 volte il tempo a essere
+  mascherata la prima volta (13,4 s contro 10,6); con la modalità dati rigorosa spenta, la
+  cronologia impiega da 1,08 a 1,17 volte il tempo la prima volta, e il risultato da 1,04 a 1,17. Su
+  un computer, la richiesta successiva di una conversazione, che Latet legge mentre il modello
+  risponde all'ultima, impiega da 1,03 a 1,04 volte il tempo, e circa 30 ms in più per un risultato
+  di 1,1 MB una volta che alla conversazione è stato mostrato un valore che la modalità dati
+  rigorosa maschera. Una conversazione ripresa di 200 chiamate, accanto a 3.000 valori restituiti,
+  impiega da 1,12 a 1,16 volte il tempo alla sua prima richiesta (da 1,20 a 1,33 una volta che alla
+  conversazione è stato mostrato un valore che la modalità dati rigorosa maschera), e una risposta
+  in streaming circa 1,15 volte, per i numeri delle sue chiamate. Marcare i 200 valori di una
+  risposta richiede circa 4 ms su un computer (7 ms in una cassaforte che ne ha già marcati 100.000)
+  e 34 ms su un server con PostgreSQL; le letture di 100.000 valori marcati occupano circa 18 MB di
+  memoria. L'output JSON di uno strumento che la modalità dati rigorosa o una regola di campo
+  maschera ora esce come l'ha scritto lo strumento, con i suoi spazi e a capo, invece che compatto,
+  così che esca uguale prima e dopo che Latet restituisce un valore, e la cache del provider regga:
+  un output indentato di 1,64 MB esce a 1,65 MB, dove scritto compatto usciva a 1,03 MB, circa il
+  60% di token in più.
+- **Aggiornamento.** Inizia una nuova conversazione dove Latet ha restituito valori della modalità
+  dati rigorosa prima dell'aggiornamento: non hanno marcatura, e una conversazione che prosegue può
+  inviarli in chiaro. Riavvia anche Claude Code: una sessione rimasta aperta tiene il plugin con
+  cui è partita, che non marca nulla di ciò che il testo di una risposta ti mostra sullo schermo. Su
+  un computer la cassaforte guadagna solo una tabella, e `latet upgrade --to`
+  torna alla 0.18 come prima: un valore dimenticato lì perde anche la sua marcatura. Su un server
+  le tabelle cambiano (migrazione 022): fai una copia del
+  database con `pg_dump`, ferma tutte le istanze, esegui `latet server migrate` una volta con la
+  0.19.0 e riavviale tutte con quella; un server torna alla 0.18 solo da quella copia. Ciò che la 0.18
+  teneva dei testi inviati da una conversazione non nomina nessun provider e viene letto come niente di
+  inviato: attraverso il gateway un testo così viene mascherato da capo, e in Claude Code attraverso il
+  gateway del server una conversazione la cui cronologia contiene un valore che Latet ha imparato dopo
+  l'invio del testo si ferma una volta, fino a `/clear`. Vedi [Gestione del
+  server](../concepts/server-operations/#aggiornare-e-aggiungere-istanze).
+- **Una conversazione fermata per la sua cronologia.** Il messaggio che mostra Claude Code, e quello
+  della dashboard, ora nominano tra le cause una conversazione ripresa con un altro URL di base.
+- **Una modifica che mette le regole di campo in un altro ordine attende l'approvazione quando
+  maschera meno un campo.** Latet maschera un campo secondo la prima delle tue regole di campo il cui
+  nome corrisponde al campo, al suo nome intero o alla sua ultima parte: con `customer.*` sopra
+  `notes`, il campo `customer.notes` segue `customer.*`. Fino alla 0.18.2 una modifica veniva
+  confrontata solo con la prima regola di ciascun nome, quindi una regola spostata sopra un'altra che
+  nomina lo stesso campo si applicava subito, anche quando i valori di quel campo uscivano poi in
+  chiaro (un tipo il cui criterio è `allow`, oppure `mask: false`), non erano più mascherati come
+  segreti o erano mascherati con un criterio meno severo. Anche una regola aggiunta sopra l'altra si
+  applicava subito quando non li mascherava più come segreti, o li mascherava con un criterio meno
+  severo (una che li lasciava in chiaro attendeva già l'approvazione). Ora una modifica così attende
+  la tua approvazione, con il motivo `field rules: changed or removed`, come ogni altra modifica che
+  riduce la protezione.
+- **Una regola di campo che diventa soltanto segreta non attende più l'approvazione.** Fino alla
+  0.18.2 una modifica che rende segreta una regola di campo di un tipo il cui criterio è `allow`,
+  senza cambiarne altro, veniva presa per una che lascia più in chiaro, e attendeva l'approvazione.
+  Con Latet Enterprise il livello minimo dell'azienda rende segreta una regola così dove può
+  nominare uno dei campi segreti dell'azienda. Di ciò che i tuoi criteri mascherano, la regola non
+  lascia in chiaro niente di più, e ora la modifica si applica subito.
+
 ## 0.18.2 (2026-12-17)
 
 Latet 0.18.2 corregge due modi in cui un valore poteva arrivare al provider in chiaro. Le tabelle di

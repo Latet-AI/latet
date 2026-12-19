@@ -24,7 +24,7 @@ import bisect
 import fnmatch
 import re
 import urllib.parse
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -1102,6 +1102,14 @@ def host_named(address: str, patterns: Sequence[str]) -> bool:
     return False
 
 
+def masks_as_strict(strict: bool, files: Sequence[str], hosts: Sequence[str], rules: Iterable[FieldRule]) -> bool:
+    """Whether rules mask values by the field they sit in, as strict data mode does (class ``STRUCT``: the values whose
+    marks as given back the last step of masking looks for, ``Engine.step_open``; design section 4, P3): the mode on, a
+    file or a web address a rule names (data whether the mode is on or off), or a field rule whose values are masked,
+    neither kept in clear (`mask: false`) nor a secret's (never given back)."""
+    return strict or bool(files) or bool(hosts) or any(rule.mask and not rule.secret for rule in rules)
+
+
 class FieldDetector:
     """Values by the field they sit in: secret names, your field rules and strict data mode."""
 
@@ -1176,6 +1184,27 @@ class FieldDetector:
         strict = _covered(tool, self.tools, named) if self.strict else named
         name = (tool or "").lower()
         return strict, named and (name in READ_TOOLS or name in EDIT_TOOLS)
+
+    def masks_as_strict(self) -> bool:
+        """Whether its rules mask values as strict data mode does (the module's ``masks_as_strict``)."""
+        return masks_as_strict(self.strict, self.files, self.hosts, (rule for _, rule in self.rules))
+
+    def clear_fields(self, text: str, field: str | None) -> list[tuple[int, int]]:
+        """Where ``text`` holds a value a rule of yours keeps in clear (`mask: false`): the whole text where its field
+        (``field``, a JSON value's) is one, else the cells of its structures whose field is (``cells``). What the last
+        step of masking never reads (``Engine.given_back``). None where no rule keeps a field in clear."""
+        if not any(not rule.mask for _, rule in self.rules):
+            return []
+        if field is not None:
+            rule = self._rule(field)
+            if rule is not None:
+                return [] if rule.mask else [(0, len(text))]
+        out = []
+        for cell in cells(text, self.phone_regions):
+            rule = self._rule(cell.field)
+            if rule is not None and not rule.mask:
+                out.append((cell.start, cell.end))
+        return out
 
     def numbers_for(self, ctx: DetectContext) -> bool:
         """The numbers of a JSON document can be masked here: strict data mode, or field rules."""

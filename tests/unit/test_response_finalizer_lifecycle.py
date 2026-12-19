@@ -398,8 +398,9 @@ async def test_http_response_freezes_before_transferred_lease_release(tmp_path, 
             "one safe history and raw response": (detail.get("response") or {}).get("text") == _LARGE_TEXT
             and _payload(raw) == _LARGE.decode()
             and sum(row["t"] == "end" for row in raw) == 1,
-            # Its preparation and record_left, and the restore of its one chunk, past RESTORED_ON_LOOP.
-            "exactly three other engine submissions": submissions.other == 3,
+            # Its preparation and record_left, the restore of its one chunk, past RESTORED_ON_LOOP, and the reading of
+            # its one text ahead of the next request (Mediator.read_ahead, 0.19.0's Task 16C).
+            "exactly four other engine submissions": submissions.other == 4,
             "exactly two actual finalizer submissions": len(submissions.rows) == 2,
         }
         assert all(checks.values()), checks

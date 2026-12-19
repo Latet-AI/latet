@@ -17,8 +17,10 @@ from latet.protocols.base import (
     BodyScan,
     ImageRef,
     JsonRef,
+    NumberRef,
     SlotRef,
     came_from,
+    is_number,
     string_leaves,
 )
 
@@ -124,6 +126,9 @@ class _Reader:
         self.scan = scan
         self.names: dict[str, str] = {}
         self.sources: dict[str, tuple[Any, Any]] = {}
+        # Every call's id and name (a tool the provider ran named by its tool): a response that names none of them
+        # answers a call in a history the request does not carry (``BodyScan.orphan``).
+        self.called: set[str] = set()
 
     def content(self, holder: Any, key: Any, kind: SlotKind, from_model: bool) -> None:
         """A ``Content`` (its ``parts``), or a text where a client gives one (a system instruction)."""
@@ -276,6 +281,7 @@ class _Reader:
         called = ident if isinstance(ident, str) else name
         if isinstance(name, str) and isinstance(called, str):
             self.names[called] = name
+        self.called.update(n for n in (ident, name) if isinstance(n, str))
         for key, args in _each(value, "args", self.scan):
             if not isinstance(args, dict):
                 if args is not None:
@@ -285,6 +291,7 @@ class _Reader:
                 self.sources[called] = (value, key)
             self.scan.slots.extend(string_leaves(args, SlotKind.TOOL_INPUT, True))
             self.scan.keyed.append((args, SlotKind.TOOL_INPUT, True))
+            self.scan.call_numbers(args)
         for _, pieces in _each(value, "partialArgs", self.scan):  # Vertex's streamed arguments, sent back as they came
             listed = _listed(pieces)
             if listed is None:
@@ -296,6 +303,9 @@ class _Reader:
                         self.scan.slots.append(SlotRef(piece, key, SlotKind.TOOL_INPUT, True))
                     elif text is not None:
                         self.scan.unreadable.append("a tool call's input that is not text")
+                for key, number in _each(piece, "numberValue", self.scan) if isinstance(piece, dict) else []:
+                    if is_number(number):  # a number of the arguments, as a whole call's (``call_numbers``)
+                        self.scan.numbers.append(NumberRef(piece, key, "", len(self.scan.slots)))
 
     def response(self, value: Any) -> None:
         """A function's response: the string leaves of its ``response`` and its keys, a tool's output; its ``parts``
@@ -306,6 +316,8 @@ class _Reader:
         if any(key not in {n for field in _ANSWERED_BY for n in (field, snake(field))} for key in value):
             self.scan.unreadable.append("a tool's output in a form Latet does not read")
         name, ident = _one(value, "name"), _one(value, "id")
+        if not any(isinstance(n, str) and n in self.called for n in (ident, name)):
+            self.scan.orphan = True
         by = ident if isinstance(ident, str) and ident in self.names else name
         tool = self.names.get(by) if isinstance(by, str) else None
         tool = tool or (name if isinstance(name, str) else None)
@@ -335,6 +347,8 @@ class _Reader:
         tool = next((n for n in (_one(value, "toolName"), _one(value, "toolType")) if isinstance(n, str)), None)
         if isinstance(ident, str) and tool is not None:
             self.names[ident] = tool
+        kinds = (_one(value, "toolName"), _one(value, "toolType"))
+        self.called.update(n for n in (ident, *kinds) if isinstance(n, str))
         for key, args in _each(value, "args", self.scan):
             if not isinstance(args, dict):
                 if args is not None:
@@ -344,6 +358,7 @@ class _Reader:
                 self.sources[ident] = (value, key)
             self.scan.slots.extend(string_leaves(args, SlotKind.TOOL_INPUT, True))
             self.scan.keyed.append((args, SlotKind.TOOL_INPUT, True))
+            self.scan.call_numbers(args)
 
     def provider_response(self, value: Any) -> None:
         """The response of a tool the provider ran (``toolResponse``): the string leaves of its ``response`` and its
@@ -354,6 +369,8 @@ class _Reader:
         if any(key not in {n for field in _TOOL_ANSWERED for n in (field, snake(field))} for key in value):
             self.scan.unreadable.append("a tool's output in a form Latet does not read")
         ident, kind = _one(value, "id"), _one(value, "toolType")
+        if not any(isinstance(n, str) and n in self.called for n in (ident, kind)):
+            self.scan.orphan = True
         tool = self.names.get(ident) if isinstance(ident, str) else None
         tool = tool or (kind if isinstance(kind, str) else None)
         first = len(self.scan.slots)
@@ -474,6 +491,17 @@ def definitions(body: dict[str, Any], tools: BodyScan) -> None:
             if isinstance(config, dict):
                 for name in _ANSWERED:
                     _schema(config, name, tools, "an answer's format whose schema is not an object")
+
+
+def streams_arguments(body: dict[str, Any]) -> bool:
+    """Whether a request asks for its function calls' arguments streamed in pieces (``toolConfig.functionCallingConfig
+    .streamFunctionCallArguments``, under whichever names it is given): no number is put back in a call whose
+    arguments come so (``Prepared.numbers_back``). Any value but false asks (one that is no boolean is not taken for
+    a no)."""
+    config = _one(body, "toolConfig")
+    calling = _one(config, "functionCallingConfig") if isinstance(config, dict) else None
+    asked = _one(calling, "streamFunctionCallArguments") if isinstance(calling, dict) else None
+    return asked is not None and asked is not False
 
 
 def opening(body: dict[str, Any]) -> tuple[Any, Any]:

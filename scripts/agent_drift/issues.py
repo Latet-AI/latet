@@ -40,15 +40,20 @@ RUNS = {
     "claude-latest": ("claude-code", "latest"),
     "claude-next": ("claude-code", "next"),
     "codex-latest": ("codex", "latest"),
+    "claude-numbers": ("claude-code", "latest"),
 }
+# A run's words after its channel in a body, where two runs share a family and a channel (``_labelled``).
+RUN_WORDS = {"claude-numbers": "with Latet's plugin"}
 DISPLAY = {"claude-code": "Claude Code", "codex": "Codex"}
 _VERSION = re.compile(r"[0-9A-Za-z.+-]{1,64}\Z")
 # A version a title may name (``_titled``): digits separated by dots, never a word of its own, nor a pre-release's.
 _TITLED_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+\Z")
 _HEX = re.compile(r"[0-9a-f]{40}\Z")
 # The kinds of the findings (report.py's ``BREAKAGE`` and ``HELD``): what stops a person, and a part a card can hold
-# (in ``news``, or in ``breakage`` on a released version, where it stops each person on the default once).
-BREAKAGE = frozenset({"refused", "hung", "exit", "no-request", "turn"})
+# (in ``news``, or in ``breakage`` on a released version, where it stops each person on the default once). A
+# ``number`` is the turn with a number's: a copy of its call sent back holding a number the model did not write, or
+# the invoice's amount in a request after the call.
+BREAKAGE = frozenset({"refused", "hung", "exit", "no-request", "turn", "number"})
 HELD = frozenset({"member", "value", "id", "cache-key", "model"})
 HELD_WORDS = {"member": "member", "value": "value", "id": "ID form", "cache-key": "cache key form", "model": "model"}
 
@@ -103,14 +108,15 @@ def _text(entry: Mapping[str, Any], name: str) -> str:
 def breakage_key(channel: str, entry: Mapping[str, Any]) -> str:
     """What breaks, as it stays from one request to the next and one day to the next: its channel and kind;
     a refusal's reading, code, request, and the header, query parameter or error it names; an exit's status; an
-    unfinished turn's word; a held part's kind, place and what a card shows. Never a count or a request's number."""
+    unfinished turn's word, and a number sent back's; a held part's kind, place and what a card shows. Never a count or
+    a request's number."""
     kind = _text(entry, "kind")
     if kind == "refused":
         named = [f"{name}={_text(entry, name)}" for name in ("header", "query", "error") if name in entry]
         parts = [kind, _text(entry, "reading"), _text(entry, "code"), _text(entry, "request"), *named]
     elif kind == "exit":
         parts = [kind, str(entry.get("status"))]
-    elif kind == "turn":
+    elif kind in ("turn", "number"):
         parts = [kind, _text(entry, "what")]
     elif kind in HELD:
         parts = ["held", kind, _text(entry, "path"), _text(entry, "shown")]
@@ -163,9 +169,15 @@ def _count(value: Any) -> int | None:
 _STRINGS = {
     "refused": ("reading", "code", "request", "header", "query", "error"),
     "turn": ("what",),
+    "number": ("what",),
     **{kind: ("path", "shown") for kind in HELD},
 }
-_NEEDED = {"refused": ("reading", "code"), "turn": ("what",), **{kind: ("path", "shown") for kind in HELD}}
+_NEEDED = {
+    "refused": ("reading", "code"),
+    "turn": ("what",),
+    "number": ("what",),
+    **{kind: ("path", "shown") for kind in HELD},
+}
 
 
 def _entry(entry: Any, kinds: frozenset[str]) -> Mapping[str, Any]:
@@ -373,7 +385,20 @@ _READINGS = {
 _TURNS = {
     "no-shell-tool": "it called no shell tool: the stand-in found none it knows in its requests",
     "no-result": "no request brought the tool's result back",
+    "no-number-call": "it made no call with a number: the stand-in found no invoice tool, or no amount in its result",
 }
+# The turn with a number (report.py's ``HISTORY`` and ``AMOUNT_SENT``): what was sent back of its call, or of the
+# invoice's amount, and what to do about it.
+_NUMBERS = {
+    "history": "Claude Code sent back the call with a number the model did not write: the number Latet's plugin put"
+    " back for the tool would reach the provider",
+    "amount": "Claude Code sent the invoice's amount in a request after the call with a number: the number Latet's"
+    " plugin put back for the tool would reach the provider",
+}
+NUMBER_FIX = (
+    "Latet's plugin puts a number back in a tool call only while Claude Code sends back the number the model wrote:"
+    " switch `NUMBERS_PUT` off in the plugin's `register.ts` and release a patch version the same day."
+)
 
 
 @dataclass(frozen=True)
@@ -446,9 +471,11 @@ def _channel(channel: str) -> str:
 
 
 def _labelled(run: Run) -> str:
-    """``Codex `0.175.0` (latest)``, for a body: the family's name, the version in a code span, the channel's word."""
+    """``Codex `0.175.0` (latest)``, for a body: the family's name, the version in a code span, the channel's word, and
+    the run's own words where it has some (``RUN_WORDS``: ``(latest, with Latet's plugin)``)."""
     version = f" {code_span(run.version)}" if run.version else ""
-    return f"{_named(run.family)}{version} ({_channel(run.channel)})"
+    words = f", {RUN_WORDS[run.name]}" if run.name in RUN_WORDS else ""
+    return f"{_named(run.family)}{version} ({_channel(run.channel)}{words})"
 
 
 def _titled(family: str, runs: Iterable[Run], *, in_body: bool = False) -> str:
@@ -506,6 +533,8 @@ def _stop(entry: Mapping[str, Any], run: Run) -> str:
         return f"it exited with status {entry['status']}"
     if kind == "turn":
         return _TURNS.get(entry["what"]) or f"its scripted turn was left unfinished: {code_span(entry['what'])}"
+    if kind == "number":
+        return _NUMBERS.get(entry["what"]) or f"its call with a number was sent back: {code_span(entry['what'])}"
     return "it sent no request"
 
 
@@ -556,11 +585,13 @@ def _versions(runs: Iterable[Run]) -> tuple[tuple[str, str], ...]:
 
 
 def _stops(broken: list[Run], context: Context, head: str, tail: list[str]) -> str:
-    """A breakage body or comment: ``head``, what stops a person by run, the held parts' words when any, ``tail``."""
+    """A breakage body or comment: ``head``, what stops a person by run, the held parts' words when any and a number
+    sent back's when any, ``tail``."""
     sections = [(f"### {_labelled(run)}", [f"- {_stop(entry, run)}" for entry in run.breakage]) for run in broken]
-    held = any(entry["kind"] in HELD for run in broken for entry in run.breakage)
+    kinds = {entry["kind"] for run in broken for entry in run.breakage}
+    fixes = (["", HELD_FIX] if kinds & HELD else []) + (["", NUMBER_FIX] if "number" in kinds else [])
     left_out = sum(run.omitted.get("breakage", 0) for run in broken)
-    return _body([head], sections, (["", HELD_FIX] if held else []) + tail, left_out, context.run_url)
+    return _body([head], sections, fixes + tail, left_out, context.run_url)
 
 
 def _breakage_body(family: str, broken: list[Run], context: Context, previous: int | None, marker: str) -> str:

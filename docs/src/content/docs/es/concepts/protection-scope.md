@@ -28,6 +28,16 @@ datos originales pueden llegar primero a ese servidor. Eso cubre:
   resultados. También la entrada de los embeddings. Después, una comprobación final lee esos textos
   antes de que se envíe la petición, como en el modo cliente.
 
+Un valor que el modo de datos estricto o una regla de campo enmascaró, una vez que Latet lo ha
+devuelto a su sitio para el agente en una respuesta o en una llamada a una herramienta, se busca en
+las peticiones siguientes de ambos modos, dondequiera que vuelva en una forma que Latet sepa
+reconocer: un código o una frase en lo que escribieron el modelo, tú o una herramienta, un importe
+donde lo escribió el modelo o donde lo repite una herramienta. Eso vale en un proyecto que usa el
+modo de datos estricto, reglas de campo, o archivos y direcciones web que cuentan como datos, y en
+una conversación a la que se le mostró uno de sus valores; en otros sitios solo se buscan los
+números de teléfono y de tarjeta devueltos como cifras solas ([una vez devuelto un
+valor](../production-data/#una-vez-devuelto-un-valor)).
+
 Las respuestas, los flujos y los argumentos de las llamadas a herramientas de la puerta de enlace
 se restauran donde se ejecuta Latet: en el equipo, en el uso local, o en el servidor, para una
 puerta de enlace conectada. El plugin de Claude Code restaura en el equipo los argumentos de las
@@ -103,6 +113,13 @@ el [modelo de nombres local](../../getting-started/installation/) opcional o con
 [revisor local](../llm-review/), ambos sin garantías; sin ellos, solo se enmascaran tu propio nombre
 de autor de git, tus términos y los valores que ya están en la caja fuerte. Las fechas de nacimiento
 no se detectan. La detección siempre tiene falsos negativos.
+
+**Datos de producción devueltos, en algunas formas.** Un valor del modo de datos estricto se
+enmascara en su estructura. Una vez que Latet lo ha devuelto al agente, lo busca también en los
+textos siguientes, pero no en todas las formas: un importe que escribes tú, un número entero de 4
+cifras en otra conversación, una palabra o una fecha que repite una herramienta, un total que calculó
+una herramienta, entre otros, salen en claro. [Lo que queda en
+claro](../production-data/#lo-que-queda-en-claro) los enumera.
 
 **Imágenes.** Con el [reconocimiento de texto](../images/) opcional, el texto de una captura de
 pantalla se lee en tu equipo y cada valor encontrado se cubre con su valor ficticio. Funciona
@@ -295,7 +312,12 @@ en un entorno aislado cuando lo necesite.
 como término personalizado a mitad de una conversación. El contenido nuevo se enmascara a partir de
 entonces, pero los turnos anteriores, que ya llegaron a Anthropic con el nombre en claro, se vuelven
 a enviar con cada petición. Latet los marca en el panel en lugar de bloquearlos: ya se enviaron, y
-bloquearlos detendría la conversación. Empieza una conversación nueva para dejarlos atrás.
+bloquearlos detendría la conversación. Empieza una conversación nueva para dejarlos atrás. Solo
+cuentan como enviados al proveedor al que llegaron: una conversación retomada con otra URL base los
+envía a un proveedor que nunca los tuvo, así que en Claude Code se detiene hasta `/clear`, y a través
+de la puerta de enlace se vuelven a enmascarar. Amazon Bedrock y Google Vertex cuentan cada uno como
+un solo proveedor: lo que se envió a una región, una cuenta o un proyecto cuenta como enviado a
+todos los demás de esa nube.
 
 **Datos enviados antes.** Todo lo que se envió antes de instalar Latet o, antes de la 0.11, desde un
 proyecto en el que estaba desactivado, ya está en manos del proveedor. Tus agentes guardan sus

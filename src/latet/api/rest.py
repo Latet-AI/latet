@@ -2452,11 +2452,12 @@ class Dashboard:
     def _forgotten_kept(self, vault: StoredVault, ids: list[str], generation: int | None, value: str) -> None:
         """In the bridge's thread: what the key's store forgot out of the space's memory, with the generation its new
         fakes are drawn in, the local reviewer's answers in memory that found the value, and the texts its engine
-        masked before (``bridge.apps.Apps._forgotten``)."""
+        masked before, and what the last step of masking read that held it (``bridge.apps.Apps._forgotten``)."""
         vault.forgotten(ids, generation)
         if (reviewer := self.rt.mediator.reviewer) is not None:
             reviewer.forget_answers([value])
         self.rt.built.engine.rules_changed()
+        self.rt.built.engine.forgotten(ids)
 
     # --- rules --------------------------------------------------------------------------------------
 

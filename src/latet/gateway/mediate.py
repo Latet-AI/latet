@@ -15,16 +15,20 @@ import logging
 import re
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import InitVar, dataclass, field, replace
 from functools import partial
 from itertools import chain
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
+from urllib.parse import urlsplit
 
-from latet.engine import document, wellformed
+from latet.engine import document, step, wellformed
 from latet.engine.detectors.fields import shown_rule
+from latet.engine.loose import DATA_NUMBER_DIGITS
+from latet.engine.marks import DIGITS_SHORTEST, MarkKind, Marks, may_hold_digits
 from latet.engine.masker import ExtraValue, Masker, MaskReport
 from latet.engine.modules import origin
 from latet.engine.pipeline import (
@@ -33,10 +37,13 @@ from latet.engine.pipeline import (
     RequestScope,
     Scope,
     Session,
+    ShowsAhead,
     SlotResult,
+    WeighedLRU,
     classes_shown,
     dump_notice,
     personal_values,
+    placed_once,
     request_scope,
     shows_known,
     unread_notice,
@@ -45,8 +52,9 @@ from latet.engine.response_guard import safe_text
 from latet.engine.review import ReviewPolicy, block_reason
 from latet.engine.reviewer import Answer, Finding, Picture, Reviewer, View, readable, view_of
 from latet.engine.reviewer.reviewer import CATEGORY_TYPES
+from latet.engine.step import Choice
 from latet.engine.types import EntityClass, Policy, Replacement, SlotKind, Span
-from latet.engine.vault import MaskingError
+from latet.engine.vault import MarkFailed, MaskingError
 from latet.engine.verifier import Leak, NewMembersUnread, Verifier
 from latet.gateway import body_selectors, outbound
 from latet.gateway.approvals import APPROVED_CHANGED, Approvals, ApprovedChanged, Batch, Decision, batch_version
@@ -76,15 +84,16 @@ from latet.gateway.new_parts import NewPart, waiting
 from latet.gateway.provenance import (
     _BATCH_BYTES,
     _NAME_BYTES,
-    _PAIR_BYTES,
     ECHO_ENTRY_BYTES,
     ECHO_RULE,
     EchoCheck,
     EchoScope,
     LocalEchoes,
     OpaqueCapture,
+    Remembered,
     _AcceptedProvenance,
     _Records,
+    remembered_size,
 )
 from latet.gateway.recorder import (
     EncodedImage,
@@ -98,18 +107,24 @@ from latet.gateway.recorder import (
 from latet.gateway.request_profiles import opaque_scope
 from latet.gateway.routes import Upstream
 from latet.gateway.written import Written
+from latet.logline import described
 from latet.protection import MODE_RANK, stricter
 from latet.protocols import anthropic, codec, gemini, openai_chat, openai_responses, sse
 from latet.protocols.base import (
     BodyScan,
     ImageRef,
     JsonRef,
+    NumberRef,
     SlotRef,
     definitions,
     dumps_compact,
+    is_number,
+    json_number,
     map_json_values,
+    number_token,
     objects,
     output_format,
+    plain_number,
     rename,
 )
 from latet.protocols.rewrite import (
@@ -119,11 +134,13 @@ from latet.protocols.rewrite import (
     GeminiStream,
     Guard,
     LeftoverHeld,
+    NumbersBack,
     ResponsesStream,
     RestoreContext,
     _json_bound,
     _json_size,
     _utf8_size,
+    marking,
     restore_anthropic_message,
     restore_chat_completion,
     restore_gemini_answer,
@@ -137,6 +154,8 @@ from latet.vision.policy import ALLOW, refusal
 
 if TYPE_CHECKING:
     from latet.config import LiveReview, LlmReview
+    from latet.engine.loose import LooseClaims
+    from latet.engine.vault import Vault
     from latet.gateway.request_policy import ProfileGrants
     from latet.state import Given
 
@@ -152,12 +171,189 @@ APPROVED_KEPT = 2_000
 # What one entry of the memory of texts found fit to leave as they were kept takes, at most (a key of 32 bytes, a vault
 # version, the memory's own links: measured between 170 and 200 bytes).
 _CHECK_BYTES = 320
+# What one reading of the last step of masking kept takes (``Mediator._stepped``), roughly: its key, the marks' count
+# and the memory's links; and each place it wrote a fake in.
+_STEPPED_BYTES, _STEPPED_PLACE_BYTES = 320, 120
+
+
+def _framed(*parts: str) -> str:
+    """``parts`` as one string from which each is read back alone (each after its length): what a keyed hash of several
+    strings is made of, so that no two lists of them give one string."""
+    return "".join(f"{len(part)}:{part}" for part in parts)
+
+
+# The kinds a model's call's number is let through the final check as, where it is one's fake written as its digits
+# (``_fakes_digits``), and the fewest digits it is looked up with: a card's or a phone's, the shapes the detectors stop.
+_FAKE_DIGITS_TYPES = frozenset({"CREDIT_CARD", "PHONE"})
+_FAKE_DIGITS_FEWEST = 7
+
+
+def _number_at(ref: NumberRef) -> int | float | None:
+    """The number ``ref``'s place holds now, None where it holds none (a key renamed since)."""
+    try:
+        value = ref.get()
+    except (KeyError, IndexError):
+        return None
+    return value if is_number(value) else None
+
+
+def _digits_alone(text: str) -> str | None:
+    """``text``, a number as Python writes it (``str``), as digits alone where it is a positive integral one of
+    ``_FAKE_DIGITS_FEWEST`` digits or more (`4916338506012748` for `4916338506012748.0`), else None."""
+    reading = plain_number(text)
+    if reading is None:
+        return None
+    digits = reading.removesuffix(".0")
+    return digits if digits.isdecimal() and len(digits) >= _FAKE_DIGITS_FEWEST else None
+
+
+def _fakes_digits(vault: Vault, texts: Sequence[str]) -> set[str]:
+    """Those of ``texts`` (numbers as Python writes them) that are a card's or a phone's fake of ``vault`` written as
+    its digits alone (a fake's loose key, ``Vault.loose_claims``), a value of the vault claiming none of them and no
+    forget having retired it: what the final check lets through of a model's call's numbers besides what the last step
+    wrote (``Mediator._numbers_checked``). Asked of the vault once for all of them (``Vault.loose_judged``): a vault
+    that keeps most of its values in its store reads its loose keys there; where it cannot answer whole (its keys not
+    all made yet, its store not answering), none is a fake, and each is checked."""
+    keys = {text: key for text in texts if (key := _digits_alone(text)) is not None}
+    if not keys:
+        return set()
+    asked = set(keys.values())
+    judged = vault.loose_judged(asked, ())
+    if judged is None:
+        return set()
+    claims = judged[0]
+
+    def a_fake(found: LooseClaims | None) -> bool:
+        return (
+            found is not None
+            and not found.value_taken
+            and not found.retired
+            and any(entity.etype in _FAKE_DIGITS_TYPES for entity, _ in found.fakes)
+        )
+
+    return {text for text, key in keys.items() if a_fake(claims.get(key))}
+
+
+# A run of digits a card's or a phone's fake may be written as alone (``fakes_in``).
+_DIGIT_RUNS = re.compile(rf"(?<![0-9])[0-9]{{{_FAKE_DIGITS_FEWEST},}}(?![0-9])")
+
+
+def fakes_in(vault: Vault, texts: Iterable[str]) -> frozenset[str]:
+    """The runs of digits in ``texts`` that are a card's or a phone's fake of ``vault`` written as its digits alone, a
+    value of the vault claiming none (``_fakes_digits``): what the Claude Code plugin's final check (the bridge's
+    ``/verify``) lets through, as the gateway's lets through what its last step wrote and a call's fakes of the vault.
+    The plugin's check reads the texts its hook kept, masked by earlier calls, so it knows no write of the step's: a
+    fake of the vault's is a fake whoever wrote it, the last step in a tool's result (a card's digits in a JSON number
+    have no blanks to be found by as a fake) or the model in its call. Where the vault cannot judge them, none is one,
+    and each is checked (fail closed)."""
+    runs = sorted({run for text in texts for run in _DIGIT_RUNS.findall(text)})
+    return frozenset(_fakes_digits(vault, runs)) if runs else frozenset()
+
+
+def _short_number(text: str, digits_only: bool) -> bool:
+    """Whether a JSON number of a document, as ``map_json_values`` gives it (Python's text of its value: `9e3` is
+    `9000.0`, a float's exponent only from `1e+16` and below `1e-04`), holds fewer digits than any number the last step
+    reads there: an amount's or an integer's 4 (``DATA_NUMBER_DIGITS``), or, where it reads a tool's numbers for a
+    phone's or a card's digits alone (``digits_only``: its gate shut), their 10 (``DIGITS_SHORTEST``). Fewer characters
+    than those, which its plain value never outgrows but by an exponent (`1e+16` is 17 digits, read)."""
+    if digits_only and "e" not in text:
+        return len(text) < DIGITS_SHORTEST
+    return len(text) < DATA_NUMBER_DIGITS
+
+
+_DIGITS_ALONE: frozenset[MarkKind] = frozenset({"digits"})
+# An exponent of a JSON number, which follows a digit in every number written with one (`3.3891402E9`).
+_EXPONENT = re.compile(r"\d[eE]")
+
+
+def _may_be_read(kinds: frozenset[MarkKind], text: str, marks: Marks | None = None, *, document: bool = False) -> bool:
+    """Whether the last step of masking may find what it reads in ``text`` for ``kinds`` (``step.kinds_read``'s, the
+    vault's and the conversation's as one): never where it reads no kind; read for a phone's or a card's digits alone
+    (the step's gate shut: known lines are read only where it is open), only where they may be in it
+    (``may_hold_digits``), and with ``marks``, only where they hold one. Exact: such a text has no hit to write nor a
+    choice of an earlier reading (made by its hits, under the same key) to keep.
+
+    ``document``: ``text`` is a JSON document read value by value (``Mediator._step_kept``), each string and key as
+    its value, each number as Python writes its value (``map_json_values``), or its plain value (``plain_number``): a
+    string's or a key's value holds no digit its text does not write but by an escape (a `\\u0661` holds a `\\`), nor
+    a number's more digits than its token writes but by an exponent (`3.3891402E9` is 3389140200: 10 digits in 8
+    written), which has it read whatever it holds."""
+    if not kinds:
+        return False
+    if kinds <= _DIGITS_ALONE:
+        if marks is not None and not marks.holds(_DIGITS_ALONE):
+            return False  # first: a few lookups, where the text's test reads it all
+        return may_hold_digits(text) or (document and _EXPONENT.search(text) is not None)
+    return True
+
+
+# The kinds ``Mediator._step_kept`` reads a kept JSON document's values for, its strings' and its numbers' as one: made
+# once for each set of what decides them (``step.kinds_read``, a function of its arguments alone).
+_KEPT_KINDS: dict[tuple[SlotKind, bool, bool, bool, bool], frozenset[MarkKind]] = {}
+
+
+def _kept_kinds(kind: SlotKind, from_model: bool, gated: bool, both: bool, unread: bool) -> frozenset[MarkKind]:
+    """What ``Mediator._step_kept`` reads a kept text's values for (``step.kinds_read``'s kinds of a string and of a
+    number, the vault's and the conversation's, as one), made once for each of its arguments' sets."""
+    key = (kind, from_model, gated, both, unread)
+    found = _KEPT_KINDS.get(key)
+    if found is None:
+        found = _KEPT_KINDS[key] = frozenset().union(
+            *(
+                kinds
+                for number in (False, True)
+                for kinds in step.kinds_read(
+                    kind, from_model=from_model, number=number, gated=gated, digits=True, recalled=False, both=both,
+                    unread=unread,
+                )
+            )
+        )  # fmt: skip
+    return found
+
+
+def _digits(text: str) -> int:
+    """How many digits ``text`` holds."""
+    return sum(1 for c in text if c.isdigit())
+
+
+def _written_whole(result: SlotResult) -> bool:
+    """Whether ``result`` is one fake Latet wrote whole (a JSON number a rule masked): the last step reads nothing of
+    it (``Engine.given_back`` never reads what Latet wrote)."""
+    if len(result.replacements) != 1:
+        return False
+    (only,) = result.replacements
+    return only.start == 0 and len(only.replacement) == len(result.text)
+
+
+def _own_places(result: SlotResult) -> str:
+    """Where ``result``'s replacements stand, and how long each fake is: what the last step reads past."""
+    return ",".join(f"{r.start}:{r.end}:{len(r.replacement)}" for r in result.replacements)
+
+
+def _known_tag(known: Sequence[tuple[int, int, frozenset[str]]]) -> str:
+    """A text's known lines (``Engine.known_lines``: where each stands, and the ids it is read for) as the keys of
+    what the last step read of it hold them: a line recorded since, or one whose entry was forgotten, reads it again."""
+    return ";".join(f"{start}:{end}:{','.join(sorted(ids))}" for start, end, ids in known)
+
+
 # A secret shown in clear in a text sent before never leaves again with it (``Mediator._leaves_as_it_left``).
 _SECRET = frozenset({EntityClass.SECRET})
 # The time the local name model has for the strings and keys of one JSON document (``Mediator._read_ahead``), checked
 # before each of its windows (a second or so on a desktop CPU): with what else masking takes, within the 10 seconds
 # Claude Code gives a plugin's hook. A document it could not read in that time is withheld.
 DOCUMENT_READ_SECONDS = 5.0
+# The time the engine's thread reads a request's texts ahead for at once (``Mediator.read_next``) before it lets
+# what it was given meanwhile go first (another request's masking), and the texts waiting to be read so, at most: past
+# them the oldest are left for their requests to read, as they were before 0.19.0's Task 16C.
+NEXT_READ_SLICE = 0.005
+NEXT_READ_MOST = 20_000
+# A kept text longer than this whose way of reading a JSON parse decides (``Mediator._step_kept``) is asked of what was
+# read of it before it is parsed: keying it costs less than parsing it past about 2 KB (a 9.7 KB document: 30 us
+# against 76; a 1 KB one, 13 against 10; the 1.1 MB result is 16 ms parsed).
+KEYED_BEFORE_PARSED = 4096
+# What opens a JSON document after white space (``_json_document`` looks at it before it parses): a kept text that opens
+# none goes to ``_step`` with no K asked first, which would hash it for nothing.
+_OPENS_DOCUMENT = re.compile(r"\s*[\[{]")
 # Texts of what the model wrote recorded in one turn of the event loop, at most (``Mediator.read_written``): a few
 # milliseconds, a server's sealing included.
 WRITTEN_AT_ONCE = 1000
@@ -422,6 +618,23 @@ class Masked:
     history_allowed: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class Ahead:
+    """A text of a request kept as it left (``given``), with what the next request that sends it again asks the last
+    step of masking of it (``Mediator._step_kept``): read so once the request has left (``Mediator.read_next``)."""
+
+    left: Left = field(repr=False)
+    original: str = field(repr=False)  # a text's value never shows in a log
+    kind: SlotKind
+    session: Session = field(repr=False)
+    from_model: bool
+    path: str | None
+    tool: str | None
+    typed: frozenset[str]
+    numbers_back: bool
+    calls: bool
+
+
 @dataclass(slots=True)
 class Call:
     """The texts of one request that are new to their conversation, each with all it was masked into
@@ -432,6 +645,15 @@ class Call:
     version: int  # the vault's, before the first text was masked
     new: dict[bytes, tuple[Callable[[], Masked], list[Masked]]] = field(default_factory=dict)
     kept: dict[bytes, tuple[Session, Callable[[], Masked], list[tuple[Left, Masked]]]] = field(default_factory=dict)
+    # Whether the tool calls of the request's answer put numbers back (``Prepared.numbers_back``; the plugin's hook
+    # says so in each call, its silence no): what the last step of masking reads (0.19.0's Task 7).
+    numbers_back: bool = False
+    # The provider the request goes to (the gateway's route, ``provider_name``; the plugin's ``plugin:<host>``): a text
+    # leaves as it left only where it left to that one (``Verifier.sent``).
+    upstream: str = ""
+    # Each text it kept as it leaves (``given``), by its key, the last kept (``settle`` masks one again): read once the
+    # request has left, as the next request that sends it again reads it (``Mediator.read_next``).
+    ahead: dict[bytes, Ahead] = field(default_factory=dict)
 
     def current(self) -> frozenset[str]:
         """The ids of the entities its texts new to their conversation hold, as they leave (``settle`` masks them again
@@ -457,6 +679,9 @@ class ReviewItem:
     answer: Answer | None = None  # reviewed before (resent after a restart): what it found then
     image: ImageWork | None = None  # the image the text was read in, when the reviewer sees images
     picture: Picture | None = None  # that image as the reviewer is shown it (not reviewed before)
+    # Whether the calls of its request's answer put numbers back (``Call.numbers_back``): masked again with that word
+    # (``remask``), the last step hides the same numbers of it as when it was first masked.
+    numbers_back: bool = False
 
 
 @dataclass(slots=True)
@@ -473,6 +698,10 @@ class LiveItem:
     answer: Answer | None = None  # what the local reviewer said of it
     extra: list[ExtraValue] = field(default_factory=list)  # what the reviewer masked: kept when masked again
     image: ImageWork | None = None  # the image this text was read in
+    upstream: str = ""  # the provider its request goes to (``Call.upstream``): masked again for that one
+    # Whether the calls of its request's answer put numbers back (``Call.numbers_back``): masked again with that word
+    # (``apply_live``), the last step hides the same numbers of it as when it was first masked.
+    numbers_back: bool = False
 
 
 @dataclass(slots=True)
@@ -573,6 +802,26 @@ def _left_failure(future: asyncio.Future[Any]) -> None:
         log.warning("what a request carried could not be recorded as left: %s", type(error).__name__)
 
 
+def provider_name(upstream: Upstream) -> str:
+    """The provider a request through ``upstream`` goes to, as the record of what its conversation sent names it
+    (``Verifier.left``, ``sent``): the route's name and the host of its address, its port too (``llm@localhost:8080``),
+    never a path (a destination's address holds no user, password or query). A destination whose address you change is
+    another provider, which never had what the old one had. A cloud's route, whose address the request's region names,
+    by its name alone (``bedrock@``)."""
+    try:
+        parts = urlsplit(upstream.base_url)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:  # none Latet routes to: a name no address gives
+        host, port = "?", None
+    host = f"[{host}]" if ":" in host else host
+    return f"{upstream.name}@{host}:{port}" if port else f"{upstream.name}@{host}"
+
+
+def _provider(prepared: Prepared) -> str:
+    """The provider ``prepared`` goes to (``provider_name``)."""
+    return provider_name(prepared.body_upstream) if prepared.body_upstream is not None else ""
+
+
 def _session_key(
     protocol: str, headers: dict[str, str], body: dict[str, Any], named: Callable[[str], str | None]
 ) -> str:
@@ -598,6 +847,39 @@ def _session_key(
     head = _opening(history) if isinstance(history, list) else history
     opening = dumps_compact([body.get("system"), body.get("instructions"), head or ""])[:8192]
     return f"conv:{hashlib.sha256(opening.encode()).hexdigest()[:24]}"
+
+
+def _asked_once(named: Callable[[str], str | None]) -> Callable[[str], str | None]:
+    """``named`` (``Conversations.named``), each response id asked once in a request: on a server a round trip to
+    Valkey, which the conversation's key and whether its history was read both ask."""
+    answers: dict[str, str | None] = {}
+
+    def ask(response_id: str) -> str | None:
+        if response_id not in answers:
+            answers[response_id] = named(response_id)
+        return answers[response_id]
+
+    return ask
+
+
+def _history_unread(protocol: str, body: dict[str, Any], scan: BodyScan, named: Callable[[str], str | None]) -> bool:
+    """Whether a request's conversation holds a history Latet has not read as it was written
+    (``Session.history_unread``, design section 4): one that continues a response Latet cannot name (the Responses
+    API's ``previous_response_id``: its history is on the provider's side, kept there before this daemon started, or
+    through another), or one that carries a tool's result whose call is not in it (``BodyScan.orphan``). A result whose
+    call is in the response it continues, one Latet names, is of a history it read."""
+    if protocol == "responses":
+        previous = body.get("previous_response_id")
+        if isinstance(previous, str):
+            return named(previous) is None
+    return scan.orphan
+
+
+def _numbers_back(protocol: str, body: dict[str, Any]) -> bool:
+    """Whether the tool calls of a request's answer put numbers back (``Prepared.numbers_back``): yes through the
+    gateway, but where the request asks for its calls' arguments streamed in pieces (``gemini.streams_arguments``),
+    which no number is put back in."""
+    return protocol != "gemini" or not gemini.streams_arguments(body)
 
 
 def _opening(items: list[Any]) -> list[Any]:
@@ -654,6 +936,10 @@ class Prepared:
     # and those inputs, for the dashboard.
     outbound: list[str] = field(default_factory=list)
     outbound_slots: list[SlotRef] = field(default_factory=list)
+    # The numbers the last step hid in the tool calls the model wrote as objects (``_step_numbers``), each with the
+    # number as it leaves and what was hidden in it: a text of the request's record each, at its place (the dashboard
+    # lists them, as it lists those a call's JSON text holds).
+    number_blocks: list[tuple[NumberRef, str, tuple[Replacement, ...]]] = field(default_factory=list)
     encoding: str | None = None  # the body's content-encoding, to encode it again after a review
     shape: str | None = None  # a cloud's model call (Bedrock, Vertex): checked, never rewritten
     bypass: bool = False  # a Claude Code session whose requests do not go through Latet
@@ -666,6 +952,13 @@ class Prepared:
     # and the values the Live Reviewer had masked in it), never those of the history it sends again as it left (design
     # revision item 15). What its answer restores a `DATA` number by value for, in a tool call's arguments.
     current: frozenset[str] = frozenset()
+    # Whether the tool calls of its answer put numbers back (0.19.0's Task 5, design section 4, "Who asks"): through
+    # the gateway, yes, but for a request that asks for its calls' arguments streamed in pieces (Gemini's
+    # ``streamFunctionCallArguments``); False for one Latet does not rewrite.
+    numbers_back: bool = False
+    # Its texts kept as they leave (``Call.ahead``): read by the last step of masking once it has left
+    # (``Mediator.left``, ``read_next``), as the next request that sends them again reads them, while the model answers.
+    ahead: tuple[Ahead, ...] = field(default=(), repr=False)
     # What its answer was restored with (``Mediator.restore_context``): the recorder reads its answer by the same, and
     # finds what the client got whatever the conversation learnt or judged meanwhile.
     restored_by: RestoreContext | None = field(default=None, repr=False)
@@ -835,6 +1128,7 @@ class Prepared:
         self.reviews = []
         self.outbound = []
         self.outbound_slots = []
+        self.number_blocks = []
         self.images = []
         self.body_scan = self.body_ledger = self.body_structure = self.body_shape = None
         self.body_checked = self.body_semantic = self.body_metadata = self.body_new_members = ()
@@ -884,6 +1178,7 @@ class Prepared:
             if given is not None and isinstance(given[0], dict):
                 needed.add((id(given[0]), given[1]))
         needed.update((id(work.ref.holder), work.ref.key) for work in self.images)
+        needed.update((id(ref.container), ref.key) for ref, _, _ in self.number_blocks)
         self.record_positions = MappingProxyType(record_positions(self.document, needed))
         self.record_body = None
         if logical and self.document is not None:
@@ -1268,6 +1563,20 @@ class Mediator:
         # Each text found fit to leave again as it was kept (by a keyed hash of its key and of that text), with the
         # vault's version then: checked again once the vault has changed.
         self._as_it_left: LRU[bytes, tuple[int, bool]] = LRU(50_000)
+        # What the last step of masking read of each text (``_step``): by a keyed hash of the conversation, where the
+        # text sits, the ids typed before it and the text, the marks' count it was read at and the places it wrote a
+        # fake in, each with its entry. Read with the same count, it is written so again without being read; read
+        # again whole once the count moved, keeping its choices (design section 4, "Kept"). And each JSON document kept
+        # as it left that the step read value by value and wrote nothing in (``_step_kept``): by its text and what
+        # decides the reading, not parsed again while the count stays.
+        self._stepped: WeighedLRU[bytes, tuple[int, tuple[Choice, ...]]] = WeighedLRU(
+            50_000, lambda kept: _STEPPED_BYTES + _STEPPED_PLACE_BYTES * len(kept[1])
+        )
+        # The same of a JSON document's values and keys, read at once (``_step_values``): by a keyed hash of where it
+        # sits and of every value as masked, the places it wrote a fake in, each with its value's index.
+        self._stepped_values: WeighedLRU[bytes, tuple[int, tuple[tuple[int, int, int, str], ...]]] = WeighedLRU(
+            10_000, lambda kept: _STEPPED_BYTES + _STEPPED_PLACE_BYTES * len(kept[1])
+        )
         self._outbound_seen: LRU[bytes, bool] = LRU(50_000)  # tool calls said already (history repeats them)
         self.loop: asyncio.AbstractEventLoop | None = None  # the daemon's, for what threads publish
         # The Live Reviewer's batches opened here and waiting (``hold_live``): their texts are here alone, so their
@@ -1293,6 +1602,15 @@ class Mediator:
         # wait behind a large proxied request.
         self.executor = ThreadPoolExecutor(1, thread_name_prefix="latet-engine")
         self.bridge_executor = ThreadPoolExecutor(1, thread_name_prefix="latet-bridge")
+        # The marks of the values an answer gives back are written on a thread of their own before its event goes out
+        # (``marked_off_loop``), their automata compiled there after it: the engine's one thread may be reading another
+        # conversation's document for seconds, and an answer waits for its mark alone.
+        self.marks_executor = ThreadPoolExecutor(1, thread_name_prefix="latet-marks")
+        # The texts of the requests that have left, waiting to be read ahead on the engine's thread (``read_next``),
+        # each with its request's selection; whether a turn of that reading is handed to the thread.
+        self._next: deque[Callable[[], None]] = deque()
+        self._next_running = False
+        self._next_lock = threading.Lock()
         self.provenance = _AcceptedProvenance(self.executor)
         # On a Latet server, the bytes a request's body may decode to (its max_request_mb, which bounds it on the wire
         # too): a few KiB that would inflate past it stop the request (DecodedTooLarge), never fill the memory every
@@ -1351,8 +1669,10 @@ class Mediator:
         return self.bridge_executor.submit(fn, *args, **kwargs)
 
     def close(self) -> None:
-        """No more work for the two worker threads: each ends once what it holds is done (not waited for)."""
+        """No more work for the worker threads: each ends once what it holds is done (not waited for)."""
         self._held_live.clear()
+        with self._next_lock:  # nothing more read ahead
+            self._next.clear()
         task = self._refreshing
         if task is not None and not task.done():
             with contextlib.suppress(RuntimeError):  # its loop closed already
@@ -1361,6 +1681,7 @@ class Mediator:
         self.echoes.close()
         self.executor.shutdown(wait=False)
         self.bridge_executor.shutdown(wait=False)
+        self.marks_executor.shutdown(wait=False)
 
     @property
     def opaque_provenance_bytes(self) -> int:
@@ -1371,7 +1692,8 @@ class Mediator:
         """What the memory of texts found fit to leave as they were kept takes, at most, and the final check's of the
         texts it found clean (a server's budget of spaces counts both, beside ``Engine.cached_bytes``): their entries
         are all of one size."""
-        return len(self._as_it_left) * _CHECK_BYTES + self.verifier.cached_bytes
+        stepped = self._stepped.weight + self._stepped_values.weight
+        return len(self._as_it_left) * _CHECK_BYTES + stepped + self.verifier.cached_bytes
 
     @property
     def unknown_members(self) -> UnknownMembers:
@@ -1454,6 +1776,7 @@ class Mediator:
                     session.key,
                     scope=scope,
                     record=False,
+                    upstream=provider_name(upstream),
                 )
             if result.blocking:
                 prepared.envelope_refusal = "envelope-sensitive"
@@ -1539,6 +1862,7 @@ class Mediator:
                             # Its new model's name, read as masking reads a person's text (a model part shows it).
                             new_members=[part.shown for part in prepared.envelope_parts if part.shown],
                             deadline=time.monotonic() + DOCUMENT_READ_SECONDS,
+                            upstream=provider_name(upstream),
                         )
                     except NewMembersUnread:  # fails closed, as before the rule
                         prepared.envelope_refusal = "envelope-resource"
@@ -1772,7 +2096,8 @@ class Mediator:
             )  # fmt: skip
         if protected:
             return Prepared(VERIFY, protocol, b"", shape=shape, block_reason=PROTECTED_LAUNCH)
-        session = self.engine.session(_session_key(protocol, headers, body, self.engine.conversations.named))
+        named = _asked_once(self.engine.conversations.named)
+        session = self.engine.session(_session_key(protocol, headers, body, named))
         echo_scope = opaque_scope(upstream, method, path, protocol, query)
         echo_check = EchoCheck(
             self.engine.vault.cache_key, self.echoes, echo_scope or EchoScope((), protocol), session.key, body
@@ -1841,7 +2166,7 @@ class Mediator:
                 block_reason=str(error),
                 envelope_refusal=error.safe_code,
             )
-        if any(not safe_text(text) for text in inspected.checked):
+        if any(not safe_text(text) for text in chain(inspected.checked, inspected.call_numbers)):
             return Prepared(VERIFY, protocol, b"", shape=shape, block_reason=PROTECTED_LAUNCH)
         # What the new rule read, joined strings included, which the screen before it reads one by one where D6's
         # string case takes a list in the copy read: a live launch key split across them stops it here.
@@ -1920,7 +2245,11 @@ class Mediator:
             sent_scope = f"gw|{session.key}"
             if policy is not None:
                 sent_scope = f"review|{','.join(sorted(policy.allowed))}|{session.key}"
-            slots = ((s.get(), s.kind, s.from_model) for s in scan.slots)
+            slots = [(s.get(), s.kind, s.from_model) for s in scan.slots]
+            # A card's or a phone's fake of the vault written as its digits alone leaves, wherever the request holds it,
+            # as the plugin's final check lets it (``fakes_in``): the last step writes one in a tool's result where the
+            # plugin's calls put numbers back, and the model copies it in its next call (Task 15's review, I2).
+            fakes = fakes_in(self.engine.vault, chain((text for text, _, _ in slots), body_checked))
             # What the model wrote, exactly so, leaves: known only of Claude Code's conversations (``read_written``, and
             # the plugin's tool calls). Another client's assistant turns are its own texts.
             written = partial(self.verifier.written_source, session.key) if claude_code else None
@@ -1934,6 +2263,7 @@ class Mediator:
                     policy,
                     scope,
                     written=written,
+                    fakes_written=fakes,
                     checked_only=body_checked,
                     # What the new rule read, as masking reads a person's text, recorded as sent with the slots' texts;
                     # the name model's reading of it within the time masking gives a document's.
@@ -1944,6 +2274,7 @@ class Mediator:
                     # parts' approvals let through has its slots' texts kept as sent once it leaves (``left``), its new
                     # members' never: what they hold is read by every detector at each request an approval admits.
                     record=inspected.problem is None and not waits,
+                    upstream=provider_name(upstream),
                 )
             except NewMembersUnread:  # fails closed, as before the rule
                 error = inspected.refuse_new_members()
@@ -1987,8 +2318,17 @@ class Mediator:
         removed = _remove_declared(inspected)
         report = MaskReport()
         lease = None
+        numbers_back = _numbers_back(protocol, body)
+        # Said before its texts are masked, which the step reads it for; not by a body refused (a result whose call it
+        # does not name, but where it continues a response), which never leaves.
+        if inspected.problem is None and _history_unread(protocol, body, scan, named):
+            self.engine.unread_history(session)
+        number_blocks: list[tuple[NumberRef, str, tuple[Replacement, ...]]] = []
         try:
-            masked, done_slots, lease, current = self._mask_slots(scan.slots, session, report, scan.keyed)
+            masked, done_slots, lease, current, ahead = self._mask_slots(
+                scan.slots, session, report, scan.keyed, numbers=scan.numbers, numbers_back=numbers_back,
+                upstream=provider_name(upstream), number_blocks=number_blocks,
+            )  # fmt: skip
             # its conversation's vault holds for its answer, whatever stops it from here
             withheld = sum(done.withheld and done.fresh for done in done_slots)
             pending = [(slot, done.replacements, done.exact) for slot, done in zip(scan.slots, done_slots, strict=True)]
@@ -2005,11 +2345,14 @@ class Mediator:
                 body_input=raw, body_ledger=ledger, body_shape=inspected.shape,
                 body_upstream=upstream, body_scan=scan, body_epoch=self._content_epoch, body_grants=grants,
                 body_cache_create=cache_create, opaque_check=echo_check, body_removed=removed, recorded_later=True,
-                unknown_members=mode, envelope_parts=tuple(envelope_parts),
+                unknown_members=mode, envelope_parts=tuple(envelope_parts), numbers_back=numbers_back,
+                number_blocks=number_blocks, ahead=ahead,
             )  # fmt: skip
             self._check(prepared)  # one stopped here, or one that waits, is shown to no reviewer, nor to you
             if prepared.block_reason is None and not prepared.waiting():
-                prepared.reviews = self._review_items(session, scan.slots, done_slots)
+                prepared.reviews = self._review_items(
+                    session, scan.slots, done_slots, _provider(prepared), prepared.numbers_back
+                )
         except MaskingError as exc:  # a vault at its limit says so: a MaskingError's words name no value
             log.error("masking failed: %s", exc)
             return Prepared(REWRITE, protocol, raw, session, block_reason=f"masking failed: {exc}", lease=lease)
@@ -2100,7 +2443,12 @@ class Mediator:
                         for text in inspect_image(work.ref.data(), partial(prepared.body_ledger.metadata, index)).texts
                     )
                     prepared.body_ledger.finish()
-                prepared.body_checked = tuple(inspection.checked) + prepared.body_semantic + prepared.body_metadata
+                prepared.body_checked = (
+                    tuple(inspection.checked)
+                    + self._numbers_checked(prepared, inspection.call_numbers)
+                    + prepared.body_semantic
+                    + prepared.body_metadata
+                )
                 if any(not safe_text(text) for text in prepared.body_checked):
                     prepared.discard_unadmitted_content(PROTECTED_LAUNCH)
                     return
@@ -2128,6 +2476,17 @@ class Mediator:
                 return
         slots = [(text if isinstance(text := slot.get(), str) else "", slot.kind, slot.from_model)
                  for slot, _, _ in prepared.pending]  # fmt: skip
+        # The cards' and the phones' fakes the last step wrote as their digits in its clients' texts (the one test of
+        # both sides: a tool's JSON number holds a card's fake without its blanks, which no check reads as a fake),
+        # each still a fake of the vault that no value claims (``_fakes_digits``): else it is checked as any text.
+        digits = {
+            r.replacement
+            for slot, replacements, _ in prepared.pending
+            if not slot.from_model
+            for r in replacements
+            if r.rule == "marks" and r.etype in _FAKE_DIGITS_TYPES
+        }
+        written = frozenset(_fakes_digits(self.engine.vault, sorted(digits))) if digits else frozenset()
         try:
             result = self.verifier.verify(
                 slots,
@@ -2135,12 +2494,14 @@ class Mediator:
                 scope=self.engine.scope(session),
                 record=False,
                 rewritten=True,
+                fakes_written=written,
                 checked_only=(*prepared.body_checked, *prepared.envelope_checked),
                 # Read as masking reads a person's text, the vault's values looked up in them, which masking never did;
                 # the name model's reading of them within the time masking gives a document's.
                 new_members=prepared.body_new_members,
                 new_member_fields=prepared.body_new_member_fields,
                 deadline=time.monotonic() + DOCUMENT_READ_SECONDS,
+                upstream=_provider(prepared),  # what left before is what left to its provider
             )
         except NewMembersUnread:  # fails closed, as before the rule
             if prepared.body_new_member_refusal is None:
@@ -2189,7 +2550,7 @@ class Mediator:
             texts = [text for slot, _, _ in prepared.pending if isinstance(text := slot.get(), str) and text]
             loop = self.loop = asyncio.get_running_loop()
             with contextlib.suppress(RuntimeError):  # the engine's thread has ended (the space closes)
-                record = partial(self.verifier.left, prepared.record_scope, texts)
+                record = partial(self.verifier.left, prepared.record_scope, texts, _provider(prepared))
                 loop.run_in_executor(self.executor, record).add_done_callback(_left_failure)
             return
         if prepared.session is None or prepared.mode != REWRITE or prepared.off:
@@ -2199,11 +2560,91 @@ class Mediator:
         loop = self.loop = asyncio.get_running_loop()
         with contextlib.suppress(RuntimeError):  # the engine's thread has ended (the space closes): nothing to record
             loop.run_in_executor(self.executor, self.record_left, prepared).add_done_callback(_left_failure)
+        if prepared.ahead and not self.engine.vault.reads_store:
+            # A vault that keeps its values in a store (a server's) is never read ahead: the step's reading asks its
+            # memory (``Vault.a_value_over_a_reading``), which holds what the request's words brought in, and a
+            # reading ahead has no request's words. Its next request reads its texts itself, as in 0.18.
+            self.read_ahead(prepared.ahead)
+
+    def read_ahead(self, texts: Sequence[Ahead]) -> None:
+        """The texts a request kept as they left (``Prepared.ahead``), read by the last step of masking on the engine's
+        thread after what it was given before (``read_next``), each with the request's selection (``request_scope``),
+        while the model answers. Past ``NEXT_READ_MOST`` waiting, the oldest are left for their requests to read. Never
+        for a vault that keeps its values in a store (``Mediator.left``)."""
+        start = False
+        with self._next_lock:
+            self._next.extend(self._request_work(partial(self._read_next_text, text)) for text in texts)
+            while len(self._next) > NEXT_READ_MOST:
+                self._next.popleft()
+            if not self._next_running:
+                self._next_running = start = True
+        if start:
+            self._hand_next()
+
+    def _hand_next(self) -> None:
+        try:
+            self.executor.submit(self.read_next)
+        except RuntimeError:  # the engine's thread has ended (the space closes): nothing more to read
+            with self._next_lock:
+                self._next.clear()
+                self._next_running = False
+
+    def read_next(self) -> None:
+        """Read ahead the texts waiting (``read_ahead``), on the engine's thread, for ``NEXT_READ_SLICE`` at most: then
+        what the thread was given meanwhile goes first (another request's masking), and the reading goes on after it."""
+        until = time.perf_counter() + NEXT_READ_SLICE
+        try:
+            while True:
+                with self._next_lock:
+                    if not self._next:
+                        self._next_running = False
+                        return
+                    reading = self._next.popleft()
+                reading()  # one text at least at each turn
+                if time.perf_counter() >= until:
+                    break
+        except BaseException:
+            with self._next_lock:  # the texts left wait for the next request's to be handed
+                self._next_running = False
+            raise
+        self._hand_next()
+
+    def _read_next_text(self, text: Ahead) -> None:
+        """``text`` read by the last step of masking as the next request that sends it again reads it
+        (``_step_kept``, the same arguments), so that this request finds the reading made under the same key: the
+        conversation judged resumed as a request with a history would judge it now (``Engine.resuming``), what it reads
+        of the vault held while it reads (``Vault.holding``). As that request does first (``_leaves_as_it_left``), the
+        values the text holds are brought into memory (``Vault.weigh``), which the step's reading asks
+        (``Vault.a_value_over_a_reading``) and its key does not name; and a text that names an entry forgotten since
+        (``Vault.forgot_any``), which that request masks anew, is not read. Both are nothing on the vaults read ahead,
+        which hold every value in memory (``Mediator.left``): kept so that a reading ahead asks what its request asks.
+        A reading that would change the conversation stops before it does (``Engine.reading_ahead``): nothing of it is
+        kept, and the request reads the text itself. A failure is said in the log by its type alone, and the request
+        reads it too."""
+        session = text.session
+        if not session.kept:
+            return
+        engine = self.engine
+        vault = engine.vault
+        try:
+            with vault.holding(), engine.resuming(session, True), engine.reading_ahead():
+                vault.weigh([text.left.text])  # first, as its request does (``_leaves_as_it_left``)
+                named = [r.entity_id for r in text.left.replacements if r.entity_id]
+                if named and vault.forgot_any(named):
+                    return  # masked anew by its request, never read as it left
+                self._step_kept(
+                    text.left, text.original, text.kind, session, text.from_model, text.path, text.tool, text.typed,
+                    text.numbers_back, text.calls,
+                )  # fmt: skip
+        except ShowsAhead:
+            return
+        except Exception as error:
+            log.warning("a text could not be read ahead of its request: %s", type(error).__name__)
 
     def record_left(self, prepared: Prepared) -> None:
-        """The texts of ``prepared``, as its body carried them when it left, recorded as left in its conversation (the
-        verifier's record, which the final check keeps for what it lets out). In a worker thread: on a server it waits
-        on Valkey."""
+        """The texts of ``prepared``, as its body carried them when it left, recorded as left to its provider in its
+        conversation (the verifier's record, which the final check keeps for what it lets out). In a worker thread: on
+        a server it waits on Valkey."""
         if prepared.session is not None:
             texts = [text for slot, _, _ in prepared.pending if isinstance(text := slot.get(), str) and text]
             # A new member's texts as they left too: sent again there, they pass as sent before (design §1, step 6).
@@ -2212,7 +2653,7 @@ class Mediator:
             # its approval (the plan's Review Focus 5, notes/unknown-values-plan.md).
             if not waiting(prepared.unknown_members, prepared.new_parts):
                 texts.extend(text for text in chain(prepared.body_new_members, prepared.body_new_member_fields) if text)
-            self.verifier.left(prepared.session.key, texts)
+            self.verifier.left(prepared.session.key, texts, _provider(prepared))
 
     def written(
         self, prepared: Prepared, content_type: str, content_encoding: str | None, *, observe: bool = True
@@ -2419,40 +2860,72 @@ class Mediator:
         session: Session,
         report: MaskReport,
         keyed: Sequence[tuple[Any, SlotKind, bool]] = (),
-    ) -> tuple[int, list[Masked], ExchangeLease, frozenset[str]]:
+        *,
+        numbers: Sequence[NumberRef] = (),
+        numbers_back: bool = False,
+        upstream: str = "",
+        number_blocks: list[tuple[NumberRef, str, tuple[Replacement, ...]]] | None = None,
+    ) -> tuple[int, list[Masked], ExchangeLease, frozenset[str], tuple[Ahead, ...]]:
         """Mask the slots of a request in place: (values masked, what was done to each, the lease of what its
         conversation's vault holds for its answer: ``Engine.hold``'s handle, registered as it is taken, the entities
-        masked for the first time in it: ``Call.current``). Once its values are held, the loose form of its
-        conversation's fakes is judged (``Engine.judge_loose``: here, off the event loop, before its answer's restores
-        are made). And the keys of the ``keyed`` objects (a tool call's input), each masked as a text and written back
-        in its place, the slots of its object's values told its new name: a key the model wrote with a fake in it is
-        restored in the answer, and so leaves masked again when the agent sends it back. Two keys of an object that
-        would be one stop the request
-        (``KeysCollide``)."""
+        masked for the first time in it: ``Call.current``, its texts kept as they leave: ``Call.ahead``). Once its
+        values are held, the loose form of its conversation's fakes is judged (``Engine.judge_loose``: here, off the
+        event loop, before its answer's restores are made). And the keys of the ``keyed`` objects (a tool call's
+        input), each masked as a text and written back in its place, the slots of its object's values told its new
+        name: a key the model wrote with a fake in it is restored in the answer, and so leaves masked again when the
+        agent sends it back. Two keys of an object that would be one stop the request (``KeysCollide``). ``numbers``:
+        those of the tool calls the model wrote as objects (``BodyScan.numbers``), read by the last step of masking
+        once its texts are masked (``_step_numbers``), each it hides added to ``number_blocks``
+        (``Prepared.number_blocks``). ``numbers_back``: whether the calls of its answer put numbers back
+        (``Call.numbers_back``); ``upstream``: the provider it goes to (``Call.upstream``)."""
         texts = [s.get() for s in slots]
         named = [(obj, kind, from_model) for root, kind, from_model in keyed for obj in objects(root)]
         vault = self.engine.vault
+        history = any(s.from_model and t for s, t in zip(slots, texts, strict=True))  # a model's turn: a history
         # The values the request's texts hold, in memory at once, in one call to the store where the vault keeps most of
-        # its values there (an API key's: ``Vault.prefetch``), and held until the request is masked.
-        with vault.holding():
+        # its values there (an API key's: ``Vault.prefetch``), and held until the request is masked; its conversation
+        # judged resumed after a restart or not before any of its texts is masked (``Engine.resuming``).
+        # And the known lines of its texts the last step reads them in (a person's, a system prompt, a model's: its
+        # keys too), asked of the conversations at once where the step reads them (``Engine.reading_lines``).
+        reads = self.engine.reads_lines
+        lined = [
+            t for s, t in zip(slots, texts, strict=True) if s.mode != "json" and reads(s.kind, from_model=s.from_model)
+        ]
+        lined += [key for obj, kind, from_model in named if reads(kind, from_model=from_model) for key in obj]
+        with vault.holding(), self.engine.resuming(session, history), self.engine.reading_lines(lined):
             vault.prefetch([*texts, *(key for obj, _, _ in named for key in obj)])
-            call = self.call()
+            call = self.call(numbers_back=numbers_back, upstream=upstream)
+            # The amounts its person's texts type (the last step of masking), each told to the texts after it and to the
+            # numbers of its calls (one after its last text too: ``NumberRef.at``).
+            listed = [(t, s.kind, s.from_model) for s, t in zip(slots, texts, strict=True)]
+            typed = self.typed_before(session, [*listed, ("", SlotKind.TOOL_INPUT, True)], numbers_back)
             done_slots = [
                 self.mask_value(
                     text, s.kind, session, report, from_model=s.from_model, path=s.source, tool=s.tool,
                     json_mode=s.mode == "json",
                     call=call,
+                    typed=before,
                 )
-                for s, text in zip(slots, texts, strict=True)
+                for s, text, before in zip(slots, texts, typed[: len(slots)], strict=True)
             ]  # fmt: skip
+            every = session.typed  # a call's key: each typed in the request (its place among them is not told)
             keys = [  # a fake drawn for a key is none of the other keys of its object (``context``)
-                (obj, key, self.mask_value(key, kind, session, report, from_model=from_model, call=call, context=ctx))
+                (
+                    obj,
+                    key,
+                    self.mask_value(
+                        key, kind, session, report, from_model=from_model, call=call, context=ctx, typed=every
+                    ),
+                )
                 for obj, kind, from_model in named
                 for ctx in ("\n".join(obj),)
                 for key in obj
             ]
             self.settle(call)  # a key too: masked again when a later text of the request taught the vault a value in it
-        masked = 0
+            # Its calls' numbers, once every text of the request showed its conversation what it holds; written in place
+            # before a key of their objects is renamed.
+            hidden = self._step_numbers(numbers, session, typed, numbers_back, number_blocks)
+        masked = hidden
         for slot, done in zip(slots, done_slots, strict=True):
             if done.text != done.original:
                 slot.put(done.text, done.replacements)
@@ -2480,11 +2953,63 @@ class Mediator:
         except BaseException:
             lease.release()  # no request will own the hold: it goes now
             raise
-        return masked, done_slots, lease, call.current()
+        return masked, done_slots, lease, call.current(), tuple(call.ahead.values())
 
-    def call(self) -> Call:
-        """What ``mask_value`` notes of a request's texts, for ``settle`` once they are all masked."""
-        return Call(self.engine.vault.version)
+    def _step_numbers(
+        self,
+        numbers: Sequence[NumberRef],
+        session: Session,
+        typed: Sequence[frozenset[str]],
+        numbers_back: bool,
+        blocks: list[tuple[NumberRef, str, tuple[Replacement, ...]]] | None = None,
+    ) -> int:
+        """The numbers of the tool calls the model wrote as objects (``BodyScan.numbers``: Anthropic's `input`, Gemini's
+        `args`, a Responses shell call's `action`), through the last step of masking as a call's JSON text's are
+        (``_mask_new``): each read as its plain value (``plain_number``: `4500.0` and `4.5e3` are one, an amount by its
+        token; `4500` an integer) with its field, read at once by the ids typed before it (``typed``, by
+        ``NumberRef.at``); a number hidden is written in its place as the number the step wrote (as a string where that
+        is none), and added to ``blocks`` with what was hidden in it, for the request's record. How many it hid."""
+        if not numbers or not self.engine.step_reads(session):
+            return 0
+        groups: dict[frozenset[str], list[tuple[NumberRef, tuple[str, str | None, bool]]]] = {}
+        for ref in numbers:
+            value = ref.get()
+            reading = plain_number(number_token(value)) if is_number(value) else None
+            if reading is not None:
+                groups.setdefault(typed[ref.at], []).append((ref, (reading, _field(ref.path), True)))
+        hidden = 0
+        for before, found in groups.items():
+            stepped = self._step_values(
+                {place: SlotResult(place[0], [], True) for _, place in found}, SlotKind.TOOL_INPUT, session,
+                from_model=True, tool=None, path=None, typed=before, numbers_back=numbers_back,
+            )  # fmt: skip
+            for ref, place in found:
+                if (done := stepped.get(place)) is not None:
+                    written = json_number(done.text)
+                    ref.put(done.text if written is None else written)
+                    if blocks is not None:
+                        blocks.append((ref, done.text, tuple(done.replacements)))
+                    hidden += 1
+        return hidden
+
+    def _numbers_checked(self, prepared: Prepared, texts: Sequence[str]) -> tuple[str, ...]:
+        """Of ``texts``, the numbers of the tool calls the model wrote as objects in a request the gateway rewrote
+        (``BodyInspection.call_numbers``), those its final check reads as the body's other texts: all but those the last
+        step of masking wrote in it (``Prepared.number_blocks``) and those that are a card's or a phone's fake of the
+        vault written as its digits (``_fakes_digits``). Anything else of a card's or a phone's shape stops the request,
+        as it did in 0.18.0."""
+        if not texts:
+            return ()
+        written = {str(value) for ref, _, _ in prepared.number_blocks if (value := _number_at(ref)) is not None}
+        left = [text for text in texts if text not in written]
+        fakes = _fakes_digits(self.engine.vault, left) if left else set()
+        return tuple(text for text in left if text not in fakes)
+
+    def call(self, *, numbers_back: bool = False, upstream: str = "") -> Call:
+        """What ``mask_value`` notes of a request's texts, for ``settle`` once they are all masked; ``numbers_back``:
+        whether the calls of its answer put numbers back (``Call.numbers_back``); ``upstream``: the provider the
+        request goes to (``Call.upstream``)."""
+        return Call(self.engine.vault.version, numbers_back=numbers_back, upstream=upstream)
 
     def settle(self, call: Call) -> None:
         """Mask again the texts of a request that a later text of it made stale: the vault learnt a
@@ -2492,7 +3017,8 @@ class Mediator:
         had left in clear, whole or in part (an IBAN around a secret it masked). The texts new to the conversation are
         masked again, in place. One sent as it was kept is asked again whether it may leave so
         (``_leaves_as_it_left``): known to have left so in its conversation, it leaves as it left; otherwise, holding
-        in clear a value the vault knows now, it is masked anew, with every sight of it in the request."""
+        in clear a value the vault knows now, it is masked anew, with every sight of it in the request. Known to have
+        left so to the request's provider (``Call.upstream``): another one never had it."""
         refresh = getattr(self.engine.vault, "refresh", None)
         if refresh is not None:
             refresh()
@@ -2507,7 +3033,7 @@ class Mediator:
         for key, (session, again, sights) in call.kept.items():
             entries = []
             for left, done in sights:
-                entry = self._leaves_as_it_left(session, key, left, done.original)
+                entry = self._leaves_as_it_left(session, key, left, done.original, call.upstream)
                 if entry is None:
                     break
                 entries.append(entry)
@@ -2544,42 +3070,93 @@ class Mediator:
         call: Call | None = None,
         context: str = "",
         as_text: bool = False,
+        upstream: str = "",
+        typed: frozenset[str] | None = None,
+        numbers_back: bool = False,
     ) -> Masked:
         """Mask one text of a request (the proxy's slots, the plugin's items alike).
 
         A text its conversation sent before is sent again as it left, so that the provider's cache
         still holds it, even when the vault has learnt since a value it left in clear, once it is
-        known to have left so (``_leaves_as_it_left``); a text new to the conversation is masked with
-        what the vault knows now. A tool output holding more personal values than the dump guard
+        known to have left so to the same provider (``_leaves_as_it_left``); a text new to the conversation is masked
+        with what the vault knows now. A tool output holding more personal values than the dump guard
         allows is withheld. ``call`` notes the texts new to the conversation, which ``settle`` masks
         again when a later text of the request teaches the vault a value in them. ``context``: the text
         around it, which a fake drawn for a value in it must not hold (a key's, the other keys of its object).
         ``as_text``: masked as one text, a tool output that is a JSON document too, never value by value (an
         application's, whose positions are in the text it gets back). A session not ``kept`` (an application's call,
         which is no conversation) sends nothing again: none of its texts is kept as it left, and each is masked with
-        what the vault knows now.
+        what the vault knows now. ``upstream``: the provider the text goes to, with no ``call`` (one gives its own,
+        ``Call.upstream``). ``typed``: the ids of the values the person typed in clear before it (``Session.typed``
+        when not said), which the last step of masking leaves (``typed_before``). ``numbers_back``: whether the calls
+        of its request's answer put numbers back, with no ``call`` (one gives its own, ``Call.numbers_back``): a
+        reviewer masks a text again with the word its request was first masked with (``ReviewItem.numbers_back``,
+        ``LiveItem.numbers_back``), so that it never leaves a number in clear that the last step hid.
+
+        Each text ends with the last step of masking (``_step``: the vault's marks, design section 4), also one kept as
+        it left: a model's text is read so whatever it left as; a client's leaves as it left only where the step
+        writes nothing in it or the final check saw it leave so to its provider (P2), else it is masked anew.
         """
+        typed = session.typed if typed is None else typed
+        numbers_back = call.numbers_back if call is not None else numbers_back
+        # A tool call the model wrote, read value by value whatever it left as (``_step_kept``).
+        calls = from_model and kind == SlotKind.TOOL_INPUT and json_mode and not as_text
         # A text masked as one text is kept apart from the same text masked value by value (the keys of the texts kept
         # before stay as they were).
         flags = f"{int(from_model)}{int(keep_surrogates)}{int(json_mode)}{'t' if as_text else ''}"
         key = self._given_key(session, kind, value, path, tool, flags)
         given = None if extra or not session.kept else self.given.masked(key)
-        entry = self._leaves_as_it_left(session, key, given, value) if given is not None else None
+        provider = call.upstream if call is not None else upstream
+        stepped: Left | None = None
+        written: Callable[[Left], bool] | None = None
+        known: tuple[tuple[int, int, frozenset[str]], ...] = ()
+        if given is not None and not from_model:
+            # A client's text leaves as it left where the last step writes nothing in it, or where it left so (P2):
+            # asked again once a line of it is known since (records by line).
+            known = self.engine.known_lines(
+                value, session, kind, from_model=False, numbers=self.engine.hides_numbers(session, numbers_back)
+            )
+
+            def writes_in(left: Left) -> bool:
+                return (
+                    self._step_kept(left, value, kind, session, from_model, path, tool, typed, numbers_back) is not None
+                )
+
+            written = writes_in
+        entry = (
+            self._leaves_as_it_left(session, key, given, value, provider, written, known, numbers_back=numbers_back)
+            if given is not None
+            else None
+        )
         if entry is None:
             given = None  # a value the vault knows is in clear in it, whole or in part, and it never left so: anew
+        elif from_model and given is not None:  # a model's text: read for the marks whatever it left as
+            stepped = self._step_kept(given, value, kind, session, from_model, path, tool, typed, numbers_back, calls)
 
         def new() -> Masked:
             done = self._mask_new(
                 value, kind, session, report, from_model, path, tool, json_mode, keep_surrogates, extra, context,
-                as_text,
+                as_text, typed, numbers_back,
             )  # fmt: skip
             if session.kept:
-                self.given.keep(key, Left(done.text, tuple(done.replacements), done.exact))
+                kept = Left(done.text, tuple(done.replacements), done.exact)
+                self.given.keep(key, kept)
+                if call is not None:  # read once its request has left, as the next one reads it (``read_next``)
+                    call.ahead[key] = Ahead(
+                        kept, value, kind, session, from_model, path, tool, typed, numbers_back, calls
+                    )
             return self._guarded(done, kind, session)
 
         if given is None or entry is None:
             done = new()
         else:
+            if stepped is not None:  # kept as the step wrote it: the next request reads it written already
+                given = stepped
+                self.given.keep(key, given)
+                if call is not None:
+                    call.ahead[key] = Ahead(
+                        given, value, kind, session, from_model, path, tool, typed, numbers_back, calls
+                    )
             masked, replacements, exact = given.text, given.replacements, given.exact
             if keep_surrogates:
                 self.engine.adopt(session, value, self._masker(session))
@@ -2626,25 +3203,47 @@ class Mediator:
         message = "\x00".join((session.key, rules, kind.value, flags, path or "", tool or "", text)).encode()
         return hmac.new(self.engine.vault.cache_key, message, hashlib.sha256).digest()
 
-    def _leaves_as_it_left(self, session: Session, key: bytes, left: Left, original: str) -> tuple[int, bool] | None:
+    def _leaves_as_it_left(
+        self,
+        session: Session,
+        key: bytes,
+        left: Left,
+        original: str,
+        upstream: str,
+        written: Callable[[Left], bool] | None = None,
+        known: Sequence[tuple[int, int, frozenset[str]]] = (),
+        *,
+        numbers_back: bool = False,
+    ) -> tuple[int, bool] | None:
         """Whether a text its conversation sent before (``original``, as its client sends it) leaves again as it was
         kept (``left``): while it shows in clear no value the vault knows, whole or in part (``shows_known``: one learnt
         since around a value masked in it too, 0.10.2), or once the final check saw that very text leave in the
-        conversation. A JSON document masked value by value has its replacements' places inside its values, none in
-        ``original``: any value the vault knows in it has that asked. A text is kept as it is masked, before its request
-        leaves (it may never leave), and another process may have kept it again since, or someone who writes the store
-        written an older version back: one that never left must not bring a value masked since back in clear, nor leave
-        a value learnt since around one masked in it in clear in part. Nor, in an API key's vault, one that names an
-        entry the vault no longer holds (``Vault.forgot_any``): its value was forgotten by itself since (Task 11b), and
-        the text is masked anew, never sent with the old fake, which restores nothing, nor that entry shown to the
-        conversation again, which would name it in the conversation's record (Ruling 11b-R1); asked before the check of
-        the version, which such a forget heard elsewhere does not move. A person's Forget leaves the texts as they left
-        (review 11b's N2). Checked once per vault version, for the text read now. The values the kept text holds among
+        conversation to the provider it goes to now (``upstream``: a conversation that moves to another, from a model of
+        this computer to a cloud's, sends it none of the values learnt since in clear, N8). A record that names no
+        provider (0.18's) is none: the text is masked anew, once. A JSON document masked value by value has its
+        replacements' places inside its values, none in ``original``: any value the vault knows in it has that asked.
+        A text is kept as it is masked, before its request leaves (it may never leave), and another process may have
+        kept it again since, or someone who writes the store written an older version back: one that never left must
+        not bring a value masked since back in clear, nor leave a value learnt since around one masked in it in clear in
+        part. Nor, in an API key's vault, one that names an entry the vault no longer holds (``Vault.forgot_any``): its
+        value was forgotten by itself since (Task 11b), and the text is masked anew, never sent with the old fake, which
+        restores nothing, nor that entry shown to the conversation again, which would name it in the conversation's
+        record (Ruling 11b-R1); asked before the check of the version, which such a forget heard elsewhere does not
+        move. A person's Forget leaves the texts as they left (review 11b's N2). Checked once per vault version and
+        provider, for the text read now. The values the kept text holds among
         those its request's words found (an API key's vault, which keeps most of its values in its store) are brought
         into memory first, in whatever form the text was kept (``Vault.weigh``), and those it names, by their ids.
         A secret it shows in clear never leaves again, even from a text known to have left so: named in passing, then
         found by its key in a later text, it is masked anew in this one, once, rather than sent again on every request
         for the provider's cache (issue 21). A value of another class the provider holds already leaves as it left.
+
+        ``written``: whether the last step of masking writes a marked value's fake in it (a client's text, P2): then it
+        leaves as it left only where the final check saw it leave so to that provider, the first message sent again as
+        it was, the provider's cache holding; else it is masked anew. Checked again once the marks moved too, or its
+        known lines (``known``: ``Engine.known_lines``, a line recorded since), or for the other word of its request on
+        numbers (``numbers_back``: whether its calls put numbers back, ``Call.numbers_back``), which decides what the
+        step hides of the numbers a client writes (design section 4's (*) rule), or once its history is said unread
+        (``Session.history_unread``: a tool's result then read for the vault's amounts).
 
         Returns its entry when it leaves as it left (the vault version it was checked at, whether it shows a known
         value in clear), None when it does not: what ``_history_allowed`` reads, its keyed mark made once (P2-8)."""
@@ -2654,10 +3253,24 @@ class Mediator:
         if named and vault.forgot_any(named):  # those out of memory brought back first: it moves the version
             return None
         version = vault.version  # first: a value learnt while it is checked has it checked again
-        mark = hmac.new(vault.cache_key, b"L\x00" + key + left.text.encode(), hashlib.sha256).digest()
+        named_upstream = upstream.encode()  # its provider too: the record it reads names one
+        # The marks' count, the step's gate, the request's word on numbers and whether the conversation's history is
+        # unread it was read at, where it was asked of the last step: a mark made since, the gate opened since (a strict
+        # value shown to the conversation), the other word (what the step hides of a client's numbers, the (*) rule) or
+        # a history said unread since (a tool's result then read for the vault's amounts) reads it again.
+        step_read = (
+            f"{vault.marks_count}:{int(self.engine.step_open(session))}:{int(numbers_back)}"
+            f":{int(session.history_unread)}"
+        )
+        marks = (step_read if written is not None else "").encode()
+        marks += (_known_tag(known) if written is not None else "").encode() + b"\x00"
+        message = b"L\x00" + key + len(named_upstream).to_bytes(4, "big") + named_upstream + marks + left.text.encode()
+        mark = hmac.new(vault.cache_key, message, hashlib.sha256).digest()
         cached = self._as_it_left.get(mark)
         if cached is not None and cached[0] == version:
             return cached
+        if written is not None and written(left) and not self.verifier.sent(session.key, left.text, upstream):
+            return None  # a value given back since is in clear in it, and it never left so to this provider (P2)
         masker = self._masker(session)
         secret: bool | None = None  # whether a secret shows in clear in what it leaves as, read once
         if left.exact:
@@ -2665,7 +3278,7 @@ class Mediator:
             shown, secret = bool(classes), EntityClass.SECRET in classes
         else:  # a JSON document masked value by value: its replacements place no value in ``original``
             shown = masker.known_outside(original, ())
-        if shown and not self.verifier.sent(session.key, left.text):
+        if shown and not self.verifier.sent(session.key, left.text, upstream):
             return None
         # A JSON document masked value by value is asked of what leaves, its kept text: its ``original`` holds every
         # secret masked in it too, and asked so it would be masked anew on every request (the security review of
@@ -2675,6 +3288,378 @@ class Mediator:
         entry = (version, bool(shown))
         self._as_it_left.put(mark, entry)
         return entry
+
+    def _step(
+        self,
+        result: SlotResult,
+        kind: SlotKind,
+        session: Session,
+        *,
+        from_model: bool,
+        tool: str | None,
+        path: str | None,
+        field: str | None,
+        number: bool,
+        typed: frozenset[str],
+        numbers_back: bool,
+        original: str = "",
+    ) -> SlotResult:
+        """``result`` through the last step of masking (``Engine.given_back``), what it read of the same text before
+        kept (``_stepped``): read with the same marks' count, the text is written as it was, read no more; once the
+        count moved, read again whole, each place it wrote in before keeping its entry (design section 4, "Kept").
+        Kept by the conversation (and, where it reads a conversation's integers or the rest, by its entries marked:
+        ``Engine.step_conversation``), where the text sits, whether the step's gate is open, whether the request's calls
+        put numbers back (``numbers_back``: what the step hides of a client's numbers, design section 4's (*) rule),
+        whether the conversation's history is unread (``Session.history_unread``: a tool's result then read for the
+        vault's amounts), the ids typed before it, the rules, the known lines of ``original`` (the text as its client
+        sent it: ``Engine.known_lines``), the places of Latet's own replacements and the text: whatever changes what
+        the step reads keys it."""
+        vault = self.engine.vault
+        if not result.text or not session.kept or not vault.marks_on or len(vault.marks) == 0:
+            return result
+        gated = self.engine.step_open(session)
+        scope = self.engine.scope(session)
+        both = not from_model and self.engine.hides_numbers(session, numbers_back)
+        unread = session.history_unread
+        of_vault, of_conversation = step.kinds_read(
+            kind, from_model=from_model, number=number, gated=gated, digits=True, recalled=result.recalled, both=both,
+            unread=unread,
+        )  # fmt: skip
+        if not _may_be_read(of_vault | of_conversation, result.text):
+            return result  # nothing the step reads can be in it: neither keyed nor read (``_may_be_read``)
+        resumed = self.engine.step_resumed(session)
+        known = (
+            self.engine.known_lines(original, session, kind, from_model=from_model, numbers=both)
+            if original and not number and not result.recalled
+            else ()
+        )
+        where = _framed(
+            session.key, kind.value,
+            f"{int(from_model)}{int(number)}{int(gated)}{int(result.recalled)}{int(resumed)}{int(numbers_back)}"
+            f"{int(unread)}",
+            field or "", path or "", tool or "", f"{self.engine.rules_version}|{scope.key if scope else ''}",
+            ",".join(sorted(typed)), str(self.engine.step_conversation(session) if of_conversation else -1),
+            _known_tag(known), _own_places(result), result.text,
+        )  # fmt: skip
+        key = hmac.new(vault.cache_key, b"S\x00" + where.encode("utf-8", "surrogatepass"), hashlib.sha256).digest()
+        count = vault.marks_count  # first: a mark made while it is read has it read again
+        kept = self._stepped.get(key)
+        if kept is not None and kept[0] == count and not kept[1]:
+            return result  # read with these marks, and nothing written in it
+        done = self.engine.given_back(
+            result, kind, session, from_model=from_model, tool=tool, path=path, field=field, number=number,
+            typed=typed, numbers_back=numbers_back, chosen=kept[1] if kept is not None else None,
+            read=kept is None or kept[0] != count, known=known,
+        )  # fmt: skip
+        self._stepped.put(key, (count, done.chosen))
+        return done
+
+    def _kept_key(
+        self,
+        left: Left,
+        kind: SlotKind,
+        session: Session,
+        from_model: bool,
+        path: str | None,
+        tool: str | None,
+        typed: frozenset[str],
+        numbers_back: bool,
+        calls: bool,
+        *,
+        gated: bool,
+        numbers: bool,
+        both: bool,
+    ) -> tuple[bytes, int, bool]:
+        """Where ``_step_kept`` keeps (``_stepped``, K) that it read a kept text value by value with the marks of a
+        count and wrote nothing in it, or, for a text asked before it was parsed, that the step reads none of its values
+        (``_may_be_read``); the marks' count now; and whether it is kept so at that count: read again, it is not parsed.
+        A keyed hash of the text and of what decides what the step reads of its values (the request's word on numbers
+        too, and whether the conversation's history is unread), as ``_step`` keeps a text's (``_step_values`` keeps the
+        places' own reading, which needs the document parsed), and of what decides that it is read value by value
+        (``left.exact`` with ``calls`` and what decides ``both``: an exact text not read as a model's call is read so
+        where it is a JSON document, which the text decides). Its known lines are none of it: a document read value by
+        value is never read for them."""
+        vault = self.engine.vault
+        scope = self.engine.scope(session)
+        flags = (
+            f"{int(from_model)}{int(gated)}{int(self.engine.step_resumed(session))}{int(numbers_back)}"
+            f"{int(session.history_unread)}{int(numbers)}{int(calls)}{int(left.exact)}"
+        )
+        where = _framed(
+            session.key, kind.value, flags, path or "", tool or "",
+            f"{self.engine.rules_version}|{scope.key if scope else ''}", ",".join(sorted(typed)),
+            str(self.engine.step_conversation(session) if from_model or both else -1), left.text,
+        )  # fmt: skip
+        key = hmac.new(vault.cache_key, b"K\x00" + where.encode("utf-8", "surrogatepass"), hashlib.sha256).digest()
+        count = vault.marks_count  # first: a mark made while it is read has it read again
+        kept = self._stepped.get(key)
+        return key, count, kept is not None and kept[0] == count
+
+    def _step_kept(
+        self,
+        left: Left,
+        original: str,
+        kind: SlotKind,
+        session: Session,
+        from_model: bool,
+        path: str | None,
+        tool: str | None,
+        typed: frozenset[str],
+        numbers_back: bool,
+        calls: bool = False,
+    ) -> Left | None:
+        """A text kept as it left (``given``; ``original``, as its client sends it), through the last step of masking:
+        as it is now, where the step writes a marked value's fake in it, None where it writes nothing. A JSON document
+        masked value by value is read value by value (its replacements hold no places in it: Latet's own fakes there are
+        the conversation's, which the step never reads). ``calls``: a tool call the model wrote, a JSON document read
+        value by value even where it left as it came, its every number read as ``_mask_new`` reads it (its plain value)
+        and written in its token's place: read as one text, a number of it would take a fake laid out as a text's
+        (`8.812,40`), which no JSON holds."""
+        vault = self.engine.vault
+        if not session.kept or not vault.marks_on or len(vault.marks) == 0:
+            return None
+        # Its own fakes are the conversation's, which the step never reads: shown first (once it is known that none of
+        # their entries was forgotten since, ``_leaves_as_it_left``, which asks this after it).
+        self.engine.show(session, (r.entity_id for r in left.replacements if r.entity_id))
+        # What the step hides of a client's numbers (the (*) rule, ``Engine.hides_numbers``), asked once. A tool's
+        # result whose numbers the one test of both sides reads: a JSON document of it is read value by value, its
+        # numbers too, each written in its place as a number (read as one text, a number of it would take a fake laid
+        # out as a text's, `9,974.76`, which no JSON holds).
+        hides = not from_model and self.engine.hides_numbers(session, numbers_back)
+        both = kind == SlotKind.TOOL_RESULT and hides
+        gated: bool | None = None  # the step's gate, asked once: nothing below moves it
+        numbers: bool | None = None  # whether its rules read a JSON document's numbers
+        keyed: tuple[bytes, int] | None = None  # its key and the marks' count, asked before it is parsed
+        if (
+            left.exact
+            and not calls
+            and both
+            and len(left.text) > KEYED_BEFORE_PARSED
+            and _OPENS_DOCUMENT.match(left.text) is not None
+        ):
+            # A long text whose way of reading its parse decides: asked first whether it was read value by value with
+            # these marks, nothing written (its key names the way: ``left.exact``, ``calls``, what decides ``both``, and
+            # the text, of which the parse's answer is a function), so that it is not parsed again.
+            gated = self.engine.step_open(session)
+            numbers = self.engine.json_numbers(session, kind, tool, path)
+            key, count, read = self._kept_key(left, kind, session, from_model, path, tool, typed, numbers_back, calls,
+                                              gated=gated, numbers=numbers, both=both)  # fmt: skip
+            if read:
+                return None  # read with these marks, and nothing written in it
+            keyed = key, count
+        if left.exact and not (calls or (both and _json_document(left.text))):
+            done = self._step(
+                SlotResult(left.text, list(left.replacements), True), kind, session, from_model=from_model, tool=tool,
+                path=path, field=None, number=False, typed=typed, numbers_back=numbers_back, original=original,
+            )  # fmt: skip
+            return None if done.text == left.text else Left(done.text, tuple(done.replacements), True)
+        if not self.engine.step_reads(session):
+            return None  # the step reads nothing of it (``_step_values``): not even parsed
+        if gated is None:
+            gated = self.engine.step_open(session)
+        read_for = _kept_kinds(kind, from_model, gated, hides, session.history_unread)
+        if not _may_be_read(read_for, left.text, vault.marks, document=True):
+            if keyed is not None:
+                # Asked before it was parsed: kept so, as a reading that wrote nothing, so that it is not parsed again.
+                # K names what this answer reads: the text, the marks' count, and what chose the kinds read.
+                self._stepped.put(keyed[0], (keyed[1], ()))
+            return None  # nothing the step reads can be in any of its values: not even parsed (``_may_be_read``)
+        if numbers is None:
+            numbers = self.engine.json_numbers(session, kind, tool, path)
+        walked = numbers or calls or both
+        digits_only = both and not gated  # a tool's numbers read for digits alone
+        if keyed is None:
+            key, count, read = self._kept_key(left, kind, session, from_model, path, tool, typed, numbers_back, calls,
+                                              gated=gated, numbers=numbers, both=both)  # fmt: skip
+            if read:
+                return None  # read with these marks, and nothing written in it
+        else:
+            key, count = keyed
+        values: dict[tuple[str, str | None, bool], SlotResult] = {}  # its values and keys, as ``_mask_new`` reads them
+
+        def plainly(text: str, number: bool, key: str | None) -> bool:
+            # A model's call's number, whatever field holds it, and a tool's that its rules do not read: by its plain
+            # value, as ``_mask_new`` reads it (a tool's ``_short_number`` holds none the step reads).
+            return number and (
+                calls or (both and (key is None or not numbers) and not _short_number(text, digits_only))
+            )
+
+        def collect(text: str, key_path: str, number: bool) -> str:
+            key = _field(key_path)
+            if plainly(text, number, key):
+                if (reading := plain_number(text)) is not None:
+                    values.setdefault((reading, key, True), SlotResult(reading, [], True))
+                return text
+            if number and (key is None or not numbers):
+                return text  # a wrapper's number, or one no rule reads (nor the step, where it is too short)
+            if key is None and kind == SlotKind.TOOL_RESULT and _json_document(text):
+                return map_json_values(text, collect, walked, named)
+            values.setdefault((text, key, number), SlotResult(text, [], True))
+            return text
+
+        def named(key: str, _inside: str, _others: str) -> str:
+            values.setdefault((key, None, False), SlotResult(key, [], True))
+            return key
+
+        map_json_values(left.text, collect, walked, named)
+        stepped = self._step_values(
+            values, kind, session, from_model=from_model, tool=tool, path=path, typed=typed, numbers_back=numbers_back
+        )
+        if not stepped:
+            self._stepped.put(key, (count, ()))
+            return None
+        added: list[Replacement] = []
+
+        def written(text: str, key: str | None, number: bool) -> str:
+            done = stepped.get((text, key, number))
+            if done is None:
+                return text
+            added.extend(done.replacements)
+            return done.text
+
+        def leaf(text: str, key_path: str, number: bool) -> str:
+            key = _field(key_path)
+            if plainly(text, number, key):
+                reading = plain_number(text)
+                return text if reading is None or (reading, key, True) not in stepped else written(reading, key, True)
+            if number and (key is None or not numbers):
+                return text
+            if key is None and kind == SlotKind.TOOL_RESULT and _json_document(text):
+                return map_json_values(text, leaf, walked, name, in_place=calls or both)
+            return written(text, key, number)
+
+        def name(key: str, _inside: str, _others: str) -> str:
+            return written(key, None, False)
+
+        # A tool's result whose numbers the one test of both sides reads is written in place too (``_mask_new``).
+        text = map_json_values(left.text, leaf, walked, name, in_place=calls or both)
+        return None if text == left.text else Left(text, (*left.replacements, *added), False)
+
+    def _step_values(
+        self,
+        values: Mapping[tuple[str, str | None, bool], SlotResult],
+        kind: SlotKind,
+        session: Session,
+        *,
+        from_model: bool,
+        tool: str | None,
+        path: str | None,
+        typed: frozenset[str],
+        numbers_back: bool,
+    ) -> dict[tuple[str, str | None, bool], SlotResult]:
+        """The last step of masking on the values and keys of a JSON document, each as masked (``values``: by its text,
+        its field and whether it is a number's place), read at once (``Engine.given_back_many``: one reading of the
+        marks, which costs what the document holds, not the count of its values), what it read kept by the document
+        (``_stepped_values``) as ``_step`` keeps a text's, by the request's word on numbers too (``numbers_back``), and
+        whether the conversation's history is unread (``Session.history_unread``).
+        Those it writes in, as they are now; none where it writes in none."""
+        vault = self.engine.vault
+        if not values or not session.kept or not vault.marks_on or len(vault.marks) == 0:
+            return {}
+        if not self.engine.step_reads(session):
+            return {}
+        gated = self.engine.step_open(session)
+        both = not from_model and self.engine.hides_numbers(session, numbers_back)
+        unread = session.history_unread
+        read: dict[tuple[bool, bool], tuple[frozenset[MarkKind], frozenset[MarkKind], frozenset[MarkKind]]] = {}
+
+        def kinds(number: bool, recalled: bool) -> tuple[frozenset[MarkKind], frozenset[MarkKind], frozenset[MarkKind]]:
+            # The vault's kinds, the conversation's, and both as one.
+            found = read.get((number, recalled))
+            if found is None:
+                of_vault, of_conversation = step.kinds_read(
+                    kind, from_model=from_model, number=number, gated=gated, digits=True, recalled=recalled,
+                    both=both, unread=unread,
+                )  # fmt: skip
+                found = read[number, recalled] = (of_vault, of_conversation, of_vault | of_conversation)
+            return found
+
+        places: list[tuple[tuple[str, str | None, bool], SlotResult]] = []  # those the step reads
+        numbers: list[int] = []  # of them, a tool's numbers, those the one test of both sides reads (``both``)
+        digits_only = both and not gated  # a tool's numbers read for a phone's or a card's digits alone
+        for place, result in values.items():
+            if not result.text or not _may_be_read(kinds(place[2], result.recalled)[2], result.text):
+                continue  # nothing the step reads can be in it (``_may_be_read``)
+            if both and place[2]:
+                if _written_whole(result):
+                    continue  # a rule's fake, written whole: the step never reads what Latet wrote
+                if digits_only and _digits(result.text) < DIGITS_SHORTEST:
+                    continue  # no phone's or card's digits in it
+                numbers.append(len(places))
+            places.append((place, result))
+        if numbers:
+            # A tool's numbers: those that hold a marked value alone (``Engine.marked_in``), as the step would find;
+            # most hold none (a price, a count), and each read by the step costs it as much as a string.
+            recalled = {places[i][1].recalled for i in numbers}
+            asked = frozenset().union(*(kinds(True, r)[2] for r in recalled))
+            marked = self.engine.marked_in([places[i][1].text for i in numbers], asked)
+            if len(marked) < len(numbers):
+                dropped = {i for at, i in enumerate(numbers) if at not in marked}
+                places = [entry for i, entry in enumerate(places) if i not in dropped]
+        if not places:
+            return {}
+        scope = self.engine.scope(session)
+        # A client's text is read for the conversation's values only where the one test of both sides reads it.
+        of_conversation = (from_model or both) and any(kinds(place[2], result.recalled)[1] for place, result in places)
+        where = _framed(
+            session.key, kind.value,
+            f"{int(from_model)}{int(gated)}{int(self.engine.step_resumed(session))}{int(numbers_back)}{int(unread)}",
+            path or "", tool or "",
+            f"{self.engine.rules_version}|{scope.key if scope else ''}", ",".join(sorted(typed)),
+            str(self.engine.step_conversation(session) if of_conversation else -1),
+            *(
+                part
+                for (_, field, number), result in places
+                for part in (f"{field or ''}|{int(number)}{int(result.recalled)}", _own_places(result), result.text)
+            ),
+        )  # fmt: skip
+        key = hmac.new(vault.cache_key, b"V\x00" + where.encode("utf-8", "surrogatepass"), hashlib.sha256).digest()
+        count = vault.marks_count  # first: a mark made while it is read has it read again
+        kept = self._stepped_values.get(key)
+        if kept is not None and kept[0] == count and not kept[1]:
+            return {}  # read with these marks, and nothing written in it
+        chosen: dict[int, list[Choice]] = {}
+        for index, start, end, entity_id in kept[1] if kept is not None else ():
+            chosen.setdefault(index, []).append((start, end, entity_id))
+        done = self.engine.given_back_many(
+            [(result, field, number) for (_, field, number), result in places], kind, session,
+            from_model=from_model, tool=tool, path=path, typed=typed, numbers_back=numbers_back,
+            chosen=chosen or None, read=kept is None or kept[0] != count,
+        )  # fmt: skip
+        choices = tuple((index, *choice) for index, result in enumerate(done) for choice in result.chosen)
+        self._stepped_values.put(key, (count, choices))
+        return {place: new for (place, old), new in zip(places, done, strict=True) if new is not old}
+
+    def typed_before(
+        self, session: Session, slots: Sequence[tuple[str, SlotKind, bool]], numbers_back: bool = False
+    ) -> list[frozenset[str]]:
+        """The ids each of a request's texts (``slots``: text, kind, from the model) is given as typed in clear before
+        it (design section 4, "And it stays from there on"): those a person's text of the request holds in clear
+        (``Engine.typed_in``) for each text after it; and those the conversation kept from earlier requests
+        (``Session.typed``: one that does not send its history, the Responses API's `previous_response_id`, the
+        plugin's), but for those a person's text of this request types, which hold only after it: what came before
+        that text does not change. The new ones are kept with the conversation (``Conversations.update``).
+        ``numbers_back``: whether the calls of its answer put numbers back (``Call.numbers_back``): an amount the last
+        step hides in a known line of a person's text is none they typed in clear (``Engine.typed_in``)."""
+        persons = {
+            at: text
+            for at, (text, kind, from_model) in enumerate(slots)
+            if kind == SlotKind.USER_TEXT and not from_model and text
+        }
+        if not persons or not session.kept or not self.engine.step_open(session):
+            return [session.typed] * len(slots)
+        found = {at: self.engine.typed_in(text, session, numbers_back) for at, text in persons.items()}
+        here = frozenset().union(*found.values())
+        running = session.typed - here
+        out = []
+        for at in range(len(slots)):
+            out.append(running)
+            running = running | found.get(at, frozenset())
+        new = here - session.typed
+        if new:
+            session.typed = session.typed | new  # replaced whole, never changed in place
+            self.engine.conversations.update(session, typed=new)
+        return out
 
     def _history_allowed(self, entry: tuple[int, bool]) -> bool:
         """Whether a text that leaves as it left (its entry, ``_leaves_as_it_left``'s) does so holding a value in clear
@@ -2695,6 +3680,8 @@ class Mediator:
         extra: Sequence[ExtraValue],
         context: str = "",
         as_text: bool = False,
+        typed: frozenset[str] = frozenset(),
+        numbers_back: bool = False,
     ) -> Masked:
         """Mask a text new to its conversation, with what the vault knows now.
 
@@ -2704,25 +3691,47 @@ class Mediator:
         in the values before it too, as in every later text. Its strings and keys are read ahead by the
         local name model, at once (``_read_ahead``): one it cannot read in ``DOCUMENT_READ_SECONDS`` is
         withheld, never sent with what the model would have found there in clear.
+
+        Each text masked here ends with the last step of masking (``_step``), a JSON document's value by value, where
+        Latet's own fakes can be told (``number``: a JSON number's place); ``Engine._frozen`` keeps it without that
+        step. ``typed``: the ids the person typed in clear before it; ``numbers_back``: whether the calls of its answer
+        put numbers back (``Call.numbers_back``).
+
+        A tool call the model wrote (a ``TOOL_INPUT`` document from the model) has every number read by the last step,
+        at every depth, a wrapper's key, `metadata` and the top level included, as its plain value (``plain_number``:
+        `4500.0` and `4.5e3` are one, an amount by its token; `4500` an integer), once its rules masked it not (strict
+        data mode, a field rule); a number it hides is written in its token's place as the number the step wrote, the
+        rest of the document as the client wrote it, byte for byte, where its strings and keys are
+        (``map_json_values``'s ``in_place``).
         """
         replacements: list[Replacement] = []
         fresh = False
-        results: dict[tuple[str, str | None], SlotResult] = {}  # the texts masked here, with their keys
+        results: dict[tuple[str, str | None, bool], SlotResult] = {}  # the texts masked here, with their keys
         around: dict[tuple[str, str | None], str] = {}  # a key's context, the other keys of its object
 
-        def masking(text: str, key: str | None, again: bool = False) -> SlotResult:
-            return self.engine.mask_text(
+        whole = True  # a text read by the last step as it is masked; a JSON document's values once all are masked
+
+        def masking(text: str, key: str | None, again: bool = False, number: bool = False) -> SlotResult:
+            result = self.engine.mask_text(
                 text, kind, session, from_model, path, report, keep_surrogates, tool=tool, field=key, extra=extra,
                 again=again, context=around.get((text, key), context),
             )  # fmt: skip
+            if not whole:
+                return result
+            return self._step(
+                result, kind, session, from_model=from_model, tool=tool, path=path, field=key, number=number,
+                typed=typed, numbers_back=numbers_back, original=text,
+            )  # fmt: skip
 
-        def mask(text: str, key: str | None = None, shown: str | None = None, others: str = "") -> str:
+        def mask(
+            text: str, key: str | None = None, shown: str | None = None, others: str = "", number: bool = False
+        ) -> str:
             nonlocal fresh
-            result = results.get((text, key))
+            result = results.get((text, key, number))
             if result is None:
                 if others:
                     around[text, key] = others
-                result = results[text, key] = masking(text, key)
+                result = results[text, key, number] = masking(text, key, number=number)
                 fresh = fresh or not result.cached
             if key is None or shown is None or shown == key:
                 replacements.extend(result.replacements)
@@ -2732,7 +3741,31 @@ class Mediator:
 
         exact = True
         if not as_text and (json_mode or (kind == SlotKind.TOOL_RESULT and _json_document(value))):
+            whole = False
             numbers = self.engine.json_numbers(session, kind, tool, path)
+            call = from_model and kind == SlotKind.TOOL_INPUT  # a model's call: its bytes kept but where it hides
+            calls = call and self.engine.step_reads(session)  # and its every number read by the last step
+            # A tool's result whose numbers the one test of both sides reads (``Engine.hides_numbers``): those its rules
+            # do not read, by their plain value too.
+            both = (
+                kind == SlotKind.TOOL_RESULT
+                and not from_model
+                and self.engine.hides_numbers(session, numbers_back)
+                and self.engine.step_reads(session)
+            )
+            # Written in place too: a number the step hides there leaves as the fake the one test of both sides asked
+            # of (`2145.10`), never as Python's float writes it again (`2145.1`), which a call written as a text could
+            # not put back (condition 6). So does a tool's result whose numbers its rules mask (strict data mode, a
+            # field rule), mark or none: its fake as drawn, whether the vault holds a mark yet or not.
+            in_place = call or both or (numbers and kind == SlotKind.TOOL_RESULT)
+            walked = numbers or calls or both  # the numbers its rules read, or the last step does
+            digits_only = both and not self.engine.step_open(session)  # a tool's numbers read for digits alone
+            # A tool's number its rules do not read, too short for the one test of both sides to read: ``leaf`` gives
+            # it back as it is, so it is not asked (0.19.0's Task 16C: 2,500 numbers of the 200-call request).
+            short: Callable[[str], bool] | None = (
+                (lambda text: _short_number(text, digits_only)) if both and not calls and not numbers else None
+            )
+            readings: dict[tuple[str, str | None, bool], SlotResult] = {}  # its numbers, by their plain value
             sent: dict[str, str] = {}  # a path with a key masked in it, as it is sent
             # Each path asked, as it is sent: read once for every value under it (a path is the same string for each),
             # as a path is made once, never at a cost of its length for each value.
@@ -2761,14 +3794,35 @@ class Mediator:
             def leaf(text: str, key_path: str, number: bool) -> str:
                 # Its field, cut from the path once for every value under it (the same string each time).
                 key = document.once(("field", key_path), lambda: _field(key_path))
-                if number and key is None:
-                    return text  # the numbers of a wrapper (exit code, duration) are not data
+                if number and (key is None or not numbers):
+                    # The numbers of a wrapper (exit code, duration) are not data, but in a model's call, where any is
+                    # read by the last step; a model's call's number its rules do not read, too; and a tool's, where
+                    # the one test of both sides reads them (``_short_number``: none it reads).
+                    return call_number(text, key) if calls or (both and not _short_number(text, digits_only)) else text
                 if key is None and kind == SlotKind.TOOL_RESULT and _json_document(text):
-                    return map_json_values(text, leaf, numbers, name)  # JSON in the tool's own text (MCP)
+                    # JSON in the tool's own text
+                    return map_json_values(text, leaf, walked, name, in_place=in_place, kept_number=short)
                 at = sent_path(key_path) if key is not None and sent else key_path
                 if at is key_path:
-                    return mask(text, key)
-                return mask(text, key, document.once(("sent field", at), lambda: _field(at)))
+                    masked = mask(text, key, number=number)
+                else:
+                    masked = mask(text, key, document.once(("sent field", at), lambda: _field(at)), number=number)
+                return call_number(text, key) if number and calls and masked == text else masked
+
+            def call_number(text: str, key: str | None) -> str:
+                # A number of a model's call, read by the last step as its plain value: as written until the step
+                # wrote in it, then as it wrote it.
+                reading = plain_number(text)
+                if reading is None:
+                    return text  # NaN, an infinity
+                result = readings.get((reading, key, True))
+                if result is None:
+                    readings[reading, key, True] = SlotResult(reading, [], True)
+                    return text
+                if result.text == reading:
+                    return text
+                replacements.extend(result.replacements)
+                return result.text
 
             # What a path costs is read once for the document: each value costs what it holds, not its key's length.
             masker = self._masker(session)
@@ -2781,24 +3835,46 @@ class Mediator:
                         report.degraded.append("ner")
                         return Masked(unread_notice(count, DOCUMENT_READ_SECONDS), [], True, True, True, value)
                 version = self.engine.vault.version
-                masked = map_json_values(value, leaf, numbers, name)
+                masked = map_json_values(value, leaf, walked, name, in_place=in_place, kept_number=short)
                 if self.engine.vault.version != version:
                     # A value masked before a later one taught the vault a value in it, or around a value masked in it,
                     # is masked again, one from the cache too, a key as a value: an output sent before leaves again as
                     # it left (``given``).
                     stale = [
-                        pair
-                        for pair, result in results.items()
-                        if shows_known(masker, pair[0], result.text, result.replacements)
+                        place
+                        for place, result in results.items()
+                        if shows_known(masker, place[0], result.text, result.replacements)
                     ]
-                    for text, key in stale:
-                        results[text, key] = masking(text, key, again=True)
+                    for text, key, number in stale:
+                        results[text, key, number] = masking(text, key, again=True, number=number)
                     if stale:
                         fresh = True
                         replacements.clear()
                         sent.clear()
                         asked.clear()
-                        masked = map_json_values(value, leaf, numbers, name)
+                        masked = map_json_values(value, leaf, walked, name, in_place=in_place, kept_number=short)
+                # The last step of masking on its values and keys, read at once; written again where it wrote in one.
+                # A model's call's numbers are read as their plain values alone (``readings``), never as the rules'
+                # texts (Python's `4500.0`, of another kind than the plain `4500`); a tool's that its rules do not read
+                # too, beside those they do.
+                read = (
+                    {**{p: r for p, r in results.items() if not p[2]}, **readings}
+                    if calls
+                    else {**results, **readings}
+                    if readings
+                    else results
+                )
+                stepped = self._step_values(
+                    read, kind, session, from_model=from_model, tool=tool, path=path, typed=typed,
+                    numbers_back=numbers_back,
+                )  # fmt: skip
+                if stepped:
+                    for place, new in stepped.items():
+                        (readings if place in readings else results)[place] = new
+                    replacements.clear()
+                    sent.clear()
+                    asked.clear()
+                    masked = map_json_values(value, leaf, walked, name, in_place=in_place, kept_number=short)
             exact = masked == value  # offsets are inside the decoded values
         else:
             masked = mask(value)
@@ -2884,6 +3960,7 @@ class Mediator:
         current: bool = True,
         image: ImageWork | None = None,
         left: Callable[[str], bool] | None = None,
+        numbers_back: bool = False,
     ) -> ReviewItem | None:
         """What the reviewer is to read of one masked text, never the model's own text: a text masked now, and one that
         is not (kept from an earlier request, or found in the engine's cache) when the reviewer holds no answer for it,
@@ -2917,7 +3994,9 @@ class Mediator:
         if not done.fresh and known is not None and (left is None or left(done.text)):
             return None  # reviewed when it was first sent, and it left so: what it found is masked already
         view = self.review_view(text, masker)
-        item = ReviewItem(index, done.original, kind, tool, path, json_mode, view, inline, done.text, known)
+        item = ReviewItem(
+            index, done.original, kind, tool, path, json_mode, view, inline, done.text, known, numbers_back=numbers_back
+        )
         if work is not None:
             item.image = work
             if known is None and self.vision is not None:
@@ -2929,7 +4008,12 @@ class Mediator:
                 item.picture = Picture(work.key, url) if url else None
         return item
 
-    def _review_items(self, session: Session, slots: list[SlotRef], done: list[Masked]) -> list[ReviewItem]:
+    def _review_items(
+        self, session: Session, slots: list[SlotRef], done: list[Masked], upstream: str, numbers_back: bool
+    ) -> list[ReviewItem]:
+        """What the reviewer is to read of a request's texts (``review_item``), going to ``upstream``: a text left so
+        to that provider (``Verifier.sent``) is not read again. ``numbers_back``: the request's word on numbers
+        (``Prepared.numbers_back``), kept on each item for its masking again."""
         config = self.review_config(session)
         if config is None:
             return []
@@ -2941,12 +4025,12 @@ class Mediator:
             -1 if config.budget_ms is None else max((i for i, s in enumerate(slots) if s.from_model), default=-1)
         )
         items = []
-        left = partial(self.verifier.sent, session.key)
+        left = partial(self.verifier.sent, session.key, upstream=upstream)
         for i, (slot, masked) in enumerate(zip(slots, done, strict=True)):
             image = slot.container if isinstance(slot.container, ImageWork) else None
             item = self.review_item(
                 config, masker, i, slot.kind, masked, tool=slot.tool, path=slot.source, json_mode=slot.mode == "json",
-                from_model=slot.from_model, current=i > last_model, image=image, left=left,
+                from_model=slot.from_model, current=i > last_model, image=image, left=left, numbers_back=numbers_back,
             )  # fmt: skip
             if item is not None:
                 items.append(item)
@@ -3005,10 +4089,11 @@ class Mediator:
         as_text: bool = False,
     ) -> Masked:
         """``item`` masked again with what the reviewer found in it; later turns send it the same way. ``as_text``: as
-        ``mask_value`` takes it, the way the item was first masked."""
+        ``mask_value`` takes it, the way the item was first masked; its request's word on numbers too
+        (``ReviewItem.numbers_back``), so that the last step hides every number of it it hid then."""
         return self.mask_value(
             item.original, item.kind, session, report, path=item.path, tool=item.tool, json_mode=item.json_mode,
-            keep_surrogates=keep, extra=[f.extra() for f in findings], as_text=as_text,
+            keep_surrogates=keep, extra=[f.extra() for f in findings], as_text=as_text, numbers_back=item.numbers_back,
         )  # fmt: skip
 
     def failure(self, config: LlmReview, kinds: Sequence[str], why: str, limit: str | None = None) -> str | None:
@@ -3080,7 +4165,10 @@ class Mediator:
             return
         if not waiting(prepared.unknown_members, prepared.new_parts) or prepared.waiting():
             return  # reviewed as its preparation said; or still waiting, shown to no reviewer
-        prepared.reviews = self._review_items(session, [slot for slot, _, _ in prepared.pending], prepared.masked)
+        prepared.reviews = self._review_items(
+            session, [slot for slot, _, _ in prepared.pending], prepared.masked, _provider(prepared),
+            prepared.numbers_back,
+        )  # fmt: skip
 
     async def review_prepared(self, prepared: Prepared) -> Prepared:
         """The local reviewer on a masked request: inline items before it leaves, the rest after."""
@@ -3123,6 +4211,11 @@ class Mediator:
         )
 
     def _apply_review_changes(self, prepared: Prepared, config: LlmReview, answers: dict[int, Answer]) -> None:
+        """``_reviewed_changes``, the known lines of the texts masked again asked at once (``lines_of``)."""
+        with self.engine.reading_lines(self.lines_of(prepared.reviews)):
+            self._reviewed_changes(prepared, config, answers)
+
+    def _reviewed_changes(self, prepared: Prepared, config: LlmReview, answers: dict[int, Answer]) -> None:
         session = prepared.session
         assert session is not None
         masker = self._masker(session)
@@ -3204,14 +4297,19 @@ class Mediator:
         path: str | None = None,
         json_mode: bool = False,
         from_model: bool = False,
+        upstream: str = "",
+        numbers_back: bool = False,
     ) -> LiveItem | None:
         """A text to wait for you: one the model did not write, of the kinds you review, not approved
-        before in this conversation."""
+        before in this conversation. ``upstream``: the provider its request goes to (``LiveItem.upstream``);
+        ``numbers_back``: whether the calls of its answer put numbers back (``LiveItem.numbers_back``)."""
         if from_model or done.withheld or kind.value not in config.kinds or not done.original.strip():
             return None
         if self._approved_key(session, kind, done.original).hex() in session.approved:
             return None
-        return LiveItem(index, done.original, kind, tool, path, json_mode, done.text)
+        return LiveItem(
+            index, done.original, kind, tool, path, json_mode, done.text, upstream=upstream, numbers_back=numbers_back
+        )
 
     def with_answers(self, session: Session, items: Sequence[LiveItem], reviews: Sequence[ReviewItem]) -> None:
         """What the local reviewer said of each text, and what it masked in it (kept if masked again)."""
@@ -3366,7 +4464,21 @@ class Mediator:
         another thread) withhold them too (fix round 4, I-a). Theirs are taken as approved by whoever gives the texts,
         once they are given or have left as they read them (``take_approved``), never here: an answer 0.12 then refuses
         because the settings changed under it, or a request refused before it leaves, leaves them waiting again (the
-        merge of 0.12.0's security review, M1 and L1, and its re-review, R1 and R2)."""
+        merge of 0.12.0's security review, M1 and L1, and its re-review, R1 and R2). The known lines of ``items`` are
+        asked of the conversations at once (``lines_of``)."""
+        with self.engine.reading_lines(self.lines_of(items)):
+            return self._applied_live(session, items, decision, keep)
+
+    def lines_of(self, items: Iterable[ReviewItem | LiveItem]) -> list[str]:
+        """The texts of ``items`` (masked again by the reviewers) the last step of masking reads for their known lines
+        (``Engine.reads_lines``): asked of the conversations at once (``Engine.reading_lines``)."""
+        reads = self.engine.reads_lines
+        return [item.original for item in items if not item.json_mode and reads(item.kind, from_model=False)]
+
+    def _applied_live(
+        self, session: Session, items: Sequence[LiveItem], decision: Decision, keep: bool
+    ) -> list[Masked]:
+        """``apply_live``, within the reading of its items' known lines."""
         if any(not safe_text(mask.value) for mask in decision.masks):
             raise MaskingError(PROTECTED_LAUNCH)
         theirs = decision.version is not None  # a decider's approval: checked, and taken as approved only once checked
@@ -3387,6 +4499,7 @@ class Mediator:
             done = self.mask_value(
                 item.original, item.kind, session, report, path=item.path, tool=item.tool,
                 json_mode=item.json_mode, keep_surrogates=keep, extra=[*item.extra, *human.values()],
+                upstream=item.upstream, numbers_back=item.numbers_back,
             )  # fmt: skip
             for value in human:
                 if _as_word(value, item.original) and _as_word(value, done.text):
@@ -3533,13 +4646,15 @@ class Mediator:
         """Each text masked as approving it now masks it before your own masks (engine thread), with the rules and the
         vault of now and what the local reviewer found: what its preview shows (``_views_now``), and what its image is
         painted with again while it waits (``_renewed_view``)."""
-        return [
-            self.mask_value(
-                item.original, item.kind, session, MaskReport(), path=item.path, tool=item.tool,
-                json_mode=item.json_mode, keep_surrogates=keep, extra=list(item.extra),
-            )
-            for item in items
-        ]  # fmt: skip
+        with self.engine.reading_lines(self.lines_of(items)):
+            return [
+                self.mask_value(
+                    item.original, item.kind, session, MaskReport(), path=item.path, tool=item.tool,
+                    json_mode=item.json_mode, keep_surrogates=keep, extra=list(item.extra), upstream=item.upstream,
+                    numbers_back=item.numbers_back,
+                )
+                for item in items
+            ]  # fmt: skip
 
     def _reached(self, held: _HeldLive) -> bool:
         """Whether the vault as it is now reaches the previews of ``held``: a value it keeps is in clear in one, or a
@@ -3569,7 +4684,7 @@ class Mediator:
                 continue
             item = self.live_item(
                 config, session, i, slot.kind, done, tool=slot.tool, path=slot.source, json_mode=slot.mode == "json",
-                from_model=slot.from_model,
+                from_model=slot.from_model, upstream=_provider(prepared), numbers_back=prepared.numbers_back,
             )  # fmt: skip
             if item is not None:
                 item.sent = slot.get()
@@ -3750,6 +4865,9 @@ class Mediator:
         for at, _, work in sorted(((w.ref.at, i, w) for i, w in enumerate(works)), reverse=True):
             if work.slot is not None:
                 scan.slots.insert(at, work.slot)
+                for number in scan.numbers:  # a call's number after it stands after its text too
+                    if number.at >= at:
+                        number.at += 1
         return works
 
     @staticmethod
@@ -3900,6 +5018,7 @@ class Mediator:
         except ValueError:
             return text, self.unread_frame("a text frame that is not JSON", session)
         frame = read.doc
+        source = upstream or Upstream("openai", "/openai", "https://api.openai.com")  # read as OpenAI's with none
         # One code path with HTTP: a turn that gives a key twice is read with its last copy and leaves written anew
         # from what was read (``changed`` below), so the provider never gets the copy Latet did not read. Any other
         # frame that does is refused (``_contentless`` takes no repeated frame).
@@ -3939,6 +5058,7 @@ class Mediator:
                                 # A new ID form's text, read as masking reads a person's text (design §1).
                                 new_members=new,
                                 deadline=time.monotonic() + DOCUMENT_READ_SECONDS,
+                                upstream=provider_name(source),
                             )
                         except NewMembersUnread:  # fails closed, as before the rule
                             raise BodyRefused("control id") from None
@@ -3970,7 +5090,6 @@ class Mediator:
         for level in (frame, frame.get("response")):
             if isinstance(level, dict):
                 _defined("responses", level, tools)
-        source = upstream or Upstream("openai", "/openai", "https://api.openai.com")
         try:
             # A turn Latet rewrites: a live launch key in its texts is masked (R-103), screened again as it leaves.
             protected = not (
@@ -4000,6 +5119,7 @@ class Mediator:
             REWRITE, "responses", b"", session, uninspected=unread, model=_model(frame), document=frame,
             recorded_later=True,  # mask_ws_frame refreshes what it returns
             unknown_members=self._reads_new_members(unknown_members, scope),  # its project known: once for the turn
+            numbers_back=True,
         )  # fmt: skip
         if scope is not None and not scope.enabled:  # D5: refused, as over HTTP
             prepared.off = True
@@ -4044,7 +5164,9 @@ class Mediator:
             )
             if any(
                 not safe_text(value)
-                for value in chain(inspection.checked, inspection.new_members, inspection.new_member_fields)
+                for value in chain(
+                    inspection.checked, inspection.call_numbers, inspection.new_members, inspection.new_member_fields
+                )
             ):
                 return "", Prepared(VERIFY, "responses", b"", session, block_reason=PROTECTED_LAUNCH)
             prepared.body_shape = inspection.shape
@@ -4074,10 +5196,14 @@ class Mediator:
             prepared.pending = [(s, [], False) for s in scan.slots]
             return text, prepared
         report = MaskReport()
+        if _history_unread("responses", frame, scan, self.engine.conversations.named):  # before the step reads it
+            self.engine.unread_history(session)
         try:
-            masked_count, done_slots, prepared.lease, prepared.current = self._mask_slots(
-                scan.slots, session, report, scan.keyed
-            )
+            prepared.number_blocks = []
+            masked_count, done_slots, prepared.lease, prepared.current, prepared.ahead = self._mask_slots(
+                scan.slots, session, report, scan.keyed, numbers=scan.numbers, numbers_back=True,
+                upstream=provider_name(source), number_blocks=prepared.number_blocks,
+            )  # fmt: skip
             prepared.masked_count = masked_count
             prepared.withheld = sum(done.withheld and done.fresh for done in done_slots)
             prepared.pending = [
@@ -4091,7 +5217,9 @@ class Mediator:
                 # name, so it is refused, and nothing of it is looked up (design §4).
                 prepared.block_reason = NO_DESTINATION
             if prepared.block_reason is None and not prepared.waiting():
-                prepared.reviews = self._review_items(session, scan.slots, done_slots)
+                prepared.reviews = self._review_items(
+                    session, scan.slots, done_slots, _provider(prepared), prepared.numbers_back
+                )
         except MaskingError as exc:  # as a request over HTTP: never sent unmasked, and the agent is told why
             log.error("masking failed: %s", exc)
             prepared.block_reason = f"masking failed: {exc}"
@@ -4129,9 +5257,15 @@ class Mediator:
         numbers of ``current`` (``Prepared.current``) a tool call's arguments put back by value
         (``Engine.number_scope``). Kept on ``prepared``, its request, for the recorder (``restored_by``). And what
         checks each block of the answer once restored (``rewrite.Guard``), on the conversation's entities, its blocks
-        put on ``prepared`` (``Prepared.checked``)."""
+        put on ``prepared`` (``Prepared.checked``). And what a JSON number of a tool call is put back by
+        (``rewrite.NumbersBack``; design section 6): the conversation's entities, and whether its request's calls put
+        numbers back (``Prepared.numbers_back``; none where no request is known); none where the vault marks nothing
+        (``marking``), a value put back being marked as given back before it goes out."""
         text = self.engine.restores(session, json_mode=False)
         json_ = self.engine.restores(session, json_mode=True)
+        scope = self.engine.guard_scope(session)
+        marks = marking(self.engine.vault)
+        numbers_back = prepared.numbers_back if prepared is not None else False
         ctx = RestoreContext(
             text_restores=text,
             json_restores=json_,
@@ -4140,8 +5274,10 @@ class Mediator:
             remember=self.engine.remember_model_output,
             current=current,
             number_scope=self.engine.number_scope(session, current),
+            marking=marks,
+            numbers=NumbersBack(session, scope, numbers_back, marks) if marks is not None else None,
             guard=Guard(
-                self.engine.guard_scope(session),
+                scope,
                 self.engine.vault,
                 undecided=session.leftovers_unchecked,
                 blocks=prepared.checked if prepared is not None else [],
@@ -4182,6 +5318,40 @@ class Mediator:
         guard = ctx.guard
         if guard is not None and guard.pending:
             await self.run(guard.run_pending)
+
+    async def marked_off_loop(self, ctx: RestoreContext) -> None:
+        """The values ``ctx``'s answer put back since it was last asked (``RestoreContext.to_mark``), marked as given
+        back before the event that holds them goes out (0.19.0's design, section 3, "When"): those not marked yet, in
+        one write (``Vault.mark``), on the marks' own thread (``marks_executor``). An answer whose values are all marked
+        waits for nothing; a value forgotten meanwhile is not marked, and its answer goes on. A write that fails stops
+        the answer there (``MarkStopped``, answered as any stop): nothing that holds the value goes out. Their phrases'
+        automata are compiled on the same thread once the event went on (``compile_marks``)."""
+        if not ctx.to_mark:
+            return
+        taken, ctx.to_mark = ctx.to_mark, set()
+        vault = self.engine.vault
+        new = sorted(entity_id for entity_id in taken if not vault.is_marked(entity_id))
+        if not new:
+            return
+        loop = self.loop = asyncio.get_running_loop()
+        try:
+            await loop.run_in_executor(self.marks_executor, self._request_work(partial(vault.mark, new)))
+        except Exception as error:  # the store did not answer, or the thread is gone with its space: fail closed
+            # The store's error by its type (``MarkFailed`` keeps it as its context alone), never its words.
+            cause = error.__context__ if isinstance(error, MarkFailed) and error.__context__ is not None else error
+            log.warning("stopped an answer: %d values not marked as given back (%s)", len(new), described(cause))
+            raise MarkStopped from None
+        loop.call_soon(self.compile_marks)  # once this step returned: its event goes on first
+
+    def compile_marks(self) -> None:
+        """The marks' automata compiled on the marks' own thread (``Vault.compile_marks``), not waited for: a phrase
+        marked is found by ``str.find`` until then. Nothing once the thread is shut, and one that fails is said by its
+        type: a later mark compiles them in its turn."""
+        try:
+            future = self.marks_executor.submit(self.engine.vault.compile_marks)
+        except RuntimeError:  # shut with its space
+            return
+        future.add_done_callback(_compiled)
 
     def _on_response_id(self, session: Session) -> Callable[[str], None]:
         name, key = self.engine.conversations.name, session.key
@@ -4240,6 +5410,21 @@ _STOPPED_STREAM = "{}: the rest of it was not passed on"
 STOPPED_ANSWER = "{}: it was not passed on"
 
 
+class MarkStopped(ResponseError):
+    """An answer stopped before the event that would give a value back: the value's mark as given back could not be
+    written (``Mediator.marked_off_loop``). Its words name no value, no fake and no count."""
+
+    def __init__(self) -> None:
+        super().__init__("the real values of this answer could not be recorded as given back")
+
+
+def _compiled(future: Future[None]) -> None:
+    """A compile of the marks' automata (``Mediator.compile_marks``) that failed, said by its type alone."""
+    error = None if future.cancelled() else future.exception()
+    if error is not None:
+        log.warning("the marked values' automata were not compiled (%s)", type(error).__name__)
+
+
 def held_failed(text: str, response_id: str | None) -> dict[str, Any]:
     """What ends a Responses answer (a stream, or a WebSocket's turn) the rule "hold" stopped at a tool call: the
     response failed, its error's code `invalid_prompt`, which Codex shows in ``text`` and does not try again (plan 2's
@@ -4252,7 +5437,7 @@ def held_failed(text: str, response_id: str | None) -> dict[str, Any]:
 @dataclass(slots=True)
 class _RewrittenEvents:
     data: bytes
-    remembered: list[tuple[str, str]]
+    remembered: list[Remembered]
     named: list[str] = field(default_factory=list)
     charge: int = -1  # detached from worker staging only when its owner accepts the validated batch
     json_charge: int = 0
@@ -4262,6 +5447,9 @@ class _RewrittenEvents:
     stop: LeftoverHeld | None = None
     then: bytes = b""
     rest: list[SSEEvent] | None = None
+    # The values to mark as they were before the event of ``then`` was restored: put back where its check holds it
+    # (``SSETransform._unmarked``), as nothing of it goes out then.
+    unmarked: set[str] | None = None
 
 
 def _unparsed(data: str | None) -> bool:
@@ -4305,7 +5493,9 @@ def _detached(stream: Any) -> Any:
     terminal.budget.reconstructed = 0
     terminal.ctx.budget = terminal.budget
     terminal.ctx.restored_ids = []
-    terminal.ctx.remember = lambda masked, restored: None
+    terminal.ctx.to_mark = set()
+    terminal.ctx.restored_in = {}
+    terminal.ctx.remember = lambda masked, restored, ids, places: None
     terminal.channels = {}
     if isinstance(stream, ResponsesStream):
         terminal.held = None
@@ -4322,22 +5512,25 @@ class _StreamWork:
     def __init__(self, stream: Any) -> None:
         self.stream = stream
         self.remember = stream.ctx.remember
-        self.pending: list[tuple[str, str]] = []
+        self.pending: list[Remembered] = []
         self.named: list[str] = []
         self.charge = 0
         self.json_charge = 0
         self.json_batch = False
         stream.ctx.remember = self.stage
 
-    def stage(self, masked: str, restored: str) -> None:
-        size = _utf8_size(masked) + _utf8_size(restored) + _PAIR_BYTES
+    def stage(self, masked: str, restored: str, ids: Sequence[str], places: Sequence[tuple[int, int]]) -> None:
+        # Held as the records read them (``placed_once``), and counted so: a value put back again and again on a line
+        # waits there once, each line that names it still counted.
+        held, where = placed_once(restored, ids, places)
+        size = remembered_size(masked, restored, held, where)
         if self.charge + size > self.stream.budget.limit:
             raise too_large(self.stream.budget.limit)
         if self.stream.ctx._json_scope:
             self.stream.budget.keep(size)
             self.json_charge += size
         self.charge += size
-        self.pending.append((masked, restored))
+        self.pending.append((masked, restored, held, where))
 
     def name(self, response_id: str) -> None:
         size = _utf8_size(response_id) + _NAME_BYTES
@@ -4417,8 +5610,8 @@ class SSETransform(ResponseTransform):
         if batch.charge < 0:
             self._accept(batch, work)
         try:
-            for masked, restored in batch.remembered:
-                work.remember(masked, restored)
+            for record in batch.remembered:
+                work.remember(*record)
             for response_id in batch.named:
                 self.on_response_id(response_id)
             return batch.data
@@ -4448,25 +5641,30 @@ class SSETransform(ResponseTransform):
     def _rewrite_events(self, events: list, work: _StreamWork, batch: _RewrittenEvents) -> bytes:
         out = bytearray()
         rewriter = work.stream
-        guard = rewriter.ctx.guard
+        ctx = rewriter.ctx
+        guard = ctx.guard
         holds = guard is not None and guard.hold
         work.json_batch = any(channel.json_mode for channel in rewriter.channels.values())
         for at, ev in enumerate(events):
             if self.stopped is not None:
                 return b""
             mark = len(out)
+            unmarked = ctx.to_mark.copy() if holds else None
             self._rewrite_event(ev, work, out)
             if not holds:
                 continue
             assert guard is not None
-            # Under the rule "hold": nothing of the event that ends a tool call held goes out, and what follows a tool
-            # call checked on the engine's thread waits for its check (``SSETransform._held``).
+            assert unmarked is not None
+            # Under the rule "hold": nothing of the event that ends a tool call held goes out, nor is any value it put
+            # back marked as given back; what follows a tool call checked on the engine's thread waits for its check
+            # (``SSETransform._held``), and so does the mark of the values the event that ended it put back.
             batch.stop = guard.stop()
             if batch.stop is not None:
                 del out[mark:]
+                ctx.to_mark = unmarked
                 break
             if guard.waiting():
-                batch.then, batch.rest = bytes(out[mark:]), events[at + 1 :]
+                batch.then, batch.rest, batch.unmarked = bytes(out[mark:]), events[at + 1 :], unmarked
                 del out[mark:]
                 break
         if work.json_batch:
@@ -4525,6 +5723,15 @@ class SSETransform(ResponseTransform):
                 then, batch = batch.then, self._events(batch.rest)
                 out += then + self._commit(batch)
         return out + self._stop(batch.stop) if batch.stop is not None else out
+
+    def _unmarked(self, batch: _RewrittenEvents, ctx: RestoreContext) -> None:
+        """Under the rule "hold", once the blocks kept for the engine's thread were checked there: where the tool call
+        that ``batch`` waited for is held, the values the event that ended it put back are not marked as given back,
+        since nothing of that event goes out (``_held``)."""
+        if batch.stop is None and batch.unmarked is not None:
+            guard = ctx.guard
+            if guard is not None and guard.stop() is not None:
+                ctx.to_mark = batch.unmarked
 
     async def _held(self, batch: _RewrittenEvents) -> bytes:
         """``batch`` as it goes out once its blocks kept for the engine's thread were checked there: under the rule
@@ -4595,6 +5802,8 @@ class SSETransform(ResponseTransform):
                 work.json_batch = False
             await self.mediator.commit_opaque(self.opaque, len(batch.data) + 64)
             await self.mediator.checked_off_loop(work.stream.ctx)
+            self._unmarked(batch, work.stream.ctx)
+            await self.mediator.marked_off_loop(work.stream.ctx)  # the values its events put back, before they go
             return await self._held(batch)
         except ResponseError as exc:
             return self._stop(exc)
@@ -4649,11 +5858,18 @@ class SSETransform(ResponseTransform):
             out = b"".join([await self._restore(read[start : start + RESTORED_EVENTS_AT_ONCE]) for start in steps])
             if self.stopped is not None:
                 return out
+            ctx, guard = self.ctx, self.ctx.guard
+            unmarked = ctx.to_mark.copy() if guard is not None and guard.hold else None
             ended = self._ended()
+            if self.mediator is not None:  # the blocks its end ended, and the values they put back
+                await self.mediator.checked_off_loop(ctx)
+                if guard is not None and unmarked is not None:  # held: what the rewriter held never goes out
+                    stop = guard.stop()  # (``_after_end``), unless the stop is for a part that could not be read
+                    if stop is not None and not stop.unread:
+                        ctx.to_mark = unmarked
+                await self.mediator.marked_off_loop(ctx)
         except ResponseError as exc:
             return self._stop(exc)
-        if self.mediator is not None and self.stopped is None:  # the blocks its end ended
-            await self.mediator.checked_off_loop(self.ctx)
         return self._after_end(out, ended)
 
     def _ended(self) -> tuple[bytes, bytes]:
@@ -4789,6 +6005,8 @@ class JSONTransform(ResponseTransform):
             await self.mediator.commit_opaque(self.opaque, len(result) + 64)
             await self.mediator.checked_off_loop(self.ctx)
         self._hold()
+        if self.mediator is not None:  # the values it puts back, before any of it goes out
+            await self.mediator.marked_off_loop(self.ctx)
         return result
 
     def _hold(self) -> None:
@@ -5016,6 +6234,7 @@ class WSResponseRewriter:
             if self.stream is not None and not self.stopped:
                 await self.mediator.checked_off_loop(self.stream.ctx)
                 self._hold(self.stream)  # a tool call checked on the engine's thread, held: its frame never goes
+                await self.mediator.marked_off_loop(self.stream.ctx)  # the values its frames put back, before they go
             if self.stopped:
                 return []
             work = self._work
@@ -5057,8 +6276,8 @@ class WSResponseRewriter:
 
     def _commit(self, work: _StreamWork, batch: _RewrittenEvents) -> None:
         try:
-            for masked, restored in batch.remembered:
-                work.remember(masked, restored)
+            for record in batch.remembered:
+                work.remember(*record)
             for response_id in batch.named:
                 self._name(response_id)
         finally:

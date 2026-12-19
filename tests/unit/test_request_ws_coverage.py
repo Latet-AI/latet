@@ -13,6 +13,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ from websockets.exceptions import ConnectionClosed
 from latet.engine.detectors.terms import LiveTerms
 from latet.gateway import request_policy, request_transport, ws
 from latet.gateway.capture import Capture
+from latet.gateway.mediate import provider_name
 from latet.gateway.routes import RouteTable, Upstream
 
 from .test_request_outcomes import EMAIL, _Client, _mediator, _until
@@ -419,10 +421,13 @@ async def test_cancel_correlation_cannot_borrow_checked_conversation_history(pri
     try:
         async with socket_case(mediator=mediator) as case:
             session = await mediator.run(mediator.engine.session, "session-id:5f4a3e00-0000-4000-8000-00000000f4a3")
+            relay = provider_name(Upstream("relay", "/relay", f"http://127.0.0.1:{case.port}"))
             if prior_checked:
-                result = await mediator.run(mediator.verifier.verify, [(text, SlotKind.OTHER, False)], session.key)
+                # A genuine check of the conversation, to the provider the socket goes to (``relay``'s route).
+                check = partial(mediator.verifier.verify, upstream=relay)
+                result = await mediator.run(check, [(text, SlotKind.OTHER, False)], session.key)
                 assert not result.blocking and not result.rules and not result.authority
-            assert mediator.verifier.sent(session.key, text) is prior_checked
+            assert mediator.verifier.sent(session.key, text, relay) is prior_checked
             await mediator.run(
                 mediator.engine.vault.learn,
                 Entity("p24-cancel-history", "TERM", EntityClass.CUSTOM, text, "HiddenLabel", 1, 1.0),

@@ -297,8 +297,14 @@ tali, così risalta ciò che è *nuovo* in ogni richiesta.
 Ogni valore che Latet conosce e il suo valore fittizio. Gli originali vengono
 mostrati solo su richiesta. *Dimentica* rimuove un valore dalla cassaforte, e con esso da tutta
 la cronologia, dalle risposte ricordate dal revisore locale che lo contengono (su un computer) e, mentre gira Latet
-0.9.10 o una versione successiva, anche dalle copie della cassaforte che tiene `latet upgrade`. I valori sono mostrati cinquanta per pagina, i più recenti per primi, con i link alle
-pagine sotto la tabella.
+0.9.10 o una versione successiva, anche dalle copie della cassaforte che tiene `latet upgrade`. Da Latet 0.19.0 toglie
+anche la marcatura del valore come
+[restituito](../concepts/production-data/#quando-un-valore-viene-restituito), e i registri che Latet
+tiene dei testi del modello e delle righe che lo nominavano: gli altri valori restituiti in quei testi
+vengono poi trovati solo come in qualsiasi altro testo, quindi una data restituita accanto al valore
+può uscire in chiaro. Del valore non si conserva nulla, quindi una conversazione che prosegue può
+inviarlo di nuovo in chiaro: dopo un *Dimentica*, iniziane una nuova. I valori sono mostrati
+cinquanta per pagina, i più recenti per primi, con i link alle pagine sotto la tabella.
 
 ### Regole di un progetto
 

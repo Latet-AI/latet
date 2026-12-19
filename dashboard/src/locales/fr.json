@@ -327,7 +327,7 @@
     },
     "history": {
       "label": "Dans l'historique",
-      "help": "Les valeurs en clair se trouvaient dans l'historique de cette conversation, que Latet n'a jamais masqué : elle a commencé avant que Latet soit activé, ou reprend une conversation d'avant. Claude Code envoie cet historique avec chaque requête, alors commencez une nouvelle conversation (/clear)."
+      "help": "Les valeurs en clair se trouvaient dans l'historique de cette conversation, que Latet n'a jamais masqué : elle a commencé avant que Latet soit activé, ou reprend une conversation d'avant ou avec une autre URL de base. Claude Code envoie cet historique avec chaque requête, alors commencez une nouvelle conversation (/clear)."
     },
     "image": {
       "label": "Image",
@@ -861,7 +861,7 @@
       },
       "history": {
         "title": "Cette conversation est arrêtée",
-        "happened": "Elle contient des valeurs en clair d'avant que Latet ne la masque : elle a commencé avant que Latet soit activé, ou reprend une conversation d'avant. Claude Code envoie tout l'historique avec chaque requête, le plugin l'a donc arrêtée.",
+        "happened": "Elle contient des valeurs en clair d'avant que Latet ne la masque : elle a commencé avant que Latet soit activé, ou reprend une conversation d'avant ou avec une autre URL de base. Claude Code envoie tout l'historique avec chaque requête, le plugin l'a donc arrêtée.",
         "meant": "Rien n'a quitté votre machine, et chaque requête de cette conversation s'arrête ici.",
         "todo": "Commencez une nouvelle conversation dans Claude Code (/clear) : à partir de là, tout est masqué au fur et à mesure."
       },

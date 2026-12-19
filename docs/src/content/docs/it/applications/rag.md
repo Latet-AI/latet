@@ -165,6 +165,11 @@ intero, e una risposta che chiama qualcuno solo per nome potrebbe ricevere il no
   risposta, e una chiamata consulta la cassaforte della chiave solo fino a un certo limite: una risposta
   il cui prompt contiene molti documenti lunghi può tornare `not-checked`, senza alcuno dei suoi
   valori fittizi ripristinato da un altro formato. Se succede, cerca meno pezzi, o più brevi.
+- **Una conversazione che prosegue.** Per il turno successivo tieni la domanda mascherata e la
+  risposta del modello come l'ha scritta, e ripristina solo ciò che legge una persona: l'API per le
+  applicazioni non marca nulla di ciò che restituisce, quindi una risposta ripristinata inviata di
+  nuovo al modello viene mascherata come testo nuovo
+  ([mascherato due volte, ripristinato due volte](../#mascherato-due-volte-ripristinato-due-volte)).
 - **Indicizza dagli originali.** Per indicizzare di nuovo un documento, maschera il suo originale: gli
   stessi valori ricevono gli stessi valori fittizi. Mascherare una copia già mascherata dà valori
   fittizi di valori fittizi, che un solo ripristino riporta indietro di un passo soltanto.

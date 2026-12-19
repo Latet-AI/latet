@@ -35,6 +35,7 @@ SECRET_FIRST = "x password=0542811101 y"  # the assignment detector finds the se
 GLUED = f"Mario{IBAN}Ferri"  # no IBAN found, glued on both sides: the secret inside it masked alone
 THE_IBAN = f"{IBAN} Acme"  # the IBAN found, the secret inside it: the vault keeps it as a secret's group
 NAMED = "please ask Mario Rossi about the invoice"
+PROVIDER = "openai"  # the provider the requests go to (``Verifier.sent``)
 
 
 def _mediator(vault: Vault | None = None) -> Mediator:
@@ -50,10 +51,11 @@ def _apps(mediator: Mediator, texts: list[str]) -> list[str]:
 
 
 def _request(mediator: Mediator, session: Session, texts: list[str]) -> list[str]:
-    """``texts`` masked as a request of the conversation ``session`` masks them: each in turn (one sent before as it
-    left, when it may), then those a later text made stale (``settle``). Nothing records the request as sent."""
+    """``texts`` masked as a request of the conversation ``session`` masks them, to ``PROVIDER``: each in turn (one sent
+    before as it left, when it may), then those a later text made stale (``settle``). Nothing records the request as
+    sent."""
     report = MaskReport()
-    call = mediator.call()
+    call = mediator.call(upstream=PROVIDER)
     done = [mediator.mask_value(text, DATA, session, report, call=call) for text in texts]
     mediator.settle(call)
     return [masked.text for masked in done]
@@ -234,14 +236,14 @@ def test_a_text_that_left_is_masked_anew_once_when_the_vault_learns_a_secret_aro
     session = Session("conversation-1")
     texts = [SECRET_FIRST, json.dumps({"owner": GLUED}) if document else GLUED]
     first = _request(mediator, session, texts)
-    mediator.verifier.left(session.key, first)  # the gateway saw the request reach its provider
+    mediator.verifier.left(session.key, first, PROVIDER)  # the gateway saw the request reach its provider
     _request(mediator, Session("conversation-2"), [THE_IBAN])
     again = _request(mediator, session, texts)
     if document:
         assert again == first
         return
     assert again[0] == first[0] and again[1] != first[1] and _in_clear(again[1]) == [], again
-    mediator.verifier.left(session.key, again)
+    mediator.verifier.left(session.key, again, PROVIDER)
     assert _request(mediator, session, texts) == again  # as it left the second time
 
 

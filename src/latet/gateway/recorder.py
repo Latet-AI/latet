@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from latet import observe
-from latet.engine import wellformed
+from latet.engine import json_numbers, wellformed
 from latet.engine.guard import Place
 from latet.engine.loose import loose_key
 from latet.engine.modules import kept, module_of, origin
@@ -51,7 +51,16 @@ from latet.logline import Paced
 from latet.protocols import codec
 from latet.protocols.base import tool_source
 from latet.protocols.eventstream import EventStreamDecoder
-from latet.protocols.rewrite import Checked, RestoreContext, in_string, json_strings, leftover_counts, tool_restored
+from latet.protocols.rewrite import (
+    Checked,
+    NumbersBack,
+    RestoreContext,
+    in_string,
+    json_strings,
+    leftover_counts,
+    tool_restored,
+    written_anew,
+)
 from latet.protocols.sse import MAX_EVENTS, SSEParser, StreamDecoder
 from latet.state.local import LocalJobLock, LocalSentBlocks
 from latet.storage.exchanges import (
@@ -219,6 +228,10 @@ def reconstruct(masked: str, replacements: list[dict[str, Any]], vault: Vault) -
             r = r | origin(r.get("rule"), entity.rule if entity else None, r.get("type"))
         if entity is None:
             original = piece
+        elif r.get("as_number"):  # a JSON number of a call put back as a number: written as the answer wrote it
+            original = json_numbers.comes_back(piece, entity, ()) or _laid_out(
+                piece, entity, bool(r.get("number")), vault
+            )
         elif r.get("loose") or r.get("number"):
             original = _laid_out(piece, entity, bool(r.get("number")), vault)
         else:
@@ -437,6 +450,7 @@ class ResponseCapture:
     _render_lane: _ResponseLane | None = None
     _history_transitions: tuple[bool, ...] = ()
     _calls: dict[tuple[str, ...], tuple[tuple[str, ...], tuple[str, ...], bool]] = field(default_factory=dict)
+    _object_calls: set[tuple[str, ...]] = field(default_factory=set)  # calls whose arguments came as an object
     _blocks: dict[str, bool] = field(default_factory=dict)
     _event_count: int = 0
 
@@ -558,11 +572,17 @@ class ResponseCapture:
         *,
         delta_name: bool = False,
         json_args: bool = True,
+        objects: bool = False,
     ) -> None:
+        """A tool call's name and arguments, by ``key``: ``objects``, its arguments came as an object (Anthropic's whole
+        answer, Gemini's), kept as Python writes it (``json.dumps``: its floats without the zeros that end their
+        decimals), which the recorder reads as the answer read it (``NumbersBack.objects``)."""
         if key not in self._calls:
             if not self._charge(512 + 4 * sum(map(len, key))):
                 return
             self._calls[key] = ((*key, "name"), (*key, "args"), json_args)
+        if objects:
+            self._object_calls.add(key)
         named, arguments, structured = self._calls[key]
         if structured != json_args:
             self.omit("response-ambiguous")
@@ -747,6 +767,7 @@ class ResponseCapture:
                             ("anthropic", str(index)),
                             block.get("name", ""),
                             json.dumps(block.get("input"), ensure_ascii=False, separators=(",", ":")),
+                            objects=True,
                         )
                 self._anthropic_usage(obj.get("usage") or {})
             elif self.protocol == "responses":
@@ -785,6 +806,7 @@ class ResponseCapture:
                         ("gemini", str(index), str(number)),
                         call.get("name", ""),
                         json.dumps(call.get("args"), ensure_ascii=False, separators=(",", ":")),
+                        objects=True,
                     )
             if candidate.get("finishReason"):
                 self.done = True
@@ -927,12 +949,13 @@ class ResponseCapture:
                 self.text = [piece.text for piece in self._rendered]
                 if any(piece.starts_lane for piece in self._rendered):
                     self._history_transitions = tuple(piece.starts_lane for piece in self._rendered)
-                for index, (name, args, _) in enumerate(self._calls.values()):
+                for index, (key, (name, args, _)) in enumerate(self._calls.items()):
                     named = self._lanes.get(name)
                     arguments = self._lanes.get(args)
                     self.tools[str(index)] = {
                         "name": "".join(p.text for p in named.pieces) if named else "",
                         "args": "".join(p.text for p in arguments.pieces) if arguments else "",
+                        "object": key in self._object_calls,
                     }
                 self.safe = True
         except ResponseEncodingError as exc:
@@ -948,6 +971,7 @@ class ResponseCapture:
             self._rendered.clear()
             self._render_lane = None
             self._calls.clear()
+            self._object_calls.clear()
             self._blocks.clear()
             if not self.safe:
                 self.clear_payload()
@@ -963,6 +987,7 @@ class ResponseCapture:
         self._render_lane = None
         self._history_transitions = ()
         self._calls.clear()
+        self._object_calls.clear()
 
     def history(self) -> _ScreenedResponse:
         """Copy only screened observations, with no link to the staging graph."""
@@ -972,6 +997,8 @@ class ResponseCapture:
             tuple(self.usage.items()),
             self.omission,
             self._history_transitions if self.safe else (),
+            tuple(bool(tool.get("object")) for tool in self.tools.values()) if self.safe else (),
+            self.protocol == "gemini",
         )
 
     def publish(self, exchange: Any, status: int, *, terminal: bool) -> None:
@@ -1074,7 +1101,7 @@ class _Snapshot:
     """Taken where the exchange ends (the event loop, where sessions change): its conversation's key, what its fakes
     restore to (the pair its answer was restored with, ``Prepared.restored_by``, else one ``Engine.restores`` pair, a
     copy of each), its project, and what a tool call's arguments put back a `DATA` number by (``RestoreContext.current``
-    and ``number_scope``)."""
+    and ``number_scope``), and a JSON number as a number (``RestoreContext.numbers``)."""
 
     session: str
     text: tuple[Restore, ...]
@@ -1082,6 +1109,7 @@ class _Snapshot:
     project: tuple[tuple[str, str], ...] | None = None  # (("id", ...), ("name", ...)) of the session's project
     current: frozenset[str] = frozenset()
     number_scope: tuple[Entity, ...] = ()
+    numbers: NumbersBack | None = field(default=None, compare=False)
 
 
 class _Block(NamedTuple):
@@ -1216,6 +1244,8 @@ class _ScreenedResponse:
     usage: tuple[tuple[str, int], ...]
     omission: str | None
     transitions: tuple[bool, ...]
+    objects: tuple[bool, ...] = ()  # for each of ``tools``, whether its arguments came as an object (``_tool``)
+    doubles: bool = False  # Gemini's: its objects' numbers are doubles, with no integer form on the wire
 
     def history_text(self) -> str:
         text = "".join(self.text)
@@ -1254,8 +1284,9 @@ _OBSERVED_MODE = "verify"  # mediate.VERIFY: what the plugin's bridge observed w
 
 
 def build_record_blocks(read: Prepared) -> tuple[_Block, ...]:
-    """The texts of an arena, with the tools' inputs that ran outside this computer as blocks of their own; where each
-    was is left to the recorder's thread (``_Block.place``)."""
+    """The texts of an arena, with the tools' inputs that ran outside this computer as blocks of their own, and each
+    number the last step hid in a call given as an object (``Prepared.number_blocks``); where each was is left to the
+    recorder's thread (``_Block.place``)."""
     pending = [*read.pending, *((slot, [], False) for slot in read.outbound_slots)]
     images = {id(work): n for n, work in enumerate(read.images)}
     blocks = []
@@ -1266,6 +1297,9 @@ def build_record_blocks(read: Prepared) -> tuple[_Block, ...]:
         given = getattr(slot, "source_input", None) if slot.kind == SlotKind.TOOL_RESULT else None
         source = read.record_positions.get((id(given[0]), given[1])) if given and isinstance(given[0], dict) else None
         blocks.append(_Block(text, place, slot.kind, slot.from_model, tool, source, tuple(replacements), exact))
+    for ref, text, replacements in read.number_blocks:  # a number the step hid in a call given as an object
+        place = ("slot", read.record_positions.get((id(ref.container), ref.key)))
+        blocks.append(_Block(text, place, SlotKind.TOOL_INPUT, True, None, None, replacements, True))
     return tuple(blocks)
 
 
@@ -1712,7 +1746,9 @@ class Recorder:
         ctx = getattr(read, "restored_by", None)
         if isinstance(ctx, RestoreContext):  # what its answer was restored with: the client got that
             current, scope = ctx.current, ctx.number_scope
-            return _Snapshot(session.key, tuple(ctx.text_restores), tuple(ctx.json_restores), project, current, scope)
+            return _Snapshot(
+                session.key, tuple(ctx.text_restores), tuple(ctx.json_restores), project, current, scope, ctx.numbers
+            )
         return _Snapshot(session.key, tuple(text), tuple(json_), project)
 
     def _project(self, read: object, session: Any) -> tuple[tuple[str, str], ...] | None:
@@ -1950,20 +1986,41 @@ class Recorder:
                 spans.append(span)
             return spans
 
-        def tool_found(args: str) -> list[dict[str, Any]]:
+        def tool_found(args: str, objects: bool = False, doubles: bool = False) -> list[dict[str, Any]]:
             """A tool call's arguments read as its answer restored them (``rewrite.tool_restored``), whatever shape it
-            came in (a text of JSON, or an object captured as one): its strings alone, with the loose patterns and the
-            `DATA` numbers put back by value; nothing outside them, a JSON number, as the client got none."""
+            came in (a text of JSON, or an object captured as one: ``objects``): its strings, with the loose patterns
+            and the `DATA` numbers put back by value; and outside them the JSON numbers put back as numbers
+            (``as_number``, by the answer's own ``NumbersBack``; an object's as its object readers read them,
+            ``NumbersBack.objects``, Gemini's as doubles, ``doubles``; and so are those of a text the answer wrote anew,
+            ``rewrite.written_anew``), none while ``json_numbers.NUMBERS_PUT_BACK`` is off: the client got those
+            alone."""
             annotator = self._annotator(snap, True) if args else None
             if annotator is None:
                 return []
-            if not snap.number_scope and not annotator.loose:  # exact patterns alone: the trie kept finds the same
-                strings = json_strings(args)
+            as_numbers = snap.numbers if json_numbers.NUMBERS_PUT_BACK else None
+            if as_numbers is not None and objects:
+                as_numbers = as_numbers.objects(doubles)
+            if as_numbers is None and not snap.number_scope and not annotator.loose:  # exact patterns alone: the trie
+                strings = json_strings(args)  # kept finds the same
                 spans = found(args, True, rule="restore")
                 return [span for span in spans if in_string(strings, span["masked_start"])]
-            done, matched, numbers = tool_restored(args, snap.json, snap.number_scope, snap.current, document=True)
+            done, matched, numbers = tool_restored(
+                args, snap.json, snap.number_scope, snap.current, document=True, numbers=as_numbers
+            )
+            if as_numbers is not None and not objects and written_anew(args, done) is not None:
+                # Written anew by its answer, leaf by leaf (two keys that would be one): its numbers Python's floats,
+                # read as an object's (Task 13's re-review 1, Minor 3).
+                done, matched, numbers = tool_restored(
+                    args, snap.json, snap.number_scope, snap.current, document=True, numbers=as_numbers.objects()
+                )
             matches = [(start, end, r) for (start, end), r in zip(done.sources, matched, strict=True)]
-            return spans_of(matches, True, rule="restore", numbers=numbers)
+            spans = spans_of(matches, True, rule="restore", numbers=numbers)
+            if as_numbers is not None:
+                strings = json_strings(args)
+                for span in spans:
+                    if not in_string(strings, span["masked_start"]):
+                        span["as_number"] = True
+            return spans
 
         # Request blocks.
         blocks: list[BlockRecord] = []
@@ -2073,8 +2130,9 @@ class Recorder:
             # Where the guard found a fake may be left: in the text, in each call's arguments, as the model wrote them.
             text_left, tools_left = placed(exchange.checked, text, [args for _, args in capture.tools])
             tool_calls = []
-            for (name, args), left in zip(capture.tools, tools_left, strict=True):
-                spans = tool_found(args)
+            objects = capture.objects or (False,) * len(capture.tools)
+            for (name, args), left, given in zip(capture.tools, tools_left, objects, strict=True):
+                spans = tool_found(args, given, capture.doubles)
                 restored += len(spans)
                 tool_calls.append({"name": name, "args": args, "spans": spans, **({"leftovers": left} if left else {})})
             restored += len(text_spans)

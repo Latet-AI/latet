@@ -100,6 +100,7 @@ def scan_request(body: dict[str, Any]) -> BodyScan:
     metadata(body, scan)  # whom the call is for, and the client's notes
     names: dict[str, str] = {}  # tool call id -> function name
     sources: dict[str, tuple[Any, Any]] = {}  # tool call id -> its input, which names where its result came from
+    called: set[str] = set()  # the functions called in the form before tool calls (``function_call``)
     messages = body.get("messages")
     if messages is not None and not isinstance(messages, list):
         scan.unreadable.append("messages that are not a list")
@@ -116,6 +117,12 @@ def scan_request(body: dict[str, Any]) -> BodyScan:
         first = len(scan.slots)
         if kind == SlotKind.TOOL_RESULT:
             tool = names.get(str(message.get("tool_call_id"))) or (message.get("name") if role == "function" else None)
+            # Its call in a history the request does not carry (a function's result, of the form before tool calls,
+            # names its call by the function alone, an earlier message's `function_call`).
+            if role == "function":
+                scan.orphan = scan.orphan or not (isinstance(name := message.get("name"), str) and name in called)
+            elif str(message.get("tool_call_id")) not in names:
+                scan.orphan = True
         _content(message, kind, from_model, scan, tool if isinstance(tool, str) else None)
         if kind == SlotKind.TOOL_RESULT:
             came_from(scan.slots[first:], sources.get(str(message.get("tool_call_id"))))
@@ -126,6 +133,8 @@ def scan_request(body: dict[str, Any]) -> BodyScan:
             scan.unreadable.append("a refusal that is not text")
         _calls(message, scan, names, sources)
         legacy = message.get("function_call")
+        if isinstance(legacy, dict) and isinstance(legacy.get("name"), str):
+            called.add(legacy["name"])
         if isinstance(legacy, dict) and isinstance(legacy.get("arguments"), str):
             scan.slots.append(SlotRef(legacy, "arguments", SlotKind.TOOL_INPUT, True, mode="json"))
         elif legacy is not None:

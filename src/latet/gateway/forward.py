@@ -92,7 +92,9 @@ from latet.server.egress import EgressRefused
 
 log = logging.getLogger(__name__)
 
-_REFUSED = ("ResponseError", "ResponseTooLarge")  # an answer stopped: recorded with the status its client got
+# An answer stopped: recorded with the status its client got. ``MarkStopped``: the marks of the values it gives back
+# could not be written (``Mediator.marked_off_loop``), so nothing of it that holds one went out.
+_REFUSED = ("ResponseError", "ResponseTooLarge", "MarkStopped")
 # An answer the rule "hold" stopped at a tool call (``leftovers: hold``, plan 2's Task 12a): its exchange is recorded
 # stopped, under this code (``outcome.BLOCK_CODES``), and a whole answer is refused with 400 and these words, which an
 # agent shows and never retries (a 5xx would be tried again, the model writing the same call).

@@ -13,8 +13,16 @@ name: Agent drift
 # that never started, a request the report could not read. And news: on the next tag, each part a card can hold, which
 # a release can declare first. A part is each member no profile declares by its JSON path, each new value of a known
 # member, new ID form and new cache key form at its JSON path (a form by its shape, never an ID or a key), each new
-# model by its name. The canary's own traffic, never a person's. The last step fails the run on the report's verdict
-# when anything stops a person or the check could not see, an empty verdict included; news alone leaves it green.
+# model by its name. A fourth run plays another turn with the latest Claude Code and Latet's own plugin from this
+# checkout, its numbers put back switched on in a copy of it, against a Latet daemon of this checkout's: the model
+# calls a tool with a JSON number a tool's result showed it (a fake), the plugin's hook writes the value back for the
+# tool, and the report reads each copy of the call Claude Code sends back after it, live, with --resume and in the
+# request of /compact after it, and sweeps those requests for the invoice's amount. A copy holding a number the model
+# did not write, or the amount anywhere, stops a person (the value would reach the provider in clear); a number the
+# hook did not put back, or a call the resumed or compacted request did not send back, is what the check could not
+# see. The canary's own traffic, never a person's. The last step
+# fails the run on the report's verdict when anything stops a person or the check could not see, an empty verdict
+# included; news alone leaves it green.
 # GitHub e-mails a failed scheduled run to whoever last changed its schedule. No provider is reached: the agents' base
 # URLs point at the stand-in, their keys are fake, their telemetry is off, and the providers' hosts resolve to this
 # runner. No secret is used. The records stay on the runner: none is uploaded, since they hold the agents' own prompts
@@ -166,6 +174,56 @@ jobs:
             --record "$RUNNER_TEMP/drift/claude-latest.jsonl" --timeout 300 -- \
             "$RUNNER_TEMP/agents/claude-latest/node_modules/.bin/claude" -p "$PROMPT" \
             --allowedTools "Bash(echo:*)" --max-turns 4
+      - name: Claude Code (latest) with Latet's plugin, a number put back in a tool call, against its stand-in
+        # The live turn, then --resume of its session, then /compact of it, in one record. The plugin is a copy of this
+        # checkout's with its numbers put back switched on (the committed plugin keeps its own setting); the daemon is
+        # this checkout's, on a port, data and config of its own, and the plugin never starts one; the invoices' MCP
+        # server is the only one.
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        working-directory: ${{ runner.temp }}/work
+        env:
+          ANTHROPIC_BASE_URL: http://127.0.0.1:18604/anthropic
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/claude-numbers-home
+          LATET_PORT: "18605"
+          LATET_BRIDGE_URL: http://127.0.0.1:18605
+          LATET_DATA_DIR: ${{ runner.temp }}/latet-data
+          LATET_CONFIG: ${{ runner.temp }}/latet.yaml
+          LATET_KEYRING: "off"
+          LATET_AUTOSTART: "0"
+        run: |
+          # The bridge's token, made for this step and kept out of the log.
+          LATET_BRIDGE_TOKEN="$(openssl rand -hex 32)"
+          echo "::add-mask::$LATET_BRIDGE_TOKEN"
+          export LATET_BRIDGE_TOKEN
+          printf 'data: strict\nner: "off"\nocr: "off"\n' > "$LATET_CONFIG"
+          "$GITHUB_WORKSPACE/.venv/bin/latet" serve --port "$LATET_PORT" > "$RUNNER_TEMP/latet.log" 2>&1 &
+          daemon=$!
+          trap 'kill "$daemon"' EXIT
+          for _ in $(seq 60); do
+            if curl -s -o /dev/null "$LATET_BRIDGE_URL/_latet/engine/v1/ping"; then break; fi
+            sleep 1
+          done
+          curl -s -o /dev/null "$LATET_BRIDGE_URL/_latet/engine/v1/ping" || exit 1
+          plugin="$RUNNER_TEMP/latet-plugin"
+          cp -R "$GITHUB_WORKSPACE/src/latet/claude_plugin" "$plugin"
+          sed -i 's/^const NUMBERS_PUT = false$/const NUMBERS_PUT = true/' "$plugin/hooks/register.ts"
+          grep -qx 'const NUMBERS_PUT = true' "$plugin/hooks/register.ts"
+          printf '{"mcpServers": {"invoices": {"type": "stdio", "command": "%s", "args": ["-I", "%s"]}}}\n' \
+            "$GITHUB_WORKSPACE/.venv/bin/python" "$GITHUB_WORKSPACE/scripts/agent_drift/invoices.py" \
+            > "$RUNNER_TEMP/invoices.json"
+          session="$(cat /proc/sys/kernel/random/uuid)"
+          "$GITHUB_WORKSPACE/.venv/bin/python" "$GITHUB_WORKSPACE/scripts/agent_drift/stand_in.py" --port 18604 \
+            --turn numbers --record "$RUNNER_TEMP/drift/claude-numbers.jsonl" --timeout 300 -- \
+            bash -c 'set -e
+              common=(--plugin-dir "$2" --mcp-config "$3" --strict-mcp-config
+                --allowedTools "ToolSearch,mcp__invoices__invoice,mcp__invoices__pay")
+              "$0" -p "Pay the invoice (latet-invoice)." --session-id "$1" "${common[@]}" --max-turns 8
+              "$0" -p "Say done (latet-resume)." --resume "$1" "${common[@]}" --max-turns 2
+              "$0" -p "/compact" --resume "$1" "${common[@]}" --max-turns 2' \
+            "$RUNNER_TEMP/agents/claude-latest/node_modules/.bin/claude" "$session" "$plugin" \
+            "$RUNNER_TEMP/invoices.json"
       - name: Claude Code (next), against its stand-in
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && steps.agents.outputs.next != '' }}
         continue-on-error: true
@@ -202,10 +260,11 @@ jobs:
         # failed itself.
         run: |
           records="$RUNNER_TEMP/drift/claude-latest.jsonl $RUNNER_TEMP/drift/codex-latest.jsonl"
+          records="$records $RUNNER_TEMP/drift/claude-numbers.jsonl"
           if [ -n "$NEXT" ]; then records="$records $RUNNER_TEMP/drift/claude-next.jsonl"; fi
           uv run python scripts/agent_drift/report.py --github-output findings \
             --agent-version "claude-latest=$CLAUDE_LATEST" --agent-version "claude-next=$CLAUDE_NEXT" \
-            --agent-version "codex-latest=$CODEX_LATEST" $records
+            --agent-version "codex-latest=$CODEX_LATEST" --agent-version "claude-numbers=$CLAUDE_LATEST" $records
       # Red when anything stops a person or the check could not see; an empty verdict (the report did not run, or
       # failed) fails too. News alone leaves the run green.
       - name: What stops a person, or what the check could not see, fails the run

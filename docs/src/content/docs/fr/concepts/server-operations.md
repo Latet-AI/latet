@@ -266,48 +266,57 @@ récupérable avant une mise à jour. Un pooler de connexions doit préserver le
 
 ### Dimensionner Valkey
 
-Les budgets en octets par identité sont de 32 Mio pour les textes tels qu'ils sont
-sortis, 64 Mio pour la file d'approbation et 16 Mio pour les événements du flux stockés
-par référence. Leur somme, **112 Mio, n'est pas une limite de mémoire totale**. D'autres
-familles sont limitées en nombre d'entrées : la taille de leurs enregistrements compte
-aussi. Les conversations admettent 1 000 000 de champs et textes approuvés répartis
-sur au plus 10 000 conversations. Les marques de blocs vérifiés et enregistrés admettent
-200 000 entrées chacune ; les textes inverses et associations de réponses 50 000 chacun,
-les sessions AWS 200 et les sessions du tableau de bord 10 par personne.
-Les textes inverses sont des sorties du modèle conservées pour les reconnaître lorsqu'elles
-reviennent dans une requête ultérieure.
+Les budgets en octets par identité sont de 32 Mio pour les textes tels qu'ils sont sortis,
+32 Mio pour les textes du modèle, 32 Mio pour leurs lignes, 64 Mio pour la file d'approbation
+et 16 Mio pour les événements du flux stockés par référence. Leur somme, **176 Mio, n'est pas
+une limite de mémoire totale**. D'autres familles sont limitées en nombre d'entrées : la taille
+de leurs enregistrements compte aussi. Les conversations admettent 1 000 000 de champs et
+textes approuvés répartis sur au plus 10 000 conversations. Les marques de blocs vérifiés et
+enregistrés admettent 200 000 entrées chacune ; les textes du modèle et leurs lignes 50 000
+chacun dans leurs budgets ; les notes indiquant que le modèle a écrit un texte et les
+associations de réponses 50 000 chacune, les sessions AWS 200 et les sessions du tableau de
+bord 10 par personne.
+Les textes du modèle sont ses sorties que Latet a restaurées, conservées pour les reconnaître
+lorsqu'elles reviennent dans une requête ultérieure, avec les identifiants des valeurs restaurées
+dedans ; leurs lignes sont celles d'au moins 16 caractères qui contenaient une valeur rendue par
+Latet, chacune conservée par un hachage à clé avec les identifiants de ces valeurs
+([une fois une valeur rendue](../production-data/#une-fois-une-valeur-rendue)). Les deux sont
+gardés une semaine après leur dernière utilisation. Les notes indiquant que le modèle a écrit un
+texte, que lit la vérification finale, sont gardées une heure. Pour qu'un *Oublier* les trouve,
+chaque enregistrement d'un texte du modèle et chaque ligne sont aussi listés par les identifiants
+des entrées du coffre-fort qu'ils nomment (`records-named:`, `lines-named:`, et une liste à côté
+de la taille de chaque enregistrement) : ces identifiants sont en clair dans Valkey, comme le sont
+déjà les identifiants des entrées d'une conversation ; les textes et les lignes sont scellés.
 
 Ce sont des exemples de planification, pas des mesures. On suppose 256 octets alloués
 par entrée de conversation et 192 par marque de bloc. Les autres tailles désignent le
 texte en clair encodé : les estimations ajoutent les 30 octets de la structure de chiffrement,
-l'arrondi d'allocation et 256 octets estimés pour la clé et l'index. Les trois budgets
+l'arrondi d'allocation et 256 octets estimés pour la clé et l'index. Les cinq budgets
 en octets comptent déjà ces coûts.
 
 | Famille | Exemple d'occupation modérée | Nombres saturés, mêmes tailles d'enregistrement |
 | --- | --- | --- |
-| Textes / file / événements | 8 / 8 / 1 Mio | 32 / 64 / 16 Mio |
+| Textes / textes du modèle / leurs lignes / file / événements | 8 / 8 / 2 / 8 / 1 Mio | 32 / 32 / 32 / 64 / 16 Mio |
 | Entrées de conversation | 20 000 de 256 octets | 1 000 000 de 256 octets |
 | Marques vérifiées / enregistrées | 10 000 chacune de 192 octets | 200 000 chacune de 192 octets |
-| Textes inverses | 5 000 de 2 Kio | 50 000 de 2 Kio |
+| Notes indiquant que le modèle a écrit un texte | 5 000 de 1 octet | 50 000 de 1 octet |
 | Associations de réponses | 5 000 de 64 octets | 50 000 de 64 octets |
 | Sessions AWS | 10 de 2 Kio | 200 de 2 Kio |
 | Sessions du tableau de bord | 2 de 128 octets | 10 de 128 octets |
-| **Sous-total modélisé par identité** | **40,76 Mio** | **581,75 Mio** |
+| **Sous-total modélisé par identité** | **38,70 Mio** | **525,21 Mio** |
 
-Une réserve illustrative de 50 % donne 61,13 et 872,62 Mio par identité, soit environ
-5,97 et 85,22 Gio pour 100 identités. Prévoyez séparément la mémoire de base de Valkey,
+Une réserve illustrative de 50 % donne 58,05 et 787,81 Mio par identité, soit environ
+5,67 et 76,93 Gio pour 100 identités. Prévoyez séparément la mémoire de base de Valkey,
 les connexions, la réplication ou la persistance et les structures restantes ou la fragmentation
 qui dépassent cette réserve. Comptez les identités dont les données sont encore conservées,
 pas seulement celles qui envoient des requêtes maintenant. Les caches applicatifs et les
 modèles OCR nécessitent leur propre RAM.
 
 L'exemple saturé **n'est pas le pire cas absolu** : la petite taille de ses enregistrements
-est une hypothèse. La file d'attente de 4 Mio du processus d'écriture ne limite pas à 4 Mio la famille
-persistante des textes inverses. Une succession d'enregistrements proches de 4 Mio peut
-approcher 195 Gio pour 50 000 enregistrements inverses seuls, avant les autres familles.
-C'est une estimation large tirée du code source, pas une charge mesurée ni un quota total.
-Une longue clé de conversation ou un long chemin de dossier peut aussi dépasser la taille
-supposée. Gardez `noeviction`, surveillez tailles et occupation réelles, et dimensionnez
+est une hypothèse. Les textes du modèle et leurs lignes sont limités en octets, comme les textes
+tels qu'ils sont sortis ; les familles limitées en nombre seulement ne le sont pas, et une longue
+clé de conversation ou un long chemin de dossier peut dépasser la taille supposée. Gardez
+`noeviction`, surveillez tailles et occupation réelles, et dimensionnez
 pour la charge admise ; ne promettez pas un plafond de mémoire réduit par identité d'après les
 seuls nombres d'entrées.
 
@@ -627,6 +636,22 @@ plus récente. Il faut pour cela un IBAN ou un numéro de carte d'au moins 12 ca
 plus récente a les mêmes lettres et chiffres que l'ancienne, avec une probabilité proche d'une sur 10<sup>12</sup>, ou
 une valeur factice plus récente que contient le `shown` de l'appel : un numéro de téléphone ne revient jamais d'une
 autre présentation sans `shown`.
+
+**Vers la 0.19.0.** Les tables de Latet 0.19.0 changent. La migration 022 ajoute une table où le
+coffre-fort d'une personne garde lesquelles de ses entrées Latet a rendues à un agent
+([une fois une valeur rendue](../production-data/#une-fois-une-valeur-rendue)) : l'identifiant de
+chaque entrée et le compteur de la modification qui l'a marquée, rien d'une valeur, la marque partant
+avec son entrée. Arrêtez toutes les instances, exécutez `latet server migrate` une fois avec la
+0.19.0, et redémarrez-les toutes avec elle : aucune instance d'une version antérieure ne démarre sur
+les nouvelles tables. Pour revenir à Latet 0.18, restaurez la copie faite avant la mise à jour, comme
+pour toute version dont les tables changent : les marques posées depuis n'y sont pas, et une mise à
+jour ultérieure vers la 0.19.0 ne cherche pas ces valeurs. Valkey garde désormais une semaine les
+textes du modèle et leurs lignes, dans leurs budgets ([dimensionner Valkey](#dimensionner-valkey)).
+Ce que Latet 0.18 gardait des textes qu'une conversation avait déjà envoyés ne nomme aucun
+fournisseur, et la 0.19.0 le lit comme rien d'envoyé : par la passerelle, un tel texte est masqué à
+nouveau la fois suivante, et Claude Code, que la passerelle ne fait que vérifier, arrête une
+conversation dont l'historique contient une valeur que Latet a apprise après l'envoi de ce texte,
+jusqu'à `/clear`, une fois après la mise à jour.
 
 **Une version qui déclare quelque chose approuvé auparavant** (son journal des modifications le dit) : remplacez toutes
 les instances ensemble. Une instance de la version antérieure tient encore une telle partie pour à approuver, alors que

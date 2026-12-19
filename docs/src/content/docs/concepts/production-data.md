@@ -99,8 +99,10 @@ leaves as:
   whole.
 - **A finding inside a value keeps its own type.** The phone number in the note gets a fake phone
   number; the rest of the note is masked as the note.
-- **A value stays in its structure.** `SHIPPED` is masked in the table, never in your code: strict
-  data mode does not add its values to the ones masked everywhere.
+- **A value is masked in its structure, and where Latet gave it back.** `SHIPPED` is masked in the
+  table, not in your code: strict data mode does not add its values to the ones masked everywhere.
+  Once Latet has put a value back for the agent, in an answer or a tool call, it looks for it in the
+  later requests too ([once a value is given back](#once-a-value-is-given-back)).
 - **Values of one or two characters stay in clear,** such as `17` above: they say little, and a fake
   that short could not be told apart in an answer. Empty values and words that stand for none or for
   yes and no, such as `null`, `n/a`, `true` and `false`, stay in clear too.
@@ -108,11 +110,14 @@ leaves as:
   `[REDACTED:DATA]`, and nothing is put back.
 - **Files are left alone.** The output of the tools that read files (Claude Code's `Read`, `Grep`,
   `Glob`, `LS`...) is code and documents, not data, unless a rule names the file
-  ([files that count as data](#files-that-count-as-data)). The other detectors still apply to it.
+  ([files that count as data](#files-that-count-as-data)). The other detectors still apply to it,
+  and so does what Latet gave back: a code or a phrase it put back for the agent is masked in a file
+  too.
 - **So are web results.** Search results and pages (`WebSearch`, `WebFetch`) are public content,
   not your data, and they come as JSON: strict data mode would turn every title and address into
   random letters, leaving the model nothing to read or cite. The other detectors still apply to
-  them, so a key or an email address in a page is masked as anywhere else. To cover a web page
+  them, so a key or an email address in a page is masked as anywhere else, and so is a code or a
+  phrase Latet gave back. To cover a web page
   anyway, name its address in `data_hosts`
   ([web addresses that count as data](#web-addresses-that-count-as-data)). To cover a web tool, add
   it to `data_tools` together with every other tool strict data mode should cover: once `data_tools`
@@ -280,6 +285,141 @@ as before: in a run of pairs and in a `"key": value` fragment.
 
 These keys are looked for in a text of any length, in one pass whatever the number of rules: above
 2,000,000 characters, where tables, JSON and runs of pairs are no longer read, they are all that is.
+
+## Once a value is given back
+
+When the model writes a fake that strict data mode, a field rule or a file that counts as data gave
+it, Latet puts the real value back before your agent reads the answer. A tool's output lists the
+invoice `AFT-8659-3438` of `4500.00`; the model reads `KRW-2291-7406` and `2145.10`, and calls a
+payment tool with them; the tool gets `AFT-8659-3438` and `4500.00`.
+
+From then on the agent holds the real values, and sends them again in other forms: the model's
+answer with a line the agent added, the summary of a compacted conversation, a sub-agent's prompt, a
+memory file, a tool that prints the invoice again. Since Latet 0.19.0, Latet marks each value it
+gives back, in the vault beside the value, before any part of the answer that holds it reaches the
+agent, and looks for the marked values as the last step of masking each request. A mark that cannot
+be written stops the answer there, with Latet's error, before the value goes out; marks that cannot
+be read refuse the request, as a vault that cannot be read does. A value is marked once in the life of
+the vault, and on a server for every instance within seconds. A secret is never marked: it is masked
+everywhere already.
+
+Values come back in four kinds:
+
+- **Codes and phrases:** a code of 5 letters and digits or more, 4 of them digits, that holds a
+  letter, a separator or a leading zero (`AFT-8659-3438`, `INV-1042`, `00123`); a phrase of 3 words
+  or more, or of 16 characters or more with a space (`HIV positive, refused the treatment`). A number
+  or an amount, alone or with its currency, a date and an IP address are neither. Such codes and
+  phrases do not turn up by chance in other texts.
+- **Amounts:** a number of 4 digits or more (`4500.00`, `12480`), but for a whole number of 4
+  digits.
+- **Whole numbers of 4 digits:** `4500`, but also a year, a port or a limit. The text says which it
+  is, not the value: `2000.00`, once given back, does not mask a plain `2000` in other conversations.
+- **The rest:** words, dates, short codes, numbers under 4 digits.
+
+| Where it comes back | Codes and phrases | Amounts | Whole numbers of 4 digits | The rest |
+| --- | --- | --- | --- | --- |
+| The model's text, the strings and keys of its tool calls | masked | masked | masked where shown | masked where shown |
+| A number in the model's tool calls | n/a | masked | masked where shown | n/a |
+| A tool's output, text or JSON | masked | masked where shown (\*) | masked where shown (\*) | in clear |
+| A line the model wrote, found in your text or the system prompt | masked | masked (\*) | masked (\*) | words and dates masked |
+| Your text, the system prompt | masked | in clear | in clear | in clear |
+| A tool's description | in clear | in clear | in clear | in clear |
+
+- **Masked, or masked where shown.** *Masked* is every value given back, in any conversation where
+  Latet looks for them (see *When nothing is looked for* below). *Where shown* is a value given back
+  that this conversation's requests showed the model (with the Claude Code plugin, its session). A
+  conversation whose beginning Latet did not read counts as shown every amount given back, in its
+  tools' outputs: through the gateway, one that goes on from a `previous_response_id` Latet does not
+  know, or that begins with a tool's output whose call is not in the request; in Claude Code, a
+  session resumed, or one the daemon has not read since it started. A number under 4 digits is never
+  put back in a tool call, so it never comes back there.
+- **A line the model wrote.** Latet remembers each line of 16 characters or more that held a value
+  it gave back, by a keyed hash and the values it gave back there, never by its text. Found again in
+  another text, such as a compaction's summary, a sub-agent's prompt or the model's answer with a line
+  added, it says which values to look for in it, words and dates included. The detectors still read
+  the whole text, so a name or a password Latet learnt since that line was written is masked too.
+- **(\*) What you or a tool wrote.** An amount, or a code of digits alone, that you or a tool wrote is
+  masked only where its fake, written by the model as a number in a tool call of that conversation,
+  would come back as the value ([numbers in a tool call](../restoring-answers/#numbers-in-a-tool-call)).
+  Otherwise it stays as written: a sub-agent told *Order 120 pieces of AFT-8659-3438 for the store
+  00123* orders 120 pieces for the store 00123, never for a fake's. Where the tool calls of a
+  conversation put no number back, these stay as written too: with Gemini's API when a request asks
+  for the arguments streamed in pieces (`streamFunctionCallArguments`), and in Claude Code with a
+  plugin older than 0.19.0 or once its check of the calls stopped a request.
+- **An amount you type stays.** The agent asks *Invoice AFT-8659-3438 is 4500.00: shall I pay
+  it?*, and you answer *Yes, pay half of 4500.00*. Reckoned on the fake, the tool would pay half of
+  `2145.10`, with no report; so your amount reaches the provider as you typed it. From that message
+  on, the tool calls and the tools' outputs of the conversation keep that amount in clear too, so
+  that the model reads what it was asked to pay, never a fake it did not write. What came before
+  your message does not change.
+- **Phone numbers and card numbers put back as digits alone**, as a number in JSON or in a string
+  (`393389140233`), are looked for by their digits in every project, strict data mode or not: in the
+  model's texts and calls, and in a tool's output where the tool calls put numbers back. The detectors
+  do not find a phone number without its `+`, and a card number that a tool repeats as a JSON number
+  would stop every later request.
+- **When nothing is looked for.** Where no value was given back yet; where Latet is off; and, but
+  for phone numbers and card numbers, in a project without strict data mode, field rules, or files
+  and web addresses that count as data, in a conversation that was shown no value of theirs. A
+  session with no project, such as a sub-agent's, is read as one that uses them when your global
+  rules or any of your projects do. What Latet wrote itself, a fake of the conversation, is never
+  read, nor what you let through: the allow list, *Always allow*, a field with `mask: false`.
+- **What takes the value's place.** A code is masked by its fake, in the layout of the place it came
+  back in. An amount is masked by its fake as it was given (`2145.10`), whatever layout it came back
+  in (`4,500.00`): the model reads the same amount in another layout, and a call written with it
+  gives the tool `4500.00`. In a JSON number the fake is written as a plain number. The value joins
+  the conversation's, so that the answer puts it back and the dashboard shows it.
+- **A number of the model's own.** An amount is looked for by its value: where `2000.00` was given
+  back, the model's own `2000.0`, `2e3` or `2000.00` is masked too, and so is a whole number of 5
+  digits or more of the model's own, such as a `timeout` of `10000` where `10,000.00` was given back.
+  A call written with the fake gives the tool the same number.
+
+What a conversation already sent keeps its bytes, so that the provider's cache holds: the model's
+texts Latet restored go back to the model as it wrote them, and a text of yours or of a tool leaves as
+it left, sent again to the same provider, even where it holds a value given back since. Sent to
+another provider, such as after a change of the base URL, that text is masked anew. On a Latet
+server these records, and the lines the model wrote, last a week after their last use, on every
+instance.
+
+### What stays in clear
+
+- Everything strict data mode masked in a table, where strict data mode, field rules and files that
+  count as data are not used, unless the conversation was shown such a value.
+- An amount you type, and the same amount after it in that conversation.
+- A number, or a code of digits alone, that a tool call would not put back, where you or a tool wrote
+  it: under 4 digits, readable in two ways (`4,500`), past 2<sup>53</sup>, beginning with 0. And an
+  amount written with another sign than the one Latet gave back: a refund given back as `-4500.05`
+  that a tool writes without its minus, an amount given back as `4500.05` that a tool lists as a debit
+  (`-4500.05`), and a minus that Latet does not read as one: after a space (`- 4500.05`, `-€ 4500.05`),
+  after the number (`4500.05-`), an en dash, or brackets (`(4500.05)`).
+- A whole number of 4 digits, outside the conversation that was shown it.
+- Words, dates, short codes and numbers that a tool repeats, or that come in a text whose lines Latet
+  does not know; in the model's own text after a restart, once the agent no longer sends the output
+  that showed them.
+- In an answer of the model that gave values back on more than 256 lines, the lines past the 256th:
+  Latet remembers the first 256, and reads a later one as a line it does not know.
+- After a restart, or on a server once the conversation's record is gone, in the first request of a
+  conversation that goes on: an amount given back whose number is also the number of another value's
+  fake (`4500.00` given back, `4500.0` the fake of another value) is taken for that fake, and stays
+  in clear.
+- A phrase that holds a digit, which the model wrote regrouped and Latet gave back with its letters
+  and digits run together (`North warehouse bay 7` as `northwarehousebay7`), where it comes back that
+  way; but for a phrase with 6 digits or more, 4 of them in a row (`Pier 7 Dock 448219`), which is
+  looked for by its letters and digits too.
+- An amount glued to a unit (`4500.00EUR`) or written with an exponent, in a text.
+- A value a tool changed: a total, a date in another format. A value you pasted before it was given
+  back, in the same conversation with the same provider.
+- What was given back before Latet 0.19.0, in a conversation that goes on after the update: start a
+  new one. A value given back after a backup that you then restore: the backup holds no mark of it.
+- In Claude Code with a plugin older than 0.19.0, such as in a session left open through the update:
+  a value that only the text of an answer shows you on the screen is not marked, and leaves in clear
+  where it comes back in another text, such as yours. Start Claude Code again after the update.
+- After a *Forget*, the value: nothing of it is kept, its mark included, and an old conversation that
+  goes on may send it again. Start a new one.
+- The values an API key's vault gives back, to an application or to the agents its token serves
+  through the gateway: such a vault marks nothing
+  ([the applications API](../../applications/#masked-twice-unmasked-twice)).
+
+An amount of 3 digits or less in a tool call stays the fake, and is reported.
 
 ## Choosing the columns to keep in clear
 

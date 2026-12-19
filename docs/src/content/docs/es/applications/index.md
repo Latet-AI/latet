@@ -178,6 +178,17 @@ vuelve a enmascarar allí, y la respuesta del modelo vuelve con los valores fict
 eso una aplicación RAG envía el texto enmascarado directamente al modelo y restaura la respuesta con
 la API ([RAG](rag/)).
 
+Cuando una conversación con el modelo sigue, devuélvele los textos enmascarados: tus prompts
+enmascarados y las respuestas del modelo tal como las escribió, con sus valores ficticios, nunca las
+restauradas. Una aplicación tiene los dos textos, así que la caja fuerte de una clave de API no marca
+los valores que devuelve, como sí hace la conversación de un agente a través de la puerta de enlace
+([una vez devuelto un valor](../concepts/production-data/#una-vez-devuelto-un-valor)): enmascarada de
+nuevo, una respuesta restaurada se enmascararía como texto nuevo, y un valor que el modo de datos
+estricto enmascaró en una tabla saldría en claro en la prosa. Los agentes a los que el token de una
+clave de API sirve a través de la puerta de enlace comparten esa caja fuerte: tampoco se marca nada
+de lo que se les devuelve, y un valor ficticio que el modelo escribe como número JSON en una llamada
+a una herramienta se queda como el valor ficticio, y se informa de él, como en Latet 0.18.
+
 ## La respuesta de un modelo
 
 Restaurar devuelve un valor ficticio a su sitio donde el texto lo contiene tal como se dio, también en

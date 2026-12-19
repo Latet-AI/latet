@@ -7,11 +7,12 @@ config.yaml). Each reason names what is lowered, never a value: they reach the a
 
 from __future__ import annotations
 
+import bisect
 import functools
 import json
 import secrets
 import unicodedata
-from collections.abc import Collection, Hashable, Iterable, Mapping
+from collections.abc import Collection, Hashable, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -209,6 +210,93 @@ def _masks_as_much(
     if found_type(rule) == "EMAIL":
         return False
     return _POLICIES[after.get(found_type(now), Policy.MASK)] >= _POLICIES[before.get(found_type(rule), Policy.MASK)]
+
+
+def _by_policies(rule: FieldRule, now: FieldRule) -> bool:
+    """Whether ``_masks_as_much`` weighs ``now`` against ``rule`` by their types' policies alone, so that all such
+    pairs of two types lower alike: where the policies are not the top's (a folder's own), the pair may lower there
+    and not at the top. Any other lowers wherever it lowers at the top, or nowhere."""
+    return (
+        now.mask
+        and (now.secret or not rule.secret)
+        and found_type(now) != found_type(rule)
+        and found_type(rule) != "EMAIL"
+    )
+
+
+# The pairs of field rules a change is weighed by at most (``_field_changes``): each rule moved ahead is paired with
+# each it passed. One that moves more rules ahead of more others (a list of 500 turned around: 124,750 pairs) is said as
+# a rule changed without them, which only asks for an approval: pair by pair, a list of 2,000 rules with a star turned
+# around made two million pairs and took about two seconds, and one of 10,000 would make fifty million.
+FIELD_PAIRS_WEIGHED = 20_000
+
+
+def _field_changes(old: list[FieldRule], new: list[FieldRule]) -> list[tuple[FieldRule, FieldRule | None]] | None:
+    """Each rule a change of field rules from ``old`` to ``new`` may put in use, for a field, in place of a rule of
+    ``old`` that masks and was in use for it; None where they are more than ``FIELD_PAIRS_WEIGHED``, a change to say.
+
+    The engine applies the first rule whose name matches a field's whole name or its last part (``FieldDetector._rule``:
+    after the last dot, without `[]`; `*` for any characters, without case). So the first rule of each name in ``old``
+    is paired with the first of its name in ``new`` (None where there is none), which matches every field it does, and
+    with each rule ``new`` places before that one, new or moved ahead of it, that may match one field with it: any,
+    where either name has a star; else one whose name is its last part, or whose last part is its name, the only ways
+    two names without a star match one field. A rule ``new`` places before it that ``old`` placed before it too, or one
+    of a name ``old`` placed before it, is in use for none of its fields, where one of that name came first. So a
+    change masks every field as much as before where each pair does (``_masks_as_much``), whatever the rules' names;
+    one that adds rules after the others, or moves rules that cannot match one field, pairs no others. In time linear
+    in the lists, but for each rule moved ahead paired with each it passed."""
+    if old == new:
+        return []
+    from latet.engine.detectors.fields import _last as last_part
+
+    places: dict[str, int] = {}
+    for at, rule in enumerate(old):
+        places.setdefault(rule.name.lower(), at)
+    out: list[tuple[FieldRule, FieldRule | None]] = []
+    passed: list[int] = []  # the places in ``old`` of the first rules of ``new`` met so far, in order (new ones: last)
+    ahead: list[tuple[FieldRule, str]] = []  # those rules, each with its name in lower case
+    names: set[str] = set()
+    weighed = 0
+    for rule in new:
+        name = rule.name.lower()
+        if name in names:  # one of its name comes before it, which matches every field it does
+            continue
+        names.add(name)
+        at = places.get(name)
+        if at is not None and (was := old[at]).mask:
+            out.append((was, rule))
+            if passed and passed[-1] > at:  # some placed before it now, after it in ``old`` or new
+                moved = ahead[bisect.bisect_right(passed, at) :]
+                weighed += len(moved)
+                if weighed > FIELD_PAIRS_WEIGHED:
+                    return None
+                star, last = "*" in name, last_part(name)
+                out += [
+                    (was, other)
+                    for other, its_name in moved
+                    if star or "*" in its_name or its_name == last or last_part(its_name) == name
+                ]
+        where = len(old) if at is None else at
+        if passed and where < passed[-1]:
+            i = bisect.bisect_right(passed, where)
+            passed.insert(i, where)
+            ahead.insert(i, (rule, name))
+        else:  # in the order of ``old``
+            passed.append(where)
+            ahead.append((rule, name))
+    out += [(rule, None) for name, rule in _first_fields(old).items() if rule.mask and name not in names]
+    return out
+
+
+def _held(dumped: dict[str, Any], before: Collection[Hashable]) -> bool:
+    """Whether a field rule, as dumped, is held in ``before`` (field rules as ``_item`` keys them): as it is, or as it
+    was before it was made a secret. A secret masks as much (``_masks_as_much``): of a type let through, the rule leaves
+    in clear nothing more of a type the settings mask (``Masker._merged`` masks where it sits a value of a type masked
+    inside a value let through, a secret's as any other); what more it can leave in clear is of types let through (its
+    span is not carved around what else is found, ``merge._carve``: an address let through around a term masked stays
+    in clear but for the term, where the plain rule's leaves them to merge and the address is masked whole). A
+    company's secret field it may name makes it one (the floor's raise, ``ee.policy._Raise._final``)."""
+    return _item(dumped) in before or (dumped["secret"] and _item({**dumped, "secret": False}) in before)
 
 
 GUIDANCE_CHANGED = "the local reviewer: its guidance changed"
@@ -450,27 +538,27 @@ def _masking(old: Config, new: Config) -> list[str]:
         out.append("strict data mode: covers fewer files")
     if _removed(old.data_hosts, new.data_hosts):
         out.append("strict data mode: covers fewer web addresses")
-    # The first rule of a field is the one in use: one that masked, taken out, put out of use or masking less, lowers
-    # (of a type let through too: it still masks something, as a term); one that kept the field's values in clear,
-    # taken out, masks them again.
-    fields_after = _first_fields(new.fields)
-    if any(
-        rule.mask and not _masks_as_much(rule, fields_after.get(name), policies_before, policies_after)
-        for name, rule in _first_fields(old.fields).items()
-    ):
+    # The first rule that matches a field is the one in use: one that masked, taken out, put out of use or masking less,
+    # lowers (of a type let through too: it still masks something, as a term), and so does one placed before it, new or
+    # moved ahead, that may match one of its fields and masks less (``_field_changes``, too many of them to weigh one by
+    # one too); one that kept the field's values in clear, taken out, masks them again.
+    pairs = _field_changes(old.fields, new.fields)
+    if pairs is None or any(not _masks_as_much(rule, now, policies_before, policies_after) for rule, now in pairs):
         out.append("field rules: changed or removed")
     old_fields, new_fields = [f.model_dump() for f in old.fields], [f.model_dump() for f in new.fields]
     kept_before = {_item(f) for f in old_fields}
     if any(not f.mask and _item(dumped) not in kept_before for f, dumped in zip(new.fields, new_fields, strict=True)):
         out.append("field rules: values kept in clear in strict data mode")
     # One that masks, of a type let through: its values, found by their field, outrank what else finds them (a secret's
-    # name) and are left in clear. One held already as it is lowers nothing of its own, as a term (``_terms_in_clear``).
+    # name) and are left in clear. One held already as it is lowers nothing of its own, as a term (``_terms_in_clear``),
+    # nor one made a secret since of what the settings mask (``_held``): what more it can leave in clear is of types
+    # let through.
     in_clear = {
         _item(dumped)
         for rule, dumped in zip(new.fields, new_fields, strict=True)
-        if rule.mask and found_type(rule) in through
+        if rule.mask and found_type(rule) in through and not _held(dumped, kept_before)
     }
-    if n := len(in_clear - kept_before):
+    if n := len(in_clear):
         out.append(f"field rules: {n} that leave what they find in clear (policy allow)")
     before = old.dump_guard or None
     after = new.dump_guard or None
@@ -667,7 +755,10 @@ class _Changed:
     term removed, one matching fewer forms) is said already: weighed in each such folder alone (``in_clear``), without
     the tens of thousands of terms that did not change. A folder's own term is in force there whatever the top holds but
     the very same entry (``effective_config``): one the top no longer holds brings into force no form that was not.
-    Made in time linear in the lists, once a check."""
+    And the field rules the change may put in use for a field in place of others (``_field_changes``), where only the
+    policies of their types say whether they mask less (``_by_policies``): weighed by a folder's own (``pairs``, by
+    their two types, which lower alike), which may not be the top's. Too many of them to weigh one by one, the change is
+    said at the top. Made in time linear in the lists, once a check."""
 
     def __init__(self, old: Config, new: Config) -> None:
         had = {(t.value, found_type(t), t.case_sensitive, t.whole_word) for t in old.terms}
@@ -677,23 +768,36 @@ class _Changed:
         for term in old.terms:
             if (key := _term_key(term)) in keys:
                 self.before.setdefault(key, []).append(term)
-        self.fields: list[tuple[FieldRule, Hashable]] = []
+        self.fields: list[tuple[FieldRule, dict[str, Any]]] = []  # each with its dump; one made a secret is held
+        # A rule and one that may be in use in its place now, by their types.
+        self.pairs: dict[tuple[str, str], list[tuple[FieldRule, FieldRule]]] = {}
         if old.fields != new.fields:
             rules = {_item(f.model_dump()) for f in old.fields}
-            self.fields = [(f, item) for f in new.fields if (item := _item(f.model_dump())) not in rules]
+            self.fields = [(f, dumped) for f in new.fields if not _held(dumped := f.model_dump(), rules)]
+            for rule, now in _field_changes(old.fields, new.fields) or ():  # None: too many, said at the top
+                if now is not None and _by_policies(rule, now):
+                    self.pairs.setdefault((found_type(rule), found_type(now)), []).append((rule, now))
         self.types = {found_type(t) for t in self.terms}
         self.types |= {found_type(f) for f, _ in self.fields if f.mask}
 
     def in_clear(
-        self, through: Collection[str], layers: list[ProjectSettings], strict: Collection[int] = ()
+        self,
+        policies_before: Mapping[str, Policy],
+        policies_after: Mapping[str, Policy],
+        layers: Sequence[ProjectSettings],
+        strict: Collection[int] = (),
     ) -> list[str]:
-        """What the changed terms and field rules leave in clear in a folder whose types let through are ``through``
-        and whose own settings are ``layers`` (a repository's file, your settings for the folder), as ``_masking``
-        weighs that folder's lists in full: a term whose value and type the folder had before (from the top and from
-        every layer that holds them, as ``effective_config`` adds them) in no form it matches, a field rule that masks
-        and that none of its layers holds. ``strict``: the places in ``layers`` of the ones that may only add protection
-        (a repository file), whose term or field rule of a type let through is set aside there, never in force
+        """What the changed terms and field rules leave in clear or lower in a folder whose types' policies in force
+        are ``policies_before`` and ``policies_after`` (``policies_in_force``) and whose own settings are ``layers`` (a
+        repository's file, your settings for the folder), as ``_masking`` weighs that folder's lists in full: a term
+        whose value and type the folder had before (from the top and from every layer that holds them, as
+        ``effective_config`` adds them) in no form it matches, a field rule that masks and that none of its layers holds
+        (``_held``), and one of the top's in use in place of another of the top's that masks less there (``pairs``: the
+        layers' rules come first, and a rule of the name of one of theirs is in use for none of its fields).
+        ``strict``: the places in ``layers`` of the ones that may only add protection (a repository file), whose term
+        or field rule of a type let through is set aside there, never in force, as one that keeps its values in clear
         (``projects._layer``)."""
+        through = {etype for etype, policy in policies_after.items() if policy == Policy.ALLOW}
         out: list[str] = []
         if terms := [t for t in self.terms if found_type(t) in through]:
             keys = {_term_key(t) for t in terms}
@@ -706,14 +810,27 @@ class _Changed:
                 ]
             if n := _terms_in_clear(before, terms, through):
                 out.append(f"terms: {n} that leave what they find in clear (policy allow)")
-        rules = {item for rule, item in self.fields if rule.mask and found_type(rule) in through}
+        if self.pairs:
+            names = {
+                f.name.lower()
+                for i, layer in enumerate(layers)
+                for f in layer.fields
+                if i not in strict or (f.mask and found_type(f) not in through)
+            }
+            if any(
+                not _masks_as_much(*pairs[0], policies_before, policies_after)
+                and any(rule.name.lower() not in names and now.name.lower() not in names for rule, now in pairs)
+                for pairs in self.pairs.values()
+            ):
+                out.append("field rules: changed or removed")
+        rules = [dumped for rule, dumped in self.fields if rule.mask and found_type(rule) in through]
         held = {
             _item(f.model_dump())
             for i, layer in enumerate(layers)
             for f in layer.fields
             if i not in strict or found_type(f) not in through
         }
-        if rules and (n := len(rules - held)):
+        if n := len({_item(dumped) for dumped in rules if not _held(dumped, held)}):
             out.append(f"field rules: {n} that leave what they find in clear (policy allow)")
         return out
 
@@ -789,9 +906,11 @@ def _projects(old: Config, new: Config, top: Collection[str] = ()) -> list[str]:
     profile, the Live Reviewer turned on there) is weighed where it lands. A folder whose entry is the same on both
     sides is weighed only when its context changed (``_context``), once for every entry of one shape, without the lists
     it only adds to; and, where its own settings let a type through (``folders_let_through``), for the terms and field
-    rules the top changed of such a type alone (``_Changed``), which leave what they find in clear there. A reason
-    ``top`` gives already, the global settings' own, is not said again for each folder, but one the folder's own entry
-    gives too (``_own_lowering``). Folders that share a reason say it once (``_by_folders``)."""
+    rules the top changed of such a type alone (``_Changed``), which leave what they find in clear there, and where
+    they set policies or recognizers, for the top's field rules put in use in place of others that may mask less by
+    the policies there (``_Changed.pairs``). A reason ``top`` gives already, the global settings' own, is not said
+    again for each folder, but one the folder's own entry gives too (``_own_lowering``). Folders that share a reason
+    say it once (``_by_folders``)."""
     from latet.projects import effective_config, norm_path
 
     said: list[tuple[str, str]] = []
@@ -799,8 +918,9 @@ def _projects(old: Config, new: Config, top: Collection[str] = ()) -> list[str]:
     after = {norm_path(e.path): e for e in new.projects}
     contexts: tuple[Config, Config] | None = None
     shapes: dict[str, list[str]] = {}  # what a change of the context lowers in an entry of a shape
-    allowed: dict[str, frozenset[str]] = {}  # the types let through in an entry of a shape, under the new settings
+    in_force: dict[str, tuple[dict[str, Policy], dict[str, Policy]]] = {}  # an entry of a shape's policies, both sides
     changed: _Changed | None = None  # what the top changed of its terms and field rules, made once if needed
+    fields_changed = old.fields != new.fields
     for path in sorted({*before, *after}):
         was, now = before.get(path), after.get(path)
         name = Path(path.rstrip("/\\")).name or path
@@ -820,13 +940,18 @@ def _projects(old: Config, new: Config, top: Collection[str] = ()) -> list[str]:
                     new_here, _ = effective_config(contexts[1], None, now)
                     shapes[shape] = lowered_in_project(old_here, new_here)
                 reasons = list(shapes[shape])
-            if lets := folders_let_through([now]):
+            lets = folders_let_through([now])
+            if lets or (fields_changed and (now.policies or now.recognizers)):  # its policies may not be the top's
                 changed = changed if changed is not None else _Changed(old, new)
-                if lets & changed.types:
+                if lets & changed.types or changed.pairs:
                     shape = shape if shape is not None else _shape(now)
-                    if shape not in allowed:
-                        allowed[shape] = lets_through(effective_config(contexts[1], None, now)[0])
-                    reasons += changed.in_clear(allowed[shape], [now])
+                    if shape not in in_force:
+                        here = policies_in_force(effective_config(contexts[1], None, now)[0])
+                        had = here
+                        if changed.pairs and contexts[0] != contexts[1]:
+                            had = policies_in_force(effective_config(contexts[0], None, now)[0])
+                        in_force[shape] = had, here
+                    reasons += changed.in_clear(*in_force[shape], [now])
         else:
             old_here, _ = effective_config(old, None, was)
             new_here, _ = effective_config(new, None, now)
@@ -846,12 +971,14 @@ def _repositories(
     is defeated so by a line written at the top as the global profile has it (``include_private_ips: false``). Weighed
     only where your settings for the folder or what the file is laid over changed; and, where the file or your settings
     for the folder let a type through (``folders_let_through``), for the terms and field rules the top changed of such
-    a type alone (``_Changed``)."""
+    a type alone (``_Changed``), and where they set policies or recognizers, for the top's field rules put in use in
+    place of others that may mask less by the policies there (``_Changed.pairs``)."""
     from latet.projects import effective_config, personal_for
 
     said: list[tuple[str, str]] = []
     contexts: tuple[Config, Config] | None = None
     changed: _Changed | None = None  # what the top changed of its terms and field rules, made once if needed
+    fields_changed = old.fields != new.fields
     for root, repo in repositories:
         was, now = personal_for(old.projects, root), personal_for(new.projects, root)
         name = Path(root.replace("\\", "/").rstrip("/")).name or root
@@ -860,11 +987,13 @@ def _repositories(
                 contexts = (_context(old), _context(new))
             if contexts[0] == contexts[1]:  # the same rules there on both sides, but for the top's lists
                 layers = [repo] if now is None else [repo, now]
-                if lets := folders_let_through(layers):
+                lets = folders_let_through(layers)
+                if lets or (fields_changed and any(layer.policies or layer.recognizers for layer in layers)):
                     changed = changed if changed is not None else _Changed(old, new)
-                    if lets & changed.types:
-                        through = lets_through(effective_config(contexts[1], repo, now)[0])
-                        said += [(name, r) for r in changed.in_clear(through, layers, strict=(0,)) if r not in top]
+                    if lets & changed.types or changed.pairs:
+                        here = policies_in_force(effective_config(contexts[1], repo, now)[0])
+                        reasons = changed.in_clear(here, here, layers, strict=(0,))
+                        said += [(name, r) for r in reasons if r not in top]
                 continue
         old_here, _ = effective_config(old, repo, was)
         new_here, _ = effective_config(new, repo, now)

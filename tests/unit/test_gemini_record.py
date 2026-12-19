@@ -43,7 +43,7 @@ def test_a_streamed_answer_is_captured():
     wire = b"".join(f"data: {json.dumps(e)}\r\n\r\n".encode() for e in events)
     capture = _captured("text/event-stream", wire)
     assert "".join(capture.text) == "Hello there"
-    assert list(capture.tools.values()) == [{"name": "send", "args": '{"to":"x"}'}]
+    assert list(capture.tools.values()) == [{"name": "send", "args": '{"to":"x"}', "object": True}]  # an object
     assert capture.usage == {"input": 6, "output": 5, "cache_read": 4, "cache_write": 0}
     assert capture.done and not capture.failed and not capture.broken
 

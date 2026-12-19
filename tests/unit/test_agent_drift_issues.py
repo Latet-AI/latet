@@ -150,6 +150,9 @@ def test_a_fingerprint_is_sixteen_hex_of_what_breaks_by_channel_and_not_of_count
     exits = [issues.fingerprint("codex", [("latest", {"kind": "exit", "status": status})]) for status in (1, 2)]
     turns = [issues.fingerprint("codex", [("latest", {"kind": "turn", "what": what})]) for what in ("no-result", "x")]
     assert exits[0] != exits[1] and turns[0] != turns[1]
+    numbers = [issues.fingerprint("codex", [("latest", {"kind": "number", "what": what})]) for what in ("history", "x")]
+    assert numbers[0] != numbers[1] and numbers[0] not in turns
+    assert issues.fingerprint("codex", [("latest", {"kind": "number", "what": "history", "count": 1})]) == numbers[0]
 
 
 # trusted
@@ -515,7 +518,7 @@ def test_news_is_filed_whatever_the_verdict():
 
 
 def test_a_forged_findings_file_gives_at_most_the_capped_writes():
-    """500 names in the table's three runs and in 20 runs of families of the findings' own: the latter file nothing;
+    """Names in the table's runs and in 20 runs of families of the findings' own: the latter file nothing;
     the table's two families at most, one breakage set and one news issue each, within WRITES_MOST writes, every body
     within its bound."""
     runs = [
@@ -530,7 +533,7 @@ def test_a_forged_findings_file_gives_at_most_the_capped_writes():
         for name in (*issues.RUNS, *(f"agent{family}-next" for family in range(20)))
     ]
     forged = _findings(*runs[: issues.RUNS_MOST])
-    assert sum(len(run["news"]) for run in runs) == 460
+    assert sum(len(run["news"]) for run in runs) == (len(issues.RUNS) + 20) * 20
     actions = issues.plan(forged, [], issues.Context(COMMIT, RUN_URL, frozenset(), assignee="owner-login"))
     assert sum(issues.writes(action) for action in actions) <= issues.WRITES_MOST
     opened = [action for action in actions if isinstance(action, issues.Open)]
@@ -593,6 +596,55 @@ def test_a_title_names_versions_only_when_each_is_digits_and_dots(versions, name
 
 # What goes into an issue
 
+NUMBER = {"kind": "number", "what": "history", "count": 2}
+
+
+def test_a_call_sent_back_with_a_number_the_model_did_not_write_is_breakage_whose_body_says_what_to_switch_off():
+    """The turn with a number (the `claude-numbers` run, Claude Code's released version): a copy of the call sent back
+    holding another number than the model's would carry the value the plugin put back to the provider. Its issue says
+    so in fixed words, and that the plugin's numbers put back go off until Claude Code sends back what the model
+    wrote."""
+    found = _findings(_run("claude-numbers", "2.1.350", breakage=[NUMBER]))
+    [opened] = issues.plan(found, [], CONTEXT)
+    assert isinstance(opened, issues.Open)
+    assert opened.title == "Agent drift: Latet stops Claude Code 2.1.350"
+    assert issues._NUMBERS["history"] in opened.body and issues.NUMBER_FIX in opened.body
+    assert "in 2 requests" not in opened.body  # a count of copies, never of requests
+    assert _marker(opened.body).fingerprint == issues.fingerprint("claude-code", [("latest", NUMBER)])
+    [plain] = issues.plan(BROKEN, [], CONTEXT)
+    assert issues.NUMBER_FIX not in plain.body
+    unknown = _findings(_run("claude-numbers", "2.1.350", breakage=[NUMBER | {"what": "copies"}]))
+    [named] = issues.plan(unknown, [], CONTEXT)
+    assert "`copies`" in named.body
+
+
+def test_the_invoice_s_amount_sent_back_has_its_own_words():
+    """The invoice's amount found in a request after the call (report.py's ``AMOUNT_SENT``): fixed words, and the
+    same fix as a number sent back in the call."""
+    found = _findings(_run("claude-numbers", "2.1.350", breakage=[NUMBER | {"what": "amount", "count": 1}]))
+    [opened] = issues.plan(found, [], CONTEXT)
+    assert issues._NUMBERS["amount"] in opened.body and issues.NUMBER_FIX in opened.body
+    assert "`amount`" not in opened.body
+
+
+def test_the_numbers_run_has_a_heading_of_its_own():
+    """The run with Latet's plugin and the plain run are both Claude Code's released version: each has its own heading
+    in the body, so that a person sees which of them stopped."""
+    found = _findings(
+        _run("claude-latest", "2.1.350", breakage=[{"kind": "exit", "status": 1}]),
+        _run("claude-numbers", "2.1.350", breakage=[NUMBER]),
+    )
+    [opened] = issues.plan(found, [], CONTEXT)
+    headings = [line for line in opened.body.splitlines() if line.startswith("### Claude Code")]
+    assert headings == ["### Claude Code `2.1.350` (latest)", "### Claude Code `2.1.350` (latest, with Latet's plugin)"]
+
+
+def test_a_number_turn_left_unfinished_has_its_own_words():
+    found = _findings(_run("claude-numbers", "2.1.350", breakage=[{"kind": "turn", "what": "no-number-call"}]))
+    [opened] = issues.plan(found, [], CONTEXT)
+    assert issues._TURNS["no-number-call"] in opened.body and "`no-number-call`" not in opened.body
+
+
 HOSTILE_BREAKAGE = [
     {
         "kind": "refused",
@@ -605,6 +657,7 @@ HOSTILE_BREAKAGE = [
         "count": 3,
     },
     {"kind": "turn", "what": "HOSTILE #1"},
+    {"kind": "number", "what": "HOSTILE #2", "count": 1},
     {"kind": "member", "path": "$.HOSTILE\u202e", "shown": "HOSTILE owner/repo#1", "count": 1},
 ]
 HOSTILE_NEWS = [
@@ -672,7 +725,7 @@ def test_the_bodies_name_no_private_place_and_no_person():
             assert word not in _SPAN.sub("", title + body), word
     for line in issues.CHECKLIST:
         assert line.startswith("- [ ] ")
-    for fixed in (*issues.CHECKLIST, issues.HELD_FIX, issues.NEWS_WORDS):
+    for fixed in (*issues.CHECKLIST, issues.HELD_FIX, issues.NUMBER_FIX, *issues._NUMBERS.values(), issues.NEWS_WORDS):
         assert "@" not in fixed and "notes/" not in fixed and "sync" not in fixed, fixed
 
 

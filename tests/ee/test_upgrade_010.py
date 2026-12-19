@@ -42,6 +42,8 @@ ADDED = (
     # Latet 0.18.0's: the loose keys of each vault's fakes and values, and an API key's check_every_unmask.
     "020_vault_loose",
     "021_check_every_unmask",
+    # Latet 0.19.0's: the marks of the values each vault gave back to an agent.
+    "022_vault_marks",
 )
 # The Enterprise migrations a server from before 0.10.0 had none of: 0.15.0's renamed accounts (302, in E3's hundred),
 # and the later parts' (E4's from 400, E5's from 500, E6's from 600, 0.16.0's new parts 700, 0.17.0's record of who

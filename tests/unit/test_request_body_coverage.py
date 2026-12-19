@@ -17,7 +17,7 @@ import pytest
 from PIL import Image
 
 from latet.gateway.body_coverage import D6, NEW_MEMBER_RULE
-from latet.gateway.mediate import Mediator, Prepared
+from latet.gateway.mediate import Mediator, Prepared, provider_name
 from latet.gateway.routes import Upstream
 from latet.protocols import anthropic, codec, openai_responses
 from latet.vision.masking import ImageMasking
@@ -592,9 +592,13 @@ def decision_turns(monkeypatch):
     return made
 
 
+ANTHROPIC_ROUTE = Upstream("anthropic", "/anthropic", "https://api.anthropic.com")
+ANTHROPIC_PROVIDER = provider_name(ANTHROPIC_ROUTE)  # what the record of what left names (``Verifier.sent``)
+
+
 def _anthropic_gateway():
     return gateway(
-        upstream=Upstream("anthropic", "/anthropic", "https://api.anthropic.com"),
+        upstream=ANTHROPIC_ROUTE,
         request_resources=(
             ("anthropic", "https://api.anthropic.com", "x-claude-code-session-id", CLAUDE["x-claude-code-session-id"]),
         ),
@@ -650,7 +654,7 @@ def test_a_known_value_in_clear_sent_before_is_a_visible_pass(decision_turns):
     body["messages"][0]["content"] = text
     with _anthropic_gateway() as (client, transport, _clients, mediator):
         key = "gw|cc:" + CLAUDE["x-claude-code-session-id"]
-        mediator.verifier.left(key, [text])
+        mediator.verifier.left(key, [text], ANTHROPIC_PROVIDER)  # to the provider its route names
         for _ in range(2):
             assert client.post(CASES[0][1], json=body, headers=CLAUDE).status_code == 200
         assert len(transport.sent) == 2
@@ -794,7 +798,7 @@ def test_ambiguous_old_written_record_never_gains_observed_authority(decision_tu
         store = LocalConversations()
         mediator.verifier.shared = store
         key = mediator.verifier._written_key("cc:" + CLAUDE["x-claude-code-session-id"], text)
-        store.remember(key, "w")
+        store.remember_written(key)
         assert client.post(CASES[0][1], json=body, headers=CLAUDE).status_code == 200
     assert type(decision_turns[-1].decision) is Pass
     assert "reported as written by the model" in str(decision_turns[-1].decision.evidence)
@@ -1012,9 +1016,9 @@ def test_generated_output_is_bounded_before_serialization(mediator, monkeypatch)
     real_mask = mediator._mask_slots
 
     def expanded(*args, **kwargs):
-        count, done, lease, current = real_mask(*args, **kwargs)
+        count, done, lease, current, ahead = real_mask(*args, **kwargs)
         args[0][0].put("x" * (mediator.body_limit + 1))
-        return count, done, lease, current
+        return count, done, lease, current, ahead
 
     monkeypatch.setattr(mediator, "_mask_slots", expanded)
     with pytest.raises(codec.DecodedTooLarge):
@@ -2228,7 +2232,7 @@ def test_concurrent_source_writes_preserve_observed_across_adapter_instances(med
         second.result(5)
     fresh = Verifier(mediator.engine.masker)
     fresh.shared = shared
-    assert len(shared._reverse) == 2  # two normal bounded adapter entries, neither overwrites the other
+    assert len(shared._written) == 2  # two normal bounded adapter entries, neither overwrites the other
     for verifier in (observed, reported, fresh):
         assert verifier.written_source("own-session", EMAIL) == "observed"
         assert verifier.written_source("other-session", EMAIL) is None
@@ -2267,7 +2271,7 @@ def test_refused_body_never_publishes_history_before_learn_and_retry(decision_tu
         assert response.status_code == 400 and not transport.sent
         assert type(decision_turns[-1].decision) is Block
         assert decision_turns[-1].prepared.body == raw
-        assert not mediator.verifier.sent(key, text), "refused body acquired sent-history authority"
+        assert not mediator.verifier.sent(key, text, ANTHROPIC_PROVIDER), "refused body acquired sent-history authority"
         client.portal.call(
             mediator.run,
             mediator.engine.vault.learn,
@@ -2276,7 +2280,7 @@ def test_refused_body_never_publishes_history_before_learn_and_retry(decision_tu
         response = client.post(CASES[0][1], json=body, headers=CLAUDE)
         assert response.status_code == 400 and not transport.sent
         assert type(decision_turns[-1].decision) is Block
-        assert not mediator.verifier.sent(key, text)
+        assert not mediator.verifier.sent(key, text, ANTHROPIC_PROVIDER)
 
 
 @pytest.mark.parametrize("sent_first", [False, True])

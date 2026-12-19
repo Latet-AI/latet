@@ -87,7 +87,12 @@ Un flujo que responde a los mensajes de soporte con un modelo:
    persona.
 
 El modelo solo ve valores ficticios, los mismos en los mensajes de un mismo cliente, y el cliente lee
-los valores reales. No le des a un agente de IA la operación Unmask como herramienta: le entregaría al
+los valores reales. Donde el modelo lleva una conversación (un AI Agent con memoria), su memoria
+debería guardar el mensaje enmascarado y la respuesta tal como la escribió el modelo, nunca la salida
+de Unmask: la API para aplicaciones no marca los valores que devuelve, así que una respuesta
+restaurada y enmascarada de nuevo puede dejar salir en claro un valor del modo de datos estricto
+([enmascarado dos veces, restaurado dos veces](../#enmascarado-dos-veces-restaurado-dos-veces)). No le
+des a un agente de IA la operación Unmask como herramienta: le entregaría al
 modelo justo los valores que el enmascaramiento le oculta, y un agente solo lee la primera salida de un
 nodo, así que los elementos de Needs Review nunca le llegarían.
 

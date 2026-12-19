@@ -20,6 +20,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, overload
 
+from latet.engine import json_numbers
 from latet.engine.loose import (
     CONVERSATION_DIGITS,
     DATA_NUMBER_DIGITS,
@@ -755,15 +756,18 @@ class ConversationScope(Sequence[Entity]):
     """A conversation's entities as its guard reads them (``conversation_leftovers``), with the tables it looks for
     made of them once, at their first use, for the regions of phones they were made for: kept with the conversation
     while its entities do not change (``Engine.guard_scope``), so that each block of each answer reads them as they
-    are. Where their making failed, the regions it failed for (``failed``): the event loop does not try again."""
+    are. Where their making failed, the regions it failed for (``failed``): the event loop does not try again. And the
+    numbers their fakes are (``numbers``), which a JSON number of a call of its answers is read by, made once too."""
 
-    __slots__ = ("_entities", "_failed", "_light", "_lock", "_made")
+    __slots__ = ("_entities", "_failed", "_light", "_lock", "_made", "_numbers", "_shared")
 
     def __init__(self, entities: Iterable[Entity]) -> None:
         self._entities = tuple(entities)
         self._made: tuple[tuple[str, ...], _Tables] | None = None
         self._failed: tuple[str, ...] | None = None
         self._light: bool | None = None
+        self._numbers: dict[str, str] | None = None
+        self._shared: frozenset[str] | None = None
         self._lock = threading.Lock()
 
     @overload
@@ -796,6 +800,32 @@ class ConversationScope(Sequence[Entity]):
         another), in the same order: its tables are theirs."""
         mine = self._entities
         return len(mine) == len(entities) and all(a is b or a == b for a, b in zip(mine, entities, strict=True))
+
+    def numbers(self) -> dict[str, str]:
+        """The numbers its fakes are, each with the id of the first fake that is it (``json_numbers.fake_numbers``):
+        what a JSON number of a call of its answers is read by (``rewrite.NumbersBack``: condition 7 of design section
+        6, and a number no restore matched that reads as a fake by its value). Made at the first ask (where its request
+        is prepared, off the event loop, once numbers are put back: ``Engine.ready_guard``), then kept with it: every
+        answer of the conversation reads the same, never changed once made. Two asks at once may both make it, the same
+        numbers: no lock, so that an answer on the event loop never waits on a making of the tables. Made with
+        ``shared_numbers``, in one pass (``json_numbers.number_tables``)."""
+        found = self._numbers
+        if found is None:
+            found, self._shared = json_numbers.number_tables(self._entities)
+            self._numbers = found
+        return found
+
+    def shared_numbers(self) -> frozenset[str]:
+        """The numbers of ``numbers`` that two of its fakes or more read as (``json_numbers.shared_numbers``): what a
+        number of a tool call written again without the zeros that end its decimals (the plugin's hook, JavaScript's
+        ``String(value)``; a call the gateway is given as an object, Python's float) cannot be read by, since it may be
+        either (``rewrite.NumbersBack.as_written``). Made at the first ask (beside ``numbers``, where its request is
+        prepared: ``Engine.ready_guard``), then kept, as ``numbers``, made with them."""
+        found = self._shared
+        if found is None:
+            self._numbers, found = json_numbers.number_tables(self._entities)
+            self._shared = found
+        return found
 
     def failed(self, regions: Sequence[str]) -> bool:
         """Whether the making of its tables for ``regions`` failed: the event loop then leaves it to the engine's

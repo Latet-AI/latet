@@ -29,6 +29,16 @@ Originaldaten zuerst diesen Server erreichen. Das umfasst:
   Eingaben für Embeddings. Eine abschließende Prüfung liest dann diese Texte, bevor die Anfrage
   gesendet wird, wie im Client-Modus.
 
+Ein Wert, den der strikte Datenmodus oder eine Feldregel maskiert hat, wird, sobald Latet ihn für
+den Agenten in einer Antwort oder einem Tool-Aufruf wieder eingesetzt hat, in den späteren Anfragen
+beider Modi gesucht, wo auch immer er in einer Form zurückkommt, die Latet erkennen kann: ein Code
+oder eine Wortfolge in dem, was das Modell, Sie oder ein Tool geschrieben haben, ein Betrag dort, wo
+das Modell ihn geschrieben hat oder ein Tool ihn wiederholt. Das gilt in einem Projekt, das den
+strikten Datenmodus, Feldregeln oder Dateien und Webadressen nutzt, die als Daten gelten, und in
+einer Unterhaltung, der einer ihrer Werte gezeigt wurde; anderswo werden nur Telefon- und
+Kartennummern gesucht, die als bloße Ziffern wieder eingesetzt wurden ([wenn ein Wert zurückgegeben
+wurde](../production-data/#wenn-ein-wert-zurückgegeben-wurde)).
+
 In Gateway-Antworten, Streams und Tool-Argumenten werden die echten Werte dort wieder eingesetzt,
 wo Latet läuft: lokal auf dem Rechner, bei einem verbundenen Gateway auf dem Server. Das
 Claude-Code-Plugin setzt sie in Tool-Argumenten und im interaktiven Bildschirmtext auf dem Rechner
@@ -108,6 +118,13 @@ optionalen [lokalen Namensmodell](../../getting-started/installation/) oder dem
 [lokalen Prüfer](../llm-review/) gefunden, beide ohne Gewähr; ohne sie werden nur der Name Ihres
 eigenen Git-Autors, Ihre Begriffe und Werte, die schon im Tresor stehen, maskiert. Geburtsdaten
 werden nicht erkannt. Bei der Erkennung gibt es immer falsch negative Ergebnisse.
+
+**Zurückgegebene Produktionsdaten, in manchen Formen.** Ein Wert des strikten Datenmodus wird in
+seiner Struktur maskiert. Sobald Latet ihn dem Agenten zurückgegeben hat, sucht es ihn auch in
+späteren Texten, aber nicht in jeder Form: Ein Betrag, den Sie tippen, eine ganze Zahl mit 4 Ziffern
+in einer anderen Unterhaltung, ein Wort oder ein Datum, das ein Tool wiederholt, eine Summe, die ein
+Tool berechnet hat, und andere gehen im Klartext hinaus. [Was im Klartext
+bleibt](../production-data/#was-im-klartext-bleibt) listet sie auf.
 
 **Bilder.** Mit der optionalen [Texterkennung](../images/) wird der Text in einem Screenshot auf
 Ihrem Rechner gelesen, und jeder gefundene Wert wird mit seinem Ersatzwert überdeckt. Das geschieht
@@ -302,7 +319,12 @@ den Agenten in einer Sandbox aus, wenn er eine braucht.
 maskiert, aber die früheren Runden, die Anthropic schon mit dem Namen im Klartext erreicht haben,
 werden mit jeder Anfrage erneut gesendet. Latet markiert sie im Dashboard, statt sie zu blockieren,
 denn sie wurden bereits gesendet, und Blockieren würde die Unterhaltung anhalten. Beginnen Sie eine
-neue Unterhaltung, um sie hinter sich zu lassen.
+neue Unterhaltung, um sie hinter sich zu lassen. Sie gelten nur für den Anbieter als gesendet, den
+sie erreicht haben: Eine Unterhaltung, die mit einer anderen Base-URL fortgesetzt wird, sendet sie an
+einen Anbieter, der sie nie hatte, daher stoppt sie in Claude Code bis `/clear`, und über das Gateway
+werden sie neu maskiert. Amazon Bedrock und Google Vertex gelten jeweils als ein Anbieter: Was an
+eine Region, ein Konto oder ein Projekt gesendet wurde, gilt als an alle anderen derselben Cloud
+gesendet.
 
 **Früher gesendete Daten.** Alles, was gesendet wurde, bevor Latet installiert war oder, vor 0.11,
 aus einem Projekt, in dem es ausgeschaltet war, liegt bereits beim Anbieter. Ihre Agenten bewahren

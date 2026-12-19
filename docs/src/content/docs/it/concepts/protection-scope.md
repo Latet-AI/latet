@@ -28,6 +28,16 @@ i dati originali possono prima raggiungere quel server. Questo copre:
   Anche l'input degli embedding. Un controllo finale legge poi quei testi prima che la richiesta
   venga inviata, come in modalità client.
 
+Un valore che la modalità dati rigorosa o una regola di campo ha mascherato, una volta che Latet
+l'ha rimesso a posto per l'agente in una risposta o in una chiamata a uno strumento, viene cercato
+nelle richieste successive di entrambe le modalità, ovunque torni in una forma che Latet sa
+riconoscere: un codice o una frase in ciò che hanno scritto il modello, tu o uno strumento, un
+importo dove l'ha scritto il modello o dove lo ripete uno strumento. Questo vale in un progetto che
+usa la modalità dati rigorosa, regole di campo, o file e indirizzi web che contano come dati, e in
+una conversazione a cui è stato mostrato uno dei loro valori; altrove si cercano solo i numeri di
+telefono e di carta rimessi a posto come sole cifre ([quando un valore viene
+restituito](../production-data/#quando-un-valore-viene-restituito)).
+
 Le risposte del gateway, gli stream e gli argomenti delle chiamate agli strumenti vengono
 ripristinati dove è in esecuzione Latet: sul computer per l'uso locale, sul server per un gateway
 connesso. Il plugin di Claude Code ripristina sul computer gli argomenti degli strumenti e il testo
@@ -107,6 +117,13 @@ passare. Nomi e indirizzi stradali nel testo libero vengono trovati solo con il
 [revisore locale](../llm-review/), e nessuno dei due è infallibile; senza di loro vengono mascherati solo il
 nome del tuo autore git, i tuoi termini e i valori già nella cassaforte. Le date di nascita non
 vengono rilevate. Il rilevamento ha sempre dei falsi negativi.
+
+**Dati di produzione restituiti, in alcune forme.** Un valore della modalità dati rigorosa viene
+mascherato nella sua struttura. Una volta che Latet l'ha restituito all'agente, lo cerca anche nei
+testi successivi, ma non in ogni forma: un importo che scrivi tu, un numero intero di 4 cifre in
+un'altra conversazione, una parola o una data che uno strumento ripete, un totale calcolato da uno
+strumento, tra gli altri, escono in chiaro. [Cosa resta in
+chiaro](../production-data/#cosa-resta-in-chiaro) li elenca.
 
 **Immagini.** Con il [riconoscimento del testo](../images/) facoltativo, il testo di uno screenshot
 viene letto sul tuo computer e ogni valore trovato viene coperto con il suo valore fittizio. Non è
@@ -299,7 +316,11 @@ come termine personalizzato a metà di una conversazione. I contenuti nuovi veng
 momento in poi, ma i turni precedenti, già arrivati ad Anthropic con il nome in chiaro, vengono
 inviati di nuovo con ogni richiesta. Latet li segnala nella dashboard invece di bloccarli: sono già
 stati inviati, e bloccarli fermerebbe la conversazione. Inizia una nuova conversazione per lasciarli
-alle spalle.
+alle spalle. Contano come inviati solo al provider che hanno raggiunto: una conversazione ripresa
+con un altro URL di base li invia a un provider che non li ha mai avuti, quindi in Claude Code si
+ferma fino a `/clear`, e attraverso il gateway vengono mascherati da capo. Amazon Bedrock e Google
+Vertex contano ciascuno come un solo provider: ciò che è stato inviato a una regione, un account o
+un progetto conta come inviato a tutti gli altri dello stesso cloud.
 
 **Dati inviati in precedenza.** Tutto ciò che è stato inviato prima dell'installazione di Latet o,
 prima della 0.11, da un progetto in cui era disattivato, è già presso il provider. I tuoi agenti

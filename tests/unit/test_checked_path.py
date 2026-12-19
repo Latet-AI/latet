@@ -354,11 +354,11 @@ class _Shared:
     def __init__(self) -> None:
         self.told: list[bytes] = []
 
-    def remember(self, key: bytes, masked: str) -> None:
+    def remember_written(self, key: bytes) -> None:
         self.told.append(key)
 
-    def recall(self, key: bytes) -> str | None:
-        return "w" if key in self.told else None
+    def recall_written(self, key: bytes) -> bool:
+        return key in self.told
 
 
 def test_what_the_model_wrote_found_here_has_its_shared_record_written_again_once_a_minute():

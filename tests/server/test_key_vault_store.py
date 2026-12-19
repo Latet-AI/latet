@@ -1173,6 +1173,7 @@ OWN = [
     "latet.server.migrations:019_new_parts",
     "latet.server.migrations:020_vault_loose",
     "latet.server.migrations:021_check_every_unmask",
+    "latet.server.migrations:022_vault_marks",
 ]
 
 

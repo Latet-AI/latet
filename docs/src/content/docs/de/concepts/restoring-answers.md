@@ -46,10 +46,12 @@ sie wiederherstellt (`shown`, `check`).
   [strikte Datenmodus](../production-data/#strikter-datenmodus) maskiert hat, aus mindestens 8
   Buchstaben und Ziffern, kommt auch anders gruppiert zurück, wie eine IBAN. Ein Betrag mit mindestens
   4 Ziffern, mit anderen Trennzeichen geschrieben (`9.974,76` für `9974.76`), kommt innerhalb der
-  Argumente eines Tool-Aufrufs über seinen Wert zurück, in der Schreibweise des Modells, wenn die
-  Anfrage, auf die die Antwort folgt, ihn zum ersten Mal mitbrachte; im Text der Antwort bleibt er, wie
-  er geschrieben ist, und wird als `number` gemeldet, so wie ein gerundeter oder gekürzter Betrag
-  (`9,975`, `9974`) überall.
+  Argumente eines Tool-Aufrufs über seinen Wert zurück, in der Schreibweise des Modells, in jeder
+  Runde einer Unterhaltung, der er gezeigt wurde (vor Latet 0.19.0 nur, wenn die Anfrage, auf die die
+  Antwort folgt, ihn zum ersten Mal mitbrachte); im Text der Antwort bleibt er, wie er geschrieben
+  ist, und wird als `number` gemeldet, so wie ein gerundeter oder gekürzter Betrag (`9,975`, `9974`)
+  überall. Für einen als JSON-Zahl geschriebenen Ersatzwert gelten eigene Regeln ([Zahlen in einem
+  Tool-Aufruf](#zahlen-in-einem-tool-aufruf)).
 
 Eine Unterhaltung stellt nur die Ersatzwerte wieder her, die ihr gezeigt wurden: Ein Ersatzwert einer
 anderen Unterhaltung oder eines API-Schlüssels bleibt, wie er geschrieben ist, und wird nicht gemeldet.
@@ -108,7 +110,7 @@ diese hier wird mit ihr abgeglichen.
 | Eine Telefonnummer als `(338) 914 0233` | - | `ambiguous` | R | R | R | R |
 | Eine Telefonnummer in einem `tel:`-Link | - | `ambiguous` | R | R | R | R |
 | Eine Telefonnummer in einem `wa.me`-Link | - | `ambiguous` | R | R | R | R |
-| Eine Telefonnummer in JSON, als Zahl | - | `ambiguous` | R | R | `ambiguous` | `ambiguous` |
+| Eine Telefonnummer in JSON, als Zahl | - | `ambiguous` | R | R | R | R |
 | Eine Telefonnummer in JSON, als Zeichenkette | - | `ambiguous` | R | R | R | R |
 | Eine Telefonnummer als `0039...` | - | `ambiguous` | `ambiguous` | `ambiguous` | `ambiguous` | `ambiguous` |
 | Eine Telefonnummer mit einer `0` davor | - | - | `ambiguous` | `ambiguous` | `ambiguous` | `ambiguous` |
@@ -175,8 +177,9 @@ Einige Zeilen brauchen ein Wort mehr:
   die Wörter ihres lokalen Teils werden gemeldet.
 - **Ein anderer Kunde** in einer Unterhaltung: Ein Ersatzwert, der ihr nie gezeigt wurde, bleibt, wie
   er geschrieben ist.
-- **Eine Telefonnummer in JSON, als Zahl**, in einem Tool-Aufruf oder einer Tool-Eingabe: wird
-  nie als Zahl zurückgesetzt (unten), nur gemeldet.
+- **Eine Telefonnummer in JSON, als Zahl**, in einem Tool-Aufruf oder einer Tool-Eingabe: an ihrer
+  Stelle kommen die Ziffern der echten Nummer zurück, als Zahl, mit der Landesvorwahl, wo das Modell
+  sie im Ersatzwert geschrieben hat.
 - **`translated`** kennt die Namen in anderen Sprachen der drei Städte, aus denen Latet die Ersatzwerte
   von Städten zieht und die andere Sprachen anders nennen: Cremona, Lucca und Pavia (`Crémone`,
   `Lucques`, `Pavie`, `Pavía`). Die anderen Städte, aus denen es zieht, schreiben sich in den fünf
@@ -223,19 +226,90 @@ und IDs schreiben:
   seinen Platz in der Antwort (`output_index`) angibt, weil Latet es nicht von einem anderen
   unterscheiden kann. Text, den Latet ungelesen weitergibt, gilt nie als sauber.
 
-**Zahlen im JSON eines Tool-Aufrufs.** Ein Ersatzwert, den das Modell als JSON-Zahl in die Argumente
-eines Tool-Aufrufs (über das Gateway) oder in die Eingabe eines Tools (Claude Code mit dem
-Plugin) geschrieben hat, wird nie zurückgesetzt: Der echte Wert ginge mit der nächsten Anfrage im
-Klartext an den Anbieter zurück, denn Latet erkennt einen Tool-Aufruf, der in der Unterhaltung
-zurückkommt, nur an seinen Zeichenketten. Eine solche Zahl bleibt, wo sie ein Ersatzwert der
-Unterhaltung sein kann, der Ersatzwert und wird gemeldet: auch ein exakter Ersatzwert, den Latet 0.17
-in den Argumenten eines Tool-Aufrufs zurücksetzte. In der Eingabe eines Tools gilt dasselbe für
-eine Festnetznummer, als Zahl geschrieben, deren führende Null verloren ging, und für eine ganze Zahl,
-die zu groß ist, als dass der JSON-Leser von Claude Code jede Ziffer behalten könnte (über
-2<sup>53</sup>, etwa eine Kartennummer mit 19 Ziffern). Jede Zahl wird außerdem gelesen wie der Rest
-der Antwort, sodass eine Anzahl, deren Ziffern das Ende eines Ersatzwerts sind, als `digits` gemeldet
-werden kann. Ein Betrag des strikten Datenmodus kommt nur innerhalb einer Zeichenkette über seinen Wert
-zurück.
+## Zahlen in einem Tool-Aufruf
+
+Seit Latet 0.19.0 kommt ein Ersatzwert, den das Modell als JSON-Zahl in die Argumente eines
+Tool-Aufrufs (über das Gateway) oder in die Eingabe eines Tools (Claude Code mit dem Plugin)
+geschrieben hat, als der echte Wert zurück, als Zahl an seiner Stelle geschrieben, und der Rest des
+Aufrufs bleibt, wie das Modell ihn geschrieben hat. Die Ausgabe eines Tools nannte den Betrag
+`4500.00`, das Modell las `2145.1` und ruft `{"amount": 2145.1}` auf: Das Tool erhält `4500.0`.
+Latet 0.18 ließ dort den Ersatzwert stehen, gemeldet, weil der echte Wert mit der nächsten Anfrage
+im Klartext an den Anbieter zurückgegangen wäre. Jetzt markiert Latet den Wert als zurückgegeben,
+bevor der Aufruf den Agenten erreicht, und sucht ihn in den nächsten Anfragen ([wenn ein Wert
+zurückgegeben wurde](../production-data/#wenn-ein-wert-zurückgegeben-wurde)).
+
+Eine Zahl kommt zurück, wenn all dies gilt; sonst bleibt sie der Ersatzwert und wird gemeldet, und
+mit `leftovers: hold` wird ihr Aufruf [angehalten](#einen-tool-aufruf-anhalten):
+
+- Sie ist eine JSON-Zahl des Aufrufs, ganz, kein Teil einer Zeichenkette.
+- Sie ist schlicht geschrieben, ohne Exponent, und mit dem Vorzeichen des Ersatzwerts; der Wert wird
+  dann mit seinem eigenen geschrieben (das `-7713.20` einer Erstattung ergibt `-4500.05`).
+- Sie hat mindestens 4 Ziffern, ebenso der Wert, ohne die Nullen, die die Nachkommastellen beenden.
+- Beide behalten ihren Wert in einem Programm, das JSON-Zahlen als Double liest (JavaScript, Go,
+  Rust): eine ganze Zahl bis höchstens 2<sup>53</sup> oder höchstens 15 Ziffern, gezählt ab der
+  ersten, die nicht 0 ist.
+- Der Wert braucht nicht mehr Nachkommastellen, als das Modell geschrieben hat: `2145.10` ergibt
+  `4500.00`, und ein Ersatzwert, dessen Wert zwei Nachkommastellen braucht, mit einer geschrieben,
+  bleibt.
+- Die Zahl ist nicht die Zahl eines anderen Ersatzwerts der Unterhaltung.
+- Sie ist der Ersatzwert eines Werts, der der Unterhaltung gezeigt wurde: ein exakter Ersatzwert, die
+  Ziffern einer Telefonnummer oder einer Kartennummer, oder ein Betrag des strikten Datenmodus über
+  seinen Wert.
+
+| Das Modell schrieb | Sein Ersatzwert | Das Tool erhält | Warum |
+| --- | --- | --- | --- |
+| `2145.1`, `2145.10` | `2145.1`, für `4500.00` | `4500.0`, `4500.00` | die Nachkommastellen des Modells |
+| `2145` | `2145.1` | `2145`, gemeldet als `number` | gekürzt |
+| `2.1451e3`, `-2145.1` | `2145.1` | dasselbe, gemeldet als `ambiguous` | ein Exponent, in einem Stream; ein Vorzeichen |
+| `214.5` für `850.0`; `944` für `120` | dasselbe | dasselbe, gemeldet als `ambiguous` | unter 4 Ziffern |
+| `393136976854`, `3136976854` | `+39 313 697 6854` | `393389140233`, `3389140233` | die Ziffern einer Telefonnummer |
+| `698765432` | `06 9876 5432` | dasselbe, gemeldet als `ambiguous` | ihre führende 0 verloren |
+| `4916338506012748` | `4916 3385 0601 2748` | die Ziffern der Kartennummer | die Ziffern einer Kartennummer |
+| `6011555544443333114` | `6011 5555 4444 3333 114` | dasselbe, gemeldet als `ambiguous` | über 2<sup>53</sup> |
+
+Ein Aufruf, der als Objekt kommt, wie in einer ganzen Antwort der Messages API von Anthropic oder in
+jeder Antwort der API von Gemini, und die Eingabe eines Tools in Claude Code werden von einem
+JSON-Leser gelesen, bevor Latet ihre Zahlen sieht: Dort erreicht `2.1451e3` Latet als `2145.1` und
+kommt zurück, und die `2145.10` des Modells kommt als `4500.0` zurück, derselbe Betrag mit den
+Nachkommastellen, die der Leser behalten hat. Eine JSON-Ausgabe eines Tools, die einen Schlüssel
+zweimal nennt, wird neu geschrieben ([was geschützt ist und was nicht](../protection-scope/#nicht-geschützt)),
+ihre Zahlen so, wie Python sie schreibt: Wo der Wert mehr Nachkommastellen braucht, als dort
+geschrieben sind (`2145.1` für den Ersatzwert `2145.10` von `4500.05`), lässt ein Aufruf, der die
+Zahl kopiert, dem Tool den Ersatzwert, gemeldet.
+
+Wo die Zahlen nicht wieder eingesetzt werden, bleibt ein als JSON-Zahl geschriebener Ersatzwert der
+Ersatzwert, gemeldet, wie in Latet 0.18: mit der API von Gemini, wenn eine Anfrage die Argumente
+stückweise gestreamt anfordert (`streamFunctionCallArguments`), deren Stücke so durchgehen, wie sie
+kamen; mit einem Schlüssel der API für Anwendungen, dessen Token Agenten über das Gateway bedient, da
+der Tresor eines API-Schlüssels nichts markiert; und in Claude Code mit einem Plugin vor 0.19.0 (eine
+Sitzung, die während eines Updates offen blieb, behält das Plugin, mit dem sie gestartet wurde:
+Starten Sie sie neu) oder mit einem Daemon vor 0.19.0. Jede Zahl wird außerdem gelesen wie der Rest
+der Antwort, sodass eine Anzahl, deren Ziffern das Ende eines Ersatzwerts sind, als `digits`
+gemeldet werden kann.
+
+Eine Telefonnummer oder eine Kartennummer, die die Ausgabe eines Tools als ganze Zahl mit
+Dezimalpunkt (`3389140233.0`) oder mit Minus schreibt, wird durch die Ziffern ihres Ersatzwerts
+maskiert, auf dieselbe Weise geschrieben; ein Aufruf, der sie kopiert, lässt dem Tool den Ersatzwert,
+gemeldet als `ambiguous`.
+
+**In Claude Code.** Der Hook des Plugins schreibt jede Zahl, die der Daemon wieder einsetzt, in die
+Eingabe des Tools und verweigert den Aufruf, wo sie sich nicht als dieselbe Zahl zurücklesen lässt.
+Claude Code behält den Aufruf in der Unterhaltung so, wie das Modell ihn geschrieben hat, und sendet
+diesen an das Modell zurück, nie die Zahl, die das Tool erhalten hat: Das wurde mit Claude Code
+2.1.350 geprüft, in der laufenden Unterhaltung, mit `--resume` und `--continue`, in der Anfrage einer
+Kompaktierung, in einem Subagenten und im Transkript der Sitzung, und die tägliche Prüfung von Latet
+führt die neueste Version von Claude Code auf dieselbe Weise aus. Der Hook prüft es auch in jeder
+Runde: Enthält eine Kopie eines Aufrufs, in den er eine Zahl geschrieben hat, eine andere Zahl als
+die des Modells, stoppt er die Anfrage. Der Aufruf bleibt in der Unterhaltung, daher sagt die
+Meldung, dass Sie mit `/clear` eine neue beginnen sollen, und der Hook setzt für den Rest dieser
+Sitzung von Claude Code keine Zahl mehr wieder ein. Er setzt auch keine in einem Aufruf ohne ID
+wieder ein, und keine mehr nach 2.000 Aufrufen mit wieder eingesetzten Zahlen in einem Prozess von
+Claude Code. Was der Hook nicht sieht: die Anfrage, die eine Kompaktierung sendet, und in einer
+Sitzung, die in einem neuen Prozess fortgesetzt wird, die Aufrufe des alten. Die tägliche Prüfung
+führt die Kommandozeile von Claude Code aus, nicht seine IDE-Erweiterungen, Claude Desktop oder eine
+bei Claude angemeldete Sitzung, und die abschließende Prüfung des Daemons liest einen Betrag des
+strikten Datenmodus nicht als Geheimnis: Sie würde keinen stoppen, den Claude Code im Klartext
+zurückgesendet hat.
 
 ## Im Dashboard
 

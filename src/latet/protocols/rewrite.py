@@ -18,14 +18,17 @@ from collections.abc import Callable, Container, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from latet.engine import wellformed
+from latet.engine import json_numbers, wellformed
 from latet.engine.guard import ConversationScope, Place, conversation_leftovers, light
-from latet.engine.loose import shifted
-from latet.engine.pipeline import conversation_numbers
-from latet.engine.rehydrate import Refusal, Restore, Restored, StreamRehydrator, Tries, restore_text
+from latet.engine.json_numbers import comes_back, fake_numbers, number_fake, plain, puts_back, shared_numbers
+from latet.engine.loose import number_key, number_value, shifted
+from latet.engine.marks import mark_kind
+from latet.engine.pipeline import Session, conversation_numbers
+from latet.engine.rehydrate import Refusal, Restore, Restored, StreamRehydrator, Tries
 from latet.engine.stored import on_a_loop
-from latet.engine.vault import Entity, Vault
+from latet.engine.vault import Entity, Vault, as_read
 from latet.protocols import sse
+from latet.protocols.base import STRING, is_number, json_number
 
 log = logging.getLogger(__name__)
 
@@ -137,6 +140,153 @@ def in_string(strings: Sequence[tuple[int, int]], at: int) -> bool:
     return k >= 0 and strings[k][0] < at < strings[k][1]
 
 
+# A JSON document's tokens, a string or a number (``_number_tokens``): read from its start, a string whole, so that a
+# number is never found inside one.
+_DOCUMENT_TOKENS = re.compile(STRING + r"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?", re.DOTALL)
+
+
+@dataclass(slots=True, eq=False)
+class NumbersBack:
+    """What a JSON number of a tool call of a conversation's answer is put back by (design section 6; 0.19.0's Task
+    11): the conversation (``session``), every entity it was shown (``scope``: ``Engine.guard_scope``; rule 8, not the
+    request's alone), whether its request's calls put numbers back (``numbers_back``: ``Prepared.numbers_back``), and
+    what says whether a value put back marks as given back (``marks``: ``marking``): one that would not is never put
+    back as a number, which the request reads by its mark alone when the agent sends the call back. The numbers its
+    fakes are (``json_numbers.fake_numbers``) are read at the first number asked: those the conversation's guard keeps
+    with its tables (``ConversationScope.numbers``: made where its request was prepared, off the event loop, one making
+    for every answer of the conversation), else made then, on whichever thread asks; asked again they read the same.
+    ``rewritten``: the numbers it reads were written again by a reader that drops the zeros that end a number's
+    decimals, Python's float (a call given as an object: ``objects``), and are read as the model wrote them where that
+    can be told (``as_written``); ``doubles``: those numbers are doubles with no integer form on the wire (Gemini's),
+    so that an integer among them may be a number with a point whose zeros the wire dropped (the model's `2145.00`
+    comes as `2145`), read so too. Never printed: it holds the conversation's entities."""
+
+    session: Session = field(repr=False)
+    scope: Sequence[Entity] = field(repr=False)
+    numbers_back: bool
+    marks: Callable[[str, str], bool] = field(repr=False)
+    rewritten: bool = False
+    doubles: bool = False
+    _by_id: dict[str, Entity] | None = field(default=None, repr=False)
+    _fakes: dict[str, str] | None = field(default=None, repr=False)
+    _shared: frozenset[str] | None = field(default=None, repr=False)
+
+    def _numbers(self) -> dict[str, str]:
+        found = self._fakes
+        if found is None:
+            scope = self.scope
+            found = scope.numbers() if isinstance(scope, ConversationScope) else fake_numbers(scope)
+            self._fakes = found
+        return found
+
+    def written(self, token: str, entity_id: str) -> str | None:
+        """What ``token``, a whole JSON number of a call that holds the fake of ``entity_id``, is put back as: the value
+        written as a number where the (*) rule says yes (``json_numbers.puts_back``, ``comes_back``), else None (it
+        stays as the model wrote it, refused). A number ``rewritten`` is read as ``as_written`` reads it (none where
+        two fakes are its number), so that a call given as an object puts back what the same call written as a text
+        does: the value with the decimals of the fake as written (`4500.05` for `2145.10`, which Python's float writes
+        `2145.1`). An integer is read as written (``integers=False``): Python keeps it apart from a float, so the
+        model's `2145` is its own, never the fake `2145.00` (Task 13's re-review 1, Minor 2), unless its numbers are
+        ``doubles``, whose integers are read as the bridge reads JavaScript's (fix round 2's amendment)."""
+        if self.rewritten:
+            asked = self.as_written(token, integers=self.doubles)
+            if asked is None:
+                return None
+            token = asked
+        entity = self._entity(entity_id)
+        if entity is None:
+            return None
+        others = self._numbers()
+        if not puts_back(token, entity, self.session, others, self.numbers_back):
+            return None
+        written = comes_back(token, entity, others)
+        # Its kind of mark read on the entity the conversation holds too: one memory let go of counts as marking where
+        # no entity is at hand (``marking``), and a secret's number is never put back (0.19.0's final review, N2).
+        marks = written is not None and mark_kind(entity) is not None and self.marks(entity_id, written)
+        return written if marks else None
+
+    def fake_of(self, token: str) -> str | None:
+        """The id of the fake of the conversation that ``token``, a JSON number of a call no restore matched, reads as
+        by its value (`2.1451e3`, `698765432` for `06 9876 5432`: ``json_numbers.number_fake``), else None."""
+        return number_fake(token, self._numbers())
+
+    def as_written(self, token: str, *, integers: bool = True) -> str | None:
+        """``token``, a JSON number of a call that a reader wrote again without the zeros that end its decimals
+        (JavaScript's ``String(value)``: the plugin's hook sends the model's `2145.10` as `2145.1`, its `2145.0` as
+        `2145`), as the model wrote it where that can be told: the number of the one fake of the conversation that
+        reads as it, written with that fake's decimals (``number_key``: `2145.10`; ``token``'s sign kept), so that
+        condition 6 counts the decimals the step read the fake by (design section 4's (*) rule reads the fake as
+        written, ``step.written``); ``token`` itself where no fake written with more decimals reads as it. None where
+        the fakes of two entities of the conversation or more read as its number (``shared_numbers``: `2145.10` and
+        `2145.1`): which one the model wrote cannot be told, and none is put back. A model that dropped the zero itself
+        is read so too: the value put back is the one fake's, exact. For the plugin's bridge (0.19.0's Task 13), whose
+        numbers come so, and for a call the gateway is given as an object (``rewritten``: Python's float writes
+        `2145.10` as `2145.1` and `2145.00` as `2145.0`; Task 13's review, fix round 1's amendment); a call written as a
+        text is read by its tokens as the model wrote them (condition 6 refuses `2145.1` for `4500.05` there).
+        ``integers``: whether an integer is read so too, as the bridge reads it (JavaScript writes `2145.00` as `2145`);
+        the gateway's object readers say no, Python's float keeping its point (`2145.0`): its integer is the model's
+        own, read as written, as a call written as a text reads it (Task 13's re-review 1, Minor 2)."""
+        read = plain(token)
+        if read is None or (not integers and "." not in token):
+            return token
+        number = read.removeprefix("-")
+        entity_id = self._numbers().get(number)
+        if entity_id is None:
+            return token
+        if number in self._shared_numbers():
+            return None
+        entity = self._entity(entity_id)
+        if entity is None:
+            return token
+        key = number_key(as_read(entity)[0])
+        if key is None or number_value(key) != number or len(key.partition(".")[2]) <= len(read.partition(".")[2]):
+            return token
+        return f"-{key}" if read.startswith("-") else key
+
+    def _entity(self, entity_id: str) -> Entity | None:
+        if self._by_id is None:
+            self._by_id = {entity.id: entity for entity in self.scope}
+        return self._by_id.get(entity_id)
+
+    def _shared_numbers(self) -> frozenset[str]:
+        found = self._shared
+        if found is None:
+            scope = self.scope
+            found = scope.shared_numbers() if isinstance(scope, ConversationScope) else shared_numbers(scope)
+            self._shared = found
+        return found
+
+    def refusing(self) -> NumbersBack:
+        """The same, putting no number back: what a number that passes as it came is read by."""
+        return NumbersBack(
+            self.session,
+            self.scope,
+            False,
+            self.marks,
+            self.rewritten,
+            self.doubles,
+            self._by_id,
+            self._fakes,
+            self._shared,
+        )
+
+    def objects(self, doubles: bool = False) -> NumbersBack:
+        """The same, for the numbers of a call given as an object (Anthropic's whole answer, Gemini's), which Python's
+        float wrote again (``rewritten``): what the answer's object readers (``RestoreContext.object_numbers``) and the
+        recorder read such a call by. ``doubles``: Gemini's, whose numbers have no integer form on the wire."""
+        return NumbersBack(
+            self.session,
+            self.scope,
+            self.numbers_back,
+            self.marks,
+            True,
+            doubles,
+            self._by_id,
+            self._fakes,
+            self._shared,
+        )
+
+
 def tool_restored(
     text: str,
     restores: Sequence[Restore],
@@ -146,6 +296,7 @@ def tool_restored(
     document: bool,
     _admit: Callable[[str], None] | None = None,
     tries: Tries | None = None,
+    numbers: NumbersBack | None = None,
 ) -> tuple[Restored, list[Restore], frozenset[str]]:
     """A tool call's arguments restored (design revision items 16 and 18): ``text`` as the model wrote it, a JSON
     document (``document``, restored by the JSON restores) or a string of one (by the text restores), with
@@ -158,13 +309,22 @@ def tool_restored(
     another document; arguments given as an object are restored in their strings alone too (``restore_leaves``), so
     every shape agrees. The recorder reads a tool call so too (``Recorder._record``), and finds the bytes the client
     got. And the patterns of those numbers (``conversation_numbers``), which none of ``restores`` is. ``tries``: the
-    tries of ``restores`` made ahead (``Tries``), read where nothing is added to them."""
-    numbers = conversation_numbers(text, scope, current) if scope else []
-    patterns = frozenset(r.pattern for r in numbers)
-    stream = StreamRehydrator([*restores, *numbers] if numbers else restores, _admit=_admit, tries=tries)
+    tries of ``restores`` made ahead (``Tries``), read where nothing is added to them.
+
+    ``numbers``, once ``json_numbers.NUMBERS_PUT_BACK`` is on (0.19.0's Task 11, design section 6): a match outside
+    the strings of a document that is one whole JSON number of it is put back as its value where ``numbers`` says so
+    (``NumbersBack.written``), written as a number in its token's place, else left as written and refused; and a JSON
+    number no restore matched that reads as a fake of the conversation by its value (an exponent, a landline that lost
+    its leading 0) is refused too, so that it is reported (``_numbers_read``)."""
+    by_value = conversation_numbers(text, scope, current) if scope else []
+    patterns = frozenset(r.pattern for r in by_value)
+    stream = StreamRehydrator([*restores, *by_value] if by_value else restores, _admit=_admit, tries=tries)
     out = stream.feed(text) + stream.flush()
     done = Restored(out, stream.restored, stream.loose_ids, stream.spans, stream.refused, stream.sources, stream.parts)
     matched = stream.matched
+    if document and numbers is not None and json_numbers.NUMBERS_PUT_BACK:
+        done, matched = _numbers_read(text, done, matched, numbers)
+        return done, matched, patterns
     if not document or not done.sources:
         return done, matched, patterns
     strings = json_strings(text)
@@ -174,16 +334,87 @@ def tool_restored(
     return _left_as_written(text, done, matched, bad), [r for i, r in enumerate(matched) if i not in bad], patterns
 
 
-def _left_as_written(raw: str, done: Restored, matched: list[Restore], bad: set[int]) -> Restored:
+def _number_tokens(raw: str) -> dict[int, int]:
+    """Where each number of the JSON text ``raw`` is, outside its strings: its end by its start."""
+    return {m.start(): m.end() for m in _DOCUMENT_TOKENS.finditer(raw) if raw[m.start()] != '"'}
+
+
+def _parses(raw: str) -> bool:
+    """Whether ``raw`` is a JSON document: a number is put back in one alone, whose tokens an agent reads as written."""
+    try:
+        wellformed.read(raw)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+def _numbers_read(
+    raw: str, done: Restored, matched: list[Restore], numbers: NumbersBack
+) -> tuple[Restored, list[Restore]]:
+    """``done``, the restore of the JSON document ``raw``, with each match outside its strings put back as a number or
+    refused (``tool_restored``'s ``numbers``), and a refusal for each number of it no restore matched that reads as a
+    fake of the conversation (``NumbersBack.fake_of``): with the matches that put a value back, in order."""
+    strings = json_strings(raw)
+    bad = {i for i, (start, _) in enumerate(done.sources) if not in_string(strings, start)}
+    tokens = _number_tokens(raw)
+    # A token's digits after its `-`: a match by a number's value (``conversation_numbers``, whose runs begin at a
+    # digit) of a negative token holds them alone (Python's `-2145.1` for the model's `-2145.10`, a fake ending in 0).
+    unsigned = {start + 1: end for start, end in tokens.items() if raw[start] == "-"}
+    whole = [
+        i
+        for i in sorted(bad)
+        if done.sources[i][1] in (tokens.get(done.sources[i][0]), unsigned.get(done.sources[i][0]))
+    ]
+    back: dict[int, str] = {}
+    if whole and _parses(raw):  # condition 1: a whole number token of a document
+        for i in whole:
+            start, end = done.sources[i]
+            signed = tokens.get(start) != end  # its token's `-` stands before it, outside the match
+            written = numbers.written(raw[start - 1 if signed else start : end], matched[i].entity_id)
+            if written is not None and signed:
+                # The token's `-` stays where it is: the value put back after it is a negative value's digits; one of
+                # another sign (condition 3 asks the fake's) could not be written there, and stays.
+                written = written[1:] if written.startswith("-") else None
+            if written is not None:
+                back[i] = written
+    starts = [start for start, _ in done.sources]
+    extra: list[tuple[int, int, str]] = []
+    for start, end in tokens.items():
+        k = bisect.bisect_left(starts, end) - 1  # the one match that may hold a part of it: the last before its end
+        if k >= 0 and done.sources[k][1] > start:
+            continue
+        if (entity_id := numbers.fake_of(raw[start:end])) is not None:
+            extra.append((start, end, entity_id))
+    if not bad and not extra:
+        return done, matched
+    refused = bad - back.keys()
+    kept = [r for i, r in enumerate(matched) if i not in refused]
+    return _left_as_written(raw, done, matched, refused, back, extra), kept
+
+
+def _left_as_written(
+    raw: str,
+    done: Restored,
+    matched: list[Restore],
+    bad: set[int],
+    back: dict[int, str] | None = None,
+    extra: Sequence[tuple[int, int, str]] = (),
+) -> Restored:
     """``done``, the restore of ``raw``, with the replacements ``bad`` (by their place among its ``spans``) left as
-    written and each a refusal of its entity, the matches the stream left as written moved with them."""
+    written and each a refusal of its entity, the matches the stream left as written moved with them. ``back``: the
+    replacements written otherwise, by their place (a number put back as a number, ``_numbers_read``); ``extra``:
+    places of ``raw`` that are refusals too (where it starts and ends, and the id of its entity), none in a
+    replacement; one over a match the stream left as written is that match's place already."""
+    back = back or {}
     out: list[str] = []
     ids: list[str] = []
     loose: list[str] = []
     spans: list[tuple[int, int]] = []
     sources: list[tuple[int, int]] = []
     refused: list[Refusal] = []
-    moves: list[tuple[int, int]] = []  # (where a run left as written ends in ``done.text``, the shift from there)
+    moves: list[tuple[int, int]] = []  # (where a run written otherwise ends in ``done.text``, the shift from there)
+    ends: list[int] = []  # where each replacement ends in ``raw``
+    shifts: list[int] = []  # and the shift from ``raw`` to the output from there
     parts = shift = taken = size = 0  # ``taken``: of ``raw`` copied so far; ``size``: of the output made so far
     for i, ((start, end), (at, until), restore) in enumerate(zip(done.sources, done.spans, matched, strict=True)):
         out.append(raw[taken:start])
@@ -195,22 +426,75 @@ def _left_as_written(raw: str, done: Restored, matched: list[Restore], bad: set[
             shift += (end - start) - (until - at)
             moves.append((until, shift))
         else:
-            out.append(done.text[at:until])
+            piece = back.get(i)
+            if piece is None:
+                piece = done.text[at:until]
+            else:
+                shift += len(piece) - (until - at)
+                moves.append((until, shift))
+            out.append(piece)
             ids.append(restore.entity_id)
             if restore.loose:
                 loose.append(restore.entity_id)
-            spans.append((size, size + until - at))
+            spans.append((size, size + len(piece)))
             sources.append((start, end))
             parts += restore.part
-            size += until - at
+            size += len(piece)
         taken = end
+        ends.append(end)
+        shifts.append(size - end)
     out.append(raw[taken:])
     for r in done.refused:  # where the stream left a match as written: moved by the runs left before it
         k = bisect.bisect_right(moves, (r.start, len(done.text) + 1)) - 1
         moved = moves[k][1] if k >= 0 else 0
         refused.append(Refusal(r.start + moved, r.end + moved, r.entity_id))
     refused.sort(key=lambda r: r.start)
+    if extra:
+        held = [r.start for r in refused]  # none over another: the last that starts before a place is all it may meet
+        found: list[Refusal] = []
+        for start, end, entity_id in extra:  # a place of ``raw``: moved by the replacements before it
+            k = bisect.bisect_right(ends, start) - 1
+            moved = shifts[k] if k >= 0 else 0
+            at, until = start + moved, end + moved
+            j = bisect.bisect_left(held, until) - 1
+            if j < 0 or refused[j].end <= at:  # a match the stream left as written there already is its place
+                found.append(Refusal(at, until, entity_id))
+        refused = sorted([*refused, *found], key=lambda r: r.start)
     return Restored("".join(out), ids, loose, spans, refused, sources, parts)
+
+
+_UNHELD = "unheld"  # ``marking``'s kind of an entry memory does not hold: its mark decides (``Vault.mark``)
+
+
+def marking(vault: Vault) -> Callable[[str, str], bool] | None:
+    """What says whether a value put back in an answer marks as given back (design section 3, "What"): its entry's kind
+    of mark (``marks.mark_kind``: a strict value, a field rule's, a phone or a card, never a secret), and, for a phone
+    or a card, that it was put back as digits alone (``written``: what its replacement wrote), as a tool reads a number;
+    put back with its `+` or its spaces, it is no number a tool acts on. Each entry's kind read once (``Vault.get``:
+    memory's alone on the event loop, where the answer's values are held). One memory does not hold (a server's vault
+    lets an entry go once its conversation's hold lapsed) counts as one that marks, whatever it is written as: the
+    vault's mark, off the loop, reads it from its store and marks it where it is of a kind that marks (``Vault.mark``,
+    0.19.0's security review, Minor 1). None where the vault marks nothing (an API key's: ``Vault.marks_on``). The one
+    place this is decided, for the gateway's answers and the plugin's bridge."""
+    if not vault.marks_on:
+        return None
+    kinds: dict[str, str | None] = {}
+
+    def marks(entity_id: str, written: str) -> bool:
+        if entity_id not in kinds:
+            entity = vault.get(entity_id)
+            kinds[entity_id] = mark_kind(entity) if entity is not None else _UNHELD
+        kind = kinds[entity_id]
+        return kind is not None and (kind != "digits" or written.isdecimal())
+
+    return marks
+
+
+def given_back(done: Restored, marks: Callable[[str, str], bool] | None) -> list[str]:
+    """The ids of the values ``done`` put back that mark as given back (``marking``), each once, in their order."""
+    if marks is None:
+        return []
+    return list(dict.fromkeys(i for i, (a, b) in zip(done.ids, done.spans, strict=True) if marks(i, done.text[a:b])))
 
 
 def _restored(
@@ -428,11 +712,50 @@ class Guard:
             self._hold(block)
 
 
+# A text restored, as ``RestoreContext.restored_in`` notes it: the text it was restored to (None where not known), the
+# ids put back in it, and where each was put back in that text (none where not known).
+type _Noted = tuple[str | None, tuple[str, ...], tuple[tuple[int, int], ...]]
+
+
+def _leaf_places(
+    text: str, token: tuple[int, int], spans: Sequence[tuple[int, int]]
+) -> tuple[str, tuple[tuple[int, int], ...]] | None:
+    """The string of the JSON text ``text`` at ``token`` (its quotes included, ``json_strings``) as decoded, and each of
+    ``spans`` (places in ``text`` inside that string, in order) as a place in it. None where one is not inside it, or
+    where the string or a piece of it does not decode. Each piece decoded once."""
+    begin, end = token
+    at, length = begin + 1, 0
+    if any(start < at or stop > end - 1 or stop < start for start, stop in spans):
+        return None
+    inner = text[begin + 1 : end - 1]
+    if "\\" not in inner:
+        return inner, tuple((start - begin - 1, stop - begin - 1) for start, stop in spans)
+    places: list[tuple[int, int]] = []
+    try:
+        for start, stop in spans:
+            if start < at:
+                return None
+            length += len(json.loads(f'"{text[at:start]}"'))
+            first = length
+            length += len(json.loads(f'"{text[start:stop]}"'))
+            places.append((first, length))
+            at = stop
+        leaf = json.loads(text[begin:end])
+    except ValueError:
+        return None
+    return (leaf, tuple(places)) if isinstance(leaf, str) else None
+
+
 @dataclass(slots=True)
 class RestoreContext:
     text_restores: list[Restore]
     json_restores: list[Restore]
-    remember: Callable[[str, str], None] = lambda masked, restored: None
+    # Keeps a text of the answer as the model wrote it by its restored form, with the ids restored in it and where each
+    # was put back in it (``Engine.remember_model_output``): called by ``remember_text``, or with a stream's own
+    # (``_Channel.finish``).
+    remember: Callable[[str, str, Sequence[str], Sequence[tuple[int, int]]], None] = (
+        lambda masked, restored, ids, places: None
+    )
     restored_ids: list[str] = field(default_factory=list)
     budget: _BufferBudget | None = None
     _admit: Callable[[str], None] | None = None
@@ -443,6 +766,12 @@ class RestoreContext:
     # revision items 15 and 16).
     current: frozenset[str] = frozenset()
     number_scope: tuple[Entity, ...] = ()
+    # What a JSON number of a tool call is put back by (``NumbersBack``; design section 6), None where none is: a
+    # conversation's answer whose values mark as given back (``marking``). Read once ``json_numbers.NUMBERS_PUT_BACK``
+    # is on.
+    numbers: NumbersBack | None = None
+    _objects: NumbersBack | None = None  # ``numbers`` for a call given as an object (``object_numbers``)
+    _doubles: NumbersBack | None = None  # and for one whose numbers are doubles alone (Gemini's)
     # Each tool call's arguments written as a text, restored, as ``json_checked`` gives them (where each replacement is,
     # the matches left as written), at every restore of them: on a Responses stream several times for one call (its
     # channel's end, then ``function_call_arguments.done``, ``output_item.done``, ``response.completed``), and with
@@ -461,6 +790,77 @@ class RestoreContext:
     # the answer that reads them, for every other (``tries``).
     text_tries: Tries | None = None
     json_tries: Tries | None = None
+    # The values put back in the answer that mark as given back (``marking``; design section 3, "What"), by their ids:
+    # kept as each piece is restored (``given``), on whichever thread restores it, and taken by the transform after its
+    # await, before the event that holds them goes out (``Mediator.marked_off_loop``). None marks nothing.
+    to_mark: set[str] = field(default_factory=set)
+    marking: Callable[[str, str], bool] | None = None
+    # What each text of the answer was restored to and with, by the text as the model wrote it: the text restored,
+    # the ids put back in it (``Restored.ids``, one for each replacement) and where in it (``Restored.spans``), a JSON
+    # leaf's those of the replacements inside its own place in the document (P15). Noted as each is restored (``text``,
+    # ``text_block``, ``leaf``, ``json_checked``), taken as it is remembered (``remember_text``); a text with none
+    # restored is noted nowhere.
+    restored_in: dict[str, _Noted] = field(default_factory=dict)
+
+    def _note(self, masked: str, done: Restored) -> None:
+        if done.ids:
+            places = tuple(done.spans) if len(done.spans) == len(done.ids) else ()
+            self.restored_in[masked] = (done.text, tuple(done.ids), places)
+
+    def _note_document(self, raw: str, done: Restored) -> None:
+        """The ids ``done``, the restore of the JSON text ``raw`` where it is written, put back in each string of it (a
+        key or a value), noted by that string as decoded, with where each was put back in the string restored: a leaf's
+        ids are those of the replacements inside its own place (P15). Every restore of a document says where it read
+        each replacement (``Restored.sources``) and where it wrote it (``Restored.spans``): exact and loose matches and
+        the `DATA` numbers put back by their value alike (``StreamRehydrator``, ``tool_restored``)."""
+        if not done.ids or len(done.sources) != len(done.ids) or len(done.spans) != len(done.ids):
+            return
+        strings, written = json_strings(raw), json_strings(done.text)
+        starts = [start for start, _ in strings]
+        found: dict[int, list[tuple[str, tuple[int, int]]]] = {}
+        for (start, _), span, entity_id in zip(done.sources, done.spans, done.ids, strict=True):
+            at = bisect.bisect_right(starts, start) - 1
+            if at >= 0 and strings[at][0] < start < strings[at][1]:
+                found.setdefault(at, []).append((entity_id, span))
+        for at, put in found.items():
+            begin, end = strings[at]
+            try:
+                leaf = json.loads(raw[begin:end])
+            except ValueError:
+                continue
+            if not isinstance(leaf, str):
+                continue
+            ids = tuple(entity_id for entity_id, _ in put)
+            placed = (
+                _leaf_places(done.text, written[at], [span for _, span in put])
+                if len(written) == len(strings)
+                else None
+            )
+            self.restored_in[leaf] = (placed[0], ids, placed[1]) if placed is not None else (None, ids, ())
+
+    def remember_text(self, masked: str, restored: str) -> None:
+        """``remember``, with the ids ``masked`` was restored with (``restored_in``), and where in ``restored`` where it
+        is the text they were noted with: taken, a later restore of the same text noting them again."""
+        noted = self.restored_in.pop(masked, None)
+        if noted is None:
+            self.remember(masked, restored, (), ())
+            return
+        text, ids, places = noted
+        self.remember(masked, restored, ids, places if text == restored else ())
+
+    def given(self, ids: Sequence[str], written: Sequence[str]) -> None:
+        """The values of ``ids`` put back, each as ``written`` (its replacement): those that mark kept in
+        ``to_mark``."""
+        if self.marking is None:
+            return
+        for entity_id, piece in zip(ids, written, strict=True):
+            if entity_id not in self.to_mark and self.marking(entity_id, piece):
+                self.to_mark.add(entity_id)
+
+    def _given_whole(self, done: Restored) -> None:
+        """``given``, for a text restored whole: each replacement as ``done`` wrote it."""
+        if self.marking is not None and done.ids:
+            self.to_mark.update(given_back(done, self.marking))
 
     def tries(self, json_mode: bool) -> Tries:
         """The tries of the restores of that mode: those given, where they are of that very list, else made now and
@@ -510,9 +910,11 @@ class RestoreContext:
 
     def text(self, value: str) -> str:
         admit = self._admit or (self._admission(value) if self._json_scope else None)
-        out, ids = restore_text(value, self.text_restores, _admit=admit, tries=self.tries(False))
-        self.restored_ids.extend(ids)
-        return out
+        done = _restored(value, self.text_restores, admit, self.tries(False))
+        self.restored_ids.extend(done.ids)
+        self._note(value, done)
+        self._given_whole(done)
+        return done.text
 
     def text_block(self, value: str, tool: bool = False, name: str = "") -> str:
         """A whole block of text (a whole answer's, or one a stream gives whole), restored as ``text`` and checked (a
@@ -520,6 +922,8 @@ class RestoreContext:
         admit = self._admit or (self._admission(value) if self._json_scope else None)
         done = _restored(value, self.text_restores, admit, self.tries(False))
         self.restored_ids.extend(done.ids)
+        self._note(value, done)
+        self._given_whole(done)
         self.check(done, tool, value, name)
         return done.text
 
@@ -530,19 +934,94 @@ class RestoreContext:
         self.check(done, True, value, name)
         return done.text
 
-    def leaves_block(self, value: Any, name: str = "") -> Any:
+    def leaves_block(self, value: Any, name: str = "", doubles: bool = False) -> Any:
         """A whole tool call's arguments given as an object, restored (``restore_leaves``) and checked as the history
         reads them (``Recorder._record``): written compactly as JSON and restored as a document is (``tool_restored``,
         its strings alone, as ``restore_leaves`` restores them), so that the places' offsets are in the text the history
-        keeps. Restored that once more only where a guard reads it."""
-        restored = restore_leaves(self, value)
+        keeps. Restored that once more only where a guard reads it; its numbers as ``number_leaf`` reads them
+        (``object_numbers``; ``doubles``: Gemini's), so that a number put back is no place."""
+        restored = restore_leaves(self, value, doubles)
         if self.guard is not None:
             raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
             done, _, _ = tool_restored(
-                raw, self.json_restores, self.number_scope, self.current, document=True, tries=self.tries(True)
+                raw,
+                self.json_restores,
+                self.number_scope,
+                self.current,
+                document=True,
+                tries=self.tries(True),
+                numbers=self.object_numbers(doubles),
             )
             self.check(done, True, raw, name)
         return restored
+
+    def object_numbers(self, doubles: bool = False) -> NumbersBack | None:
+        """``numbers`` for a call given as an object (``NumbersBack.objects``): its numbers are Python's floats, written
+        again without the zeros that end their decimals (the model's `2145.10` is `2145.1`), and read as the model
+        wrote them where that can be told (``NumbersBack.as_written``), as the plugin's bridge reads JavaScript's
+        (Task 13's review, fix round 1's amendment). ``doubles``: a call whose numbers are doubles with no integer form
+        on the wire (Gemini's), whose integers are read so too (``NumbersBack.doubles``: fix round 2's amendment); a
+        call whose wire keeps an integer apart (Anthropic's) has its integers read as written. Each made once for the
+        answer."""
+        numbers = self.numbers
+        if numbers is None:
+            return None
+        if doubles:
+            found = self._doubles
+            if found is None:
+                found = self._doubles = numbers.objects(True)
+            return found
+        found = self._objects
+        if found is None:
+            found = self._objects = numbers.objects()
+        return found
+
+    def number_leaf(self, value: int | float, doubles: bool = False) -> int | float:
+        """A number of a tool call's arguments given as an object (``restore_leaves``), read as a number of a document
+        is (``tool_restored``'s ``numbers``): its token as Python writes it (an integer's digits, a float's repr), a
+        document of that token alone, read as the model wrote it where Python dropped the zeros that end its decimals
+        (``object_numbers``: `2145.10` for `2145.1`, none put back where two fakes are its number); the value it is put
+        back as, as Python reads it, kept to be marked as given back. The number as it came where none is put back, and
+        while ``json_numbers.NUMBERS_PUT_BACK`` is off. ``doubles``: Gemini's (``object_numbers``)."""
+        numbers = self.object_numbers(doubles)
+        if numbers is None or not json_numbers.NUMBERS_PUT_BACK:
+            return value
+        token = json.dumps(value)
+        done, _, _ = tool_restored(
+            token,
+            self.json_restores,
+            self.number_scope,
+            self.current,
+            document=True,
+            tries=self.tries(True),
+            numbers=numbers,
+        )
+        written = json_number(done.text) if done.ids else None
+        if written is None:
+            return value
+        self.restored_ids.extend(done.ids)
+        self._given_whole(done)
+        return written
+
+    def number_piece(self, value: Any, name: str = "") -> None:
+        """A number of a call's arguments streamed in pieces (Gemini's `numberValue`), which passes as it came: no
+        number is put back in arguments that come so (``Prepared.numbers_back``; a piece is no whole document). Checked
+        as a block of its own, the tool's ``name``'s, so that one that holds a fake of the conversation is reported (and
+        held under the rule "hold"), read as a Gemini object's number is (``object_numbers``: a double). Nothing while
+        ``json_numbers.NUMBERS_PUT_BACK`` is off."""
+        if not json_numbers.NUMBERS_PUT_BACK or not is_number(value):
+            return
+        token = json.dumps(value)
+        done, _, _ = tool_restored(
+            token,
+            self.json_restores,
+            self.number_scope,
+            self.current,
+            document=True,
+            tries=self.tries(True),
+            numbers=numbers.refusing() if (numbers := self.object_numbers(True)) is not None else None,
+        )
+        self.check(done, True, token, name)
 
     def leaf(self, value: str) -> str:
         """A string of a tool call's arguments given as an object (``restore_leaves``): restored as a text, and the
@@ -560,6 +1039,8 @@ class RestoreContext:
             tries=self.tries(False),
         )
         self.restored_ids.extend(done.ids)
+        self._note(value, done)
+        self._given_whole(done)
         return done.text
 
     def json_text(self, value: str) -> str:
@@ -582,30 +1063,29 @@ class RestoreContext:
             document=True,
             _admit=admit,
             tries=self.tries(True),
+            numbers=self.numbers,
         )
         out, ids = done.text, done.ids
-        if ids and _repeats(out):
+        found = written_anew(value, done)
+        if found is not None:
+            previous = self._admit
+            self._admit = admit
             try:
-                found = wellformed.read(value)
-            except ValueError:
-                found = None
-            if found is not None and not found.repeated:
-                previous = self._admit
-                self._admit = admit
-                try:
-                    restored = restore_leaves(self, found.doc)
-                    if self.budget is not None:
-                        self.budget.check(3 * len(value.encode("utf-8")) + 15 * _json_size(restored))
-                    out = json.dumps(restored, ensure_ascii=False, separators=(",", ":"))
-                finally:
-                    self._admit = previous
-                ids = []
-                done = Restored(out, [], [], [], [])  # written anew: each leaf's restores counted as it was restored
+                restored = restore_leaves(self, found.doc)
+                if self.budget is not None:
+                    self.budget.check(3 * len(value.encode("utf-8")) + 15 * _json_size(restored))
+                out = json.dumps(restored, ensure_ascii=False, separators=(",", ":"))
+            finally:
+                self._admit = previous
+            ids = []
+            done = Restored(out, [], [], [], [])  # written anew: each leaf's restores counted as it was restored
+        self._note_document(value, done)  # each string by its own (written anew: as each leaf was restored, ``leaf``)
         if self.budget is not None:
             result_charge = 3 * _utf8_size(out) + 2 * _quoted_size(out)
             self.budget.check(3 * len(value.encode("utf-8")) + result_charge)
             self.budget.keep_reconstructed(result_charge)
         self.restored_ids.extend(ids)
+        self._given_whole(done)  # written anew: each leaf's values were kept as it was restored (``leaf``)
         self.checked(done)
         return done
 
@@ -621,9 +1101,25 @@ def _repeats(raw: str) -> bool:
         return False
 
 
+def written_anew(raw: str, done: Restored) -> wellformed.Read | None:
+    """The JSON text ``raw`` read (``wellformed.read``), a tool call's arguments the model wrote as a text, where
+    ``RestoreContext.json_checked`` writes it anew, leaf by leaf: its restore ``done`` gives a key twice that ``raw``
+    gives once (a fake beside the value it stands for). Its numbers are then Python's, read as a call given as an
+    object reads them (``RestoreContext.object_numbers``), and the recorder reads it so too (Task 13's re-review 1,
+    Minor 3). None where it is restored where it is written."""
+    if not done.ids or not _repeats(done.text):
+        return None
+    try:
+        found = wellformed.read(raw)
+    except ValueError:
+        return None
+    return None if found.repeated else found
+
+
 def _remember_json_leaves(ctx: RestoreContext, masked_raw: str, restored_raw: str) -> None:
     """Pair the string leaves of a masked and a restored JSON document and remember each, and each key: a key is
-    restored as a value is, so that sent back it leaves as the model wrote it too."""
+    restored as a value is, so that sent back it leaves as the model wrote it too. Each with its own ids (P15: those
+    the document's restore put back inside its place, ``RestoreContext.restored_in``)."""
     try:
         masked, restored = wellformed.loads(masked_raw), wellformed.loads(restored_raw)
     except ValueError:
@@ -631,11 +1127,11 @@ def _remember_json_leaves(ctx: RestoreContext, masked_raw: str, restored_raw: st
 
     def walk(m: Any, r: Any) -> None:
         if isinstance(m, str) and isinstance(r, str):
-            ctx.remember(m, r)
+            ctx.remember_text(m, r)
         elif isinstance(m, dict) and isinstance(r, dict):
             if len(m) == len(r):  # restored key by key, in order: each key and its value paired with their own
                 for (mk, mv), (rk, rv) in zip(m.items(), r.items(), strict=True):
-                    ctx.remember(mk, rk)
+                    ctx.remember_text(mk, rk)
                     walk(mv, rv)
                 return
             for k in m:  # two keys restored into one: the others paired by their names
@@ -653,10 +1149,12 @@ def _remember_json_leaves(ctx: RestoreContext, masked_raw: str, restored_raw: st
         ctx._json_scope = previous
 
 
-def restore_leaves(ctx: RestoreContext, value: Any) -> Any:
+def restore_leaves(ctx: RestoreContext, value: Any, doubles: bool = False) -> Any:
     """Restore every string inside a JSON value (tool_use.input objects), its keys too: a key the model wrote with a
     fake in it gets its value back, as a string does. Two keys that would be one so (a fake beside the value it stands
-    for) are each left as the model wrote them: an object holds a key once, and a value would be lost."""
+    for) are each left as the model wrote them: an object holds a key once, and a value would be lost. A number is read
+    as a number of a document is (``RestoreContext.number_leaf``): as it came while ``json_numbers.NUMBERS_PUT_BACK``
+    is off; ``doubles``, Gemini's, whose numbers have no integer form on the wire."""
     if isinstance(value, str):
         return ctx.leaf(value)
     if isinstance(value, dict):
@@ -665,9 +1163,11 @@ def restore_leaves(ctx: RestoreContext, value: Any) -> Any:
         while len(set(names)) != len(names):  # what one key restores to, another is: those keep their own
             counts = Counter(names)
             names = [key if counts[name] > 1 else name for key, name in zip(keys, names, strict=True)]
-        return {name: restore_leaves(ctx, value[key]) for key, name in zip(keys, names, strict=True)}
+        return {name: restore_leaves(ctx, value[key], doubles) for key, name in zip(keys, names, strict=True)}
     if isinstance(value, list):
-        return [restore_leaves(ctx, v) for v in value]
+        return [restore_leaves(ctx, v, doubles) for v in value]
+    if is_number(value):  # put back as a number of a document is (``RestoreContext.number_leaf``)
+        return ctx.number_leaf(value, doubles)
     return value
 
 
@@ -676,7 +1176,8 @@ class _Channel:
     (``finish``: ``RestoreContext.check``). ``tool``: a tool call's input (its arguments as JSON, ``json_mode``, or a
     tool's input written as a text: a Responses custom tool's, a Gemini argument streamed), and its ``name``. Arguments
     as JSON are held whole until their end; a tool's input written as a text is too under the rule "hold"
-    (``held``): what it restores goes out at its end, once checked."""
+    (``held``): what it restores goes out at its end, once checked, and its values are given back (``given``) there
+    alone."""
 
     __slots__ = (
         "charge", "ctx", "done", "held", "initial", "json_mode", "masked", "name", "restored", "stream", "tool",
@@ -712,7 +1213,11 @@ class _Channel:
                 self.masked.append(piece)
             return ""
         self.masked.append(piece)
-        out = self.stream.feed(piece)
+        stream = self.stream
+        before = len(stream.restored)
+        out = stream.feed(piece)
+        if len(stream.restored) > before and not self.held:  # the values this piece put back, marked before it goes out
+            self.ctx.given(stream.restored[before:], stream.written[before:])
         self.restored.append(out)
         return "" if self.held else out
 
@@ -728,7 +1233,12 @@ class _Channel:
             self.done = self.ctx.json_checked(raw)
             self.restored = [self.done.text]
             return self.done.text
-        out = self.stream.flush()
+        stream = self.stream
+        # Held, its text goes out whole now: the values each piece put back are given (marked) with it, never before.
+        before = 0 if self.held else len(stream.restored)
+        out = stream.flush()
+        if len(stream.restored) > before:
+            self.ctx.given(stream.restored[before:], stream.written[before:])
         self.restored.append(out)
         return "".join(self.restored) if self.held else out
 
@@ -741,8 +1251,9 @@ class _Channel:
             if self.done is not None:
                 ctx.check(self.done, self.tool, masked, self.name)
         else:
-            ctx.remember(masked, restored)
             stream = self.stream  # its offsets are the block's: the stream began with it
+            places = stream.spans if len(stream.spans) == len(stream.restored) else ()
+            ctx.remember(masked, restored, tuple(stream.restored), tuple(places))
             ctx.check(
                 Restored(restored, stream.restored, stream.loose_ids, stream.spans, stream.refused, stream.sources),
                 self.tool,
@@ -879,7 +1390,7 @@ def restore_anthropic_message(ctx: RestoreContext, body: dict[str, Any]) -> dict
         if block.get("type") == "text" and isinstance(block.get("text"), str):
             original = block["text"]
             block["text"] = ctx.text_block(original)
-            ctx.remember(original, block["text"])
+            ctx.remember_text(original, block["text"])
         elif block.get("type") == "tool_use" and "input" in block:
             masked = block["input"]
             block["input"] = ctx.leaves_block(masked, _name(block.get("name")))
@@ -1018,7 +1529,7 @@ def restore_chat_completion(ctx: RestoreContext, body: dict[str, Any]) -> dict[s
         if isinstance(message.get("content"), str):
             original = message["content"]
             message["content"] = ctx.text_block(original)
-            ctx.remember(original, message["content"])
+            ctx.remember_text(original, message["content"])
         # The legacy `function_call` beside `tool_calls`, and a custom tool's call (final review, agent M2).
         calls = [*(message.get("tool_calls") or []), {"function": message.get("function_call")}]
         for call in calls:
@@ -1026,7 +1537,7 @@ def restore_chat_completion(ctx: RestoreContext, body: dict[str, Any]) -> dict[s
             if isinstance(custom, dict) and isinstance(custom.get("input"), str):
                 masked = custom["input"]
                 custom["input"] = ctx.text_block(masked, tool=True, name=_name(custom.get("name")))
-                ctx.remember(masked, custom["input"])
+                ctx.remember_text(masked, custom["input"])
                 continue
             fn = call.get("function")
             if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
@@ -1131,7 +1642,7 @@ def restore_response_item(
                 masked = part["text"]
                 part["text"] = ctx.text_block(masked) if whole else ctx.text(masked)
                 if remember:
-                    ctx.remember(masked, part["text"])
+                    ctx.remember_text(masked, part["text"])
     elif itype in ("function_call", "mcp_call") and isinstance(out.get("arguments"), str):
         masked = out["arguments"]
         out["arguments"] = ctx.json_block(masked, _name(out.get("name"))) if whole else ctx.json_text(masked)
@@ -1141,7 +1652,7 @@ def restore_response_item(
         masked = out["input"]
         out["input"] = ctx.text_block(masked, tool=True, name=_name(out.get("name"))) if whole else ctx.text(masked)
         if remember:
-            ctx.remember(masked, out["input"])
+            ctx.remember_text(masked, out["input"])
     elif itype in ("local_shell_call", "shell_call") and isinstance(out.get("action"), dict):
         # An item the rule "hold" checks where a stream gives it whole and unseen.
         checking = (remember or whole) and not checked
@@ -1507,8 +2018,12 @@ def _restore_call(ctx: RestoreContext, part: dict[str, Any], remember: bool) -> 
     args_key, args = _gemini_field(call, "args")
     if args_key is None or not isinstance(args, dict):
         return
-    # Remembered: its end, checked once.
-    restored = ctx.leaves_block(args, _name(call.get("name"))) if remember else restore_leaves(ctx, args)
+    # Remembered: its end, checked once. Its numbers are doubles, with no integer form on the wire (``doubles``).
+    restored = (
+        ctx.leaves_block(args, _name(call.get("name")), doubles=True)
+        if remember
+        else restore_leaves(ctx, args, doubles=True)
+    )
     if remember:
         _remember_json_leaves(ctx, json.dumps(args), json.dumps(restored))
     call[args_key] = restored
@@ -1535,7 +2050,7 @@ def restore_gemini_answer(ctx: RestoreContext, body: dict[str, Any] | list[Any])
             if isinstance(part.get("text"), str) and not part.get("thought"):
                 masked = part["text"]
                 part["text"] = ctx.text_block(masked)
-                ctx.remember(masked, part["text"])
+                ctx.remember_text(masked, part["text"])
             else:
                 _restore_call(ctx, part, remember=True)
     return out
@@ -1568,7 +2083,8 @@ class GeminiStream(_Stream):
     def _streamed_args(self, index: Any, part: dict[str, Any]) -> None:
         """Vertex's streamed arguments (``partialArgs``): each argument's text pieces through a channel of their own,
         named by the argument's path, the call being the candidate's open one (its later events carry no name). A piece
-        that ends its argument, and the call's end, flush what is held into that piece, or into one added for it."""
+        that ends its argument, and the call's end, flush what is held into that piece, or into one added for it. A
+        number piece (`numberValue`) passes as it came, checked (``RestoreContext.number_piece``)."""
         key, call = _gemini_field(part, "functionCall")
         if key is None or not isinstance(call, dict):
             return
@@ -1577,6 +2093,9 @@ class GeminiStream(_Stream):
         pieces_key, pieces = _gemini_field(call, "partialArgs")
         for piece in pieces if isinstance(pieces, list) else []:
             if not isinstance(piece, dict) or not isinstance(piece.get("jsonPath"), str):
+                continue
+            if (found := _gemini_field(piece, "numberValue"))[0] is not None:
+                self.ctx.number_piece(found[1], self.names.get(index, ""))  # passes as it came, checked
                 continue
             value_key, value = _gemini_field(piece, "stringValue")
             if value_key is None or not isinstance(value, str):
@@ -1622,7 +2141,7 @@ class GeminiStream(_Stream):
                 out.append(part)
             elif isinstance(part.get("text"), str) and not part.get("thought"):  # signed: restored whole, in place
                 restored = self.ctx.text_block(part["text"])
-                self.ctx.remember(part["text"], restored)
+                self.ctx.remember_text(part["text"], restored)
                 changed |= restored != part["text"]
                 out.append({**part, "text": restored})
             else:

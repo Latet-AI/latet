@@ -102,8 +102,11 @@ part ainsi :
   tableau qui ne correspond pas à ses colonnes est masquée en entier.
 - **Une valeur trouvée à l'intérieur d'une autre garde son propre type.** Le numéro de téléphone de la
   note reçoit un numéro de téléphone factice ; le reste de la note est masqué comme la note.
-- **Une valeur reste dans sa structure.** `SHIPPED` est masqué dans le tableau, jamais dans votre
-  code : le mode données strict n'ajoute pas ses valeurs à celles qui sont masquées partout.
+- **Une valeur est masquée dans sa structure, et là où Latet l'a rendue.** `SHIPPED` est masqué
+  dans le tableau, pas dans votre code : le mode données strict n'ajoute pas ses valeurs à celles qui
+  sont masquées partout. Une fois que Latet a remis une valeur en place pour l'agent, dans une réponse
+  ou un appel d'outil, il la cherche aussi dans les requêtes suivantes
+  ([une fois une valeur rendue](#une-fois-une-valeur-rendue)).
 - **Les valeurs d'un ou deux caractères restent en clair,** comme `17` ci-dessus : elles en disent
   peu, et une valeur factice aussi courte ne pourrait pas être distinguée dans une réponse. Les
   valeurs vides et les mots qui tiennent lieu de rien, ou de oui et non, comme `null`, `n/a`, `true`
@@ -113,12 +116,14 @@ part ainsi :
 - **Les fichiers ne sont pas touchés.** La sortie des outils qui lisent des fichiers (`Read`, `Grep`,
   `Glob`, `LS`... de Claude Code) est du code et des documents, pas des données, sauf si une règle
   désigne le fichier ([fichiers qui comptent comme données](#fichiers-qui-comptent-comme-données)).
-  Les autres détecteurs s'y appliquent toujours.
+  Les autres détecteurs s'y appliquent toujours, de même que ce que Latet a rendu : un code ou une
+  phrase qu'il a remis en place pour l'agent est masqué dans un fichier aussi.
 - **Les résultats web non plus.** Les résultats de recherche et les pages (`WebSearch`, `WebFetch`)
   sont du contenu public, pas vos données, et ils arrivent en JSON : le mode données strict
   transformerait chaque titre et chaque adresse en lettres aléatoires, et ne laisserait au modèle rien
   à lire ni à citer. Les autres détecteurs s'y appliquent toujours : une clé ou une adresse e-mail
-  dans une page est donc masquée comme partout ailleurs. Pour couvrir malgré tout une page web,
+  dans une page est donc masquée comme partout ailleurs, tout comme un code ou une phrase que Latet
+  a rendus. Pour couvrir malgré tout une page web,
   nommez son adresse dans `data_hosts`
   ([adresses web qui comptent comme données](#adresses-web-qui-comptent-comme-données)). Pour couvrir
   un outil web, ajoutez-le à `data_tools` avec tous les autres outils que le mode données strict doit
@@ -302,6 +307,159 @@ lue que comme avant : dans une suite de paires et dans un fragment `"key": value
 Ces clés sont cherchées dans un texte de toute longueur, en un seul passage quel que soit le nombre
 de règles : au-delà de 2 000 000 caractères, où tableaux, JSON et suites de paires ne sont plus lus,
 elles sont tout ce qui est cherché.
+
+## Une fois une valeur rendue
+
+Quand le modèle écrit une valeur factice donnée par le mode données strict, une règle de champ ou un
+fichier qui compte comme données, Latet remet la vraie valeur en place avant que votre agent ne lise
+la réponse. La sortie d'un outil liste la facture `AFT-8659-3438` de `4500.00` ; le modèle lit
+`KRW-2291-7406` et `2145.10`, et appelle avec elles un outil de paiement ; l'outil reçoit
+`AFT-8659-3438` et `4500.00`.
+
+À partir de là, l'agent détient les vraies valeurs, et les envoie de nouveau sous d'autres formes : la
+réponse du modèle avec une ligne ajoutée par l'agent, le résumé d'une conversation compactée, le
+prompt d'un sous-agent, un fichier de mémoire, un outil qui affiche de nouveau la facture. Depuis
+Latet 0.19.0, Latet marque chaque valeur qu'il rend, dans le coffre-fort à côté de la valeur, avant
+qu'une partie quelconque de la réponse qui la contient n'atteigne l'agent, et cherche les valeurs
+marquées comme dernière étape du masquage de chaque requête. Une marque qui ne peut pas être écrite
+arrête la réponse à cet endroit, avec l'erreur de Latet, avant que la valeur ne sorte ; des marques
+qui ne peuvent pas être lues font refuser la requête, comme un coffre-fort qui ne peut pas être lu.
+Une valeur est marquée une seule fois dans la vie du coffre-fort, et sur un serveur pour toutes les
+instances en quelques secondes. Un secret n'est jamais marqué : il est déjà masqué partout.
+
+Les valeurs reviennent sous quatre sortes :
+
+- **Codes et phrases :** un code d'au moins 5 lettres et chiffres, dont 4 chiffres, qui contient une
+  lettre, un séparateur ou un zéro initial (`AFT-8659-3438`, `INV-1042`, `00123`) ; une phrase d'au
+  moins 3 mots, ou d'au moins 16 caractères avec une espace (`HIV positive, refused the treatment`).
+  Un nombre ou un montant, seul ou avec sa devise, une date et une adresse IP ne sont ni l'un ni
+  l'autre. De tels codes et de telles phrases n'apparaissent pas par hasard dans d'autres textes.
+- **Montants :** un nombre d'au moins 4 chiffres (`4500.00`, `12480`), sauf un nombre entier de 4
+  chiffres.
+- **Nombres entiers de 4 chiffres :** `4500`, mais aussi une année, un port ou une limite. C'est le
+  texte qui dit lequel, pas la valeur : `2000.00`, une fois rendu, ne masque pas un simple `2000` dans
+  d'autres conversations.
+- **Le reste :** mots, dates, codes courts, nombres de moins de 4 chiffres.
+
+| Où elle revient | Codes et phrases | Montants | Nombres entiers de 4 chiffres | Le reste |
+| --- | --- | --- | --- | --- |
+| Le texte du modèle, les chaînes et les clés de ses appels d'outils | masqué | masqué | masqué là où montré | masqué là où montré |
+| Un nombre dans les appels d'outils du modèle | s.o. | masqué | masqué là où montré | s.o. |
+| La sortie d'un outil, texte ou JSON | masqué | masqué là où montré (\*) | masqué là où montré (\*) | en clair |
+| Une ligne écrite par le modèle, retrouvée dans votre texte ou le prompt système | masqué | masqué (\*) | masqué (\*) | mots et dates masqués |
+| Votre texte, le prompt système | masqué | en clair | en clair | en clair |
+| La description d'un outil | en clair | en clair | en clair | en clair |
+
+- **Masqué, ou masqué là où montré.** *Masqué* vaut pour toute valeur rendue, dans n'importe quelle
+  conversation où Latet les cherche (voir *Quand rien n'est cherché* plus bas). *Là où montré* vaut
+  pour une valeur rendue que les requêtes de cette conversation ont montrée au modèle (avec le
+  plugin de Claude Code, sa session). Une conversation dont Latet n'a pas lu le début compte comme
+  ayant vu chaque montant rendu, dans les sorties de ses outils : par la passerelle, une
+  conversation qui fait suite à un `previous_response_id` que Latet ne connaît pas, ou qui commence
+  par la sortie d'un outil dont l'appel n'est pas dans la requête ; dans Claude Code, une session
+  reprise, ou une session que le daemon n'a pas lue depuis son démarrage. Un nombre de moins de 4
+  chiffres n'est jamais remis en place dans un appel d'outil, il n'y revient donc jamais.
+- **Une ligne écrite par le modèle.** Latet retient chaque ligne d'au moins 16 caractères qui
+  contenait une valeur rendue, par un hachage à clé et les valeurs qu'il y a rendues, jamais par son
+  texte. Retrouvée dans un autre texte, comme le résumé d'une compaction, le prompt d'un sous-agent
+  ou la réponse du modèle avec une ligne ajoutée, elle dit quelles valeurs y chercher, mots et dates
+  compris. Les détecteurs lisent toujours tout le texte, si bien qu'un nom ou un mot de passe que
+  Latet a appris après l'écriture de cette ligne est masqué aussi.
+- **(\*) Ce que vous ou un outil avez écrit.** Un montant, ou un code fait de chiffres seuls, que vous
+  ou un outil avez écrit n'est masqué que là où sa valeur factice, écrite par le modèle comme nombre
+  dans un appel d'outil de cette conversation, reviendrait comme la valeur
+  ([nombres dans un appel d'outil](../restoring-answers/#nombres-dans-un-appel-doutil)). Sinon il
+  reste tel qu'il est écrit : un sous-agent à qui l'on dit *Commande 120 pièces de AFT-8659-3438 pour
+  le magasin 00123* commande 120 pièces pour le magasin 00123, jamais pour celui d'une valeur factice.
+  Là où les appels d'outils d'une conversation ne remettent aucun nombre en place, ceux-ci restent
+  aussi tels qu'ils sont écrits : avec l'API de Gemini quand une requête demande les arguments en
+  flux par morceaux (`streamFunctionCallArguments`), et dans Claude Code avec un plugin antérieur à
+  la 0.19.0 ou une fois que sa vérification des appels a arrêté une requête.
+- **Un montant que vous tapez reste.** L'agent demande *La facture AFT-8659-3438 est de 4500.00 :
+  je la paie ?*, et vous répondez *Oui, paie la moitié de 4500.00*. Calculé sur la valeur factice,
+  l'outil paierait la moitié de `2145.10`, sans aucun signalement ; votre montant parvient donc au
+  fournisseur tel que vous l'avez tapé. À partir de ce message, les appels d'outils et les sorties
+  des outils de la conversation gardent eux aussi ce montant en clair, afin que le modèle lise ce
+  qu'on lui a demandé de payer, jamais une valeur factice qu'il n'a pas écrite. Ce qui précédait
+  votre message ne change pas.
+- **Les numéros de téléphone et de carte remis en place sous forme de chiffres seuls**, comme nombre
+  en JSON ou dans une chaîne (`393389140233`), sont cherchés par leurs chiffres dans chaque projet,
+  avec ou sans mode données strict : dans les textes et les appels du modèle, et dans la sortie d'un
+  outil là où les appels d'outils remettent les nombres en place. Les détecteurs ne trouvent pas un
+  numéro de téléphone sans son `+`, et un numéro de carte qu'un outil répète comme nombre JSON
+  arrêterait toutes les requêtes suivantes.
+- **Quand rien n'est cherché.** Là où aucune valeur n'a encore été rendue ; là où Latet est
+  désactivé ; et, hors numéros de téléphone et de carte, dans un projet sans mode données strict,
+  règles de champ, ni fichiers et adresses web qui comptent comme données, dans une conversation à
+  laquelle aucune de leurs valeurs n'a été montrée. Une session sans projet, comme celle d'un
+  sous-agent, est lue comme une session qui les utilise dès que vos règles globales ou l'un de vos
+  projets les utilisent. Ce que Latet a écrit lui-même, une valeur factice de la conversation, n'est
+  jamais lu, ni ce que vous laissez passer : la liste des valeurs autorisées, *Non sensible :
+  toujours autoriser*, un champ avec `mask: false`.
+- **Ce qui prend la place de la valeur.** Un code est masqué par sa valeur factice, dans la
+  présentation de l'endroit où il est revenu. Un montant est masqué par sa valeur factice telle
+  qu'elle a été donnée (`2145.10`), quelle que soit la présentation sous laquelle il est revenu
+  (`4,500.00`) : le modèle lit le même montant dans une autre présentation, et un appel écrit avec
+  lui donne `4500.00` à l'outil. Dans un nombre JSON, la valeur factice est écrite comme un nombre
+  simple. La valeur rejoint celles de la conversation, afin que la réponse la remette en place et que
+  le tableau de bord la montre.
+- **Un nombre propre au modèle.** Un montant est cherché par sa valeur : là où `2000.00` a été rendu,
+  le `2000.0`, le `2e3` ou le `2000.00` que le modèle écrit de lui-même est masqué aussi, de même
+  qu'un nombre entier d'au moins 5 chiffres propre au modèle, comme un `timeout` de `10000` là où
+  `10,000.00` a été rendu. Un appel écrit avec la valeur factice donne à l'outil le même nombre.
+
+Ce qu'une conversation a déjà envoyé garde ses octets, afin que le cache du fournisseur tienne : les
+textes du modèle que Latet a restaurés retournent au modèle tels qu'il les a écrits, et un texte de
+vous ou d'un outil part tel qu'il était parti, renvoyé au même fournisseur, même là où il contient une
+valeur rendue depuis. Envoyé à un autre fournisseur, par exemple après un changement d'URL de base,
+ce texte est masqué à nouveau. Sur un serveur Latet, ces enregistrements, et les lignes écrites par le
+modèle, durent une semaine après leur dernière utilisation, sur chaque instance.
+
+### Ce qui reste en clair
+
+- Tout ce que le mode données strict a masqué dans un tableau, là où le mode données strict, les
+  règles de champ et les fichiers qui comptent comme données ne sont pas utilisés, sauf si une telle
+  valeur a été montrée à la conversation.
+- Un montant que vous tapez, et le même montant après lui dans cette conversation.
+- Un nombre, ou un code fait de chiffres seuls, qu'un appel d'outil ne remettrait pas en place, là où
+  vous ou un outil l'avez écrit : de moins de 4 chiffres, lisible de deux façons (`4,500`), au-delà de
+  2<sup>53</sup>, commençant par 0. Et un montant écrit avec un autre signe que celui que Latet a
+  rendu : un remboursement rendu comme `-4500.05` qu'un outil écrit sans son moins, un montant rendu
+  comme `4500.05` qu'un outil liste comme débit (`-4500.05`), et un moins que Latet ne lit pas comme
+  tel : après une espace (`- 4500.05`, `-€ 4500.05`), après le nombre (`4500.05-`), un tiret
+  demi-cadratin, ou des parenthèses (`(4500.05)`).
+- Un nombre entier de 4 chiffres, hors de la conversation à laquelle il a été montré.
+- Les mots, dates, codes courts et nombres qu'un outil répète, ou qui arrivent dans un texte dont
+  Latet ne connaît pas les lignes ; dans le texte propre du modèle après un redémarrage, une fois que
+  l'agent n'envoie plus la sortie qui les avait montrés.
+- Dans une réponse du modèle qui a rendu des valeurs sur plus de 256 lignes, les lignes au-delà de
+  la 256e : Latet retient les 256 premières, et lit une ligne suivante comme une ligne qu'il ne
+  connaît pas.
+- Après un redémarrage, ou sur un serveur une fois l'enregistrement de la conversation disparu, dans
+  la première requête d'une conversation qui continue : un montant rendu dont le nombre est aussi
+  celui de la valeur factice d'une autre valeur (`4500.00` rendu, `4500.0` la valeur factice d'une
+  autre valeur) est pris pour cette valeur factice, et reste en clair.
+- Une phrase qui contient un chiffre, que le modèle a écrite regroupée autrement et que Latet a
+  rendue avec ses lettres et ses chiffres d'un seul tenant (`North warehouse bay 7` en
+  `northwarehousebay7`), là où elle revient ainsi ; sauf une phrase d'au moins 6 chiffres, dont 4 à
+  la suite (`Pier 7 Dock 448219`), qui est aussi recherchée par ses lettres et ses chiffres.
+- Un montant collé à une unité (`4500.00EUR`) ou écrit avec un exposant, dans un texte.
+- Une valeur qu'un outil a changée : un total, une date dans un autre format. Une valeur que vous
+  avez collée avant qu'elle soit rendue, dans la même conversation avec le même fournisseur.
+- Ce qui a été rendu avant Latet 0.19.0, dans une conversation qui continue après la mise à jour :
+  commencez-en une nouvelle. Une valeur rendue après une sauvegarde que vous restaurez ensuite : la
+  sauvegarde ne contient aucune marque d'elle.
+- Dans Claude Code avec un plugin antérieur à la 0.19.0, comme dans une session restée ouverte
+  pendant la mise à jour : une valeur que seul le texte d'une réponse vous montre à l'écran n'est
+  pas marquée, et reste en clair là où elle revient dans un autre texte, comme le vôtre. Relancez
+  Claude Code après la mise à jour.
+- Après un *Oublier*, la valeur : rien n'en est gardé, sa marque comprise, et une ancienne
+  conversation qui continue peut l'envoyer de nouveau. Commencez-en une nouvelle.
+- Les valeurs que le coffre-fort d'une clé d'API rend, à une application ou aux agents que son jeton
+  sert par la passerelle : un tel coffre-fort ne marque rien
+  ([l'API pour les applications](../../applications/#masqué-deux-fois-restauré-deux-fois)).
+
+Un montant de 3 chiffres ou moins dans un appel d'outil reste la valeur factice, et il est signalé.
 
 ## Choisir les colonnes à laisser en clair
 

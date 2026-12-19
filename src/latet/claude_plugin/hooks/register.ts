@@ -5,13 +5,13 @@
 // every request before it leaves. All detection happens in the local Latet daemon (the bridge).
 
 import { apiImages, copyId, copyPath, pastedImages, toolImages, type MaskedPicture, type Picture } from './images.ts'
-import { apiSlots, collectKeys, collectStrings, numberLeaves, renameKeys, replaceStrings, rowTexts } from './walk.ts'
-import type { NumberLeaf } from './walk.ts'
+import { answersNumbers, apiSlots, callsChanged, collectKeys, collectStrings, numberLeaves, numbersPut, renameKeys, replaceStrings, rowTexts, TOOL_NAME } from './walk.ts'
+import type { NumberLeaf, NumberPut } from './walk.ts'
 import type { EngineInterface } from 'claude-code'
 
 const DEFAULT_BRIDGE = 'http://127.0.0.1:5283'
 // Kept equal to plugin.json and the Python package by the release check.
-const PLUGIN_VERSION = '0.18.2'
+const PLUGIN_VERSION = '0.19.0'
 const API = '/_latet/engine/v1/'
 // Tools whose arguments leave this machine (web, Anthropic-hosted connectors) or start another
 // model conversation: they keep the surrogates the model wrote.
@@ -37,6 +37,42 @@ let launchId: string | null = null // non-secret tightening marker; never launch
 let cwd = '' // the folder Claude Code runs in: the daemon applies that project's settings
 const verified = new Map<string, number>() // agent → messages already verified
 const rendered = new Map<string, string>() // surrogate text → restored text, for redraws
+// The daemon's version, as its last ping that it answered said (null: not known yet). A daemon of 0.19.0 or later
+// marks the values an assistant's text on the screen puts back (`shown`), reads a resumed session's history as one
+// it has not read (the scope's `unread`), and is told with each mask and each tool call's input whether the plugin
+// writes the numbers it puts back in a tool call (`numbers_back`); an older one is never sent those keys. Asked at
+// the session's start, again where the first prompt checks a route the daemon could not check then (it answered
+// late), before each text of the session a daemon on this computer that says its start reads (`catchUp`), and, while
+// it is not known to be new enough, every `ASK_VERSION_EVERY` assistant texts shown (upgraded since).
+let daemonVersion: string | null = null
+const SHOWN_SINCE = [0, 19, 0]
+// Whether a tool call gets the numbers the daemon puts back in it, written at their places (design section 6, "The
+// plugin"): on since 0.19.0, as Claude Code 2.1.350 was seen to send back the number the model wrote, never the one the
+// hook wrote, live, with --resume and --continue, in a compaction's and a sub-agent's request and in the transcript
+// (notes/tool-numbers-captures.md); the net (`numbersWritten`) stops a request whose copy of a call says otherwise.
+// Off, the daemon is told so (`numbers_back: false`), puts no number back, and the call's numbers stay as the model
+// wrote them, as in 0.18.0.
+const NUMBERS_PUT = true
+// tool_use id → the numbers the hook wrote in that call's input (`numbersPut`'s `filled`): each place, by
+// `numberLeaves`'s path, and what the model wrote there. The net (`turn.step`): each copy of the call a request holds
+// must hold the model's number at each (`callsChanged`). Kept across the sessions of this process, as a call is in one
+// only and a session resumed here sends its calls again. Never one dropped: once it holds `TOOL_NAMES_LIMIT` calls, no
+// number is put back in another, nor hidden in a tool's result (`numbersBack`).
+const numbersWritten = new Map<string, NumberPut[]>()
+// Whether the net stopped a request of this session: the daemon is told no number is put back (`numbersBack`), and
+// none is, for the rest of it.
+let numbersStopped = false
+const ASK_VERSION_EVERY = 20
+let shownUnasked = 0 // assistant texts shown since the version was last asked, while it was not new enough
+// The start of the daemon's process, as its last ping that answered said (null: it says none). A daemon on this
+// computer holds its conversations in memory: one that started since (restarted, upgraded) knows nothing of this
+// session, and its history is scoped again. A daemon before 0.19.0 says none, nor a server, whose conversations outlive
+// its instances: neither is asked its start before each text, nor ever scoped again.
+let daemonStarted: string | null = null
+const STARTED = /^[0-9a-f]{32}$/
+// Whether the daemon holds the scope of this session's history (`scopeHistory`): not yet at the start, nor after a
+// start it could not answer or a restart since.
+let scoped = false
 // tool_use id → tool name: the daemon reads a tool's result by the tool (strict data mode leaves
 // what Read returns alone)
 const toolNames = new Map<string, string>()
@@ -333,7 +369,9 @@ async function helperCall($: EngineInterface, operation: string, body: Record<st
     }
     if (operation === 'rehydrate' && (!Array.isArray(response.items) || !Array.isArray(body?.items) ||
       response.items.length !== body.items.length || response.items.some((item) => typeof item !== 'string') ||
-      (response.held !== undefined && !heldReasons(response.held)))) refused()
+      (response.held !== undefined && !heldReasons(response.held)) ||
+      // A tool call's numbers answered (0.19.0): one for each it sent, a plain number or null.
+      (response.numbers !== undefined && !answersNumbers(response.numbers, body.numbers)))) refused()
     return response
   } catch (error) {
     if (error instanceof RemoteRefusal) throw error // its cause, said: never a raw child result or error
@@ -490,7 +528,7 @@ function securityReviews(deciders: unknown): string {
  * until it is decided (each call is held up to 20 s; a fetch gives up at 30). */
 async function maskItems($, items: Item[]): Promise<Masked[]> {
   if (items.length === 0) return []
-  let result = await bridgeCall($, 'mask', { items })
+  let result = await bridgeCall($, 'mask', { items, ...numbersBack() })
   if (result.pending) {
     const security = result.decides === 'security' // said by the first answer alone: kept while it asks again
     $.ui.status(security ? WAITING_SECURITY : WAITING)
@@ -549,17 +587,51 @@ async function offerCopy(image: Picture): Promise<string> {
   return copyPath(cwd || '.', id, image.media_type)
 }
 
-/** Texts with the real values, for the screen. A tool call's input is restored by `restoreInput`. */
-async function restore($, texts: string[], json = false): Promise<string[]> {
+/** Whether `version` (`x.y.z`, a suffix after each number ignored) is `wanted` or later; one that does not read so is
+ * not. */
+function atLeast(version: string | null, wanted: number[]): boolean {
+  const parts = (version ?? '').split('.').map((part) => Number.parseInt(part, 10))
+  for (let i = 0; i < wanted.length; i++) {
+    const have = Number.isFinite(parts[i]) ? parts[i] : -1
+    if (have !== wanted[i]) return have > wanted[i]
+  }
+  return true
+}
+
+/** What a daemon of 0.19.0 or later is told with each mask and each tool call's input: whether the tool calls of this
+ * session's answers put numbers back (`numbers_back`, the switch `NUMBERS_PUT`, off for the rest of the session once
+ * the net stopped a request, `numbersStopped`, and once the net has no room for another call, `numbersWritten`); it
+ * hides a number by it, and puts one back by it, so that a tool's result never hides a number no call can give back.
+ * An older daemon is told nothing, and no number it answers is written. */
+function numbersBack(): { numbers_back?: boolean } {
+  const on = NUMBERS_PUT && !numbersStopped && numbersWritten.size < TOOL_NAMES_LIMIT
+  return atLeast(daemonVersion, SHOWN_SINCE) ? { numbers_back: on } : {}
+}
+
+/** What a request the net stopped answers, and its toast: a copy of a call the hook wrote a number in holds another
+ * than the model's, and every request sends it again. Never a number, the model's or the value. */
+const NUMBERS_CHANGED =
+  'Latet stopped this request before it left your machine: a tool call in this conversation no longer holds the ' +
+  'number the model wrote, where Latet gave the tool its real value, and every request sends that call again. Start ' +
+  'a new conversation with /clear. Nothing was sent, and Latet puts no number back in a tool call for the rest of ' +
+  'this session.'
+const NUMBERS_CHANGED_TOAST =
+  'Latet stopped a request: a tool call in this conversation changed where Latet gave the tool a real value. Start a ' +
+  'new conversation with /clear.'
+
+/** Texts with the real values, for the screen. A tool call's input is restored by `restoreInput`. `assistant`: an
+ * assistant's text, which the daemon marks as given back where it is new enough to (`shown`); a tool's output marks
+ * nothing. */
+async function restore($, texts: string[], json = false, assistant = false): Promise<string[]> {
   if (texts.length === 0) return []
-  const result = await bridgeCall($, 'rehydrate', { items: texts, json })
+  const shown = assistant && atLeast(daemonVersion, SHOWN_SINCE) ? { shown: 'assistant' } : {}
+  const result = await bridgeCall($, 'rehydrate', { items: texts, json, ...shown })
   return result.items
 }
 
-// A reason the daemon holds a tool call for (its guard's codes, `not-checked` among them), and a tool's name as the
-// denial repeats it: one of another shape is never repeated.
+// A reason the daemon holds a tool call for (its guard's codes, `not-checked` among them). A tool's name as the denial
+// repeats it is `TOOL_NAME`: one of another shape is never repeated.
 const REASON = /^[a-z][a-z-]{0,39}$/
-const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
 
 /** The reasons of a hold as the daemon gives them, or null when they are not a list of reason codes. */
 function heldReasons(held: unknown): string[] | null {
@@ -570,18 +642,25 @@ function heldReasons(held: unknown): string[] | null {
 
 /** A tool call's input with the real values, sent as the model wrote it (`model`): the next request carries it back as
  * it is, and the daemon's final check passes it as the model's own words. Its numbers go with it (`numbers`, and
- * whether each is the model's digits, `exact`), checked for a fake the model wrote as a number and never put back: one
- * with a place is reported, and held under the rule. Or, under the rule `leftovers: hold`, the reasons the daemon holds
- * it for: a place in it where a fake may be left, or a check of it that failed. A hold the plugin cannot read fails the
- * call, as a daemon that does not answer does. */
-async function restoreInput($: EngineInterface, texts: string[], numbers: NumberLeaf[] = []): Promise<{ items: string[]; held: string[] | null }> {
-  if (texts.length === 0 && numbers.length === 0) return { items: [], held: null }
+ * whether each is the model's digits, `exact`), checked for a fake the model wrote as a number: one with a place is
+ * reported, and held under the rule. A daemon of 0.19.0 or later answers each (`numbers`): the value's plain text
+ * where it puts it back, which it does only where it is told the calls put numbers back (`numbersBack`), else null;
+ * an older one answers none (undefined). Or, under the rule `leftovers: hold`, the reasons the daemon holds it for: a
+ * place in it where a fake may be left, or a check of it that failed. A hold the plugin cannot read fails the call, as
+ * a daemon that does not answer does. */
+async function restoreInput(
+  $: EngineInterface,
+  texts: string[],
+  numbers: NumberLeaf[] = [],
+  back: { numbers_back?: boolean } = numbersBack(),
+): Promise<{ items: string[]; held: string[] | null; numbers: unknown }> {
+  if (texts.length === 0 && numbers.length === 0) return { items: [], held: null, numbers: undefined }
   const checked = numbers.length > 0 ? { numbers: numbers.map((n) => n.text), exact: numbers.map((n) => n.exact) } : {}
-  const result = await bridgeCall($, 'rehydrate', { items: texts, json: false, model: true, ...checked })
-  if (result.held === undefined) return { items: result.items, held: null }
+  const result = await bridgeCall($, 'rehydrate', { items: texts, json: false, model: true, ...checked, ...back })
+  if (result.held === undefined) return { items: result.items, held: null, numbers: result.numbers }
   const held = heldReasons(result.held)
   if (held === null) throw new Error('Latet: the daemon held this tool call for reasons the plugin cannot read')
-  return { items: result.items, held }
+  return { items: result.items, held, numbers: undefined }
 }
 
 /** What Claude Code shows of a tool call the rule `leftovers: hold` denied: the tool and the reasons, never a value. */
@@ -591,21 +670,70 @@ function heldWords(tool: unknown, reasons: string[]): string {
     '(the rule leftovers: hold); the call is in Latet\'s dashboard.'
 }
 
-/** The daemon's version, or null when it does not answer. */
+/** The daemon's version, or null when it does not answer; one it answers is kept (`daemonVersion`), with the start
+ * of its process (`daemonStarted`): one that started since the last answer is asked the scope again (`scoped`). */
 async function ping($): Promise<string | null> {
+  const answer = await asked($)
+  shownUnasked = 0
+  if (answer === null) return null
+  if (daemonVersion !== null && answer.started !== null && answer.started !== daemonStarted) scoped = false
+  daemonVersion = answer.version
+  daemonStarted = answer.started
+  return answer.version
+}
+
+async function asked($): Promise<{ version: string; started: string | null } | null> {
   if (untrusted) return null
   try {
+    let answer: Record<string, unknown>
     if (remote) {
       const response = await helperCall($, 'ping', null)
-      return object(response) && typeof response.version === 'string' ? response.version : null
+      if (!object(response) || typeof response.version !== 'string') return null
+      answer = response
+    } else {
+      const response = await $.http.fetch(bridge + API + 'ping', { headers: { 'x-latet-token': token } })
+      if (!response.ok) return null
+      answer = JSON.parse(response.text)
     }
-    const response = await $.http.fetch(bridge + API + 'ping', { headers: { 'x-latet-token': token } })
-    if (!response.ok) return null
-    return String(JSON.parse(response.text).version ?? '')
+    const started = answer.started
+    return { version: String(answer.version ?? ''), started: typeof started === 'string' && STARTED.test(started) ? started : null }
   } catch (error) {
     startCause = causeOf(error)
     return null
   }
+}
+
+/**
+ * What the session's start could not do with the daemon, done at the first text that reaches it: the route facts it
+ * could not check, checked now, and its version asked again (a daemon that answered late marks what an assistant's text
+ * on the screen puts back as one that answered at once); and the history scoped, where the daemon does not hold it
+ * (`scoped`). `restarted`: ask first whether the daemon on this computer started since, where it says its start: before
+ * each prompt, tool call, row appended, attachment and step of a turn, so that none reaches a daemon that lost the
+ * session (one local GET each).
+ */
+async function catchUp($, restarted = false): Promise<void> {
+  if (untrusted || !routeKnown) return // before the start knows its route nothing is asked (`bridgeCall` refuses)
+  if (unchecked) {
+    route = await checkRoute($, unchecked)
+    unchecked = null
+    await ping($)
+  } else if (restarted && !remote && daemonStarted !== null) {
+    await ping($)
+  }
+  if (!scoped && route?.ok !== false) await scopeHistory($)
+}
+
+/**
+ * A resumed conversation is already in surrogate space: the daemon scopes its values. Its history holds texts the
+ * daemon never read as they were written (another daemon's, one before a restart, Claude Code's own summary): a daemon
+ * of 0.19.0 or later is told so (`unread`), which hides more of what its tools give back.
+ */
+async function scopeHistory($): Promise<void> {
+  const messages = await $.session.messages({ as: 'api' })
+  const texts = apiSlots(messages).map((slot) => slot.text)
+  const unread = atLeast(daemonVersion, SHOWN_SINCE) ? { unread: true } : {}
+  if (texts.length > 0) await bridgeCall($, 'scope', { items: texts, ...unread })
+  scoped = true
 }
 
 async function ensureDaemon($, autostart: boolean): Promise<string | null> {
@@ -629,12 +757,14 @@ async function ensureDaemon($, autostart: boolean): Promise<string | null> {
   return null
 }
 
-async function restoreForScreen($, text: string): Promise<string> {
-  const hit = rendered.get(text)
+async function restoreForScreen($, text: string, assistant = false): Promise<string> {
+  if (assistant && !atLeast(daemonVersion, SHOWN_SINCE) && ++shownUnasked >= ASK_VERSION_EVERY) await ping($)
+  const key = (assistant && atLeast(daemonVersion, SHOWN_SINCE) ? 'shown:' : 'other:') + text // marked once asked so
+  const hit = rendered.get(key)
   if (hit !== undefined) return hit
-  const [out] = await restore($, [text])
+  const [out] = await restore($, [text], false, assistant)
   if (rendered.size >= RENDER_CACHE_LIMIT) rendered.clear()
-  rendered.set(text, out)
+  rendered.set(key, out)
   return out
 }
 
@@ -672,14 +802,26 @@ async function restoredForScreen<T extends Record<string, unknown>>($, props: T,
   return out as T
 }
 
+/**
+ * A stop of a step, its words as the turn's text: Claude Code shows, records and prints (in a `claude -p` run) what a
+ * step streams, never its result's `answer`, which only the hooks above read. A stop that only returned its words left
+ * the person Claude Code's "No response requested.", and a `claude -p` run printed nothing and exited 0, so a script
+ * could not tell the request had stopped. The words name no value, fake or number: they are kept in the transcript as
+ * the turn's answer, and a later request that passes sends them with the rest of the history.
+ */
+async function* stopWith(e: { turnId: string; index: number }, answer: string) {
+  yield { kind: 'text' as const, index: 0, text: answer }
+  return { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null }
+}
+
 function blockedAnswer(blocking: Array<{ type: string; kind: string }>, inherited: boolean): string {
   const what = [...new Set(blocking.map((b) => `${b.type} (${b.kind.replace('_', ' ')})`))].join(', ')
   if (inherited) {
     return (
       `Latet stopped this request before it left your machine: this conversation already held values in clear ` +
-      `before Latet checked it (${what}). It began before Latet was on, or was resumed from then, and every ` +
-      'request sends that history again. Start a new conversation with /clear: from there everything is masked as ' +
-      'it comes in. Nothing was sent.'
+      `before Latet checked it (${what}). It began before Latet was on, or was resumed from then or with another ` +
+      'base URL, and every request sends that history again. Start a new conversation with /clear: from there ' +
+      'everything is masked as it comes in. Nothing was sent.'
     )
   }
   return (
@@ -703,6 +845,7 @@ export function register(on) {
     routeKnown = false
     starting = true
     toldNoDashboard = false // what is said once a session is said again in a new one
+    numbersStopped = false // a new conversation (/clear) puts numbers back again; the net still knows each call
     toldSecurity = false
     launchId = null
     const ownedLaunch = await $.env.get('LATET_LAUNCH_ID')
@@ -751,6 +894,10 @@ export function register(on) {
       $.ui.toast(`Latet: ${untrusted}. Prompts are stopped.`)
       return next(e)
     }
+    daemonVersion = null
+    daemonStarted = null
+    scoped = false
+    shownUnasked = 0
     const version = await ensureDaemon($, autostart)
     if (version === null) {
       unchecked = facts
@@ -769,11 +916,8 @@ export function register(on) {
         unchecked = facts // the daemon stopped answering: checked at the first prompt
       }
       if (remote && route?.ok !== true) return next(e)
-      // A resumed conversation is already in surrogate space: let the daemon scope its values.
-      const messages = await $.session.messages({ as: 'api' })
-      const texts = apiSlots(messages).map((slot) => slot.text)
       try {
-        if (texts.length > 0) await bridgeCall($, 'scope', { items: texts })
+        await scopeHistory($)
       } catch (error) {
         startCause = causeOf(error)
         throw error
@@ -798,10 +942,7 @@ export function register(on) {
 
   on('prompt.submit', async ($, e, next) => {
     try {
-      if (unchecked && !untrusted) {
-        route = await checkRoute($, unchecked)
-        unchecked = null
-      }
+      await catchUp($, true)
       if (route?.ok === false) return { drop: `Latet did not send this prompt: ${route.reason}.` }
       const items: Item[] = [{ text: e.text, kind: 'user_text' }]
       for (const extra of e.context ?? []) items.push({ text: extra, kind: 'attachment' })
@@ -826,6 +967,7 @@ export function register(on) {
     early('prompt.section')
     const result = await next(e)
     if (!result.text) return result
+    await catchUp($, true) // the system prompt is read for the values given back too, by a daemon that holds the session
     const [text] = await mask($, [{ text: result.text, kind: 'system' }])
     return { text }
   }).catch(async () => ({ text: withheld() }))
@@ -833,6 +975,7 @@ export function register(on) {
   on('prompt.context', async ($, e, next) => {
     early('prompt.context')
     const result = await next(e)
+    await catchUp($, true) // read for the values given back, as the system prompt is
     const texts = await mask($, result.blocks.map((b) => ({ text: b.text, kind: 'system' })))
     return { ...result, blocks: result.blocks.map((b, i) => ({ ...b, text: texts[i] })) }
   }).catch(async ($, e, next) => {
@@ -844,6 +987,7 @@ export function register(on) {
     early('prompt.attachment')
     const result = await next(e)
     if (!result.text) return result
+    await catchUp($, true)
     const [text] = await mask($, [{ text: result.text, kind: 'attachment' }])
     return { text }
   }).catch(async () => ({ text: withheld() }))
@@ -851,6 +995,7 @@ export function register(on) {
   on('skill.prompt', async ($, e, next) => {
     const result = await next(e)
     if (!result.text) return result
+    await catchUp($, true) // read for the values given back, as the system prompt is
     const [text] = await mask($, [{ text: result.text, kind: 'system' }])
     return { text }
   }).catch(async () => ({ text: withheld() }))
@@ -869,6 +1014,7 @@ export function register(on) {
   on('session.append', async ($, e, next) => {
     if (SKIP_DOORS.has(e.door) || !e.message.role) return next(e)
     await routeSettled($) // a row is kept for good: one appended while the session starts waits for its route
+    await catchUp($, true) // a tool's result among them: masked by a daemon that holds the session
     const pasted = e.door === 'prompt' ? pastedImages(e.message.content) : null
     if (pasted !== null) {
       // An image you pasted cannot be changed, only left out: a masked copy is offered to read instead.
@@ -907,6 +1053,7 @@ export function register(on) {
           if (toolSources.size > TOOL_NAMES_LIMIT) toolSources.delete(toolSources.keys().next().value)
         }
       }
+      await catchUp($, true) // its input restored, and its result masked, by a daemon that holds the session
       const copy = e.tool === 'Read' ? copies.get(copyId(e.file_path) ?? '') : undefined
       if (copy) return { result: { type: 'image', file: { base64: copy.data, type: copy.media_type, originalSize: copy.data.length } } }
       if (KEEP_SURROGATES.test(e.tool)) {
@@ -921,18 +1068,33 @@ export function register(on) {
       // gets its real value back too.
       const leaves = collectStrings(e, PINNED)
       const keys = collectKeys(e)
-      // Its numbers too: a fake the model wrote as a JSON number (a phone, a card) is checked, never put back.
+      // Its numbers too: a fake the model wrote as a JSON number (a phone, a card, an amount) is checked, and, with the
+      // switch on (`NUMBERS_PUT`), written back as the value where the daemon puts it back.
       const numbers = numberLeaves(e, PINNED)
       if (leaves.length === 0 && keys.length === 0 && numbers.length === 0) return maskToolResult($, e.tool, await next(e))
-      const input = await restoreInput($, [...leaves.map((leaf) => leaf.value), ...keys.map((leaf) => leaf.key)], numbers)
+      // Numbers are written only in a call the net can find again, by its id, with room to keep it (`numbersBack`), and
+      // only where the daemon was told so: told no, it answers each null and reports the fake, as it does for the
+      // model's number a tool gets; told nothing (before 0.19.0), it answers none, and any number it answers is not
+      // written. A call with no id cannot be told to the masks before it comes; Claude Code gives every call one.
+      const id = typeof e.tool_use_id === 'string' ? e.tool_use_id : null
+      const told = numbersBack()
+      const back = told.numbers_back === true && id === null ? { numbers_back: false } : told
+      const input = await restoreInput($, [...leaves.map((leaf) => leaf.value), ...keys.map((leaf) => leaf.key)], numbers, back)
       if (input.held !== null) return { deny: heldWords(e.tool, input.held) }
+      // The numbers first, at the places the model wrote them: renaming a key moves the places after it.
+      const put = numbersPut(e, numbers, input.numbers, back.numbers_back === true)
+      if ('deny' in put) return { deny: put.deny }
+      if (put.filled.length > 0 && id !== null) {
+        numbersWritten.set(id, put.filled.map((leaf) => ({ path: leaf.path, written: leaf.text })))
+      }
       const restored = input.items
       const values = restored.slice(0, leaves.length)
       const names = restored.slice(leaves.length)
-      if (values.every((value, i) => value === leaves[i].value) && names.every((name, i) => name === keys[i].key)) {
+      if (put.filled.length === 0 && values.every((value, i) => value === leaves[i].value) &&
+        names.every((name, i) => name === keys[i].key)) {
         return maskToolResult($, e.tool, await next(e))
       }
-      return maskToolResult($, e.tool, await next(renameKeys(replaceStrings(e, leaves, values), keys, names)))
+      return maskToolResult($, e.tool, await next(renameKeys(replaceStrings(put.call, leaves, values), keys, names)))
     } catch (error) {
       if (remote) return { deny: `Latet withheld this tool call: ${causeOf(error)}.` }
       throw error
@@ -945,7 +1107,14 @@ export function register(on) {
         : { deny: 'Latet could not restore the real values for this tool call: the local daemon did not answer, or failed on it.' },
   )
 
-  on('ui.render', { component: ['AssistantMessage', 'UserMessage'] }, async ($, e, next) => {
+  // An assistant's text on the screen is what the model wrote: the daemon marks the values it puts back as given back
+  // (`shown`), so that the model never meets them again in clear. A text you typed is not.
+  on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
+    const text = await restoreForScreen($, e.props.text, true)
+    return text === e.props.text ? next(e) : next({ ...e, props: { ...e.props, text } })
+  }).catch(async ($, e, next) => (next.called ? undefined : next(e)))
+
+  on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
     const text = await restoreForScreen($, e.props.text)
     return text === e.props.text ? next(e) : next({ ...e, props: { ...e.props, text } })
   }).catch(async ($, e, next) => (next.called ? undefined : next(e)))
@@ -969,17 +1138,21 @@ export function register(on) {
 
   on('turn.step', async function* ($, e, next) {
     try {
-      if (unchecked && !untrusted) {
-        route = await checkRoute($, unchecked)
-        unchecked = null
-      }
+      await catchUp($, true)
       if (route?.ok === false) {
-        const answer = `Latet did not send this request: ${route.reason}.`
-        return { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null }
+        return yield* stopWith(e, `Latet did not send this request: ${route.reason}.`)
       }
       const agent = e.agentId ?? ''
       const answer = e.agentId ? await $.session.messages({ as: 'api', agentId: e.agentId }) : await $.session.messages({ as: 'api' })
       const messages = Array.isArray(answer) ? answer : (answer?.messages ?? [])
+      // The net: a copy of a call the hook wrote a number in that holds another than the model's would send the value
+      // the tool got. It stops here, before the daemon's check, which takes it for the model's own words; the call
+      // stays in the history, so every request of the conversation stops until /clear, and no number is put back.
+      if (callsChanged(messages, numbersWritten).length > 0) {
+        numbersStopped = true
+        $.ui.toast(NUMBERS_CHANGED_TOAST)
+        return yield* stopWith(e, NUMBERS_CHANGED)
+      }
       const from = verified.get(agent) ?? 0
       const fresh = messages.length >= from ? messages.slice(from) : messages // compaction: check everything
       // The first check of this conversation here: what came before its last message is the history
@@ -989,29 +1162,24 @@ export function register(on) {
       if (result.blocking.length > 0) {
         $.ui.toast(
           result.inherited
-            ? 'Latet: this conversation began before Latet was on. Start a new one with /clear.'
+            ? 'Latet: this conversation began before Latet was on, or moved to another base URL. Start a new one with /clear.'
             : 'Latet blocked a request: a sensitive value would have been sent in clear.',
         )
-        const answer = blockedAnswer(result.blocking, result.inherited === true)
-        return { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null }
+        return yield* stopWith(e, blockedAnswer(result.blocking, result.inherited === true))
       }
       verified.set(agent, messages.length)
     } catch (error) {
       if (!remote) throw error
-      const answer = `Latet did not send this request: ${causeOf(error)}.`
-      return { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null }
+      return yield* stopWith(e, `Latet did not send this request: ${causeOf(error)}.`)
     }
     return yield* next(e)
-  }).catch(async function* ($, e) {
-    return {
-      turnId: e.turnId,
-      index: e.index,
-      answer: remote
-        ? `Latet did not send this request: ${REMOTE_FAILURE}.`
-        : 'Latet could not check this request (the local daemon did not answer, or failed on it), so it was not sent. Run `latet doctor`.',
-      toolUses: [],
-      stopReason: null,
-      usage: null,
-    }
+  }).catch(async function* ($, e, next: { readonly called: boolean }) {
+    const answer = remote
+      ? `Latet did not send this request: ${REMOTE_FAILURE}.`
+      : 'Latet could not check this request (the local daemon did not answer, or failed on it), so it was not sent. Run `latet doctor`.'
+    // A failure after `next`: the request went out, and its stream failed beneath. Words that say nothing was sent
+    // would be wrong after the model's text, so none is streamed; the answer is for the hooks above alone.
+    if (next.called) return { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: null, usage: null }
+    return yield* stopWith(e, answer)
   })
 }

@@ -654,8 +654,8 @@ def test_the_texts_of_the_model_and_the_response_ids_have_a_ceiling_each(buses, 
         mine.remember(bytes([n]) * 32, f"You said: {n}")
         mine.name(f"resp_{n}", f"cc:s{n}")
     assert mine.flush(5)
-    for family in ("reverse", "response"):
-        assert a.client.zcard(a.key(f"{family}s:{EMILY}")) == 3 and len(_keys(a, f"{family}:{EMILY}:*")) == 3
+    for index, family in (("records", "reverse"), ("responses", "response")):
+        assert a.client.zcard(a.key(f"{index}:{EMILY}")) == 3 and len(_keys(a, f"{family}:{EMILY}:*")) == 3
     theirs = ValkeyConversations(b, EMILY, ROOT_KEY, clock=clock)
     assert [theirs.recall(bytes([n]) * 32) for n in range(5)] == [
         None,

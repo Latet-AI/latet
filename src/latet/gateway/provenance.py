@@ -6,7 +6,7 @@ import logging
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass
 from threading import Lock, RLock
@@ -662,14 +662,26 @@ MAX_ACCEPTED_BYTES = 32 * 1024 * 1024
 MAX_ACCEPTED_BATCHES = 256
 _BATCH_BYTES = 128
 _PAIR_BYTES = 128
+_ID_BYTES = 96  # an id restored in a text of the model, kept with it until it is remembered: its string and its slot
+_PLACE_BYTES = 80  # where one was put back in it: two integers and their pair
 _NAME_BYTES = 64
+
+
+def remembered_size(masked: str, restored: str, ids: Sequence[str], places: Sequence[tuple[int, int]]) -> int:
+    """What a text of the model waiting to be remembered takes: both its forms, the ids restored in it and where."""
+    return _utf8_size(masked) + _utf8_size(restored) + _PAIR_BYTES + _ID_BYTES * len(ids) + _PLACE_BYTES * len(places)
+
+
+# A text of the model waiting to be remembered (``Engine.remember_model_output``): as the model wrote it, as restored,
+# the ids put back in it and where.
+type Remembered = tuple[str, str, tuple[str, ...], tuple[tuple[int, int], ...]]
 
 
 @dataclass(slots=True)
 class _Records:
-    remembered: list[tuple[str, str]]
+    remembered: list[Remembered]
     named: list[str]
-    remember: Callable[[str, str], None]
+    remember: Callable[[str, str, Sequence[str], Sequence[tuple[int, int]]], None]
     name: Callable[[str], None]
     _size: int | None = None
 
@@ -677,7 +689,7 @@ class _Records:
         if self._size is None:
             self._size = (
                 _BATCH_BYTES
-                + sum(_utf8_size(masked) + _utf8_size(restored) + _PAIR_BYTES for masked, restored in self.remembered)
+                + sum(remembered_size(*record) for record in self.remembered)
                 + sum(_utf8_size(response_id) + _NAME_BYTES for response_id in self.named)
             )
 
@@ -693,8 +705,8 @@ class _Records:
 
 def _record(records: _Records) -> None:
     try:
-        for masked, restored in records.remembered:
-            records.remember(masked, restored)
+        for record in records.remembered:
+            records.remember(*record)
         for response_id in records.named:
             records.name(response_id)
     finally:

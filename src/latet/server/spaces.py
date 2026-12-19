@@ -89,7 +89,7 @@ from latet.server.master import root_key
 from latet.server.shared import OwnSettings
 from latet.server.space_parts import DatabaseClock, PgParts, parts_logged, parts_owner
 from latet.server.space_settings import settings_owner
-from latet.server.vault import INDEX_TOO_LARGE, PRINTS_UNMADE, Forgotten, NotRecorded, UnreadableEntry
+from latet.server.vault import INDEX_TOO_LARGE, PRINTS_UNMADE, Forgotten, NotRecorded, UnreadableEntry, marks_owner
 from latet.waiting import shielded
 
 if TYPE_CHECKING:
@@ -141,8 +141,9 @@ WORDS_HOLD_SECONDS = 600
 LOOSE_HOLD_SECONDS = 600
 LOOSE_AGAIN_SECONDS = 60.0
 # What a space is handed besides the messages of its channels: a re-application after a save refused as stale, the
-# beat's catching up (its vault, its settings, the shared settings: each by its own count; its identity, by its vault
-# limit), and a change of its identity's name, email or vault limit, or of its link to the company's identity provider.
+# beat's catching up (its vault, its vault's marks, its settings, the shared settings: each by its own count; its
+# identity, by its vault limit), and a change of its identity's name, email or vault limit, or of its link to the
+# company's identity provider.
 _REAPPLY, _UPDATED = "reapply", "updated"
 # The settings read again for whoever awaits it (``Spaces.reapplied``: a decision taken here, Latet Enterprise's R41),
 # its message the future it sets: never dropped for one queued already, since each caller waits on its own.
@@ -151,7 +152,9 @@ _REAPPLIED = "reapplied"
 # license), applied in the space's own worker: one queued at a time, at most, before its application begins.
 _FLOOR = "floor"
 _RESYNC, _SETTINGS_BEHIND, _SHARED_BEHIND = "resync", "settings-behind", "shared-behind"
-_CATCH_UPS = frozenset({_RESYNC, _SETTINGS_BEHIND, _SHARED_BEHIND, _UPDATED})  # one of each queued at a time, at most
+_MARKS_BEHIND = "marks-behind"
+# One of each queued at a time, at most.
+_CATCH_UPS = frozenset({_RESYNC, _MARKS_BEHIND, _SETTINGS_BEHIND, _SHARED_BEHIND, _UPDATED})
 # A space's long connections, ended with it: WebSockets, dashboard streams, approval waits and AWS session holds.
 _STREAMS = frozenset({f"{API}/stream", f"{API}/approvals/stream"})
 # The same streams of an API key's space, which its controller opens from their own dashboard (Latet Enterprise:
@@ -226,6 +229,7 @@ def space_size(runtime: Runtime) -> int:
     check's of the texts it found clean (``Mediator.checked_bytes``), the index of prints of a vault on its store (an
     API key's, a person's) and the words of what its calls found (``PgVaultStore.index_bytes``,
     ``StoredVault.words_bytes``), a person's whole vault read past a bound while it lives (``StoredVault.whole_count``),
+    the readings of its vault's marks, each mark's whatever the vault holds in memory (``Marks.bytes``),
     and the memories in front of Valkey of its conversations and of its texts as they left; the batches of the Live
     Reviewer it holds on this instance, their texts and their images, each image with its pixels
     (``ValkeyApprovals.held_bytes``). A value is weighed by its length too, from the moment it is kept: the characters
@@ -238,8 +242,9 @@ def space_size(runtime: Runtime) -> int:
 
 def _detectors(runtime: Runtime) -> int:
     """What an API key's or a person's detectors were granted past the ordinary RE2 budget
-    (``StoredVault.detectors_bytes``), at most its ceiling (``DETECTORS_SHARE`` of the share): in the space's size,
-    never in its share, so that the speed of its detectors never refuses a value (Task 8's fix round 9)."""
+    (``StoredVault.detectors_bytes``), at most its ceiling (``DETECTORS_SHARE`` of the share), and its marks' automata
+    within a ceiling of their own of as much (``Marks.extra``): in the space's size, never in its share, so that the
+    speed of its detectors never refuses a value (Task 8's fix round 9)."""
     return getattr(runtime.built.vault, "detectors_bytes", 0)
 
 
@@ -257,6 +262,8 @@ def _fixed(runtime: Runtime, retained: int | None = None) -> int:
     # A person's whole vault read past a bound of a call, while it lives (``StoredVault._whole_read``): as its values.
     held += _PER_VALUE * getattr(vault, "whole_count", 0) + _PER_CHAR * getattr(vault, "whole_chars", 0)
     held += _PER_TABLE_ENTRY * getattr(vault, "whole_tables", 0)  # an older snapshot's own lookup tables
+    marks = getattr(vault, "marks", None)
+    held += marks.bytes if marks is not None else 0  # the readings of its every mark, held whole (``engine.marks``)
     backends = runtime.backends
     if backends is not None:
         held += getattr(backends.given, "cached_bytes", 0) + getattr(backends.conversations, "cached_bytes", 0)
@@ -361,6 +368,7 @@ class _Built:
     hooks: _Hooks
     parts_clock: DatabaseClock | None = None  # the database's clock as its new parts last read it
     parts_routed: Routed | None = None  # whom its cards go to, and whether the company's approvals apply
+    marks_counts: _Counts = field(default_factory=lambda: _Counts(0))  # its vault's marks', applied
 
 
 @dataclass(eq=False, repr=False)
@@ -384,6 +392,8 @@ class Space:
     # Whom its new parts' cards go to and whether the company's approvals apply (``Routed``), weighed with each
     # freshness read in its worker thread, never on the event loop.
     parts_routed: Routed | None = None
+    # Its vault's marks', applied: a mark moves no count of the vault's, nor reads it again (``_marks``).
+    marks_counts: _Counts = field(default_factory=lambda: _Counts(0))
     busy: int = 0  # requests it serves now: never closed for the budget then
     size: int = 0  # what it weighed last (space_size)
     # What it weighed last but its values and its projects (``_fixed``), over which each value is weighed as it comes.
@@ -614,23 +624,27 @@ class _State:
     settings: int
     tokens: frozenset[str]
     vault_limit: int | None = None  # its own limit of values in its vault; None: the server's
+    marks: int = 0  # its vault's marks' count
 
 
 def _states(db: Database, identity_ids: list[str]) -> dict[str, _State]:
     """For each of ``identity_ids``, and for the shared settings (``""``): whether the identity is there, whether it is
-    disabled, its vault's and its settings' change counts, its tokens and its own vault limit, in one query (the
-    beat's check)."""
+    disabled, its vault's, its vault's marks' and its settings' change counts, its tokens and its own vault limit, in
+    one query (the beat's check)."""
     with db.connection() as conn:
         rows = conn.execute(
             "SELECT o.owner, i.id IS NOT NULL, COALESCE(i.disabled, FALSE), COALESCE(v.counter, 0),"
             " COALESCE(s.counter, 0), COALESCE((SELECT array_agg(t.id) FROM tokens t WHERE t.identity_id = o.owner),"
-            " '{}'), i.vault_limit FROM unnest(%s::text[]) AS o(owner)"
+            " '{}'), i.vault_limit, COALESCE(m.counter, 0) FROM unnest(%s::text[]) AS o(owner)"
             " LEFT JOIN identities i ON i.id = o.owner LEFT JOIN change_counters v ON v.owner = o.owner"
-            " LEFT JOIN change_counters s ON s.owner = o.owner || ':settings'",
+            " LEFT JOIN change_counters s ON s.owner = o.owner || ':settings'"
+            " LEFT JOIN change_counters m ON m.owner = o.owner || ':marks'",
             ([*identity_ids, ""],),
         ).fetchall()
     return {
-        str(row[0]): _State(bool(row[1]), bool(row[2]), int(row[3]), int(row[4]), frozenset(map(str, row[5])), row[6])
+        str(row[0]): _State(
+            bool(row[1]), bool(row[2]), int(row[3]), int(row[4]), frozenset(map(str, row[5])), row[6], int(row[7])
+        )
         for row in rows
     }
 
@@ -695,6 +709,9 @@ def _learned(vault: Vault, entity: Entity) -> bool:
     fake, so it counts as one forgotten too."""
     forgot = False
     for other in vault.displaced_by(entity):
+        # Its mark with it (``Vault.forget``), with no hold of the marks' lock: this runs on the event loop too
+        # (``_learn_ids``). A reading of the marks under way, whose snapshot may be older than the forget elsewhere,
+        # holds no mark of it (``Vault.marks_caught_up``: the ids forgotten while it reads).
         forgot = vault.forget(other.id) is not None or forgot
     held = vault.in_memory(entity.id)  # memory alone: one not there holds no masked text of its own
     forgot = forgot or (held is not None and held.surrogate != entity.surrogate)
@@ -778,37 +795,63 @@ def _learn(space: Space, entity_id: str) -> None:
 def _forget(space: Space, entity_id: str) -> None:
     """A value forgotten through another instance, or by the administration: dropped here only when PostgreSQL holds it
     no more (a message out of order, or published again by whoever has Valkey's password, never unmasks a value it still
-    holds), under the runtime's lock. An API key's vault holds its working set alone (``StoredVault``): a text its
-    engine masked before may hold the fake of a value that left its memory since, so its masked texts are dropped
-    whether memory held the value or not, and when PostgreSQL holds an entry of that id again: the value was met again
-    and kept since, with another fake, which is learnt here at once (``_learned``: review 11b's M2), never left to its
-    own message, which may come late or not at all."""
+    holds), under the runtime's lock, its mark with it. An API key's vault holds its working set alone
+    (``StoredVault``): a text its engine masked before may hold the fake of a value that left its memory since, so its
+    masked texts are dropped whether memory held the value or not, and when PostgreSQL holds an entry of that id again:
+    the value was met again and kept since, with another fake, which is learnt here at once (``_learned``: review 11b's
+    M2), never left to its own message, which may come late or not at all. Then the vault's marks are read again
+    (``Vault.marks_caught_up``), whichever the case: a value forgotten and kept again before this was heard keeps no
+    mark of the entry that went (Task 2's review, finding 1). What the last step of masking read of the conversations
+    and the person's texts that held it goes whichever the case (``Engine.forgotten``), after the vault's forget, as
+    ``Runtime.forget`` drops it: a step that read the entry from memory before it went, PostgreSQL asked meanwhile,
+    holds it no more (carried 265). Nothing is kept after a Forget, and what is held again is read again."""
     runtime, store = space.runtime, space.parts.vault
     store.drop_cached(entity_id)
     with runtime._lock:
-        vault = runtime.built.vault
-        entity, held = None, True
-        with contextlib.suppress(UnreadableEntry):  # there, and does not open: kept as it is masked
-            entity = store.load_entity(entity_id)
-            held = entity is not None
-        if held:
-            forgot = isinstance(vault, StoredVault)  # a masked text may hold the fake it had before
-            if entity is not None:
-                try:
-                    forgot = _learned(vault, entity) or forgot
-                except SpaceFull:  # past its share: not learnt (``Vault.lacking``)
-                    forgot = True
-                _recount(vault, store)
-            if forgot:
-                runtime.built.engine.rules_changed()
-            return
-        # Out of the conversations this instance holds too: Valkey's forgot it, when its value was forgotten by itself
-        # (Ruling 11b-R1), and an update would write it back. And an API key's local reviewer forgets the answers it
-        # remembers in memory, every one: the value is not known here, its entry's id alone (review 11b's N3).
+        try:
+            _forget_held(space, entity_id)
+        finally:
+            runtime.built.engine.forgotten((entity_id,))
+        # Its marks read again, after either: the forget took its entry's mark with it, also where the value was kept
+        # again since (its entry there again, under the same id, which nothing above unmarks). The count of forgets it
+        # moved has them read whole, as PostgreSQL keeps them now: a value marked again since stays marked, never
+        # dropped blindly. A store that does not answer raises: the space is closed, and made again, its marks read
+        # whole (``Spaces._work``).
+        runtime.built.vault.marks_caught_up(store.marks_since)
+
+
+def _forget_held(space: Space, entity_id: str) -> None:
+    """``_forget``'s part under the runtime's lock: the value learnt again where PostgreSQL holds its entry again,
+    else forgotten here, its mark with it."""
+    runtime, store = space.runtime, space.parts.vault
+    vault = runtime.built.vault
+    entity, held = None, True
+    with contextlib.suppress(UnreadableEntry):  # there, and does not open: kept as it is masked
+        entity = store.load_entity(entity_id)
+        held = entity is not None
+    if held:
+        forgot = isinstance(vault, StoredVault)  # a masked text may hold the fake it had before
+        if entity is not None:
+            try:
+                forgot = _learned(vault, entity) or forgot
+            except SpaceFull:  # past its share: not learnt (``Vault.lacking``)
+                forgot = True
+            _recount(vault, store)
+        if forgot:
+            runtime.built.engine.rules_changed()
+    else:
+        # Out of the conversations this instance holds too: Valkey's forgot it, when its value was forgotten by
+        # itself (Ruling 11b-R1), and an update would write it back. And an API key's local reviewer forgets the
+        # answers it remembers in memory, every one: the value is not known here, its entry's id alone (review
+        # 11b's N3).
         space.parts.conversations.forgotten((entity_id,))
         if isinstance(vault, StoredVault) and runtime.mediator.reviewer is not None:
             runtime.mediator.reviewer.forget_answers()
-        if vault.forget(entity_id) is not None or isinstance(vault, StoredVault):
+        # Its mark with it, held in memory or not; no reading of the marks in between (``Vault.forgetting``): one
+        # begun before the forget committed, which read its mark, holds it before this drops it, never after.
+        with vault.forgetting():
+            forgotten = vault.forget(entity_id)
+        if forgotten is not None or isinstance(vault, StoredVault):
             runtime.built.engine.rules_changed()  # cached masked blocks may hold its fake
             _recount(vault, store)
 
@@ -1048,7 +1091,8 @@ def _resync(space: Space, db: Database) -> int:
 
     An API key's vault holds its working set alone in memory (``StoredVault``), and finds the rest in PostgreSQL as its
     texts need it: what PostgreSQL holds now of its working set alone is read (``StoredVault.resync``), never the whole
-    vault, and a value it no longer has, or holds otherwise, leaves memory."""
+    vault, and a value it no longer has, or holds otherwise, leaves memory. Either vault's marks are caught up after it
+    (``Vault.marks_caught_up``): a forget it never heard took a mark with its entry."""
     runtime, store = space.runtime, space.parts.vault
     vault = runtime.built.vault
     count = _read_counts(db, [space.identity.id])[space.identity.id]
@@ -1085,7 +1129,16 @@ def _resync(space: Space, db: Database) -> int:
         if forgot:
             runtime.built.engine.rules_changed()
     vault.matchers.current()  # what it learnt matched here, in this thread, never by the next masking
+    # Its marks too: one of a value forgotten elsewhere goes, though the value stays (the safe side, above).
+    vault.marks_caught_up(store.marks_since)
     return count
+
+
+def _marks(space: Space) -> int:
+    """The space's vault's marks caught up with PostgreSQL (``Vault.marks_caught_up``): those another instance
+    committed since the vault read them, read by their count, and those of entries forgotten since dropped (their
+    marks read whole). Answers the count read: every mark up to it is held. An API key's vault reads none."""
+    return space.runtime.built.vault.marks_caught_up(space.parts.vault.marks_since)
 
 
 def _floor(space: Space, server: Server) -> None:
@@ -1614,13 +1667,14 @@ class Spaces:
         if found is None or found.disabled:
             raise IdentityUnavailable("there is no such identity, or it is disabled")
         tokens = frozenset(token.id for token in server.identities.tokens(found.id))
-        counts = _read_counts(server.db, [found.id, settings_owner(found.id), ""])
+        counts = _read_counts(server.db, [found.id, settings_owner(found.id), marks_owner(found.id), ""])
         _, shared_count = server.shared.counted(at_least=counts[""])  # what the settings below are laid over
         vault_counts, settings_counts = _Counts(counts[found.id]), _Counts(counts[settings_owner(found.id)])
+        marks_counts = _Counts(counts[marks_owner(found.id)])  # its vault reads them all as it is made
         shared_counts, hooks = _Counts(shared_count), _Hooks()
 
         def counted(what: str, count: int) -> None:
-            (vault_counts if what == "vault" else settings_counts).done(count)
+            {"vault": vault_counts, "marks": marks_counts}.get(what, settings_counts).done(count)
 
         origin = f"{server.instance}:{secrets.token_hex(6)}"
         key = root_key(server.db, server.master, found.id, clock=server.clock)
@@ -1693,8 +1747,9 @@ class Spaces:
         # Its values matched now, a part at a time, in this thread: no request of its waits for all to be compiled.
         runtime.built.vault.matchers.current()
         return _Built(
-            found, runtime, parts, origin, vault_counts, settings_counts, shared_counts, tokens, hooks, clock, routed
-        )
+            found, runtime, parts, origin, vault_counts, settings_counts, shared_counts, tokens, hooks, clock, routed,
+            marks_counts,
+        )  # fmt: skip
 
     async def _open(self, identity: Identity) -> Space:
         identity_id = identity.id
@@ -2052,7 +2107,7 @@ class Spaces:
         space = Space(
             built.identity, built.runtime, app, built.parts, stack, time.monotonic(), built.origin, built.vault_counts,
             built.settings_counts, built.shared_counts, built.tokens, parts_clock=built.parts_clock,
-            parts_routed=built.parts_routed,
+            parts_routed=built.parts_routed, marks_counts=built.marks_counts,
         )  # fmt: skip
         built.hooks.loop, built.hooks.space = asyncio.get_running_loop(), space
         # RC-REC-3: a request that may be decided by a stored exception reads the settings' counts first.
@@ -2202,6 +2257,8 @@ class Spaces:
                 await self._read_for(space, message["done"])
             elif kind == _RESYNC:
                 space.vault_counts.caught_up(await self._run(_resync, space, self.server.db))
+            elif kind == _MARKS_BEHIND:
+                space.marks_counts.caught_up(await self._run(_marks, space))
             elif kind == _SETTINGS_BEHIND:
                 await self._read_settings(space, seq)
                 space.settings_counts.caught_up(message.get("counter"))
@@ -2293,7 +2350,7 @@ class Spaces:
         if what == "where":  # a conversation's new project or folder: its conversations' store forgets what is older
             await self._run(space.parts.conversations.heard, message)
             return
-        counts = space.settings_counts if what == "settings" else space.vault_counts
+        counts = {"settings": space.settings_counts, "marks": space.marks_counts}.get(str(what), space.vault_counts)
         if message.get("from") == space.origin:  # this space made it, and so applied it already
             counts.done(message.get("counter"))
             return
@@ -2306,6 +2363,8 @@ class Spaces:
             await self._run(_learn, space, entity_id)
         elif what == "forgotten" and isinstance(entity_id, str):
             await self._run(_forget, space, entity_id)
+        elif what == "marks":  # read by their count: every mark up to the one read is applied, this one's too
+            counts.caught_up(await self._run(_marks, space))
         elif what in ("words", "prints"):  # a part of the vault's words or prints made (``backfill_words``,
             # ``fill_prints``), or the end of a fill of its prints, after which its index is built again when not ready
             await self._run(space.parts.vault.current)
@@ -2381,6 +2440,8 @@ class Spaces:
                 self._enqueue(space, _UPDATED, {})  # its limit changed, and the announcement was lost
             if space.vault_counts.behind(state.vault) and _RESYNC not in space.pending:
                 self._enqueue(space, _RESYNC, {})
+            if space.marks_counts.behind(state.marks) and _MARKS_BEHIND not in space.pending:
+                self._enqueue(space, _MARKS_BEHIND, {})
             if space.settings_counts.behind(state.settings) and _SETTINGS_BEHIND not in space.pending:
                 self._enqueue(space, _SETTINGS_BEHIND, {"counter": state.settings})
             if space.shared_counts.behind(shared_now) and _SHARED_BEHIND not in space.pending:

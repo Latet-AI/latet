@@ -39,9 +39,11 @@ restores (`shown`, `check`).
   [strict data mode](../production-data/#strict-data-mode) masked, of 8 letters and digits or
   more, comes back regrouped as an IBAN does. An amount of 4 digits or more written with other
   separators (`9.974,76` for `9974.76`) comes back by its value inside a tool call's arguments, in
-  the model's layout, when the request the answer is to carried it for the first time; in the
-  answer's text it stays as written and is reported `number`, as an amount rounded or cut (`9,975`,
-  `9974`) is everywhere.
+  the model's layout, at any turn of a conversation that was shown it (before Latet 0.19.0, only when
+  the request the answer is to carried it for the first time); in the answer's text it stays as
+  written and is reported `number`, as an amount rounded or cut (`9,975`, `9974`) is everywhere. A
+  fake written as a JSON number has rules of its own ([numbers in a tool
+  call](#numbers-in-a-tool-call)).
 
 A conversation restores only the fakes it was shown: a fake of another conversation, or of an API
 key, stays as written and is not reported. An unmask of the applications API restores every fake of
@@ -94,7 +96,7 @@ row on each path; this one is checked against it.
 | A phone number as `(338) 914 0233` | - | `ambiguous` | R | R | R | R |
 | A phone number in a `tel:` link | - | `ambiguous` | R | R | R | R |
 | A phone number in a `wa.me` link | - | `ambiguous` | R | R | R | R |
-| A phone number in JSON, as a number | - | `ambiguous` | R | R | `ambiguous` | `ambiguous` |
+| A phone number in JSON, as a number | - | `ambiguous` | R | R | R | R |
 | A phone number in JSON, as a string | - | `ambiguous` | R | R | R | R |
 | A phone number written `0039...` | - | `ambiguous` | `ambiguous` | `ambiguous` | `ambiguous` | `ambiguous` |
 | A phone number with a trunk `0` before it | - | - | `ambiguous` | `ambiguous` | `ambiguous` | `ambiguous` |
@@ -160,8 +162,8 @@ Some rows need a word more:
 - **An e-mail address spelled out** (`luca dot ferri (at) ...`): its domain comes back, and the words of
   its local part are reported.
 - **Another customer** in a conversation: a fake the conversation was never shown stays as written.
-- **A phone number in JSON, as a number**, in a tool call or a tool input: never put back as a number
-  (below), only reported.
+- **A phone number in JSON, as a number**, in a tool call or a tool input: the real number's digits come
+  back in its place, as a number, with the country code where the model wrote the fake's.
 - **`translated`** knows the names in other languages of the three towns that Latet draws cities'
   fakes from and that other languages name otherwise: Cremona, Lucca and Pavia (`Crémone`, `Lucques`,
   `Pavie`, `Pavía`). The other towns it draws are written alike in the five languages, and a city
@@ -202,16 +204,78 @@ A conversation is checked with rules sized for agents, which write logs, ports, 
   its place in the answer (`output_index`), since Latet cannot tell it from another. Text Latet
   passes on unread is never answered clean.
 
-**Numbers in a tool call's JSON.** A fake the model wrote as a JSON number in a tool call's arguments
-(through the gateway) or in a tool's input (Claude Code with the plugin) is never put back: the real
-value would go back to the provider in clear with the next request, as Latet knows a tool call that
-comes back in the conversation by its strings alone. Such a number, where it may be a fake of the
-conversation, stays the fake and is reported: an exact fake too, which Latet 0.17 put back in a tool
-call's arguments. In a tool's input, so is a landline written as a number, its leading zero lost,
-and a whole number too large for Claude Code's JSON reader to keep each digit (past 2<sup>53</sup>,
-a card number of 19 digits say). Each number is also read as the rest of the answer is, so a count
-whose digits are the end of a fake can be reported `digits`. An amount of strict data mode comes back
-by its value only inside a string.
+## Numbers in a tool call
+
+Since Latet 0.19.0, a fake the model wrote as a JSON number in a tool call's arguments (through the
+gateway) or in a tool's input (Claude Code with the plugin) comes back as the real value, written as
+a number in its place, the rest of the call as the model wrote it. A tool's output gave the amount
+`4500.00`, the model read `2145.1`, and it calls `{"amount": 2145.1}`: the tool gets `4500.0`. Latet
+0.18 left the fake there, reported, as the real value would have gone back to the provider in clear
+with the next request. Latet now marks the value as given back before the call reaches the agent,
+and looks for it in the next requests ([once a value is given
+back](../production-data/#once-a-value-is-given-back)).
+
+A number comes back when all of these hold; otherwise it stays the fake and is reported, and under
+`leftovers: hold` its call is [held](#hold-a-tool-call):
+
+- it is a JSON number of the call, whole, not a part of a string;
+- it is written plainly, with no exponent, and with the fake's sign, the value then written with its
+  own (a refund's `-7713.20` gives `-4500.05`);
+- it has 4 digits or more, and so has the value, not counting the zeros that end the decimals;
+- both keep their value in a program that reads JSON numbers as doubles (JavaScript, Go, Rust): a
+  whole number of at most 2<sup>53</sup>, or at most 15 digits counted from the first that is not 0;
+- the value needs no more decimals than the model wrote: `2145.10` gives `4500.00`, and a fake whose
+  value needs two decimals, written with one, stays;
+- the number is not the number of another fake of the conversation;
+- it is the fake of a value the conversation was shown: an exact fake, a phone number's or a card
+  number's digits, or an amount of strict data mode by its value.
+
+| The model wrote | Its fake | The tool gets | Why |
+| --- | --- | --- | --- |
+| `2145.1`, `2145.10` | `2145.1`, for `4500.00` | `4500.0`, `4500.00` | the model's decimals |
+| `2145` | `2145.1` | `2145`, reported `number` | cut |
+| `2.1451e3`, `-2145.1` | `2145.1` | the same, reported `ambiguous` | an exponent, in a stream; a sign |
+| `214.5` for `850.0`; `944` for `120` | the same | the same, reported `ambiguous` | under 4 digits |
+| `393136976854`, `3136976854` | `+39 313 697 6854` | `393389140233`, `3389140233` | a phone number's digits |
+| `698765432` | `06 9876 5432` | the same, reported `ambiguous` | its leading 0 lost |
+| `4916338506012748` | `4916 3385 0601 2748` | the card number's digits | a card number's digits |
+| `6011555544443333114` | `6011 5555 4444 3333 114` | the same, reported `ambiguous` | past 2<sup>53</sup> |
+
+A call that comes as an object, as in a whole answer of Anthropic's Messages API or any answer of
+Gemini's, and a tool's input in Claude Code, are read by a JSON reader before Latet sees their numbers:
+there `2.1451e3` reaches Latet as `2145.1` and comes back, and the model's `2145.10` comes back as
+`4500.0`, the same amount with the decimals the reader kept. A tool's JSON output that gives a key
+twice is written anew ([what is and isn't protected](../protection-scope/#not-protected)), its
+numbers as Python writes them: where the value needs more decimals than are written there (`2145.1`
+for the fake `2145.10` of `4500.05`), a call that copies the number leaves the tool the fake,
+reported.
+
+Where the numbers are not put back, a fake written as a JSON number stays the fake, reported, as in
+Latet 0.18: with Gemini's API when a request asks for the arguments streamed in pieces
+(`streamFunctionCallArguments`), whose pieces pass as they came; with a key of the applications API
+whose token serves agents through the gateway, since an API key's vault marks nothing; and in Claude
+Code with a plugin older than 0.19.0 (a session left open through an upgrade keeps the plugin it
+started with: start it again), or with a daemon older than 0.19.0. Each number is also read as the rest
+of the answer is, so a count whose digits are the end of a fake can be reported `digits`.
+
+A phone number or a card number that a tool's output writes as a whole number with a decimal point
+(`3389140233.0`) or with a minus is masked as its fake's digits written the same way; a call that
+copies it leaves the tool the fake, reported `ambiguous`.
+
+**In Claude Code.** The plugin's hook writes each number the daemon puts back in the tool's input,
+and denies the call where it does not read back as the same number. Claude Code keeps the call in
+the conversation as the model wrote it, and sends that back to the model, never the number the tool
+got: this was checked with Claude Code 2.1.350 in the live conversation, with `--resume` and
+`--continue`, in the request of a compaction, in a sub-agent and in the session's transcript, and
+Latet's daily check runs the newest Claude Code the same way. The hook checks it at every turn too:
+when a copy of a call it wrote a number in holds another number than the model's, it stops the
+request. The call stays in the conversation, so the message says to start a new one with `/clear`,
+and the hook puts no number back for the rest of that Claude Code session. It puts none back either
+in a call with no ID, nor after 2,000 calls with numbers put back in one Claude Code process. What
+the hook does not see: the request a compaction sends, and, in a session resumed in a new process,
+the calls of the old one. The daily check runs Claude Code's command line, not its IDE extensions,
+Claude Desktop or a session signed in to Claude, and the daemon's final check reads an amount of
+strict data mode as no secret: it would not stop one that Claude Code sent back in clear.
 
 ## In the dashboard
 

@@ -162,6 +162,7 @@ def scan_items(items: list[Any], scan: BodyScan) -> None:
     (``_PROVIDERS_ITEMS``); any other kind, and an item that is not an object, is named in ``scan.unreadable``."""
     names: dict[str, str] = {}  # call id -> tool name
     sources: dict[str, tuple[Any, Any]] = {}  # call id -> its input, which names where its output came from
+    called: set[str] = set()  # every call's id, the provider's own calls' too
     for item in items:
         if not isinstance(item, dict):
             scan.unreadable.append("an input item that is not an object")
@@ -170,9 +171,13 @@ def scan_items(items: list[Any], scan: BodyScan) -> None:
         if not isinstance(itype, str) or itype not in _READ_ITEMS | _PROVIDERS_ITEMS:
             scan.unreadable.append("an input item of a kind Latet does not read")
             continue
+        call_id = item.get("call_id")
+        if isinstance(call_id, str) and not itype.endswith("_output"):
+            called.add(call_id)
+        elif itype.endswith("_output") and str(call_id) not in called:  # its call in a history it does not carry
+            scan.orphan = True
         if itype in _PROVIDERS_ITEMS:
             continue
-        call_id = item.get("call_id")
         if isinstance(call_id, str) and not itype.endswith("_output"):
             names[call_id] = str(item.get("name") or itype.removesuffix("_call"))
             sources[call_id] = (item, "arguments" if "arguments" in item else "action")
@@ -189,6 +194,7 @@ def scan_items(items: list[Any], scan: BodyScan) -> None:
             if isinstance(item.get("action"), dict):
                 scan.slots.extend(string_leaves(item["action"], SlotKind.TOOL_INPUT, True))
                 scan.keyed.append((item["action"], SlotKind.TOOL_INPUT, True))
+                scan.call_numbers(item["action"])
             elif item.get("action") is not None:
                 scan.unreadable.append("a field of an input item that is not in the form Latet reads")
         elif itype == "mcp_approval_response":  # why, in the client's words
@@ -260,12 +266,16 @@ def scan_turn(frame: dict[str, Any]) -> BodyScan:
         inner = scan_request(response)
         for image in inner.images:  # its place among the slots, which come after the frame's own
             image.at += len(scan.slots)
+        for number in inner.numbers:
+            number.at += len(scan.slots)
         scan.slots += inner.slots
         scan.uninspected += inner.uninspected
         scan.images += inner.images
         scan.keyed += inner.keyed
+        scan.numbers += inner.numbers
         scan.confidential_keys += inner.confidential_keys
         scan.unreadable += inner.unreadable
+        scan.orphan = scan.orphan or inner.orphan
     elif response is not None:
         scan.unreadable.append("a turn's response that is not an object")
     return scan

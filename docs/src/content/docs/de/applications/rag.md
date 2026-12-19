@@ -171,6 +171,11 @@ Vornamen einer anderen Person zurückbekommen
   deren Prompt viele lange Dokumente enthält, kann `not-checked` zurückkommen, ohne dass einer ihrer
   Ersatzwerte aus einer anderen Schreibweise wiederhergestellt wird. Suchen Sie dann weniger oder
   kürzere Stücke heraus.
+- **Eine Unterhaltung, die weitergeht.** Behalten Sie für die nächste Runde die maskierte Frage
+  und die Antwort des Modells, so wie es sie geschrieben hat, und stellen Sie nur wieder her, was eine
+  Person liest: Die API für Anwendungen markiert nichts, was sie zurückgibt, daher wird eine
+  wiederhergestellte Antwort, die erneut an das Modell geht, als neuer Text maskiert
+  ([zweimal maskiert, zweimal wiederhergestellt](../#zweimal-maskiert-zweimal-wiederhergestellt)).
 - **Aus den Originalen indizieren.** Um ein Dokument erneut zu indizieren, maskieren Sie sein Original:
   Dieselben Werte erhalten dieselben Ersatzwerte. Eine bereits maskierte Kopie zu maskieren ergibt
   Ersatzwerte von Ersatzwerten, die eine einzige Wiederherstellung nur um einen Schritt zurückführt.

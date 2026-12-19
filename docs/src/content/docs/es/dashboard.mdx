@@ -292,8 +292,14 @@ tales, para que destaque lo que es *nuevo* en cada petición.
 Cada valor que Latet conoce y su valor ficticio. Los originales solo se muestran si
 lo pides. *Olvidar* elimina un valor de la caja fuerte y, con ello, de todo el historial, de las
 respuestas recordadas por el revisor local que lo contienen (en un equipo) y, mientras funciona Latet 0.9.10 o una
-versión posterior, también de las copias de la caja fuerte que guarda `latet upgrade`. Los valores se muestran en páginas de cincuenta, los más recientes primero, con los enlaces a
-las páginas bajo la tabla.
+versión posterior, también de las copias de la caja fuerte que guarda `latet upgrade`. Desde Latet 0.19.0 quita también
+la marca del valor como [devuelto](../concepts/production-data/#una-vez-devuelto-un-valor), y los
+registros que Latet guarda de los textos del modelo y de las líneas que lo nombraban: los demás
+valores devueltos en esos textos se encuentran entonces solo como en cualquier otro texto, así que
+una fecha devuelta junto al valor puede salir en claro. No se conserva nada del valor, así que una
+conversación que sigue puede volver a enviarlo en claro: empieza una nueva después de un *Olvidar*.
+Los valores se muestran en páginas de cincuenta, los más recientes primero, con los enlaces a las
+páginas bajo la tabla.
 
 ### Reglas de un proyecto
 

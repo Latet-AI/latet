@@ -214,7 +214,7 @@ def test_new_members_the_name_model_cannot_read_in_time_are_refused_and_recorded
     with pytest.raises(NewMembersUnread) as unread:
         verifier.verify([], "s", new_members=["a mode", "another"], deadline=time.monotonic() - 1, record=True)
     assert unread.value.count == 2 and "a mode" not in str(unread.value)
-    assert not verifier.sent("s", "a mode")
+    assert not verifier.sent("s", "a mode", "")
     # Without the model, or with no text it reads, nothing waits for it.
     assert Verifier(Masker(Vault(ROOT_KEY), [])).verify([], "s", new_members=["a mode"], deadline=0.0).blocking == []
     assert verifier.verify([], "s", new_members=["42"], deadline=0.0).blocking == []

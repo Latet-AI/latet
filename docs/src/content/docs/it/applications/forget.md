@@ -93,7 +93,11 @@ vengono dimenticati: se il registro non la accetta, non viene dimenticato nulla 
   serve degli agenti attraverso il gateway, la voce del valore esce anche dalle loro conversazioni, e
   la cronologia della chiave perde, se lo nominavano, i testi, le risposte del modello e ciò che il
   revisore locale ha trovato, con il suo vecchio valore fittizio. Un messaggio precedente che un agente invia di
-  nuovo viene mascherato da capo, con il nuovo valore fittizio.
+  nuovo viene mascherato da capo, con il nuovo valore fittizio. Da Latet 0.19.0, Latet toglie anche
+  ciò che teneva delle risposte del modello che nominavano il valore, con cui rimandava una risposta
+  così al modello come l'aveva scritta: inviata di nuovo, la risposta viene letta come un testo nuovo,
+  e può portare il valore in chiaro. Dopo una rimozione, ricomincia da capo la conversazione
+  dell'agente.
 - **Il vecchio valore fittizio non ripristina più nulla, e nessun altro valore lo riceve mai.** Una
   riga di log mascherata prima conserva il vecchio valore fittizio, e il ripristino la lascia com'è.
   Il valore fittizio viene ritirato: la cassaforte ne conserva solo l'hash con chiave, non legato ad
@@ -121,9 +125,8 @@ Che cosa resta:
 - i testi mascherati che hanno già lasciato Latet, nel tuo servizio di log o nel tuo indice, che
   contengono il vecchio valore fittizio e che cancelli lì se devono sparire;
 - in Valkey, sigillati, per una settimana dal loro ultimo uso: i testi delle conversazioni degli
-  agenti della chiave così come sono partiti e le risposte del modello così come le ha scritte, che
-  contengono il vecchio valore fittizio, mai il valore. Un messaggio precedente inviato di nuovo viene
-  mascherato da capo; una risposta del modello gli torna così come l'ha scritta;
+  agenti della chiave così come sono partiti, che contengono il vecchio valore fittizio, mai il
+  valore. Un messaggio precedente inviato di nuovo viene mascherato da capo;
 - per una settimana al massimo dall'ultimo uso di una conversazione, l'id della vecchia voce in quella
   conversazione degli agenti della chiave (un hash con chiave del valore, mai il valore), quando Valkey
   non ha risposto subito dopo l'oblio, o quando un'istanza ha perso il messaggio che lo annuncia

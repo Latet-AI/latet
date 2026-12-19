@@ -136,6 +136,46 @@ def test_latet_0_9_9_reads_and_keeps_values_in_a_vault_of_this_latet(tmp_path):
     assert loaded["333 7654321"].decoded is None and loaded["333+1234567"] == found
 
 
+# The statements Latet 0.18.1 reads, keeps and forgets a vault's values with (storage/db.py at 0.18.1), which knows no
+# marks: a vault of this Latet, with its table of marks beside the entries, stays one it opens and works on as before.
+_SELECT_0181 = "SELECT id, etype, eclass, original, surrogate, counter, created, rule, decoded FROM entities"
+_INSERT_0181 = (
+    "INSERT OR IGNORE INTO entities (id, etype, eclass, original, surrogate, counter, created, rule, decoded)"
+    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+_FORGET_0181 = "DELETE FROM entities WHERE id = ?"
+
+
+def test_an_older_latet_opens_a_vault_with_marks(tmp_path):
+    path = tmp_path / "latet.db"
+    store = Store(path, ROOT_KEY)
+    vault = Vault(ROOT_KEY, on_insert=store.save_entity, on_mark=store.save_marks)
+    code = vault.intern("DATA", EntityClass.STRUCT, "AFT-8659-3438", rule="strict:data")
+    other = vault.intern("DATA", EntityClass.STRUCT, "ORD-2291-7740", rule="strict:data")
+    assert vault.mark([code.id, other.id]) == [code.id, other.id]
+    sealed = store.seal("333 7654321")
+    store.close()
+    db = sqlite3.connect(path, isolation_level=None)
+    rows = {row[0]: row for row in db.execute(_SELECT_0181)}
+    assert set(rows) == {code.id, other.id}
+    assert rows[code.id][4] == code.surrogate and store.open(rows[code.id][3]) == code.original
+    db.execute(_INSERT_0181, ("k" * 20, "PHONE", int(EntityClass.PII), sealed, "345 1111111", 0, 0.0, "pii:phone", 0))
+    db.execute(_FORGET_0181, (code.id,))  # its mark stays in the file: 0.18.1 knows none
+    db.close()
+    again = Store(path, ROOT_KEY)
+    try:
+        loaded = {e.original: e for e in again.load_entities()}
+        assert loaded["333 7654321"].surrogate == "345 1111111" and loaded["ORD-2291-7740"] == other
+        assert "AFT-8659-3438" not in loaded
+        # The mark of the value 0.18.1 forgot goes as this Latet opens the vault: met again, the value has none.
+        assert again.load_marks() == [other.id]
+        vault = Vault(ROOT_KEY, again.load_entities(), on_insert=again.save_entity, marked=again.load_marks())
+        assert vault.intern("DATA", EntityClass.STRUCT, "AFT-8659-3438", rule="strict:data").id == code.id
+        assert not vault.is_marked(code.id) and vault.is_marked(other.id)
+    finally:
+        again.close()
+
+
 def test_records_from_before_get_module_and_rule_when_shown(vault):
     entity = vault.intern("EMAIL", EntityClass.PII, "a.b@acme.it", rule="pii:email")
     masked = f"mail {entity.surrogate}"

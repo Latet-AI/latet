@@ -166,6 +166,11 @@ alguien solo por su nombre de pila podría recibir el nombre de pila de otra per
   y una llamada consulta la caja fuerte de la clave solo hasta cierto límite: una respuesta cuyo prompt
   contiene muchos documentos largos puede volver `not-checked`, sin ninguno de sus valores ficticios
   restaurado desde otro formato. Si pasa, busca menos fragmentos, o más cortos.
+- **Una conversación que sigue.** Guarda para el turno siguiente la pregunta enmascarada y la
+  respuesta del modelo tal como la escribió, y restaura solo lo que lee una persona: la API para
+  aplicaciones no marca nada de lo que devuelve, así que una respuesta restaurada que se envía de
+  nuevo al modelo se enmascara como texto nuevo
+  ([enmascarado dos veces, restaurado dos veces](../#enmascarado-dos-veces-restaurado-dos-veces)).
 - **Indexa a partir de los originales.** Para volver a indexar un documento, enmascara su original:
   los mismos valores reciben los mismos valores ficticios. Enmascarar una copia ya enmascarada da
   valores ficticios de valores ficticios, que una sola restauración solo devuelve un paso atrás.

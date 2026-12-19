@@ -79,7 +79,7 @@ def test_aggregate_peak_is_accepted_at_its_byte_cap_and_refused_one_byte_below(m
     def relayed(cap, selected=frames):
         monkeypatch.setattr("latet.protocols.sse.MAX_DECODED", cap)
         remembered = []
-        transform = SSETransform(protocol, _context(lambda m, r: remembered.append((m, r))), None, lambda rid: None)
+        transform = SSETransform(protocol, _context(lambda m, r, *_: remembered.append((m, r))), None, lambda rid: None)
         wire = b"".join(transform.feed(frame) for frame in selected) + transform.end()
         return transform, wire, remembered
 
@@ -186,9 +186,9 @@ async def test_gateway_cancellation_while_waiting_for_provider_discards_held_arg
         ctx = transform.rewriter.ctx
         remember = ctx.remember
 
-        def completed(masked, restored):
+        def completed(masked, restored, ids, places):
             remembered.append((masked, restored))
-            remember(masked, restored)
+            remember(masked, restored, ids, places)
 
         ctx.remember = completed
         return transform
@@ -287,7 +287,7 @@ def test_expansion_is_admitted_before_allocation_in_whole_and_collision_paths(mo
     monkeypatch.setattr("latet.protocols.sse.MAX_DECODED", 8192)
     expanded = ('"\\\n' * 4096) if form == "collision-serialization" else "x" * 16384
     remembered = []
-    ctx = _context(lambda masked, restored: remembered.append((masked, restored)))
+    ctx = _context(lambda masked, restored, ids, places: remembered.append((masked, restored)))
     extra = Restore("EXPAND", expanded, "expanded-id", False)
     ctx.text_restores.append(extra)
     raw_doc = {"value": "EXPAND" * 64}
@@ -342,7 +342,7 @@ def final_output_relay(request, monkeypatch):
     monkeypatch.setattr("latet.protocols.sse.MAX_DECODED", 32 * 1024)
     remembered = []
     completed_bytes = []
-    ctx = _context(lambda masked, restored: remembered.append((masked, restored)))
+    ctx = _context(lambda masked, restored, ids, places: remembered.append((masked, restored)))
     expansion = Restore("EXPAND", "x" * 2048, "expanded-id", False)
     ctx.text_restores.append(expansion)
     ctx.json_restores.append(expansion)
@@ -454,7 +454,7 @@ async def test_cancellation_during_engine_finalization_cannot_repopulate_termina
     mediator = _mediator()
     remembered = []
     transform = SSETransform(
-        protocol, _context(lambda m, r: remembered.append((m, r))), None, lambda rid: None, mediator=mediator
+        protocol, _context(lambda m, r, *_: remembered.append((m, r))), None, lambda rid: None, mediator=mediator
     )
     raw = json.dumps({"pad": "x" * (70 * 1024), "owner": FAKE})
     original = RestoreContext.json_checked
