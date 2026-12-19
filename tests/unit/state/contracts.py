@@ -437,7 +437,8 @@ class ConversationsContract:
         a, b = pair
         a.remember_lines([(b"L" * 32, ("e1",)), (b"M" * 32, ("e2", "e3"))])
         asked = [b"M" * 32, b"N" * 32, b"L" * 32]
-        assert _soon(lambda: found if (found := b.recall_lines(asked))[2] is not None else None) == [
+        # Each line is written apart, off the caller's thread: wait for both, not for the first one written alone.
+        assert _soon(lambda: found if None not in (found := b.recall_lines(asked))[::2] else None) == [
             ("e2", "e3"),
             None,
             ("e1",),
