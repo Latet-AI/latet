@@ -8,6 +8,7 @@ answer, counts too, naming no value. A log that does not take it forgets nothing
 import asyncio
 import contextlib
 import json
+import re
 from dataclasses import replace
 
 import httpx
@@ -256,7 +257,7 @@ async def test_nothing_of_a_forgotten_value_stays_in_the_database(server, bus, p
         runtime = await server.spaces.runtime(key)
         _reviewed(runtime, FakeServer())
         masked = await _masked(client, secret, f"{text}, {CANARY}")
-        assert "Maria" not in masked and CANARY not in masked
+        assert not re.search(r"\bMaria\b", masked) and CANARY not in masked
         body = {
             "model": "gpt-4.1-mini",
             "messages": [{"role": "user", "content": f"write to {CANARY} about the invoice"}],

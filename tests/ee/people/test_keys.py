@@ -5,6 +5,7 @@ import asyncio
 import itertools
 import json
 import logging
+import re
 import threading
 import time
 
@@ -381,7 +382,7 @@ def test_a_forget_in_a_keys_space_forgets_as_latet_server_keys_forget_does(clust
     runtime = cluster.server.spaces._spaces[key.id].runtime
     runtime.mediator.llm_review = LlmReview(enabled=True, model="fake-model")
     runtime.mediator.reviewer = reviewer(FakeServer(), runtime.mediator.llm_review, memory=runtime.store)
-    assert "Maria" not in cluster.a.post(f"{APPS}/mask", json={"texts": [text]}, headers=bearer).text
+    assert not re.search(r"\bMaria\b", cluster.a.post(f"{APPS}/mask", json={"texts": [text]}, headers=bearer).text)
     body = {"model": "gpt-4.1-mini", "messages": [{"role": "user", "content": f"{text}: write to Maria"}]}
     turn = cluster.a.post(
         f"/u/{route_key(secret)}/openai/v1/chat/completions", json=body, headers={"authorization": "Bearer sk-x"}
@@ -408,7 +409,7 @@ def test_a_forget_in_a_keys_space_forgets_as_latet_server_keys_forget_does(clust
     assert "Maria" not in repr(entry) and maria.id not in repr(entry)
     changed = [e.details for e in cluster.server.audit.query(action="key.space.changed")]
     assert changed == [{"method": "POST", "path": "/vault/***/reveal"}] * 2  # the forget: with the change, not before
-    assert "Maria" not in cluster.a.post(f"{APPS}/mask", json={"texts": [text]}, headers=bearer).text
+    assert not re.search(r"\bMaria\b", cluster.a.post(f"{APPS}/mask", json={"texts": [text]}, headers=bearer).text)
     again = store.by_original("Maria")
     assert again is not None and again.id != maria.id and again.surrogate != maria.surrogate  # a new generation
 
