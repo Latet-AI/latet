@@ -12,16 +12,16 @@ is deleted by the next prune, and never read as a backup by `latet disconnect`. 
 name and manifest say it is one. An upgrade with no room for the copy beside those there is refused before anything
 changes (``room``).
 
-The copies follow what you remove (``Follow``): Forget takes a value out of every copy's vault, clearing the history
-clears every copy's, and the history's retention prunes every copy's, with the live files' own statements
-(``db.FORGET``, ``exchanges.CLEARED`` and ``PRUNED``) and nothing else: a copy is never brought to this version's schema
-(it exists to go back across a migration), and its digests are made again whenever its file changed. A copy whose
-database another process holds is tried again, then left as it is, and what was asked of it is kept beside the copies
-(``.asked-*.json``: ids, never a value) and done at the next pass, and before it is put back. A copy that cannot be
-opened for it, or whose vault this computer's key does not open, is deleted rather than left holding what was removed
-(or, where it cannot be deleted, set aside: its manifest says so, and it is never offered back), and the log says so.
-So putting a copy back brings back nothing forgotten. Latet's threads and processes work on the copies one at a time
-(``locked``).
+The copies follow what you remove (``Follow``): Forget takes a value out of every copy's vault, its mark with it,
+clearing the history clears every copy's, and the history's retention prunes every copy's, with the live files' own
+statements (``db.FORGET`` and ``FORGET_MARK``, ``exchanges.CLEARED`` and ``PRUNED``) and nothing else: a copy is never
+brought to this version's schema (it exists to go back across a migration), and its digests are made again whenever
+its file changed. A copy whose database another process holds is tried again, then left as it is, and what was asked
+of it is kept beside the copies (``.asked-*.json``: ids, never a value) and done at the next pass, and before it is put
+back. A copy that cannot be opened for it, or whose vault this computer's key does not open, is deleted rather than
+left holding what was removed (or, where it cannot be deleted, set aside: its manifest says so, and it is never offered
+back), and the log says so. So putting a copy back brings back nothing forgotten. Latet's threads and processes work on
+the copies one at a time (``locked``).
 
 Going back to the version a copy was taken under (`latet upgrade --to VERSION`), the copy can be put back
 (``put_back``), once the daemon is stopped and the files as they are now are copied first: each of the copy's files,
@@ -707,11 +707,12 @@ def _settled(db: sqlite3.Connection) -> None:
 
 
 def _forget_in(path: Path, ids: set[str], aead: AESGCM | None) -> bool:
-    """The values of ``ids`` out of a copy's vault, and the local reviewer's answers that hold one (opened with this
-    computer's key; without it, a put back's work kept for later, every answer: each text is read again), overwritten
-    where they were (``secure_delete``; no VACUUM, which needs room for a second vault and, failing on a nearly full
-    disk, would have the copy deleted for nothing): whether its file changed."""
-    from latet.storage.db import FORGET, FORGET_ANSWER, answers_holding, opened_values, opens_with
+    """The values of ``ids`` out of a copy's vault, their marks where it keeps them (a copy an earlier Latet took has no
+    table of them, and is given none), and the local reviewer's answers that hold one (opened with this computer's key;
+    without it, a put back's work kept for later, every answer: each text is read again), overwritten where they were
+    (``secure_delete``; no VACUUM, which needs room for a second vault and, failing on a nearly full disk, would have
+    the copy deleted for nothing): whether its file changed."""
+    from latet.storage.db import FORGET, FORGET_ANSWER, FORGET_MARK, answers_holding, opened_values, opens_with
 
     before = _stamp(path)
     db = _connect(path)
@@ -721,6 +722,8 @@ def _forget_in(path: Path, ids: set[str], aead: AESGCM | None) -> bool:
             if row is not None and not opens_with(aead, row[0]):
                 raise CopyError("its vault does not open with this computer's key")
         statements: list[tuple[str, tuple]] = [(FORGET, (entity_id,)) for entity_id in sorted(ids)]
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'marks'").fetchone():
+            statements += [(FORGET_MARK, (entity_id,)) for entity_id in sorted(ids)]
         if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reviews'").fetchone():
             if aead is None:
                 statements.append(("DELETE FROM reviews", ()))

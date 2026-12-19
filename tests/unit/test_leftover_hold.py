@@ -43,8 +43,8 @@ from latet.runtime import _MEDIATOR_SETTINGS, make_runtime
 from latet.storage.exchanges import ExchangeStore
 
 from ..conftest import ROOT_KEY
-from .test_conversation_loose import PROTOCOLS, SESSION, _events, _prepared, _request, _sse, _stream
-from .test_exchange_leftovers import LUCA, MARIO, PEOPLE, _answer, _answered, _siem_checked
+from .test_conversation_loose import PROTOCOLS, SESSION, _events, _prepared, _request, _sse, _stream, _whole
+from .test_exchange_leftovers import LUCA, MARIO, PEOPLE, UPSTREAMS, _answer, _answered, _siem_checked
 from .test_unmask_checked import PHONE, _learn, _person
 
 SAID = "Ettore wrote to Zanardi and Brambilla."  # prose with a shared first name: reported, never held
@@ -1536,6 +1536,276 @@ def _ws_answer(socket, got: list[dict[str, Any]]) -> None:
         got.append(event)
         if event.get("type") in ("response.completed", "response.failed", "error"):
             return
+
+
+# --- a held call's values are not marked (0.19.0's Task 4, fix round 1) ----------------------------------------------
+
+
+def _marking(marks: Any) -> Mediator:
+    """A mediator under the rule "hold" whose vault writes its marks to ``marks``, a value of each kind of the answers
+    below learnt: the two people whose fakes share a first name, and two strict values (``test_marked_answers``)."""
+    from .test_marked_answers import _mediator
+
+    mediator = _mediator(marks)
+    mediator.leftovers = "hold"
+    _person(mediator.engine, *MARIO)
+    _person(mediator.engine, *LUCA)
+    return mediator
+
+
+def _held_and_given() -> tuple[str, str, str]:
+    """A text that puts back one strict value and a call held for its shared first name that puts back the other: the
+    text, the call's arguments, and the request's words (the people, the invoices' tool output)."""
+    from .test_marked_answers import CODE_FAKE, OTHER_FAKE, TEXT
+
+    return f"Invoice {OTHER_FAKE} is paid.", json.dumps({"to": "Ettore", "invoice": CODE_FAKE}), f"{PEOPLE} {TEXT}"
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+@pytest.mark.parametrize("where", ["on the loop", "off the loop"])
+async def test_a_held_calls_values_are_not_marked_in_a_stream(protocol, where):
+    """The values a tool call held puts back are never marked as given back, as none of them goes out; a value the
+    answer's text put back before it went out marked before its event, as always. The call checked on the event loop
+    or, too long for it, on the engine's thread."""
+    from .test_marked_answers import CODE, OTHER, _closed, _id, _Marks, _prepared, _streamed
+
+    marks = _Marks()
+    mediator = _marking(marks)
+    try:
+        said, args, asked = _held_and_given()
+        if where == "off the loop":
+            args = json.dumps({"pad": "x" * (GUARD_ON_LOOP + 1024), **json.loads(args)})
+        prepared = await _prepared(mediator, protocol, True, asked)
+        pieces = await _streamed(mediator, prepared, _stream(protocol, said, args), marks)
+        wire = b"".join(piece for piece, _ in pieces)
+        assert _stop_words(protocol, _events(wire)[-1]) == held_words("pay", ["ambiguous"])
+        assert CODE.encode() not in wire
+        other = _id(mediator, OTHER)
+        holding = [seen for piece, seen in pieces if OTHER.encode() in piece]
+        assert holding and all(other in seen for seen in holding)
+        assert marks.marked() == {other}
+    finally:
+        _closed(mediator)
+
+
+async def test_a_held_input_ended_by_the_streams_end_is_not_marked():
+    """A custom tool's input streamed as text that only the stream's end ends (its rewriter holds it until then) and
+    that is held there: the value it puts back is not marked; the text before it went out marked."""
+    from .test_marked_answers import CODE, CODE_FAKE, OTHER, _closed, _id, _Marks, _prepared, _streamed
+
+    marks = _Marks()
+    mediator = _marking(marks)
+    try:
+        said, _, asked = _held_and_given()
+        message = {"type": "message", "id": "msg_1", "role": "assistant", "content": []}
+        text = {"item_id": "msg_1", "output_index": 0, "content_index": 0}
+        item = {"type": "custom_tool_call", "id": "ct_1", "call_id": "call_1", "name": "pay", "input": ""}
+        events: list[tuple[str | None, dict[str, Any]]] = [
+            ("response.created", {"type": "response.created", "response": {"id": "resp_1", "output": []}}),
+            ("response.output_item.added", {"type": "response.output_item.added", "output_index": 0, "item": message}),
+            ("response.output_text.delta", {"type": "response.output_text.delta", **text, "delta": said}),
+            ("response.output_text.done", {"type": "response.output_text.done", **text, "text": said}),
+            ("response.output_item.done", {"type": "response.output_item.done", "output_index": 0,
+                                           "item": {**message, "content": [{"type": "output_text", "text": said}]}}),
+            ("response.output_item.added", {"type": "response.output_item.added", "output_index": 1, "item": item}),
+            ("response.custom_tool_call_input.delta", {"type": "response.custom_tool_call_input.delta",
+                                                       "item_id": "ct_1", "output_index": 1,
+                                                       "delta": f"Ettore {CODE_FAKE}"}),
+        ]  # fmt: skip
+        prepared = await _prepared(mediator, "responses", True, asked)
+        pieces = await _streamed(mediator, prepared, events, marks)
+        wire = b"".join(piece for piece, _ in pieces)
+        assert _stop_words("responses", _events(wire)[-1]) == held_words("pay", ["ambiguous"])
+        assert CODE.encode() not in wire
+        other = _id(mediator, OTHER)
+        holding = [seen for piece, seen in pieces if OTHER.encode() in piece]
+        assert holding and all(other in seen for seen in holding)
+        assert marks.marked() == {other}
+    finally:
+        _closed(mediator)
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+async def test_a_whole_answer_held_marks_nothing(protocol):
+    """A whole answer with a call held is refused whole: none of its values is marked, its text's neither."""
+    from .test_marked_answers import _closed, _Marks, _prepared, _whole_answer
+
+    marks = _Marks()
+    mediator = _marking(marks)
+    try:
+        said, args, asked = _held_and_given()
+        prepared = await _prepared(mediator, protocol, False, asked)
+        with pytest.raises(LeftoverHeld):
+            await _whole_answer(mediator, prepared, _whole(protocol, said, args))
+        assert marks.writes == []
+    finally:
+        _closed(mediator)
+
+
+async def _ws_held(
+    mediator: Mediator, events: list[dict[str, Any]], marks: Any
+) -> tuple[list[tuple[str, set[str]]], Any]:
+    """A Codex WebSocket turn asked with the people and the invoices (``_held_and_given``), answered with ``events``:
+    each frame as it went to the client, with what the store had marked then, and the stop that held the turn."""
+    from latet.gateway.mediate import WSResponseRewriter
+
+    from .test_marked_answers import _input
+
+    session = mediator.engine.session("ws:held")
+    frame = json.dumps({"type": "response.create", "model": "gpt-5", "input": _input(_held_and_given()[2])})
+    _, prepared = await asyncio.to_thread(mediator.mask_ws_frame, frame, session, UPSTREAMS["responses"])
+    assert prepared is not None and prepared.block_reason is None
+    rewriter = WSResponseRewriter(mediator, session)
+    rewriter.observe(prepared)
+    sent: list[tuple[str, set[str]]] = []
+    for event in events:
+        try:
+            sent += [(text, marks.marked()) for text in await rewriter.restored(json.dumps(event))]
+        except LeftoverHeld as error:
+            return sent, error
+    return sent, None
+
+
+async def test_a_websocket_turns_held_call_is_not_marked():
+    """A Codex WebSocket turn whose call is held: the frame that ends it never goes, the values it puts back are not
+    marked; the frames of its text went out marked."""
+    from .test_marked_answers import CODE, OTHER, _closed, _id, _Marks
+
+    marks = _Marks()
+    mediator = _marking(marks)
+    try:
+        said, args, _ = _held_and_given()
+        sent, held = await _ws_held(mediator, [event for _, event in _stream("responses", said, args)], marks)
+        assert held is not None and held.tool == "pay"
+        assert not any(CODE in text for text, _ in sent)
+        other = _id(mediator, OTHER)
+        holding = [seen for text, seen in sent if OTHER in text]
+        assert holding and all(other in seen for seen in holding)
+        assert marks.marked() == {other}
+    finally:
+        _closed(mediator)
+
+
+def _text_input_in_two(protocol: str, ended: str) -> list[tuple[str | None, dict[str, Any]]]:
+    """An answer of ``protocol`` whose text puts back one strict value (``_held_and_given``), then calls `pay` with an
+    input written as text (a Responses custom tool's, a Gemini argument streamed) in two pieces: the other value's fake
+    whole in the first, the shared first name that holds the call in the second. ``ended``: by the input's own end, or
+    by the stream's end (on a WebSocket, the turn's last frame)."""
+    from .test_marked_answers import CODE_FAKE
+
+    said = _held_and_given()[0]
+    pieces = [f"{CODE_FAKE} is the invoice; pay it to ", "Ettore"]
+    if protocol == "gemini":
+
+        def call(*parts: dict[str, Any], more: bool = True, **named: Any) -> dict[str, Any]:
+            body = {
+                **named,
+                **({"partialArgs": list(parts)} if parts else {}),
+                **({"willContinue": True} if more else {}),
+            }
+            return {"candidates": [{"index": 0, "content": {"role": "model", "parts": [{"functionCall": body}]}}]}
+
+        events: list[tuple[str | None, dict[str, Any]]] = [
+            (None, {"candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": said}]}}]}),
+            (None, call(name="pay")),
+            *((None, call({"jsonPath": "$.note", "stringValue": piece, "willContinue": True})) for piece in pieces),
+        ]
+        return events + ([(None, call(more=False))] if ended == "by its own end" else [])
+    message = {"type": "message", "id": "msg_1", "role": "assistant", "content": []}
+    text = {"item_id": "msg_1", "output_index": 0, "content_index": 0}
+    item = {"type": "custom_tool_call", "id": "ct_1", "call_id": "call_1", "name": "pay", "input": ""}
+    whole = "".join(pieces)
+    events = [
+        ("response.created", {"type": "response.created", "response": {"id": "resp_1", "output": []}}),
+        ("response.output_item.added", {"type": "response.output_item.added", "output_index": 0, "item": message}),
+        ("response.output_text.delta", {"type": "response.output_text.delta", **text, "delta": said}),
+        ("response.output_text.done", {"type": "response.output_text.done", **text, "text": said}),
+        ("response.output_item.done", {"type": "response.output_item.done", "output_index": 0,
+                                       "item": {**message, "content": [{"type": "output_text", "text": said}]}}),
+        ("response.output_item.added", {"type": "response.output_item.added", "output_index": 1, "item": item}),
+        *(("response.custom_tool_call_input.delta", {"type": "response.custom_tool_call_input.delta",
+                                                     "item_id": "ct_1", "output_index": 1, "delta": piece})
+          for piece in pieces),
+    ]  # fmt: skip
+    if ended == "by its own end":
+        events += [
+            ("response.custom_tool_call_input.done", {"type": "response.custom_tool_call_input.done", "item_id": "ct_1",
+                                                      "output_index": 1, "input": whole}),
+            ("response.output_item.done", {"type": "response.output_item.done", "output_index": 1,
+                                           "item": {**item, "input": whole}}),
+        ]  # fmt: skip
+    if ended != "by the stream's end":  # a turn's last frame ends what is still open
+        events.append(
+            ("response.completed", {"type": "response.completed", "response": {"id": "resp_1", "output": []}})
+        )
+    return events
+
+
+@pytest.mark.parametrize("protocol", ["responses", "gemini"])
+@pytest.mark.parametrize("ended", ["by its own end", "by the stream's end"])
+async def test_a_held_text_input_is_not_marked_for_a_fake_before_its_last_piece(protocol, ended):
+    """A tool's input written as text, held, whose value's fake is whole in a piece before its last: the value is not
+    marked when that piece is restored (nothing of the input goes out then), nor when the input is held; the text's
+    value went out marked before its event (task 4's re-review, finding 3)."""
+    from .test_marked_answers import CODE, OTHER, _closed, _id, _Marks, _prepared, _streamed
+
+    marks = _Marks()
+    mediator = _marking(marks)
+    try:
+        prepared = await _prepared(mediator, protocol, True, _held_and_given()[2])
+        pieces = await _streamed(mediator, prepared, _text_input_in_two(protocol, ended), marks)
+        wire = b"".join(piece for piece, _ in pieces)
+        assert _stop_words(protocol, _events(wire)[-1]) == held_words("pay", ["ambiguous"])
+        assert CODE.encode() not in wire
+        other = _id(mediator, OTHER)
+        holding = [seen for piece, seen in pieces if OTHER.encode() in piece]
+        assert holding and all(other in seen for seen in holding)
+        assert marks.marked() == {other}
+    finally:
+        _closed(mediator)
+
+
+@pytest.mark.parametrize("protocol", ["responses", "gemini"])
+async def test_a_text_input_not_held_is_marked_before_its_first_piece_leaves(protocol):
+    """Under `report` nothing is held: the same input goes out a piece at a time, and the value whole in its first
+    piece is marked before that piece leaves (Review Focus 3, P1), not at the input's end."""
+    from .test_marked_answers import CODE, _closed, _id, _Marks, _prepared, _streamed
+
+    marks = _Marks()
+    mediator = _marking(marks)
+    mediator.leftovers = "report"
+    try:
+        prepared = await _prepared(mediator, protocol, True, _held_and_given()[2])
+        events = _text_input_in_two(protocol, "by its own end")
+        pieces = await _streamed(mediator, prepared, events, marks)
+        first = next(i for i, (piece, _) in enumerate(pieces) if CODE.encode() in piece)
+        ending = "response.custom_tool_call_input.done"  # Gemini's: the call's last event
+        end = next((i for i, (_, event) in enumerate(events) if event.get("type") == ending), len(events) - 1)
+        assert first < end  # before the input's end (a Responses stream holds one delta back: the next)
+        assert _id(mediator, CODE) in pieces[first][1]
+    finally:
+        _closed(mediator)
+
+
+@pytest.mark.parametrize("ended", ["by its own end", "by the turn's last frame"])
+async def test_a_websocket_turns_held_text_input_is_not_marked(ended):
+    """The same over a Codex WebSocket: a custom tool's input in two frames, the fake whole in the first, held at its
+    end or at the turn's last frame; its value never marked, the text's marked before its frame went."""
+    from .test_marked_answers import CODE, OTHER, _closed, _id, _Marks
+
+    marks = _Marks()
+    mediator = _marking(marks)
+    try:
+        events = [event for _, event in _text_input_in_two("responses", ended)]
+        sent, held = await _ws_held(mediator, events, marks)
+        assert held is not None and held.tool == "pay"
+        assert not any(CODE in text for text, _ in sent)
+        other = _id(mediator, OTHER)
+        holding = [seen for text, seen in sent if OTHER in text]
+        assert holding and all(other in seen for seen in holding)
+        assert marks.marked() == {other}
+    finally:
+        _closed(mediator)
 
 
 # --- the Claude Code plugin -----------------------------------------------------------------------------------------

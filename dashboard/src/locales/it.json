@@ -327,7 +327,7 @@
     },
     "history": {
       "label": "Dalla cronologia",
-      "help": "I valori in chiaro erano nella cronologia di questa conversazione, che Latet non ha mai mascherato: è iniziata prima che Latet fosse attivo, o è stata ripresa da una conversazione di allora. Claude Code invia quella cronologia con ogni richiesta, quindi inizia una nuova conversazione (/clear)."
+      "help": "I valori in chiaro erano nella cronologia di questa conversazione, che Latet non ha mai mascherato: è iniziata prima che Latet fosse attivo, o è stata ripresa da una conversazione di allora o con un altro URL di base. Claude Code invia quella cronologia con ogni richiesta, quindi inizia una nuova conversazione (/clear)."
     },
     "image": {
       "label": "Immagine",
@@ -861,7 +861,7 @@
       },
       "history": {
         "title": "Questa conversazione viene fermata",
-        "happened": "Contiene valori in chiaro di prima che Latet la mascherasse: è iniziata prima che Latet fosse attivo, o è stata ripresa da una conversazione di allora. Claude Code invia tutta la cronologia con ogni richiesta, quindi il plugin l'ha fermata.",
+        "happened": "Contiene valori in chiaro di prima che Latet la mascherasse: è iniziata prima che Latet fosse attivo, o è stata ripresa da una conversazione di allora o con un altro URL di base. Claude Code invia tutta la cronologia con ogni richiesta, quindi il plugin l'ha fermata.",
         "meant": "Nulla di questa conversazione è uscito dal tuo computer, e ogni sua richiesta si ferma qui.",
         "todo": "Inizia una nuova conversazione in Claude Code (/clear): da lì in poi tutto viene mascherato man mano che arriva."
       },

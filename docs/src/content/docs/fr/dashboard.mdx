@@ -305,8 +305,14 @@ tels, si bien que ce qui est *nouveau* dans chaque requête ressort.
 Chaque valeur que Latet connaît et sa valeur factice. Les originaux ne sont
 affichés que sur demande. *Oublier* retire une valeur du coffre-fort, et avec elle de tout
 l'historique, des réponses mémorisées par le relecteur local qui la contiennent (sur une machine) et, tant que Latet
-0.9.10 ou une version plus récente tourne, des copies du coffre-fort que garde `latet upgrade`. Les valeurs s'affichent par pages de
-cinquante, les plus récentes d'abord, avec les liens vers les pages sous le tableau.
+0.9.10 ou une version plus récente tourne, des copies du coffre-fort que garde `latet upgrade`. Depuis Latet 0.19.0, il
+retire aussi la marque de la valeur comme [rendue](../concepts/production-data/#une-fois-une-valeur-rendue),
+et les enregistrements que Latet garde des textes du modèle et des lignes qui la nommaient : les
+autres valeurs rendues dans ces textes ne sont plus trouvées que comme dans n'importe quel autre
+texte, si bien qu'une date rendue à côté de la valeur peut sortir en clair. Rien n'est gardé de la
+valeur, aussi une conversation qui continue peut-elle l'envoyer de nouveau en clair : commencez-en une
+nouvelle après un *Oublier*. Les valeurs s'affichent par pages de cinquante, les plus récentes
+d'abord, avec les liens vers les pages sous le tableau.
 
 ### Règles d'un projet
 

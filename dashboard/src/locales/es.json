@@ -327,7 +327,7 @@
     },
     "history": {
       "label": "Del historial",
-      "help": "Los valores en claro estaban en el historial de esta conversación, que Latet nunca enmascaró: empezó antes de que Latet estuviera activo, o es la continuación de una conversación de entonces. Claude Code envía ese historial con cada petición, así que empieza una conversación nueva (/clear)."
+      "help": "Los valores en claro estaban en el historial de esta conversación, que Latet nunca enmascaró: empezó antes de que Latet estuviera activo, o es la continuación de una conversación de entonces o con otra URL base. Claude Code envía ese historial con cada petición, así que empieza una conversación nueva (/clear)."
     },
     "image": {
       "label": "Imagen",
@@ -861,7 +861,7 @@
       },
       "history": {
         "title": "Esta conversación está detenida",
-        "happened": "Contiene valores en claro de antes de que Latet la enmascarara: empezó antes de que Latet estuviera activo, o es la continuación de una conversación de entonces. Claude Code envía todo el historial con cada petición, así que el plugin la ha detenido.",
+        "happened": "Contiene valores en claro de antes de que Latet la enmascarara: empezó antes de que Latet estuviera activo, o es la continuación de una conversación de entonces o con otra URL base. Claude Code envía todo el historial con cada petición, así que el plugin la ha detenido.",
         "meant": "Nada de ella ha salido de tu equipo, y cada petición de esta conversación se detiene aquí.",
         "todo": "Empieza una conversación nueva en Claude Code (/clear): a partir de ahí, todo se enmascara según entra."
       },

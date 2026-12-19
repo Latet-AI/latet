@@ -42,9 +42,12 @@ regole proprie su che cosa ripristina (`shown`, `check`).
   [modalità dati rigorosa](../production-data/#modalità-dati-rigorosa) ha mascherato, di almeno 8
   lettere e cifre, torna anche raggruppato in altro modo, come un IBAN. Un importo di almeno 4 cifre
   scritto con altri separatori (`9.974,76` per `9974.76`) torna per il suo valore dentro gli argomenti
-  di una chiamata a uno strumento, nel formato del modello, quando la richiesta a cui risponde lo
-  portava per la prima volta; nel testo della risposta resta com'è scritto e viene segnalato `number`,
-  come un importo arrotondato o troncato (`9,975`, `9974`) ovunque.
+  di una chiamata a uno strumento, nel formato del modello, a qualsiasi turno di una conversazione a
+  cui è stato mostrato (prima di Latet 0.19.0, solo quando la richiesta a cui risponde lo portava per
+  la prima volta); nel testo della risposta resta com'è scritto e viene segnalato `number`, come un
+  importo arrotondato o troncato (`9,975`, `9974`) ovunque. Un valore fittizio scritto come numero
+  JSON ha regole sue ([numeri in una chiamata a uno
+  strumento](#numeri-in-una-chiamata-a-uno-strumento)).
 
 Una conversazione ripristina solo i valori fittizi che le sono stati mostrati: un valore fittizio di
 un'altra conversazione, o di una chiave API, resta com'è scritto e non viene segnalato. Un ripristino
@@ -101,7 +104,7 @@ mentre eseguono ogni riga su ogni percorso; questa viene confrontata con quella.
 | Un numero di telefono scritto `(338) 914 0233` | - | `ambiguous` | R | R | R | R |
 | Un numero di telefono in un link `tel:` | - | `ambiguous` | R | R | R | R |
 | Un numero di telefono in un link `wa.me` | - | `ambiguous` | R | R | R | R |
-| Un numero di telefono in JSON, come numero | - | `ambiguous` | R | R | `ambiguous` | `ambiguous` |
+| Un numero di telefono in JSON, come numero | - | `ambiguous` | R | R | R | R |
 | Un numero di telefono in JSON, come stringa | - | `ambiguous` | R | R | R | R |
 | Un numero di telefono scritto `0039...` | - | `ambiguous` | `ambiguous` | `ambiguous` | `ambiguous` | `ambiguous` |
 | Un numero di telefono con uno `0` davanti | - | - | `ambiguous` | `ambiguous` | `ambiguous` | `ambiguous` |
@@ -168,8 +171,9 @@ Alcune righe richiedono una parola in più:
   le parole della parte locale vengono segnalate.
 - **Un altro cliente** in una conversazione: un valore fittizio che non le è mai stato mostrato resta
   com'è scritto.
-- **Un numero di telefono in JSON, come numero**, in una chiamata o nell'input di uno strumento: non
-  viene mai rimesso come numero (più sotto), solo segnalato.
+- **Un numero di telefono in JSON, come numero**, in una chiamata o nell'input di uno strumento: al suo
+  posto tornano le cifre del numero reale, come numero, con il prefisso internazionale dove il modello
+  lo ha scritto nel valore fittizio.
 - **`translated`** conosce i nomi in altre lingue delle tre città da cui Latet estrae i valori fittizi
   delle città e che altre lingue chiamano in altro modo: Cremona, Lucca e Pavia (`Crémone`, `Lucques`,
   `Pavie`, `Pavía`). Le altre città che estrae si scrivono allo stesso modo nelle cinque lingue, e una
@@ -215,18 +219,88 @@ dimensioni e identificativi:
   (`output_index`), perché Latet non può distinguerlo da un altro. Il testo che Latet lascia passare
   senza averlo letto non viene mai dato per pulito.
 
-**Numeri nel JSON di una chiamata.** Un valore fittizio che il modello ha scritto come numero JSON
-negli argomenti di una chiamata a uno strumento (attraverso il gateway) o nell'input di uno strumento
-(Claude Code con il plugin) non viene mai rimesso a posto: il valore reale tornerebbe in chiaro al
-fornitore con la richiesta successiva, perché Latet riconosce una chiamata che torna nella
-conversazione solo dalle sue stringhe. Un numero così, dove può essere un valore fittizio della
-conversazione, resta il valore fittizio e viene segnalato: anche un valore fittizio esatto, che Latet
-0.17 rimetteva a posto negli argomenti di una chiamata. Nell'input di uno strumento lo stesso vale per
-un numero fisso scritto come numero, che ha perso lo zero iniziale, e per un numero intero troppo grande
-perché il lettore JSON di Claude Code ne conservi ogni cifra (oltre 2<sup>53</sup>, per esempio un
-numero di carta di 19 cifre). Ogni numero viene anche letto come il resto della risposta, quindi un
-conteggio le cui cifre sono la fine di un valore fittizio può essere segnalato `digits`. Un importo
-della modalità dati rigorosa torna per il suo valore solo dentro una stringa.
+## Numeri in una chiamata a uno strumento
+
+Da Latet 0.19.0, un valore fittizio che il modello ha scritto come numero JSON negli argomenti di
+una chiamata a uno strumento (attraverso il gateway) o nell'input di uno strumento (Claude Code con
+il plugin) torna come il valore reale, scritto come numero al suo posto, e il resto della chiamata
+resta come l'ha scritto il modello. L'output di uno strumento ha dato l'importo `4500.00`, il
+modello ha letto `2145.1`, e chiama `{"amount": 2145.1}`: lo strumento riceve `4500.0`. Latet 0.18
+lasciava lì il valore fittizio, segnalato, perché il valore reale sarebbe tornato al provider in
+chiaro con la richiesta successiva. Ora Latet marca il valore come restituito prima che la chiamata
+arrivi all'agente, e lo cerca nelle richieste successive ([quando un valore viene
+restituito](../production-data/#quando-un-valore-viene-restituito)).
+
+Un numero torna quando valgono tutte queste condizioni; altrimenti resta il valore fittizio e viene
+segnalato, e con `leftovers: hold` la sua chiamata viene
+[bloccata](#bloccare-una-chiamata-a-uno-strumento):
+
+- è un numero JSON della chiamata, intero, non una parte di una stringa;
+- è scritto in modo semplice, senza esponente, e con il segno del valore fittizio; il valore viene
+  poi scritto con il proprio (il `-7713.20` di un rimborso dà `-4500.05`);
+- ha almeno 4 cifre, e così il valore, senza contare gli zeri che chiudono i decimali;
+- entrambi mantengono il loro valore in un programma che legge i numeri JSON come double
+  (JavaScript, Go, Rust): un numero intero non oltre 2<sup>53</sup>, o al massimo 15 cifre contate
+  dalla prima che non è 0;
+- il valore non richiede più decimali di quelli scritti dal modello: `2145.10` dà `4500.00`, e un
+  valore fittizio il cui valore richiede due decimali, scritto con uno, resta;
+- il numero non è il numero di un altro valore fittizio della conversazione;
+- è il valore fittizio di un valore mostrato alla conversazione: un valore fittizio esatto, le cifre
+  di un numero di telefono o di un numero di carta, o un importo della modalità dati rigorosa per il
+  suo valore.
+
+| Il modello ha scritto | Il suo valore fittizio | Lo strumento riceve | Perché |
+| --- | --- | --- | --- |
+| `2145.1`, `2145.10` | `2145.1`, per `4500.00` | `4500.0`, `4500.00` | i decimali del modello |
+| `2145` | `2145.1` | `2145`, segnalato `number` | troncato |
+| `2.1451e3`, `-2145.1` | `2145.1` | lo stesso, segnalato `ambiguous` | un esponente, in uno stream; un segno |
+| `214.5` per `850.0`; `944` per `120` | lo stesso | lo stesso, segnalato `ambiguous` | sotto le 4 cifre |
+| `393136976854`, `3136976854` | `+39 313 697 6854` | `393389140233`, `3389140233` | le cifre di un numero di telefono |
+| `698765432` | `06 9876 5432` | lo stesso, segnalato `ambiguous` | ha perso lo 0 iniziale |
+| `4916338506012748` | `4916 3385 0601 2748` | le cifre del numero di carta | le cifre di un numero di carta |
+| `6011555544443333114` | `6011 5555 4444 3333 114` | lo stesso, segnalato `ambiguous` | oltre 2<sup>53</sup> |
+
+Una chiamata che arriva come oggetto, come in una risposta intera della Messages API di Anthropic o in
+qualsiasi risposta dell'API di Gemini, e l'input di uno strumento in Claude Code, vengono letti da un
+lettore JSON prima che Latet ne veda i numeri: lì `2.1451e3` arriva a Latet come `2145.1` e torna, e
+il `2145.10` del modello torna come `4500.0`, lo stesso importo con i decimali che il lettore ha
+tenuto. L'output JSON di uno strumento che dà una chiave due volte viene riscritto
+([che cosa è protetto e che cosa no](../protection-scope/#non-protetto)), con i numeri come li scrive
+Python: dove il valore richiede più decimali di quelli scritti lì (`2145.1` per il valore fittizio
+`2145.10` di `4500.05`), una chiamata che copia il numero lascia allo strumento il valore fittizio,
+segnalato.
+
+Dove i numeri non vengono rimessi a posto, un valore fittizio scritto come numero JSON resta il
+valore fittizio, segnalato, come in Latet 0.18: con l'API di Gemini quando una richiesta chiede gli
+argomenti in streaming a pezzi (`streamFunctionCallArguments`), i cui pezzi passano come sono
+arrivati; con una chiave dell'API per le applicazioni il cui token serve agenti attraverso il gateway,
+perché la cassaforte di una chiave API non marca nulla; e in Claude Code con un plugin precedente alla
+0.19.0 (una sessione rimasta aperta durante un aggiornamento mantiene il plugin con cui è partita:
+riavviala), o con un daemon precedente alla 0.19.0. Ogni numero viene anche letto come il resto della
+risposta, quindi un conteggio le cui cifre sono la fine di un valore fittizio può essere segnalato
+`digits`.
+
+Un numero di telefono o un numero di carta che l'output di uno strumento scrive come numero intero con
+il punto decimale (`3389140233.0`) o con un meno viene mascherato con le cifre del suo valore fittizio
+scritte allo stesso modo; una chiamata che lo copia lascia allo strumento il valore fittizio,
+segnalato `ambiguous`.
+
+**In Claude Code.** L'hook del plugin scrive nell'input dello strumento ogni numero che il daemon
+rimette a posto, e nega la chiamata dove non si rilegge come lo stesso numero. Claude Code conserva
+nella conversazione la chiamata come l'ha scritta il modello, e rimanda al modello quella, mai il
+numero che ha ricevuto lo strumento: è stato verificato con Claude Code 2.1.350 nella conversazione
+dal vivo, con `--resume` e `--continue`, nella richiesta di una compattazione, in un subagente e nella
+trascrizione della sessione, e il controllo quotidiano di Latet esegue allo stesso modo l'ultima
+versione di Claude Code. L'hook lo verifica anche a ogni turno: quando una copia di una chiamata in cui
+ha scritto un numero contiene un numero diverso da quello del modello, ferma la richiesta. La chiamata
+resta nella conversazione, quindi il messaggio dice di iniziarne una nuova con `/clear`, e l'hook non
+rimette a posto più nessun numero per il resto di quella sessione di Claude Code. Non ne rimette a
+posto nemmeno in una chiamata senza ID, né dopo 2.000 chiamate con numeri rimessi a posto in uno
+stesso processo di Claude Code. Ciò che l'hook non vede: la richiesta che invia una compattazione e,
+in una sessione ripresa in un nuovo processo, le chiamate di quello vecchio. Il controllo quotidiano
+esegue la riga di comando di Claude Code, non le sue estensioni per IDE, Claude Desktop o una sessione
+con accesso a Claude, e il controllo finale del daemon legge un importo della modalità dati rigorosa
+come un non segreto: non fermerebbe un importo che Claude Code abbia rimandato in chiaro.
 
 ## Nella dashboard
 

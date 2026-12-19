@@ -350,15 +350,18 @@ En Claude Code, un mensaje como este detiene todas las peticiones de una convers
 ```text
 Latet stopped this request before it left your machine: this conversation already held values in
 clear before Latet checked it (PASSWORD (user text), EMAIL (tool result)). It began before Latet
-was on, or was resumed from then, and every request sends that history again. Start a new
-conversation with /clear: from there everything is masked as it comes in. Nothing was sent.
+was on, or was resumed from then or with another base URL, and every request sends that history
+again. Start a new conversation with /clear: from there everything is masked as it comes in.
+Nothing was sent.
 ```
 
 La conversación empezó antes de que Latet estuviera activo, o has retomado una de entonces
 (`claude --resume`): sus primeros mensajes, tu CLAUDE.md y la salida de sus herramientas entraron en
 el historial en claro. Claude Code envía todo el historial con cada petición, así que cada una vuelve
 a llevar esos valores, y Latet no puede saber que ya habían salido. En el panel, estas peticiones
-llevan el indicador *Del historial*.
+llevan el indicador *Del historial*. La misma parada llega cuando retomas una conversación con otra
+URL base, por ejemplo de un modelo local a un proveedor en la nube: su historial contiene valores en
+claro que solo recibió el primer proveedor, y el nuevo los recibiría en claro.
 
 Empieza una conversación nueva con `/clear`, o una sesión nueva, con Latet activo. A partir de ahí,
 todo se enmascara según entra.

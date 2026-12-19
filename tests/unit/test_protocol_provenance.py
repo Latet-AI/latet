@@ -53,7 +53,7 @@ def _occupied(monkeypatch):
         mediator.close()
 
 
-def _staged(label, *, text=False, remember=lambda m, r: None):
+def _staged(label, *, text=False, remember=lambda m, r, *_: None):
     """Use actual SSE rewriting/staging, then transfer only its records at the prototype's admission boundary."""
     transform = SSETransform("chat", _context(remember), None, lambda rid: None)
     if text:
@@ -116,20 +116,20 @@ def test_epc_batch_limit_is_independent_of_bytes_and_other_mediators(monkeypatch
     with _occupied(monkeypatch) as (_, owner, submitted, _):
         sent = []
         for index in range(2):
-            assert _emit(owner, _Records([], [str(index)], lambda m, r: None, lambda rid: None), b"ok", sent)
+            assert _emit(owner, _Records([], [str(index)], lambda m, r, *_: None, lambda rid: None), b"ok", sent)
         assert len(submitted) == 2
         other = _mediator()
         seen = []
         try:
             independent = _AcceptedProvenance(other.executor)
-            future = independent.submit(_Records([], ["independent"], lambda m, r: None, seen.append))
+            future = independent.submit(_Records([], ["independent"], lambda m, r, *_: None, seen.append))
             assert future is not None
             future.result(timeout=5)
             assert seen == ["independent"]
             independent.close()
         finally:
             other.close()
-        rejected = _Records([], ["excess"], lambda m, r: None, lambda rid: None)
+        rejected = _Records([], ["excess"], lambda m, r, *_: None, lambda rid: None)
         assert _emit(owner, rejected, b"bad", sent) is None, "a third tiny batch bypassed the independent batch cap"
         assert len(submitted) == 2 and sent == [b"ok", b"ok"] and not rejected.named
 
@@ -140,12 +140,12 @@ def test_epc_running_records_occupy_capacity_until_the_worker_finishes(monkeypat
     entered, release = threading.Event(), threading.Event()
     owner = _AcceptedProvenance(mediator.executor)
 
-    def remember(masked, restored):
+    def remember(masked, restored, ids, places):
         entered.set()
         assert release.wait(5)
 
-    a = _Records([("masked", "restored")], [], remember, lambda rid: None)
-    b = _Records([("next", "next-restored")], [], lambda m, r: None, lambda rid: None)
+    a = _Records([("masked", "restored", (), ())], [], remember, lambda rid: None)
+    b = _Records([("next", "next-restored", (), ())], [], lambda m, r, *_: None, lambda rid: None)
     monkeypatch.setattr(provenance, "MAX_ACCEPTED_BYTES", a.byte_size + b.byte_size - 1 if limit == "bytes" else 4096)
     monkeypatch.setattr(provenance, "MAX_ACCEPTED_BATCHES", 256 if limit == "bytes" else 1)
     try:
@@ -165,14 +165,14 @@ def test_epc_byte_admission_counts_utf8_before_output_without_encoded_copies(mon
     with _occupied(monkeypatch) as (_, owner, submitted, _):
         if kind == "pair":
             records = _Records(
-                [("\N{GREEK SMALL LETTER ALPHA}", "\N{GREEK SMALL LETTER BETA}")],
+                [("\N{GREEK SMALL LETTER ALPHA}", "\N{GREEK SMALL LETTER BETA}", (), ())],
                 [],
-                lambda m, r: None,
+                lambda m, r, *_: None,
                 lambda rid: None,
             )
             cap = provenance._BATCH_BYTES + provenance._PAIR_BYTES + 3  # the two source strings need four UTF-8 bytes
         else:
-            records = _Records([], ["\N{GREEK CAPITAL LETTER OMEGA}"], lambda m, r: None, lambda rid: None)
+            records = _Records([], ["\N{GREEK CAPITAL LETTER OMEGA}"], lambda m, r, *_: None, lambda rid: None)
             cap = provenance._BATCH_BYTES + provenance._NAME_BYTES + 1  # this response ID needs two UTF-8 bytes
         monkeypatch.setattr(provenance, "MAX_ACCEPTED_BYTES", cap)
         sent = []
@@ -182,7 +182,7 @@ def test_epc_byte_admission_counts_utf8_before_output_without_encoded_copies(mon
 def test_epc_jobs_detach_records_without_output_or_live_stream_and_cannot_clear_next_batch(monkeypatch):
     with _occupied(monkeypatch) as (mediator, owner, submitted, release):
         recorded = []
-        a, records, output = _staged("-A", remember=lambda m, r: recorded.append((m, r)))
+        a, records, output = _staged("-A", remember=lambda m, r, *_: recorded.append((m, r)))
         weak = weakref.ref(a)
         weak_work, weak_stream = weakref.ref(a._work), weakref.ref(a.rewriter)
         sent = []
@@ -211,7 +211,7 @@ def test_epc_jobs_detach_records_without_output_or_live_stream_and_cannot_clear_
 def test_epc_enqueue_happens_before_output_and_the_same_executor_next_request(monkeypatch):
     with _occupied(monkeypatch) as (mediator, owner, submitted, release):
         order = []
-        _, records, output = _staged("-A", remember=lambda m, r: order.append("record-attempt"))
+        _, records, output = _staged("-A", remember=lambda m, r, *_: order.append("record-attempt"))
         sent = []
         future = _emit(owner, records, output, sent)
         assert future is not None and sent == [output] and len(submitted) == 1
@@ -283,7 +283,7 @@ def test_epc_after_acceptance_cancellation_keeps_exact_payload_ownership(monkeyp
     with _occupied(monkeypatch) as (mediator, owner, _, release_engine):
         entered, finish = threading.Event(), threading.Event()
 
-        def remember(masked, restored):
+        def remember(masked, restored, ids, places):
             entered.set()
             assert finish.wait(5)
 
@@ -298,7 +298,7 @@ def test_epc_after_acceptance_cancellation_keeps_exact_payload_ownership(monkeyp
                 assert not owner.cancel(future) and records.remembered
                 monkeypatch.setattr(provenance, "MAX_ACCEPTED_BYTES", records.byte_size)
                 sent_later = []
-                later = _Records([], ["later"], lambda m, r: None, lambda rid: None)
+                later = _Records([], ["later"], lambda m, r, *_: None, lambda rid: None)
                 assert _emit(owner, later, b"bad", sent_later) is None and sent_later == [], (
                     "losing cancellation released capacity still owned by the running recorder"
                 )
@@ -354,10 +354,10 @@ def test_epc_repeated_store_errors_are_observed_with_one_fixed_diagnostic(caplog
     executor = _ManualExecutor()
     owner = _AcceptedProvenance(executor)
 
-    def fail(masked, restored):
+    def fail(masked, restored, ids, places):
         raise RuntimeError("never-log-this-record-sentinel")
 
-    records = [_Records([("masked", "restored")], [], fail, lambda rid: None) for _ in range(2)]
+    records = [_Records([("masked", "restored", (), ())], [], fail, lambda rid: None) for _ in range(2)]
     for record in records:
         owner.submit(record)
     futures = [executor.run(), executor.run()]
@@ -381,11 +381,13 @@ def test_epc_terminal_cleanup_submission_failure_and_fixed_exception_observation
     else:
         owner = _AcceptedProvenance(executor)
 
-    def remember(masked, restored):
+    def remember(masked, restored, ids, places):
         if outcome == "store-error":
             raise RuntimeError("record-private-sentinel")
 
-    records = _Records([("masked-private", "restored-private")], ["response-private"], remember, lambda rid: None)
+    records = _Records(
+        [("masked-private", "restored-private", (), ())], ["response-private"], remember, lambda rid: None
+    )
     if outcome == "submit-error":
         executor.reject = True
     if outcome == "closed":
@@ -422,11 +424,11 @@ def test_epc_mediator_shutdown_discards_only_confirmed_queued_records(monkeypatc
     with _occupied(monkeypatch) as (mediator, owner, _, release_engine):
         entered, finish = threading.Event(), threading.Event()
 
-        def remember(masked, restored):
+        def remember(masked, restored, ids, places):
             entered.set()
             assert finish.wait(5)
 
-        records = _Records([("masked", "restored")], [], remember, lambda rid: None)
+        records = _Records([("masked", "restored", (), ())], [], remember, lambda rid: None)
         future = owner.submit(records)
         assert future is not None
         try:
@@ -442,7 +444,7 @@ def test_epc_mediator_shutdown_discards_only_confirmed_queued_records(monkeypatc
             release_engine.set()
             mediator.executor.submit(lambda: None).result(timeout=5)
             assert not records.remembered and owner.held_bytes == 0 and owner.pending_batches == 0
-            later = _Records([], ["late"], lambda m, r: None, lambda rid: None)
+            later = _Records([], ["late"], lambda m, r, *_: None, lambda rid: None)
             with pytest.raises(ResponseError):
                 owner.submit(later)
         finally:
@@ -464,7 +466,7 @@ def test_epc_close_during_completion_registration_clears_once_without_waiting(mo
             return original_add(future, callback)
 
         monkeypatch.setattr(Future, "add_done_callback", paused)
-        records = _Records([("masked", "restored")], [], lambda m, r: None, lambda rid: None)
+        records = _Records([("masked", "restored", (), ())], [], lambda m, r, *_: None, lambda rid: None)
 
         def submit():
             try:
@@ -484,7 +486,7 @@ def test_epc_close_during_completion_registration_clears_once_without_waiting(mo
             assert not control.is_alive() and errors == []
             assert not owner.pending and owner.held_bytes == 0 and owner.pending_batches == 0
             with pytest.raises(ResponseError):
-                owner.submit(_Records([], ["late"], lambda m, r: None, lambda rid: None))
+                owner.submit(_Records([], ["late"], lambda m, r, *_: None, lambda rid: None))
         finally:
             registered.set()
             control.join(timeout=5)
@@ -517,6 +519,46 @@ def test_epc_text_provenance_is_bounded_before_new_staging_not_only_queue_admiss
     assert not remembered and not transform._work.pending and not transform.rewriter.channels
 
 
+def _said_in_one_stream(transform, said):
+    """The batches of a chat stream whose text is ``said``, then its end, read and restored event by event."""
+    batches = []
+    for chunk in (
+        {"choices": [{"index": 0, "delta": {"content": said}}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+    ):
+        for read in transform._read(_wire("chat", chunk)):
+            assert not isinstance(read, bytes)
+            batches.append(transform._events(read))
+    return batches
+
+
+def test_a_value_put_back_again_and_again_on_a_line_waits_to_be_remembered_once(monkeypatch):
+    """Task 16A's fix round 1 (``test_restore_off_the_loop``'s stream of megabytes, small): a stream's text that puts
+    one value back a thousand times on one line held a place and an id for each while it waited to be remembered, and
+    their charge took it past what a stream may hold (``MAX_DECODED``): stopped. It holds them as the records read
+    them (``placed_once``): one place, one id, its two forms; it is restored and remembered whole."""
+    monkeypatch.setattr("latet.protocols.sse.MAX_DECODED", 64 * 1024)
+    transform = SSETransform("chat", _context(), None, lambda rid: None)
+    said = " ".join([FAKE] * 1000)
+    records = [record for batch in _said_in_one_stream(transform, said) for record in batch.remembered]
+    # The event's text, and the answer's text once it ends: here the same.
+    assert records and set(records) == {(said, " ".join([ORIGINAL] * 1000), ("owner-id",), ((0, len(ORIGINAL)),))}
+
+
+def test_values_put_back_on_many_lines_each_still_count_while_they_wait(monkeypatch):
+    """What the records read is still held, and counted: a value put back on each of 600 lines holds a place on each,
+    and their charge with the text's two forms is past what a stream may hold: stopped, as before, the error naming no
+    value. Its two forms alone would fit."""
+    monkeypatch.setattr("latet.protocols.sse.MAX_DECODED", 64 * 1024)
+    transform = SSETransform("chat", _context(), None, lambda rid: None)
+    said = "\n".join([f"to {FAKE}"] * 600)
+    assert 2 * len(said) < 64 * 1024
+    with pytest.raises(ResponseError) as stopped:
+        _said_in_one_stream(transform, said)
+    assert FAKE not in str(stopped.value) and ORIGINAL not in str(stopped.value)
+    assert not transform._work.pending
+
+
 def test_epc_delayed_record_is_an_eventual_miss_on_the_separate_bridge_executor(monkeypatch):
     with _occupied(monkeypatch) as (mediator, owner, _, release):
         engine = mediator.engine
@@ -526,7 +568,7 @@ def test_epc_delayed_record_is_an_eventual_miss_on_the_separate_bridge_executor(
         restored = f"model wrote to {ORIGINAL}"
         key = session.key
         records = _Records(
-            [(masked, restored)],
+            [(masked, restored, (), ())],
             ["epc-response"],
             engine.remember_model_output,
             lambda rid: engine.conversations.name(rid, key),

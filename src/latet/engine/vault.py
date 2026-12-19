@@ -5,7 +5,8 @@ cache of a function plus rare collision counters. Entries can be persisted throu
 ``on_insert`` keeps a new entity and answers None, or the entity of the same value another process
 kept first (used in its place); it raises FakeTaken when the fake is another value's. ``on_replace``
 keeps a new fake in place of an entry's old one, at load (``Vault.__init__``), and answers as
-``on_insert`` does.
+``on_insert`` does. ``on_mark`` keeps the marks of entries whose value was given back to an agent
+(``Vault.mark``), and answers the ids it marked.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import hmac
 import logging
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING
@@ -41,6 +42,7 @@ from latet.engine.loose import (
     number_like,
     windows,
 )
+from latet.engine.marks import PENDING_MOST, Marked, Marks, marked
 from latet.engine.modules import AGAIN, kept
 from latet.engine.response_guard import safe_text
 from latet.engine.surrogates.data.names import NAME_EDGES, PUBLIC_MAIL_DOMAINS
@@ -69,6 +71,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _MAX_ATTEMPTS = 16  # fakes drawn in each form of a value's (``Vault._draws``) before the next, wider one
+COMPILE_TRIES = 3  # compiles of the marks' automata whose marks moved meanwhile, made again on them (``compile_marks``)
 _MAX_GROWTH = 4  # characters a value of a structure's fake may gain when its shape has no free one left
 # Fakes a store may refuse for one value (FakeTaken: another process gave them first), each a round trip to it on a
 # server: past them the value fails as it did when it had 16 fakes to try (80, those of a value of a structure). The
@@ -150,6 +153,32 @@ class FakeTaken(Exception):
 
 class EntryGone(Exception):
     """The value's entry is no longer in the store (another process forgot it meanwhile): the vault forgets it too."""
+
+
+class MarkFailed(Exception):
+    """The marks of values given back to an agent could not be written: the store did not answer. The vault holds
+    none of them as marked, and the answer that would give them back stops before they go out. Its words name how
+    many values and the store's error by its type alone, never a value nor a fake."""
+
+
+def _unheld_read(read: Callable[[list[str]], dict[str, Entity]], ids: list[str]) -> dict[str, Entity]:
+    """The entries of ``ids`` memory does not hold, as ``read`` (``Vault._marks_unheld``) reads them; ``MarkFailed``
+    where they cannot be, its error named by its type alone."""
+    try:
+        return read(ids)
+    except Exception as error:
+        raise MarkFailed(
+            f"the entries of {len(ids)} values to mark could not be read ({type(error).__name__})"
+        ) from None
+
+
+def _marks_written(on_mark: Callable[[Sequence[str]], list[str]], ids: list[str]) -> set[str]:
+    """The ids of ``ids`` the store marked (``Vault.mark``'s ``on_mark``); ``MarkFailed`` when it does not answer, its
+    error named by its type alone: a driver's words can quote what it was given."""
+    try:
+        return set(on_mark(ids))
+    except Exception as error:
+        raise MarkFailed(f"the marks of {len(ids)} values could not be written ({type(error).__name__})") from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -407,17 +436,56 @@ class Vault:
         on_rule: Callable[[Entity], None] | None = None,
         on_learn: Callable[[Entity], None] | None = None,
         on_replace: Callable[[Entity, Entity], Entity | None] | None = None,
+        on_mark: Callable[[Sequence[str]], list[str]] | None = None,
+        marked: Iterable[str] = (),
+        marks_on: bool = True,
     ) -> None:
         keys = derive_keys(root_key)
         self._k_id = keys["id"]
         self._k_sur = keys["surrogate"]
         self.cache_key = keys["cache"]
         self._lock = threading.RLock()
+        # The entries whose value was given back to an agent (``mark``), by id: those it holds of the ids ``marked``
+        # read at the start, and those marked since, each kept through ``on_mark`` first (none: in memory alone). A
+        # mark is no change of an entry: it moves ``marks_count``, never ``version``, so that nothing masked or
+        # restored before is made again for it. ``marks_on``: whether it marks at all (not an API key's vault, whose
+        # applications hold both texts).
+        self._on_mark = on_mark
+        self.marks_on = marks_on
+        self._marked: set[str] = set()
+        # The entries a mark is being written and held for (``mark``), not marked yet: each is marked (``_marked``)
+        # once its reading is held, so that another answer that gives back the same value waits for that mark instead
+        # of going on before its reading is (0.19.0's security review, Important 2). A forget meanwhile takes it out.
+        self._marking: set[str] = set()
+        # The readings of its marked entries (``engine.marks``): what a text is read for by the last step of a masking.
+        # Replaced whole under the lock (``mark``, ``forget``, ``marks_caught_up``, an entry read anew), read with no
+        # lock: the engine's thread reads one while the marks' thread makes the next.
+        self.marks = Marks()
+        # The marked entries forgotten since ``marks`` dropped their readings: dropped at once, or at the end of a
+        # Forget of many (``forgetting``), so that each forget does not copy the readings again.
+        self._marks_out: list[str] = []
+        self._forgetting = 0
+        # One mark's check, write and hold at a time, and no Forget's two parts, the vault's and the store's, in between
+        # (``forgetting``): taken before the vault's lock, never while it is held.
+        self._marks_lock = threading.Lock()
+        # Moved by each mark that added an entry, each forget of a marked one and each change of ``marks``: what is read
+        # by the marks (a text's last step) is keyed by it. Moved last, once the marks it names are held: a reader takes
+        # no lock and reads the count first, so that one that reads a new count reads the marks it names, and one that
+        # read the old count keeps what it read under a count no later reading asks (0.19.0's Task 16, fix round 2).
+        self.marks_count = 0
+        # The count of its store's marks it holds every mark up to (a server's: ``marks_caught_up``), its own included.
+        self.marks_read = 0
+        # While its marks are read (``marks_caught_up``): the ids it forgot meanwhile, whose marks read are not held.
+        self._unmarked_while: set[str] | None = None
         self._by_key: dict[tuple[str, str], Entity] = {}
         self._by_surrogate: dict[str, Entity] = {}
         self._by_reading: dict[str, Entity] = {}  # how a fake written in escapes reads (``fake_reading``)
         self._by_original: dict[str, Entity] = {}
         self._by_id: dict[str, Entity] = {}
+        # How many times an entity memory held under its id was replaced by another or let go of (under the lock, once
+        # it is): where it has not moved, each entity read from memory before is still the one it holds
+        # (``Engine._conversation_reads``). A value learnt anew moves the version, not this.
+        self.swaps = 0
         self._on_insert = on_insert
         self._on_rule = on_rule
         self._on_learn = on_learn
@@ -460,6 +528,13 @@ class Vault:
             # the text the model reads: drawn again at load, and kept in the store in its place.
             for entity in [e for e in self._by_key.values() if _shows(e.surrogate, e.original)]:
                 self._redraw(entity, on_replace)
+        if marks_on:  # a mark of an entry it does not hold (one that does not open, gone meanwhile) is not held
+            # In the order they were marked (``Store.load_marks``): of several entries of one number, the one marked
+            # first is found first (design section 4).
+            held = [entity_id for entity_id in dict.fromkeys(marked) if entity_id in self._by_id]
+            self._marked.update(held)
+            # Read whole, its automata compiled, at the start: off the event loop, as the vault is made.
+            self.marks = Marks().plus(self._marks_readings(held)).compiled(self._marks_extra_most())
 
     # --- lookups ---------------------------------------------------------------------------------
 
@@ -688,8 +763,10 @@ class Vault:
 
     def forget(self, entity_id: str) -> Entity | None:
         """Drop an entity: its surrogate is no longer restored, and its original no longer known. Its fake's loose keys
-        are retired (``_retire_loose``): no new fake takes one, and the fake regrouped is restored as nobody's."""
+        are retired (``_retire_loose``): no new fake takes one, and the fake regrouped is restored as nobody's. Its mark
+        goes with it, under the same lock a mark is held under (``mark``): the value met again is no marked one."""
         with self._lock:
+            self._unmarked(entity_id)  # held in memory or not
             entity = self._by_id.get(entity_id)
             if entity is None:
                 return None
@@ -733,13 +810,14 @@ class Vault:
         self._touch((entity.etype, entity.original))
         if known is not None:
             self._touch((known.etype, known.original))
+        self._marks_read_anew(entity)
         self._keyed((entity.etype, entity.original), entity)
         self._by_surrogate[entity.surrogate] = entity
         self._read_as(entity, True)
         first = self._by_original.get(entity.original)
         if first is None or first is known:  # another type's entity of the same value stays: its sighting was first
             self._by_original[entity.original] = entity
-        self._by_id[entity.id] = entity
+        self._held_in_place(entity)
         if known is not None:
             if self._by_key.get((known.etype, known.original)) is known:
                 self._keyed((known.etype, known.original), None)
@@ -748,6 +826,299 @@ class Vault:
             self._read_as(known, False)
             if self._by_original.get(known.original) is known:
                 del self._by_original[known.original]
+
+    # --- marks -----------------------------------------------------------------------------------
+
+    def mark(self, ids: Collection[str]) -> list[str]:
+        """Mark the entries of ``ids`` as given back to an agent: those it holds and had not marked yet are kept through
+        ``on_mark`` first, in one call, then held, under the vault's lock, where the store marked them and the vault
+        still holds them. The three steps hold the marks' own lock, which a Forget of both the vault and its store
+        holds too (``forgetting``): such a Forget falls wholly before a mark or wholly after it, and a value forgotten,
+        then learnt again (the same id), is never marked by a write that began before. A Forget that does not wait
+        (another process's) leaves no mark either: the store marks only the entries it has, and the vault drops a mark
+        as it forgets (``forget``). Answers the ids of ``ids`` it holds as marked once done, in their order, those
+        marked before included; none where its marks are off (``marks_on``). Raises ``MarkFailed`` when the store does
+        not answer: no mark is held for any of them. Never called with the vault's lock held, nor from ``on_mark``.
+        The readings of the new marks are held (``marks``), then the entries marked (``is_marked``: until then another
+        answer that gives back one of them calls this too, and waits for the marks' lock), then the count moved, and
+        their automata left to ``compile_marks``. Those memory does not hold are read where a server's vault lets
+        entries go (``_marks_unheld``), each marked where it is of a kind that marks: an answer on the event loop
+        reads memory alone, and counts such a value as one that marks (``marking``; 0.19.0's security review, Minor
+        1). ``MarkFailed`` too where they cannot be read. Every other one asked and not marked is written, also one
+        memory lets go of meanwhile (the store marks only the entries it holds), and one the store marked that memory
+        no longer holds is read back from the store and marked here too (0.19.0's final review, N1)."""
+        if not self.marks_on:
+            return []
+        asked = list(dict.fromkeys(ids))
+        with self._marks_lock:
+            with self._lock:
+                marking = [entity_id for entity_id in asked if entity_id not in self._marked]
+                unheld = [entity_id for entity_id in marking if entity_id not in self._by_id]
+                self._marking.update(marking)  # a forget meanwhile takes one out (``_unmarked``)
+            try:
+                read = _unheld_read(self._marks_unheld, unheld) if unheld else {}
+                with self._lock:
+                    # One memory did not hold, where the store read it (of a kind that marks); and one it held, also
+                    # where a trim let it go during that read: the store's write decides whether its entry is there.
+                    # One forgotten meanwhile is no longer being marked.
+                    unread = set(unheld).difference(read)
+                    new = [entity_id for entity_id in marking if entity_id in self._marking and entity_id not in unread]
+                if new:
+                    self._marks_written_and_held(new, read)
+            finally:
+                with self._lock:
+                    self._marking.difference_update(marking)
+            return [entity_id for entity_id in asked if entity_id in self._marked]
+
+    def _marks_written_and_held(self, new: list[str], read: Mapping[str, Entity]) -> None:
+        """``mark``'s write of ``new`` and its hold, under the marks' own lock, ``new`` among those being marked
+        (``_marking``); ``read``, those of them memory did not hold, as the store holds them (``_marks_unheld``)."""
+        # Off the vault's lock: masking goes on while the store writes (a server's is a network away).
+        written = set(new) if self._on_mark is None else _marks_written(self._on_mark, new)
+        asked_back: set[str] = set()
+        while True:
+            with self._lock:
+                # One the store marked that memory let go of since (a server's trim, its conversation's hold lapsed),
+                # neither read before nor forgotten meanwhile: read back from the store, once, to be held here too.
+                back = [
+                    entity_id
+                    for entity_id in new
+                    if entity_id in written
+                    and entity_id not in self._by_id
+                    and entity_id not in read
+                    and entity_id not in asked_back
+                    and entity_id in self._marking
+                ]
+                if not back:
+                    # Those of one write by their ids, as the stores read them again (``load_marks``,
+                    # ``marks_since``): of several entries of one number, the one found first is the same here, after a
+                    # restart and on another instance. One forgotten meanwhile is no longer being marked.
+                    added = sorted(
+                        entity_id
+                        for entity_id in new
+                        if entity_id in written
+                        and (entity_id in self._by_id or entity_id in read)
+                        and entity_id in self._marking
+                        and entity_id not in self._marked
+                    )
+                    held = {
+                        entity_id: entity if (entity := self._by_id.get(entity_id)) is not None else read[entity_id]
+                        for entity_id in added
+                    }
+                    every = all(entity_id in self._marked or entity_id in held for entity_id in written)
+                    break
+            asked_back.update(back)
+            read = {**read, **_unheld_read(self._marks_unheld, back)}
+        if held:  # its phrases found by ``str.find`` until ``compile_marks``, off the answer's path
+            self._marks_read([found for entity in held.values() if (found := marked(entity)) is not None])
+        if added:
+            with self._lock:
+                # Marked once their readings are held, those forgotten meanwhile left out; one read anew meanwhile
+                # (another process's version of it, a fake drawn again) read again now that it is marked.
+                now = [entity_id for entity_id in added if entity_id in self._marking]
+                self._marked.update(now)
+                for entity_id in now:
+                    entity = self._by_id.get(entity_id)
+                    if entity is not None and entity is not held[entity_id]:
+                        self._marks_read_anew(entity)
+                self.marks_count += 1  # last: once their readings are held and they are marked (``marks_count``)
+        self._marks_held(every)
+
+    def _marks_held(self, every: bool) -> None:
+        """After ``mark``'s write and hold, under the marks' own lock: ``every``, whether it holds each entry the store
+        marked (one let go of from memory meanwhile is marked there and not here). A server's vault keeps the count
+        it committed only then (``StoredVault``); here, nothing."""
+
+    @contextlib.contextmanager
+    def forgetting(self, *, then_compile: bool = True) -> Iterator[None]:
+        """While it is open, no mark is checked, written or held (``mark``): a Forget of values from this vault and from
+        its store, both done inside it (``Runtime.forget``), falls wholly before a mark or wholly after it. A mark held
+        before goes with the entry, from memory (``forget``) and from the store; the same value learnt again after it
+        is no marked one. Entered before the vault's lock, never while it is held, nor from ``on_mark``: ``mark`` holds
+        it while it takes the vault's lock and calls ``on_mark``. At its end the readings of the marked entries it
+        forgot go, then the parts of the automata that held one of their terms are compiled again (``compile_marks``),
+        after the marks' lock, so that a mark does not wait for it: every Forget runs on a thread of its own
+        (``Runtime.forget``, ``forget_all``, a space's ``_forget``), never on the event loop. ``then_compile`` False:
+        the compile is left to the caller, which runs it once its own lock is let go of (``Runtime.forget``: a save of
+        the settings waits for the runtime's lock, never for the parts compiled again)."""
+        with self._marks_lock:
+            with self._lock:
+                self._forgetting += 1
+            try:
+                yield
+            finally:
+                with self._lock:
+                    self._forgetting -= 1
+                    if not self._forgetting:
+                        self._marks_dropped()
+        if then_compile:
+            self.compile_marks()
+
+    def is_marked(self, entity_id: str) -> bool:
+        """Whether the entry of ``entity_id`` is marked as given back to an agent (``mark``). Read with no lock, as the
+        other lookups are."""
+        return entity_id in self._marked
+
+    def marks_caught_up(self, since: Callable[[int], tuple[int, list[str], bool]]) -> int:
+        """The marks another process committed past the count this vault read them up to (``marks_read``), read
+        through ``since`` (a server's store's ``marks_since``) and held, an entry out of memory too: a mark names an
+        entry the store holds, and one this vault learns later is marked already. Answered whole (a forget elsewhere
+        took its entry's mark with it, or none was read yet), they are its marks from then on, every other one
+        dropped. Under the marks' own lock, which ``mark`` and a Forget of the vault and its store (``forgetting``)
+        hold too: none of them falls between the read and the hold, so that a mark read before a Forget here is
+        dropped by it, never held after it. A forget that holds no lock of the marks (a value put out by one learnt,
+        ``spaces._learned``) is remembered while they are read (``_unmarked``): no mark of its entry is held then, nor
+        when the same value was learnt again meanwhile, under the same id. Whether the vault holds an entry is not
+        asked: a mark of one not learnt yet, or out of memory, would be lost once its count was read past it.
+        ``marks_count`` moves when its marks changed. The count read, up to which it holds every mark (``marks_read``).
+        Raises what ``since`` raises, holding nothing new: a mark that cannot be read refuses the request, as a vault
+        that cannot be read does. Where its marks are off (``marks_on``), nothing is read. Never called with the vault's
+        lock held, nor from ``on_mark``."""
+        if not self.marks_on:
+            return self.marks_read
+        with self._marks_lock:
+            with self._lock:
+                self._unmarked_while = set()
+            try:
+                return self._marks_read_and_held(since)
+            finally:
+                with self._lock:
+                    self._unmarked_while = None
+
+    def _marks_read_and_held(self, since: Callable[[int], tuple[int, list[str], bool]]) -> int:
+        """``marks_caught_up``'s, under the marks' own lock: those of an entry forgotten while they were read
+        (``_unmarked_while``) are not held. Its snapshot may be older than the forget, which runs with no hold of the
+        marks' lock where it cannot wait for a store (``spaces._learned``, on the event loop too): the mark it read went
+        with the entry, also when the same value was learnt again since, under the same id. The count it read up to is
+        then not kept (``marks_read`` stays where it was): such a value marked again elsewhere within the read is read
+        again at the next refresh, never passed by its count (carried 112)."""
+        count, ids, whole = since(self.marks_read)
+        # The readings of those it holds none of, off the vault's lock (a server's vault reads those out of memory from
+        # its store, letting them go after): a mark whose reading cannot be read refuses the request, holding nothing.
+        known = self.marks
+        readings = self._marks_readings([entity_id for entity_id in dict.fromkeys(ids) if entity_id not in known])
+        with self._lock:
+            gone = self._unmarked_while or set()
+            passed = not gone.isdisjoint(ids)  # a mark read of an entry forgotten meanwhile: not held, read again
+            ids = [entity_id for entity_id in ids if entity_id not in gone]
+            held = set(ids) if whole else self._marked
+            new = [entity_id for entity_id in ids if entity_id not in self._marked]
+            marks = self.marks
+            dropped = [entity_id for entity_id in marks if entity_id not in held] if whole else []
+            if dropped:
+                marks = marks.minus(dropped)
+            fresh = set(new)
+            kept = [found for found in readings if found.entity_id in held or found.entity_id in fresh]  # read above
+            self.marks = marks.plus(kept)
+            # Marked once their readings are held (``mark``'s order: a lookup takes no lock).
+            if whole:
+                moved = held != self._marked
+                if moved:
+                    self._marked = held  # in one step: the lookups read it with no lock
+            else:
+                moved = bool(new)
+                self._marked.update(new)
+            if moved or dropped or kept:
+                self.marks_count += 1  # last: once the marks it names are held (``marks_count``)
+            if not passed:
+                self.marks_read = max(self.marks_read, count)
+            read = self.marks_read
+        if self.marks.pending >= PENDING_MOST:
+            self.compile_marks()  # another instance's many: a bounded compile, few are found by ``str.find`` meanwhile
+        return read
+
+    def _unmarked(self, entity_id: str) -> None:
+        """Under the vault's lock: the mark of ``entity_id`` dropped as its entry is forgotten (``forget``), and the id
+        remembered while the marks are read (``marks_caught_up``), so that a mark read before the forget is not held
+        after it."""
+        if self._unmarked_while is not None:
+            self._unmarked_while.add(entity_id)
+        self._marking.discard(entity_id)  # a mark being written for it is not held (``mark``)
+        moved = entity_id in self._marked
+        self._marked.discard(entity_id)
+        if entity_id in self.marks:
+            self._marks_out.append(entity_id)
+            if not self._forgetting:
+                self._marks_dropped()  # its reading dropped, then the count moved (``marks_count``)
+                return
+        if moved:  # in a Forget of many its reading is still held: the count moves again once it is dropped
+            self.marks_count += 1
+
+    def _marks_dropped(self) -> None:
+        """Under the vault's lock: the readings of the marked entries forgotten (``_unmarked``) out of ``marks``, in one
+        step."""
+        if self._marks_out:
+            self.marks = self.marks.minus(self._marks_out)
+            self._marks_out = []
+            self.marks_count += 1  # once the readings are dropped: at a forget, or at the end of a Forget of many
+
+    def _marks_unheld(self, ids: list[str]) -> dict[str, Entity]:
+        """``mark``'s entries of ``ids``, none in memory, read where memory does not hold every entry (``StoredVault``),
+        those of a kind that marks (``marks.marked``): none here, where memory holds every entry, and one it does not
+        hold is forgotten."""
+        return {}
+
+    def _marks_readings(self, ids: Sequence[str]) -> list[Marked]:
+        """The readings of the entries of ``ids`` (``marks.marked``), from memory: a server's vault reads those it
+        holds out of memory from its store (``StoredVault``). One of a kind never marked has none."""
+        found = []
+        for entity_id in ids:
+            entity = self._by_id.get(entity_id)
+            if entity is not None and (reading := marked(entity)) is not None:
+                found.append(reading)
+        return found
+
+    def _marks_read(self, readings: list[Marked]) -> None:
+        """``readings`` of entries being marked (``mark``), made off the vault's lock, held in ``marks`` under it:
+        those of entries no longer being marked meanwhile (a forget that does not wait for the marks' lock) left out."""
+        base = self.marks
+        made = base.plus(readings)
+        with self._lock:
+            if self.marks is not base:
+                made = self.marks.plus(readings)
+            self.marks = made.minus([found.entity_id for found in readings if found.entity_id not in self._marking])
+
+    def compile_marks(self) -> None:
+        """The automata of ``marks`` compiled (``Marks.compiled``: the terms waiting for a part, and the parts that hold
+        a term of an entry gone) off the vault's lock and with no lock of the marks, held where nothing changed them
+        meanwhile, else made again on them as they are now, ``COMPILE_TRIES`` times at most: a mark, a Forget that
+        does not wait or another instance's marks read during the compile would otherwise leave a forgotten value's
+        term in a part until another compile. A term not compiled is found all the same (``str.find``). Off the
+        answer's path: on the marks' thread after an answer goes on (``Mediator.compile_marks``), at the end of a Forget
+        (``forgetting``), at the start, and where a reading of another instance's marks leaves more than
+        ``PENDING_MOST`` terms waiting. Never on the event loop: a compile holds the GIL. One with nothing to do reads
+        nothing."""
+        for _ in range(COMPILE_TRIES):
+            base = self.marks
+            made = base.compiled(self._marks_extra_most())
+            if made is base:
+                return
+            with self._lock:
+                if self.marks is base:
+                    self.marks = made
+                    return
+
+    def _marks_extra_most(self) -> int | None:
+        """What the automata of its marks may take past RE2's ordinary budget (``Marks.compiled``): no bound on a
+        computer, the memory its person's own; a server's vault bounds it (``StoredVault``)."""
+        return None
+
+    def _marks_read_anew(self, entity: Entity) -> None:
+        """Under the lock: a marked entry in memory anew (another process's version of it, a fake drawn again, one
+        marked before this vault held it) read again where its reading changed (``marks.marked``), the count moved
+        then."""
+        if entity.id not in self._marked:
+            return
+        reading = marked(entity)
+        if reading is None:
+            if entity.id not in self.marks:
+                return
+            self.marks = self.marks.minus([entity.id])
+        elif reading != self.marks.get(entity.id):
+            self.marks = self.marks.plus([reading])  # one marked before this vault held its entry: held now
+        else:
+            return
+        self.marks_count += 1  # once the reading is held (``marks_count``)
 
     # --- loose keys ------------------------------------------------------------------------------
 
@@ -1033,7 +1404,7 @@ class Vault:
             self._by_reading[reading] = updated
         if self._by_original.get(entity.original) is entity:
             self._by_original[entity.original] = updated
-        self._by_id[entity.id] = updated
+        self._held_in_place(updated)
         if self._on_rule is not None:
             self._on_rule(updated)
         return updated
@@ -1180,7 +1551,15 @@ class Vault:
         self._by_surrogate[entity.surrogate] = entity
         self._read_as(entity, True)
         self._by_original.setdefault(entity.original, entity)
+        self._held_in_place(entity)
+        self._marks_read_anew(entity)
+
+    def _held_in_place(self, entity: Entity) -> None:
+        """``entity`` in memory under its id (under the lock); ``swaps`` moved after, where it replaced another."""
+        before = self._by_id.get(entity.id)
         self._by_id[entity.id] = entity
+        if before is not None and before is not entity:
+            self.swaps += 1
 
     def _moved(self) -> None:
         """The version moved (under the lock), and ``on_change`` told."""
@@ -1191,7 +1570,8 @@ class Vault:
     def _unindex(self, entity: Entity) -> None:
         """Take an entity out of every index, in memory only: nothing reaches the store."""
         self._touch((entity.etype, entity.original))
-        self._by_id.pop(entity.id, None)
+        if self._by_id.pop(entity.id, None) is not None:
+            self.swaps += 1  # after: a reading that saw it held counts it moved
         self._keyed((entity.etype, entity.original), None)
         if self._by_surrogate.get(entity.surrogate) is entity:
             del self._by_surrogate[entity.surrogate]

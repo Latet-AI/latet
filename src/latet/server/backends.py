@@ -2,15 +2,16 @@
 for what is shared and short-lived, sealed with the identity's root key (its AWS sessions with the master key), and the
 server's sign-ins, whose subject is the identity.
 
-A change the other instances must apply (a value kept, its rule, a value forgotten, the identity's settings) bumps a
-change count in PostgreSQL in its own transaction (the vault's, owner the identity's id; the settings', owner
-``<id>:settings``), and is announced on ``identity:<id>`` once committed: ``{"kind": "entity" | "rule" | "forgotten",
-"id", "from", "counter"}`` or ``{"kind": "settings", "from", "counter"}``, ``from`` naming the space that made it (its
-instance's id and its own) and ``counter`` the count. A message holds ids, kinds and counts, never a value: Valkey's
-readers see it. An announcement that Valkey fails is said in the log by its error's type, never raised into the change,
-which has taken effect: the other instances find it by the count (the beat's check, ``Spaces.check``). Every count the
-space's stores bump, told or not, is handed to ``counted`` with what it counts (``vault`` or ``settings``), so that the
-space knows which changes it applied itself.
+A change the other instances must apply (a value kept, its rule, a value forgotten, a value given back to an agent
+marked, the identity's settings) bumps a change count in PostgreSQL in its own transaction (the vault's, owner the
+identity's id; its marks', owner ``<id>:marks``; the settings', owner ``<id>:settings``), and is announced on
+``identity:<id>`` once committed: ``{"kind": "entity" | "rule" | "forgotten", "id", "from", "counter"}``, ``{"kind":
+"marks", "from", "counter"}`` or ``{"kind": "settings", "from", "counter"}``, ``from`` naming the space that made it
+(its instance's id and its own) and ``counter`` the count. A message holds ids, kinds and counts, never a value:
+Valkey's readers see it. An announcement that Valkey fails is said in the log by its error's type, never raised into
+the change, which has taken effect: the other instances find it by the count (the beat's check, ``Spaces.check``).
+Every count the space's stores bump, told or not, is handed to ``counted`` with what it counts (``vault``, ``marks`` or
+``settings``), so that the space knows which changes it applied itself.
 
 Who calls ``space_backends``: the thread that builds a space (it makes no round trip itself)."""
 
@@ -30,6 +31,7 @@ from latet.server.live import (
     ValkeyFeed,
     ValkeyGiven,
     ValkeySentBlocks,
+    forget_named,
     forget_shown,
 )
 from latet.server.queue import ValkeyApprovals
@@ -109,21 +111,24 @@ def vault_changes(server: Server, identity_id: str, source: str) -> Callable[[st
 
 def shown_forgotten(server: Server, identity_id: str, entity_ids: Sequence[str]) -> None:
     """The entries of values forgotten by themselves (an API key's, Task 11b) out of the identity's conversations in
-    Valkey (``live.forget_shown``: Ruling 11b-R1), once the forget committed. A failure is said in the log by its
-    error's type, never raised: the forget took effect, and the fields left go with their conversations, a week after
-    their last use at most, naming an entry the vault no longer holds."""
+    Valkey (``live.forget_shown``: Ruling 11b-R1), and the records of what the model wrote and the known lines that
+    name them (``live.forget_named``: nothing kept of the values, the owner's decision 10.3), once the forget
+    committed. A failure is said in the log by its error's type, never raised: the forget took effect, and the fields
+    and records left go with their conversations and their week, a week after their last use at most, naming an entry
+    the vault no longer holds (a record read past it, ``Engine._show_recalled``)."""
     if not entity_ids:
         return
-    try:
-        forget_shown(server.bus, identity_id, entity_ids)
-    except Exception as exc:  # it took effect: what is left expires with its conversations
-        log.warning(
-            "the conversations of %s still name %d entries forgotten (%s): they go with their conversations, a week "
-            "after their last use at most",
-            identity_id,
-            len(entity_ids),
-            type(exc).__name__,
-        )
+    for forget in (forget_shown, forget_named):  # each whatever the other met
+        try:
+            forget(server.bus, identity_id, entity_ids)
+        except Exception as exc:  # it took effect: what is left expires with its conversations
+            log.warning(
+                "the conversations of %s still name %d entries forgotten (%s): they go with their conversations, a "
+                "week after their last use at most",
+                identity_id,
+                len(entity_ids),
+                type(exc).__name__,
+            )
 
 
 def space_backends(
@@ -139,16 +144,16 @@ def space_backends(
 ) -> SpaceBackends:
     """The backends of ``identity_id``'s space, its stores sealed with ``root_key``. ``origin``: the space's name in
     what it announces (its instance's id when none is given); ``counted``: told every count its stores bump, with what
-    it counts (``vault`` or ``settings``); ``stale``: called when a save of its settings was refused as stale (outside
-    the save's transaction, under the runtime's lock: it hands the re-application over, it does not make it); ``kind``:
-    an API key's settings keep its approved own part (``PgSettings``); ``vault_limit``: the identity's own limit of
-    values (``Identity.vault_limit``), the server's when None."""
+    it counts (``vault``, ``marks`` or ``settings``); ``stale``: called when a save of its settings was refused as
+    stale (outside the save's transaction, under the runtime's lock: it hands the re-application over, it does not make
+    it); ``kind``: an API key's settings keep its approved own part (``PgSettings``); ``vault_limit``: the identity's
+    own limit of values (``Identity.vault_limit``), the server's when None."""
     source = origin or server.instance
     count = counted or (lambda _what, _counter: None)
     announce = announcer(server, identity_id)
 
-    def changed(what: str, entity_id: str | None, counter: int) -> None:  # the vault's
-        count("vault", counter)
+    def changed(what: str, entity_id: str | None, counter: int) -> None:  # the vault's, or its marks' (their own count)
+        count("marks" if what == "marks" else "vault", counter)
         announce({"kind": what, "id": entity_id, "from": source, "counter": counter})
 
     conversations = ValkeyConversations(server.bus, identity_id, root_key)

@@ -12,6 +12,144 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.19.0 (2026-12-19)
+
+Latet 0.19.0 gives a tool the real number where the model wrote a fake as a number in a tool call,
+and keeps a value it gave back from leaving in clear when it comes back in another text. On a server
+the tables change: read **Upgrading** at the end of this list before you upgrade one.
+
+- **A value given back stays masked where it comes back.** Strict data mode masks a value in its
+  table, JSON document or `key=value` pairs, and Latet puts the real value back when the model
+  writes its fake in an answer or a tool call. Up to 0.18.2 Latet knew such a value again only in
+  the exact text it had restored: it left in clear with a later request whenever it came back
+  otherwise, as in the model's answer with a line the agent added, an argument with a space added,
+  the same history after the daemon restarted, an answer stopped and then continued, a compaction's
+  summary, a sub-agent's prompt, a system prompt or a memory file, a file the agent wrote and read
+  again, or a tool repeating it in prose; on a server, also an answer not sent back within the hour.
+  Latet now marks each value it gives back, before the answer that holds it reaches the agent, and
+  looks for the marked values as the last step of masking each request, in a project that uses
+  strict data mode, field rules, or files and web addresses that count as data, and in a
+  conversation that was shown one of their values: a code or a phrase (`AFT-8659-3438`,
+  `HIV positive, refused the treatment`) wherever it comes back, in files and web results too; an
+  amount where the model writes it, and where a tool repeats it in a conversation that was shown it;
+  a whole number of 4 digits, a word or a date where the model writes it in such a conversation. The
+  same holds for the values of a field rule that masks, and of files and web addresses that count as
+  data. Phone numbers and card numbers put back as digits alone are looked for in every project.
+  What still leaves in clear: any other value given back, in a project without strict data mode,
+  field rules, or files and web addresses that count as data, in a conversation that was shown none
+  of their values; an amount you type, and the same amount after it; an amount or a whole number in
+  a file read in another conversation; a word or a date a tool repeats; a value a tool changed, such
+  as a total; and the other cases listed in [what stays in
+  clear](../concepts/production-data/#what-stays-in-clear). See [Once a value is given
+  back](../concepts/production-data/#once-a-value-is-given-back).
+- **The real number in a tool call.** A fake the model writes as a JSON number in a tool call comes
+  back as the value, so the tool gets `4500.0` where the model wrote `2145.1`. Since 0.18.0 such a
+  number stayed the fake and was reported. It comes back when it is written plainly with the fake's
+  sign, has 4 digits or more, keeps its value in a program that reads numbers as doubles, and needs
+  no more decimals than the model wrote; any other stays the fake and is reported, as a number cut
+  (`2145`), one of 3 digits, or a card number of 19 digits. On every protocol, streamed or whole,
+  through the gateway, and in Claude Code with the plugin; not where Gemini's API is asked for the
+  arguments streamed in pieces, nor for the agents an API key's token serves; there a phone number
+  or a card number that a tool repeats as digits alone stays as the tool wrote it. An amount of
+  strict data mode written with other separators in a tool call's string now comes back at any turn
+  of the conversation, not only at the turn that showed it. See [Numbers in a tool
+  call](../concepts/restoring-answers/#numbers-in-a-tool-call).
+- **Claude Code: the plugin puts numbers back too.** Claude Code 2.1.350 was seen to keep a tool call
+  as the model wrote it and to send that back, never the number the tool got: live, with `--resume`
+  and `--continue`, in a compaction's request, in a sub-agent and in the transcript. So the plugin's
+  hook writes the numbers the daemon puts back in the tool's input, and checks at each turn that
+  every copy of such a call still holds the model's number: one that holds another stops the request,
+  with words that say to start a new conversation with `/clear`, and the hook puts no number back
+  for the rest of that session. Latet checks the newest Claude Code this way every day. The plugin
+  puts numbers back only with a daemon of 0.19.0 or later, and a Claude Code session left open
+  through the upgrade keeps the plugin it started with: start it again. A tool call whose input
+  holds, as a JSON number, 16 digits that read as a card number now stops the request, in Claude
+  Desktop's Code tab too; in a string, such digits pass as before. What the hook cannot see,
+  and what the daily check does not run, are listed under [In Claude
+  Code](../concepts/restoring-answers/#numbers-in-a-tool-call).
+- **A request the plugin stops says why in the conversation.** When the Claude Code plugin stops a
+  request (a route around Latet, a copy of a tool call that holds another number, a value in clear,
+  a conversation from before Latet, a Latet server that failed or refused, a daemon that did not
+  answer), its words are now also the turn's text: `claude -p` prints them, and
+  `--output-format json` puts them in `result`, where such a run printed nothing before. The run
+  still exits with `0`, so a script tells a stopped request by its words. The conversation keeps the
+  words as the turn's answer, and a later request sends them with the history: they name no value.
+- **A text already sent counts as sent to its provider alone.** A text of yours or of a tool that a
+  conversation already sent leaves as it left, so that the provider's cache holds. What Latet kept of
+  it named no provider: a session moved from a local model to a cloud one sent the cloud provider, in
+  clear, a value Latet learnt since, of any kind that is no secret. The record now names the provider:
+  through the gateway, such a text is masked anew for another one, and in Claude Code a conversation
+  resumed with another base URL stops until `/clear`, as its messages say. Amazon Bedrock and Google
+  Vertex count as one provider each, whatever the region, the account or the project.
+- **A number's new fake never reads as one people write by themselves.** A number of strict data
+  mode or of a field rule gets a fake that, read as a number, is never a multiple of 100, a power of
+  2, a year from 1900 to 2100 or a well-known port (`2000`, `8080.0`): a model's own `"limit": 2000`
+  or `"port": 8080` is then never taken for a fake and given a value. Of the 9,000 whole numbers of 4
+  digits, 8,591 are left as fakes. Fakes drawn before stay as they are.
+- **What Latet keeps of the model's answers.** Latet remembers the model's texts it restored, so that
+  the model gets back what it wrote, and now with them the values restored in each, which a new
+  conversation that sends such a text is shown, so that its fakes still come back; and, by a keyed
+  hash, each line of 16 characters or more that held a value given back. On a server these last a
+  week after their last use (the model's texts lasted an hour in 0.18), within 32 MiB each for an
+  identity ([sizing Valkey](../concepts/server-operations/#sizing-valkey)).
+- **Forget takes the value's mark too**, with the records of the model's texts and lines that named
+  it: nothing of the value is kept. A conversation that goes on may send it again, so start a new
+  one ([Vault](../dashboard/#vault)). For the agents an API key's token serves, an answer of the
+  model that named the value is then read as a new text ([what it
+  removes](../applications/forget/#what-it-removes)).
+- **The applications API marks nothing.** An application holds both texts: send the model back the
+  masked texts and its own answers, never the unmasked ones ([masked twice, unmasked
+  twice](../applications/#masked-twice-unmasked-twice)). The agents an API key's token serves through
+  the gateway work as in 0.18: nothing given back to them is marked, and no number is put back in
+  their tool calls.
+- **What it costs.** Latet reads each text it sends once more, for the values it gave back. Measured
+  against 0.18.1, beside 100,000 values given back: with strict data mode on, that reading takes
+  about 48 ms on a tool's result of 1.1 MB with 24,000 numbers, and a history of 1,400 tool calls
+  takes 1.27 times as long to mask the first time (13.4 s against 10.6); with strict data mode off,
+  the history takes 1.08 to 1.17 times as long the first time, and the result 1.04 to 1.17. On a
+  computer, a conversation's next request, which Latet reads while the model answers the last one,
+  takes 1.03 to 1.04 times as long, and about 30 ms more for a result of 1.1 MB once the
+  conversation was shown a value strict data mode masks. A resumed conversation of 200 tool calls,
+  beside 3,000 values given back, takes 1.12 to 1.16 times as long on its first request (1.20 to
+  1.33 once the conversation was shown a value strict data mode masks), and an answer streamed back
+  about 1.15 times, for the numbers of its tool calls. Marking the 200 values of an answer takes
+  about 4 ms on a computer (7 ms in a vault that marked 100,000 already) and 34 ms on a server with
+  PostgreSQL; the readings of 100,000 marked values take about 18 MB of memory. A tool's JSON output
+  that strict data mode or a field rule masks now leaves as the tool wrote it, with its spaces and
+  line breaks, rather than compact, so that it leaves the same before and after Latet gives a value
+  back, and the provider's cache holds: an indented output of 1.64 MB leaves at 1.65 MB, where
+  written compact it left at 1.03 MB, about 60% more tokens.
+- **Upgrading.** Start a new conversation where Latet gave back values of strict data mode before
+  the upgrade: they have no mark, and a conversation that goes on may send them in clear. Start
+  Claude Code again too: a session left open keeps the plugin it started with, which marks nothing
+  that the text of an answer shows you on the screen. On a computer the vault only gains a table,
+  and `latet upgrade --to` goes back to 0.18 as before: a value forgotten there loses its mark
+  too. On a server the tables change (migration
+  022): take a copy of the database with `pg_dump`, stop every instance, run `latet server migrate`
+  once with 0.19.0 and start them all with it; a server goes back to 0.18 only from that copy. What
+  0.18 kept of the texts a conversation sent names no provider and is read as nothing sent: through
+  the gateway such a text is masked anew, and in Claude Code through the server's gateway a
+  conversation whose history holds a value Latet learnt after the text was sent stops once, until
+  `/clear`. See [Server operations](../concepts/server-operations/#upgrading-and-adding-instances).
+- **A conversation stopped for its history.** The words Claude Code shows, and the dashboard's,
+  now name a conversation resumed with another base URL among the causes.
+- **A change that puts field rules in a new order waits for approval when it masks a field less.**
+  Latet masks a field by the first of your field rules whose name matches it, the field's whole name
+  or its last part: with `customer.*` above `notes`, the field `customer.notes` follows
+  `customer.*`. Up to 0.18.2 a change was weighed against the first rule of each name alone, so a
+  rule moved above another that names the same field applied at once, even where that field's
+  values then left in clear (a type whose policy is `allow`, or `mask: false`), were no longer
+  masked as a secret, or were masked under a less strict policy. A rule added above the other
+  applied at once too where it no longer masked them as a secret, or masked them under a less
+  strict policy (one that left them in clear already waited for approval). Such a change now waits
+  for your approval, as `field rules: changed or removed`, like any other change that lowers
+  protection.
+- **A field rule that only becomes a secret no longer waits for approval.** Up to 0.18.2 a change
+  that makes a secret of a field rule whose type's policy is `allow`, and changes nothing else in
+  it, was taken to leave more in clear, and waited for approval. With Latet Enterprise the company's
+  floor makes such a rule a secret where it may name one of the company's secret fields. Of what
+  your policies mask, the rule leaves nothing more in clear, and the change now applies at once.
+
 ## 0.18.2 (2026-12-17)
 
 Latet 0.18.2 corrects two ways in which a value could reach the provider in clear. A server's tables

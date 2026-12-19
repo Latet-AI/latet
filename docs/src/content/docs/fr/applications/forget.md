@@ -93,7 +93,10 @@ en plusieurs appels et renvoie `ForgetResult(forgotten, unknown)`. Un jeton sans
   agents par la passerelle, l'entrée de la valeur quitte aussi leurs conversations, et l'historique de
   la clé perd les textes, les réponses du modèle et les constats du relecteur local qui la nommaient,
   avec son ancienne valeur factice. Un agent qui renvoie un message antérieur le voit masqué de
-  nouveau, avec la nouvelle valeur factice.
+  nouveau, avec la nouvelle valeur factice. Depuis Latet 0.19.0, Latet retire aussi ce qu'il gardait
+  des réponses du modèle qui nommaient la valeur, et par quoi il renvoyait une telle réponse au modèle
+  telle que le modèle l'avait écrite : renvoyée, la réponse est lue comme un texte nouveau, et peut
+  porter la valeur en clair. Recommencez la conversation de l'agent après un oubli.
 - **Son ancienne valeur factice ne restaure plus rien, et aucune autre valeur ne la reçoit jamais.**
   Une ligne de journal masquée avant garde l'ancienne valeur factice, et la restauration la laisse
   telle quelle. La valeur factice est mise hors d'usage : le coffre-fort n'en garde que le hachage à clé, lié à
@@ -121,9 +124,8 @@ Ce qui reste :
 - les textes masqués qui ont déjà quitté Latet, dans votre service de journaux ou votre index, qui
   contiennent l'ancienne valeur factice et que vous supprimez là-bas s'ils doivent disparaître ;
 - dans Valkey, scellés, pendant une semaine après leur dernière utilisation : les textes des
-  conversations des agents de la clé tels qu'ils sont partis et les réponses du modèle telles qu'il
-  les a écrites, qui contiennent l'ancienne valeur factice, jamais la valeur. Un message antérieur
-  envoyé à nouveau est masqué à nouveau ; une réponse du modèle lui revient telle qu'il l'a écrite ;
+  conversations des agents de la clé tels qu'ils sont partis, qui contiennent l'ancienne valeur
+  factice, jamais la valeur. Un message antérieur envoyé à nouveau est masqué à nouveau ;
 - pendant une semaine au plus après la dernière utilisation d'une conversation, l'identifiant de
   l'ancienne entrée dans cette conversation des agents de la clé (un hachage à clé de la valeur, jamais
   la valeur), quand Valkey n'a pas répondu juste après l'oubli, ou quand une instance a manqué le

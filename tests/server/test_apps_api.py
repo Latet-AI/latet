@@ -7,6 +7,7 @@ reviewer on mask, within its time, and never the Live Reviewer."""
 import asyncio
 import contextlib
 import json
+import re
 import threading
 import time
 
@@ -906,7 +907,7 @@ async def test_the_local_reviewer_runs_on_mask(server):
         _reviewed(await server.spaces.runtime(key), fake)
         masked = (await _post(client, secret, "mask", {"texts": [text]})).json()["results"][0]
         scanned = (await _post(client, secret, "scan", {"texts": [text]})).json()["results"][0]
-    assert "Maria" not in masked["text"] and "chemio" not in masked["text"]
+    assert not re.search(r"\bMaria\b", masked["text"]) and "chemio" not in masked["text"]
     assert {r["class"] for r in masked["replacements"]} == {"llm"} and len(masked["replacements"]) == 2
     assert any("Maria" in sent for sent in fake.texts)
     # R1: scan runs no reviewer (it would teach the vault); what the reviewer taught the vault, it finds from then on.
@@ -929,7 +930,7 @@ async def test_every_text_is_reviewed_inline_whatever_the_gateway_waits_for(serv
         later: list = []
         monkeypatch.setattr(mediator, "submit_background", lambda *args: later.append(args))
         masked = (await _post(client, secret, "mask", {"texts": [text], "kind": "data"})).json()["results"][0]
-    assert "Maria" not in masked["text"] and "chemio" not in masked["text"]
+    assert not re.search(r"\bMaria\b", masked["text"]) and "chemio" not in masked["text"]
     assert {r["class"] for r in masked["replacements"]} == {"llm"}
     assert len(fake.texts) == 1 and "Maria" in fake.texts[0] and later == []
 

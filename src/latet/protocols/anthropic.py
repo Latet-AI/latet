@@ -105,10 +105,13 @@ def _blocks(
                     sources[block["id"]] = (block, "input")  # and which file or address it came from
                 scan.slots.extend(string_leaves(given, SlotKind.TOOL_INPUT, True))
                 scan.keyed.append((given, SlotKind.TOOL_INPUT, True))
+                scan.call_numbers(given)
             elif given is not None:
                 scan.unreadable.append("a tool call's input that is not an object")
         elif btype == "tool_result":
             name = names.get(str(block.get("tool_use_id")))
+            if str(block.get("tool_use_id")) not in names:  # its call in a history the request does not carry
+                scan.orphan = True
             inner = block.get("content")
             first = len(scan.slots)
             if isinstance(inner, str):

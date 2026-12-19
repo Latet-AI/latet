@@ -45,6 +45,7 @@ from latet.config import (
 )
 from latet.engine.build import build_masker, reserved_types
 from latet.engine.detectors.base import DetectContext, quiet_options
+from latet.engine.detectors.fields import masks_as_strict
 from latet.engine.detectors.ids import types_for
 from latet.engine.detectors.pii import ALL_PII, effective_pii
 from latet.engine.detectors.recognizers import Status
@@ -736,6 +737,11 @@ def _a_folder(cwd: Any) -> TypeGuard[str]:
     return isinstance(cwd, str) and bool(cwd.strip()) and len(cwd) <= 4096
 
 
+def _masks_as_strict(config: Config) -> bool:
+    """Whether ``config``'s rules mask values as strict data mode does (``fields.masks_as_strict``)."""
+    return masks_as_strict(config.data_mode() == "strict", config.data_files, config.data_hosts, config.fields)
+
+
 def personal_for(entries: list[ProjectEntry], root: str) -> ProjectEntry | None:
     """Your own settings that cover ``root``: the entry of the nearest folder."""
     matching = [e for e in entries if within(root, e.path)]
@@ -1063,6 +1069,9 @@ class Projects:
         self._listed: dict[str, str] = {}  # the folders of the projects ``known`` listed last, by their ids
         self._weighed = 0  # what ``weight`` found last
         self._dirty = False  # something changed since
+        # Whether any project masks as strict data mode does (``any_strict``): None once the settings or the projects
+        # remembered changed, worked out again when next asked.
+        self._strict: bool | None = None
         # A computer's: the global settings you approved before the daemon started, when it started on others that
         # lower nothing it could weigh then (it knew no repository). A repository seen since is weighed against them at
         # its build: where its own latet.yaml is lowered, it is worked out under them, and ``on_held_back`` is told
@@ -1095,6 +1104,7 @@ class Projects:
             self._scopes.clear()
             self._shared.clear()
             self._entry_ids = None
+            self._strict = None
             self._prune()  # what each project still holds until its next use stays weighed, and nothing else
 
     def attach(self, session: Session, cwd: Any) -> Project | None:
@@ -1131,6 +1141,7 @@ class Projects:
                     project = self._load(root, repo_file, read)
                     self._projects[pid] = project
                     self._dirty = True
+                    self._strict = None
                     self._forget_oldest()
         project.last_seen = time.time()
         project = self._fresh(project)
@@ -1267,6 +1278,25 @@ class Projects:
             return project.safe
         return project.scope
 
+    def any_strict(self) -> bool:
+        """Whether rules mask values as strict data mode does (the mode on, a field rule, a file or an address a rule
+        names) anywhere Latet is on: the global rules, your settings for a folder, a project remembered (its own
+        latet.yaml with them). What a session with no project (a sub-agent's, a summary's) is read by: strict where
+        any project is (``Engine.step_open``, design section 4). Worked out once for the settings and the projects
+        remembered, under the lock; nothing is read."""
+        with self._lock:
+            if self._strict is None:
+                config = self._config
+                self._strict = (
+                    _masks_as_strict(config)
+                    or any(
+                        entry.enabled and _masks_as_strict(effective_config(config, None, entry)[0])
+                        for entry in config.projects
+                    )
+                    or any(project.enabled and _masks_as_strict(project.config) for project in self._projects.values())
+                )
+            return self._strict
+
     def known(self) -> list[Project]:
         """Every project seen, and every one you have settings for. One whose rules changed since it was worked out,
         and one of your settings no conversation has used, is listed as it applies now, worked out without a masker or
@@ -1329,6 +1359,7 @@ class Projects:
         if over > 0:
             for pid in sorted(self._projects, key=lambda p: self._projects[p].last_seen)[:over]:
                 del self._projects[pid]
+            self._strict = None
             self._prune()
 
     def _prune(self) -> None:
@@ -1385,6 +1416,7 @@ class Projects:
             fresh.last_seen = project.last_seen
             self._projects[project.id] = fresh
             self._dirty = True
+            self._strict = None
             return fresh
 
     def _effective(self, repo: ProjectSettings | None, personal: ProjectEntry | None) -> tuple[Config, list[Notice]]:

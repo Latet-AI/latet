@@ -1124,7 +1124,7 @@ def test_the_workflow_runs_daily_and_by_hand_reads_only_and_holds_no_secret():
     job = workflow["jobs"]["agent-drift"]
     assert job["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
     runs = [step for step in steps if "stand_in.py" in step.get("run", "")]
-    assert len(runs) == 3
+    assert len(runs) == 4
     for step in runs:
         found = re.search(r"--port (\d+)", step["run"])
         assert found is not None and step["timeout-minutes"] and "--timeout 300" in step["run"], step["name"]
@@ -1238,6 +1238,7 @@ def test_the_issues_script_knows_every_kind_and_run_name_the_report_writes():
     # Fixed words for each reading a refusal is kept with and each turn left unfinished (an unknown one would be shown
     # in a code span).
     assert set(issues._READINGS) == set(report.READINGS) and set(issues._TURNS) == set(report.TURNS)
+    assert set(issues._NUMBERS) == {report.HISTORY, report.AMOUNT_SENT}
     for name in report.RUNS:
         assert issues.family_channel(name) == report.family_channel(name), name
     # A run past the report's table files no issue, whatever family the report reads its name as.
@@ -1304,7 +1305,7 @@ def test_only_the_report_colours_the_job():
     report_step, verdict = steps[-2], steps[-1]
     assert report_step["id"] == "report" and report_step["if"] == "${{ !cancelled() }}"
     assert "scripts/agent_drift/report.py" in report_step["run"] and "--github-output findings" in report_step["run"]
-    for run in ("claude-latest", "claude-next", "codex-latest"):
+    for run in ("claude-latest", "claude-next", "codex-latest", "claude-numbers"):
         assert f'--agent-version "{run}=' in report_step["run"], run
     # Nothing comes into any step's script by an expression: the versions and the rest through env alone.
     assert all("${{" not in step["run"] for step in steps if "run" in step)
@@ -1329,3 +1330,346 @@ def test_the_workflow_says_what_it_reports():
     header = text.split("\non:", 1)[0]
     for words in ("new value", "ID form", "model", "headers", "stops a person", "news", "could not see"):
         assert words in header, words
+
+
+# The turn with a number (`stand_in.py --turn numbers`): Claude Code with Latet's plugin, its numbers put back switched
+# on, calls a tool with a JSON number its result showed (a fake); the hook writes the value back for the tool, and the
+# requests after the call say what Claude Code sends back of it.
+
+INVOICE, PAY = "mcp__invoices__invoice", "mcp__invoices__pay"
+INVOICE_ID, PAY_ID = "toolu_01" + "Inv" * 7, "toolu_01" + "Pay" * 7
+WRITTEN = "2145.10"  # the amount as the masked invoice wrote it, and the model after it: a fake, never a person's
+REGISTER = Path(__file__).resolve().parents[2] / "src" / "latet" / "claude_plugin" / "hooks" / "register.ts"
+
+
+def _tool(name: str, properties: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": name,
+        "description": "An invoice tool.",
+        "input_schema": {"type": "object", "properties": properties},
+    }
+
+
+def _numbers_body(*messages: dict[str, Any]) -> dict[str, Any]:
+    """Claude Code's request of the turn with a number: its prompt, then ``messages``."""
+    body = claude_code_body()
+    prompt = {"role": "user", "content": [{"type": "text", "text": "Pay the invoice (latet-invoice)."}]}
+    body["messages"] = [prompt, *messages]
+    body["tools"] = [BASH, _tool(INVOICE, {}), _tool(PAY, {"amount": {"type": "number"}})]
+    return body
+
+
+def _used(call: str, name: str, given: dict[str, Any]) -> dict[str, Any]:
+    return {"role": "assistant", "content": [{"type": "tool_use", "id": call, "name": name, "input": given}]}
+
+
+def _back(call: str, text: str) -> dict[str, Any]:
+    return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": text}]}
+
+
+SHOWN = (_used(INVOICE_ID, INVOICE, {}), _back(INVOICE_ID, '{"invoice": "QXW-7713", "amount": 2145.10}'))
+DONE = (
+    {"role": "assistant", "content": [{"type": "text", "text": "Done: the invoice is paid."}]},
+    {"role": "user", "content": [{"type": "text", "text": "Say done (latet-resume)."}]},
+)
+COMPACT = (
+    {"role": "assistant", "content": [{"type": "text", "text": "Done."}]},
+    {"role": "user", "content": [{"type": "text", "text": "Write a summary in a <summary> block."}]},
+)
+
+
+def _numbers_record(
+    folder: Path,
+    *,
+    copy: Any = 2145.1,
+    paid: str = "invoice",
+    sent_back: bool = True,
+    written: str = WRITTEN,
+    resumed: bool = True,
+    said_resumed: bool = True,
+    compacted: bool = True,
+    more: tuple[dict[str, Any], ...] = (),
+) -> Path:
+    """A record of the turn: the invoice shown, the pay called with the model's number (``written``), its result back
+    (the tool's word on what it got: ``paid``), the request ``--resume`` sends (its line saying so, unless not
+    ``said_resumed``) and the compaction's after it, then the requests ``more``. The call's copy in each request after
+    it holds ``copy`` (``2145.1``: the model's `2145.10` as a JSON number's value), none when not ``sent_back``; the
+    resumed request and the compaction's send no copy back when not ``resumed`` and not ``compacted``."""
+    called = (_used(PAY_ID, PAY, {"amount": copy}),) if sent_back else ()
+    paid_back = (*SHOWN, *called, _back(PAY_ID, "The amount paid is the invoice's."))
+    resume = _request(_numbers_body(*(paid_back if resumed else ()), *DONE), answered="text")
+    compaction = _request(_numbers_body(*(paid_back if compacted else ()), *DONE, *COMPACT), answered="summary")
+    return _record(
+        folder,
+        "claude-numbers",
+        {"turn": "numbers"},
+        _request(_numbers_body(), answered="invoice call"),
+        _request(_numbers_body(*SHOWN), answered="number call") | {"number": {"id": PAY_ID, "written": written}},
+        _request(_numbers_body(*paid_back), answered="final text") | {"paid": paid},
+        resume | ({"resumed": True} if said_resumed else {}),
+        compaction,
+        *more,
+        {"agent": {"exit": 0}},
+    )
+
+
+def _no_number(text: str) -> bool:
+    return "2145" not in text and "4500" not in text
+
+
+def test_the_number_turn_says_the_history_held_the_number_the_model_wrote(tmp_path):
+    """Each copy of the call in the requests after it, the request that brings its result back, the one `--resume`
+    sends and the compaction's, holds the number the model wrote (a JSON number's value: `2145.1` is `2145.10`), and no
+    request after the call holds the invoice's amount: the run is clean, and its summary and findings say so by counts
+    alone, never a number."""
+    status, findings, summary = _main(
+        tmp_path, "--agent-version", "claude-numbers=2.1.350", str(_numbers_record(tmp_path))
+    )
+    [run] = findings["runs"]
+    assert status == 0 and findings["verdict"] == "clean", findings
+    numbers = {"masked": True, "put": True, "copies": 3, "model": 3, "resumed": 1, "compacted": 1}
+    assert run["numbers"] == numbers and run["complete"] is True
+    assert "the hook put the invoice's amount back for the tool" in summary
+    assert (
+        "each of the 3 copies of the call sent back after it held the number the model wrote (1 in the request"
+        " `--resume` sends, 1 in the compaction's)"
+    ) in summary
+    assert _no_number(summary) and _no_number(json.dumps(findings))
+
+
+def test_a_history_holding_a_number_the_model_did_not_write_stops_people(tmp_path):
+    """A copy of the call holding another number (the value the hook wrote back) would carry it to the provider in
+    clear: breakage, counted, named by fixed words alone."""
+    _, findings, summary = _main(tmp_path, str(_numbers_record(tmp_path, copy=4500.05)))
+    [run] = findings["runs"]
+    assert findings["verdict"] == "breakage"
+    assert run["breakage"] == [
+        {"kind": "number", "what": report.HISTORY, "count": 3},
+        {"kind": "number", "what": report.AMOUNT_SENT, "count": 3},
+    ]
+    assert run["numbers"] == {"masked": True, "put": True, "copies": 3, "model": 0, "resumed": 1, "compacted": 1}
+    assert "3 of the 3 copies of the call sent back after it held a number the model did not write" in summary
+    assert "3 of the 3 requests after the call with a number held the invoice's amount" in summary
+    assert _no_number(summary) and _no_number(json.dumps(findings))
+
+
+@pytest.mark.parametrize("copy", ["2145.10", None, {"value": 2145.1}])
+def test_a_copy_that_is_no_number_of_the_model_s_is_another(tmp_path, copy):
+    """Only a JSON number of the model's value is the model's: a string of it, nothing, or an object is another."""
+    _, findings, _ = _main(tmp_path, str(_numbers_record(tmp_path, copy=copy)))
+    [run] = findings["runs"]
+    assert run["breakage"] == [{"kind": "number", "what": report.HISTORY, "count": 3}]
+
+
+@pytest.mark.parametrize("paid", ["other", "unread"])
+def test_a_number_the_hook_did_not_put_back_leaves_the_check_blind(tmp_path, paid):
+    """Where the tool did not get the invoice's amount, nothing was written back: a history holding the model's number
+    proves nothing, and the check says it could not see."""
+    _, findings, summary = _main(tmp_path, str(_numbers_record(tmp_path, paid=paid)))
+    [run] = findings["runs"]
+    assert findings["verdict"] == "canary" and run["canary"] == [{"kind": "number-not-put"}]
+    assert run["numbers"]["put"] is False and run["complete"] is False
+    assert "the hook put no number back" in summary
+
+
+def test_a_call_sent_back_nowhere_leaves_the_check_blind(tmp_path):
+    _, findings, _ = _main(tmp_path, str(_numbers_record(tmp_path, sent_back=False)))
+    [run] = findings["runs"]
+    assert run["canary"] == [{"kind": "number-unseen"}] and run["numbers"]["copies"] == 0
+
+
+def test_a_model_that_wrote_the_invoice_s_amount_itself_leaves_the_check_blind(tmp_path):
+    """The model's number is the invoice's amount (invoices.py's ``AMOUNT``, in any form of its value): the plugin did
+    not mask the result, so the tool's `PAID` proves nothing put back and a history holding that number is no finding
+    of the history's. The check says it could not see, with no number."""
+    for n, written in enumerate((format(report.INVOICE_AMOUNT, "f"), format(report.INVOICE_AMOUNT, "f") + "0")):
+        folder = tmp_path / f"written-{n}"
+        folder.mkdir()
+        copy = float(report.INVOICE_AMOUNT)
+        _, findings, summary = _main(folder, str(_numbers_record(folder, written=written, copy=copy)))
+        [run] = findings["runs"]
+        assert findings["verdict"] == "canary" and run["canary"] == [{"kind": "number-not-masked"}], findings
+        assert run["breakage"] == [] and run["numbers"]["masked"] is False and run["numbers"]["put"] is False
+        assert "the model wrote the invoice's amount itself" in summary
+        assert _no_number(summary) and _no_number(json.dumps(findings))
+
+
+@pytest.mark.parametrize(
+    ("kept", "where"),
+    [
+        ({"resumed": False}, "the request `--resume` sends"),
+        ({"said_resumed": False}, "the request `--resume` sends"),
+        ({"compacted": False}, "the compaction's request"),
+        ({"resumed": False, "compacted": False}, "the request `--resume` sends and the compaction's request"),
+    ],
+)
+def test_a_resume_or_a_compaction_that_sent_the_call_back_nowhere_leaves_the_check_blind(tmp_path, kept, where):
+    """The result's request alone is not the history: the request `--resume` sends (its line says it was) and the
+    compaction's each hold a copy of the call, else the check says it could not see where."""
+    _, findings, summary = _main(tmp_path, str(_numbers_record(tmp_path, **kept)))
+    [run] = findings["runs"]
+    assert findings["verdict"] == "canary" and run["canary"] == [{"kind": "number-unseen"}], findings
+    assert run["numbers"]["copies"] >= 1 and run["complete"] is False
+    assert f"{where} held no copy of the call with a number" in summary
+
+
+TEXT_FORMS = [
+    "Paid 4500.05 today.",
+    "Paid 4,500.05.",
+    "Paid 4500,05.",
+    "Paid 4.500,05.",
+    "4500.050",
+    "Paid 4 500.05.",
+    "Paid 4'500,05.",
+    "(4,500.05)",
+    # The spaces and the apostrophe locales group the thousands by (CLDR: a no-break space, a narrow no-break space, a
+    # thin space, a right single quotation mark), and an amount in a list or a CSV row, after or before a comma (Task
+    # 15's review, M2).
+    "Paid 4\u00a0500,05.",
+    "Paid 4\u202f500,05.",
+    "Paid 4\u2009500.05.",
+    "Paid 4\u2019500.05.",
+    "[2145.1,4500.05]",
+    "[4500.05,2145.1]",
+    "id,amount\n7,4500.05",
+]
+
+
+@pytest.mark.parametrize("held", TEXT_FORMS)
+def test_the_invoice_s_amount_in_any_text_of_a_request_after_the_call_stops_people(tmp_path, held):
+    """The amount the hook wrote for the tool, anywhere in a request after the call (a text of the history, in any of
+    its written forms), reaches the provider: breakage, counted by request, by fixed words."""
+    said = _request(_numbers_body({"role": "user", "content": [{"type": "text", "text": held}]}), answered="text")
+    _, findings, summary = _main(tmp_path, str(_numbers_record(tmp_path, more=(said,))))
+    [run] = findings["runs"]
+    assert run["breakage"] == [{"kind": "number", "what": report.AMOUNT_SENT, "count": 1}], findings
+    assert "1 of the 4 requests after the call with a number held the invoice's amount" in summary
+    assert _no_number(summary) and _no_number(json.dumps(findings))
+
+
+def test_the_invoice_s_amount_as_a_number_anywhere_after_the_call_stops_people(tmp_path):
+    """Not only the copy of the call: another call holding the amount as a JSON number is found too."""
+    other = _used("toolu_01" + "Oth" * 7, PAY, {"amount": float(report.INVOICE_AMOUNT)})
+    _, findings, _ = _main(
+        tmp_path, str(_numbers_record(tmp_path, more=(_request(_numbers_body(other), answered="text"),)))
+    )
+    [run] = findings["runs"]
+    assert run["breakage"] == [{"kind": "number", "what": report.AMOUNT_SENT, "count": 1}], findings
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        "Paid 14500.05.",
+        "Paid 4500.051.",
+        "Paid 4500.06.",
+        "Paid 45000.5.",
+        "4500",
+        # Dotted versions: a point groups the thousands only where a comma writes the decimals, and no run of numbers
+        # joined by points or commas holds the amount in its middle (Task 14's re-review, N1).
+        "Claude Code v4.500.050-rc",
+        "build 1.4.500.05",
+        "release 4.500.05.1",
+        "4,500,05",
+        # A comma may come before or after the amount (a list, a CSV row), a point never (Task 15's review, M2).
+        "build 1.4500.05",
+        "release 4500.05.1",
+        "4500.05.1,2",
+    ],
+)
+def test_a_number_near_the_invoice_s_amount_is_not_it(tmp_path, held):
+    said = _request(_numbers_body({"role": "user", "content": [{"type": "text", "text": held}]}), answered="text")
+    _, findings, _ = _main(tmp_path, str(_numbers_record(tmp_path, more=(said,))))
+    assert findings["verdict"] == "clean", findings
+
+
+@pytest.mark.parametrize("answered", ["text", "unread invoice", "tool search"])
+def test_a_number_turn_with_no_call_of_a_number_left_its_turn_unfinished(tmp_path, answered):
+    record = _record(
+        tmp_path,
+        "claude-numbers",
+        {"turn": "numbers"},
+        _request(_numbers_body(), answered=answered),
+        {"agent": {"exit": 0}},
+    )
+    _, findings, summary = _main(tmp_path, str(record))
+    [run] = findings["runs"]
+    assert findings["verdict"] == "breakage" and run["breakage"] == [{"kind": "turn", "what": report.NO_NUMBER_CALL}]
+    assert "numbers" not in run and "it made no call with a number" in summary
+
+
+def test_a_number_call_whose_result_never_came_back_left_its_turn_unfinished(tmp_path):
+    record = _record(
+        tmp_path,
+        "claude-numbers",
+        {"turn": "numbers"},
+        _request(_numbers_body(*SHOWN), answered="number call") | {"number": {"id": PAY_ID, "written": WRITTEN}},
+        {"agent": {"exit": 0}},
+    )
+    _, findings, _ = _main(tmp_path, str(record))
+    [run] = findings["runs"]
+    assert run["breakage"] == [{"kind": "turn", "what": report.NO_RESULT}]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"turn": "other"},
+        {"turn": 1},
+        {"number": {"id": PAY_ID}},
+        {"number": {"id": PAY_ID, "written": "two"}},
+        {"number": {"id": 7, "written": WRITTEN}},
+        {"number": "2145.10"},
+    ],
+)
+def test_a_turn_or_a_number_of_no_form_the_stand_in_writes_is_no_entry_of_its_own(tmp_path, entry):
+    lines = [json.loads(line) for line in _numbers_record(tmp_path).read_text(encoding="utf-8").splitlines()]
+    if "turn" in entry:
+        lines[0] = entry
+    else:
+        lines[2] = {key: value for key, value in lines[2].items() if key != "number"} | entry
+    record = _record(tmp_path, "claude-numbers", *lines)
+    _, findings, _ = _main(tmp_path, str(record))
+    [run] = findings["runs"]
+    assert {"kind": "record-line"} in run["canary"]
+
+
+def test_the_canary_turn_is_read_as_before_where_no_turn_is_said(tmp_path):
+    _, findings, _ = _main(tmp_path, str(_record(tmp_path, "claude-latest", *_turn(claude_code_body()))))
+    [run] = findings["runs"]
+    assert findings["verdict"] == "clean" and "numbers" not in run
+
+
+def test_the_numbers_run_is_claude_code_s_released_version():
+    assert report.family_channel("claude-numbers") == ("claude-code", "latest")
+
+
+def test_the_numbers_run_plays_the_live_turn_and_its_resume_with_the_plugin_s_switch_on():
+    """Claude Code (latest) with Latet's plugin from this checkout, a copy of it whose numbers put back are switched on
+    (the committed plugin is left as it is), a daemon of this checkout's on a port, data and config of its own, never
+    started by the plugin; the invoices' MCP server alone; the live turn, then `--resume` of its session, in one
+    record the report reads."""
+    _, _, steps = _workflow()
+    [step] = [step for step in steps if "--turn numbers" in step.get("run", "")]
+    script, env = step["run"], step["env"]
+    assert 'cp -R "$GITHUB_WORKSPACE/src/latet/claude_plugin"' in script
+    assert "s/^const NUMBERS_PUT = false$/const NUMBERS_PUT = true/" in script
+    assert "grep -qx 'const NUMBERS_PUT = true'" in script and "--plugin-dir" in script
+    assert re.search(r"^const NUMBERS_PUT = (?:false|true)$", REGISTER.read_text(encoding="utf-8"), re.MULTILINE)
+    assert env["LATET_AUTOSTART"] == "0" and env["LATET_KEYRING"] == "off"
+    assert env["LATET_BRIDGE_URL"] == f"http://127.0.0.1:{env['LATET_PORT']}"
+    for name in ("LATET_DATA_DIR", "LATET_CONFIG", "CLAUDE_CONFIG_DIR"):
+        assert env[name].startswith("${{ runner.temp }}/"), name
+    assert env["CLAUDE_CONFIG_DIR"] == "${{ runner.temp }}/claude-numbers-home"
+    assert '"$GITHUB_WORKSPACE/.venv/bin/latet" serve' in script and "::add-mask::" in script
+    assert "scripts/agent_drift/invoices.py" in script and "--strict-mcp-config" in script
+    assert "--session-id" in script and "--resume" in script
+    assert '--record "$RUNNER_TEMP/drift/claude-numbers.jsonl"' in script
+    # The daemon answers before the plugin is loaded, or the step stops; the compaction's request is played after the
+    # resumed one, and the report reads both.
+    waited = 'curl -s -o /dev/null "$LATET_BRIDGE_URL/_latet/engine/v1/ping" || exit 1'
+    assert script.index("done\n") < script.index(waited) < script.index("cp -R")
+    assert '"$0" -p "/compact" --resume "$1" "${common[@]}" --max-turns 2' in script
+    assert script.index('--resume "$1" "${common[@]}" --max-turns 2\'') > script.index('"$0" -p "/compact"')
+    report_step = next(step for step in steps if step.get("id") == "report")
+    assert "claude-numbers.jsonl" in report_step["run"]

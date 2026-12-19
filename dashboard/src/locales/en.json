@@ -322,7 +322,7 @@
     },
     "history": {
       "label": "From the history",
-      "help": "The values in clear were in this conversation's history, which Latet never masked: it began before Latet was on, or was resumed from then. Claude Code sends that history with every request, so start a new conversation (/clear)."
+      "help": "The values in clear were in this conversation's history, which Latet never masked: it began before Latet was on, or was resumed from then or with another base URL. Claude Code sends that history with every request, so start a new conversation (/clear)."
     },
     "image": {
       "label": "Image",
@@ -830,7 +830,7 @@
       },
       "history": {
         "title": "This conversation is stopped",
-        "happened": "It holds values in clear from before Latet masked it: it began before Latet was on, or was resumed from then. Claude Code sends the whole history with every request, so the plugin stopped it.",
+        "happened": "It holds values in clear from before Latet masked it: it began before Latet was on, or was resumed from then or with another base URL. Claude Code sends the whole history with every request, so the plugin stopped it.",
         "meant": "Nothing of it left your computer, and every request of this conversation stops here.",
         "todo": "Start a new conversation in Claude Code (/clear): from there everything is masked as it comes in."
       },

@@ -718,7 +718,8 @@ class Apps:
         """In the bridge's thread: the values its store forgot out of the space's memory (an API key's working set at
         once, with the generation its new fakes are drawn in from then on, ``StoredVault.forgotten``; another vault one
         by one), the local reviewer's answers remembered in memory that found one of ``values`` (review 11b's N3), and
-        the texts its engine masked before dropped, held values or not: one may hold a fake of theirs."""
+        the texts its engine masked before dropped, held values or not: one may hold a fake of theirs; and what the last
+        step of masking read that held one (``Engine.forgotten``: nothing is kept after a Forget)."""
         vault = self.engine.vault
         if isinstance(vault, StoredVault):
             vault.forgotten(ids, generation)
@@ -728,3 +729,4 @@ class Apps:
             for entity_id in ids:
                 vault.forget(entity_id)
         self.engine.rules_changed()
+        self.engine.forgotten(ids)

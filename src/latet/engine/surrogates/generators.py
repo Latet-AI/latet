@@ -7,7 +7,10 @@ public prefix, length, character classes, valid checksums) but never contain quo
 its signs from the kinds of characters the run holds (``secret_shape``), so that it does not show which places hold a
 digit, a capital or a small letter. A secret shorter than ``SECRET_FAKE_SHORTEST`` characters is the exception: its
 fake has that many letters and digits, of its kinds, its signs in place (``gen_short_secret``), so that no id or
-number of a later text holds it by chance.
+number of a later text holds it by chance. A plain number of a structure (strict data mode's `4500`, `4500.0`) gets a
+fake that never reads as a number people write by themselves, a multiple of 100, a power of 2, a year or a known port
+(``gen_data``: neither `2000` nor `2000.0`), so that a model that writes one is never given a value back in its place
+(0.19.0; a fake kept before stays as it is).
 
 A fake never shows its original: a word drawn from a list (a name, a company, a town, a host's word)
 is never one of the original's words, nor holds one, nor is a part of one, nor holds the whole
@@ -39,6 +42,7 @@ from typing import overload
 
 from latet.engine.detectors import ids
 from latet.engine.detectors.pii import IBAN_LENGTHS
+from latet.engine.json_numbers import KNOWN_PORTS
 from latet.engine.surrogates.data.names import (
     ADDRESS_WORDS,
     COMPANIES,
@@ -873,6 +877,14 @@ def gen_hostname(original: str, rng: Drbg) -> str:
 
 _ISO_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:([T ])(\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?$")
 _PLAIN_NUMBER = re.compile(r"^-?[1-9]\d*(?:[.,]\d+)?$")
+# A plain number in ASCII digits, with decimals after a point or a comma or none (`4500`, `-12`, `4500.0`, `4500,00`),
+# whose fake is never a number people write by themselves (``_reads_by_chance``). The lone `0` and `0.5` are left out,
+# as ``_PLAIN_NUMBER`` leaves them: their fakes may begin with a 0, and their whole part, of one digit, is never put
+# back in a call (design section 6, condition 4: four digits or more).
+_PLAIN_DIGITS = re.compile(r"-?[1-9][0-9]*(?:[.,][0-9]+)?")
+# Past this many digits (2^64 has 20) a number is no year, no port and no power of 2 anyone writes: a multiple of 100 is
+# told by its last two digits alone, and the digits are not read as an int (Python refuses one past a limit of digits).
+_CHANCE_DIGITS = 20
 # The schemes a link keeps: the common ones, which say nothing of yours. An app's own (acmebank://) can name a company.
 _SCHEME = re.compile(
     r"^(?:https?|ftps?|sftp|wss?|s3|gs|file|ssh|git(?:\+ssh|\+https)?|svn|smb|nfs|ldaps?|rediss?|postgres(?:ql)?|mysql|"
@@ -881,11 +893,42 @@ _SCHEME = re.compile(
 )
 
 
+def _by_chance(number: str) -> bool:
+    """Whether ``number``, a plain integer as written (`-2048`), is one people write by themselves, whatever its sign:
+    a multiple of 100, a power of 2, a year from 1900 to 2100 or a port of ``KNOWN_PORTS`` (design section 6). Past
+    ``_CHANCE_DIGITS`` digits, a multiple of 100 alone: no call puts back an integer over 2^53 (condition 5)."""
+    digits = number.removeprefix("-")
+    if len(digits) > _CHANCE_DIGITS:
+        return digits.endswith("00")
+    n = int(digits)
+    return n % 100 == 0 or n & (n - 1) == 0 or 1900 <= n <= 2100 or n in KNOWN_PORTS
+
+
+def _reads_by_chance(fake: str) -> bool:
+    """Whether ``fake``, a plain number as written (`8000.0`, `8000,00`, `-2048`), reads as one people write by
+    themselves: its decimals, where it has any, all zeros, and its whole part ``_by_chance``. Design section 6 reads
+    `8000.0` and `8000` as one number (condition 2), and a decimal comma as a point (``loose.number_key``): a model's
+    own `"port": 8000` must not come back as the value whose fake is `8000.0`."""
+    whole, _, decimals = fake.replace(",", ".").partition(".")
+    return not decimals.strip("0") and _by_chance(whole)
+
+
+def _number_shape(original: str, rng: Drbg) -> str:
+    """``original``'s shape (``shape``), with no leading zero where it is a plain number (``_PLAIN_NUMBER``)."""
+    out = shape(original, rng)
+    if _PLAIN_NUMBER.match(original):
+        lead = 1 if out.startswith("-") else 0
+        if out[lead : lead + 1] == "0":
+            out = out[:lead] + rng.choice("123456789") + out[lead + 1 :]
+    return out
+
+
 def gen_data(original: str, rng: Drbg) -> str:
     """A value of a structure (strict data mode, field rules): its shape, and still a date or number.
 
     An ISO date stays a valid date (moved within two years) with a valid time; a number keeps its
-    digits without gaining a leading zero.
+    digits without gaining a leading zero; a plain number's fake never reads as a number people write by themselves
+    (``_reads_by_chance``: `2000`, `8080.0`).
     """
     m = _ISO_DATE.match(original)
     if m:
@@ -905,11 +948,17 @@ def gen_data(original: str, rng: Drbg) -> str:
     # link whose user or host is masked apart) is shaped whole: kept, its fake would be itself.
     if scheme and any(c.isalnum() for c in original[scheme.end() :]):
         return scheme.group() + shape(original[scheme.end() :], rng)
-    out = shape(original, rng)
-    if _PLAIN_NUMBER.match(original):
-        lead = 1 if out.startswith("-") else 0
-        if out[lead : lead + 1] == "0":
-            out = out[:lead] + rng.choice("123456789") + out[lead + 1 :]
+    out = _number_shape(original, rng)
+    if _PLAIN_DIGITS.fullmatch(original):
+        # A model's own `"limit": 2000` or `"port": 8080` that is the fake of a value would be put back as that value,
+        # with no report (design section 6). Drawn again until the fake is none, as ``Drbg.below`` draws again past
+        # its limit: no count of digits runs out (of integers, one digit keeps 3, 5, 6, 7 and 9, two keep 76 of 90; a
+        # fake with decimals is refused only where they are all zeros, so 9 draws in 10 pass at least), and a vault
+        # whose short fakes are all taken gives a longer one (``Vault._draws``), as before. The first draw is the one
+        # Latet always made: a value whose first fake is none gets the fake it always got. A fake kept before is the
+        # vault's, never drawn again.
+        while _reads_by_chance(out):
+            out = _number_shape(original, rng)
     return out
 
 

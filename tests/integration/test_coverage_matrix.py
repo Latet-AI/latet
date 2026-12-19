@@ -14,7 +14,12 @@ and city, and an invoice's code and amount (strict data mode's `DATA`), each the
 ``MATRIX`` below is the table: the documentation's table of what comes back, what is reported and what is not detected
 is checked against it (Task 14), and ``tests/data/coverage-matrix.md`` is its rendering, kept equal to it by a test
 (``LATET_WRITE_COVERAGE_MATRIX=1`` writes it again). A cell that differs from what the design says is marked in
-``DEFECTS`` with the defect it shows (an expected failure, strict)."""
+``DEFECTS`` with the defect it shows (an expected failure, strict).
+
+Two tables more for 0.19.0 (notes/tool-numbers-design.md, Task 16), rendered after it: a value given back (marked) in
+each kind of text of a request, hidden or left as written by the last step of masking (``MARKED``, section 4), and a
+fake the model wrote as a JSON number of a call, put back or reported on each protocol, streamed and whole, and through
+the plugin's tool input (``NUMBERS``, section 6's table and a refund)."""
 
 from __future__ import annotations
 
@@ -37,10 +42,11 @@ from psycopg import sql
 
 from latet.bridge.api import Bridge
 from latet.bridge.apps import APPS_API
-from latet.config import Config, IdentityConfig, Profile
+from latet.config import Config, IdentityConfig, Profile, ProjectEntry
 from latet.engine.build import build
 from latet.engine.loose import loose_key
-from latet.engine.types import EntityClass
+from latet.engine.masker import MaskReport
+from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, Vault
 from latet.gateway.mediate import Mediator
 from latet.protocols.rewrite import leftover_counts
@@ -50,7 +56,12 @@ from latet.server.bus import redis_url
 from ..conftest import ROOT_KEY
 from ..owned import owned
 from ..server.support import DATABASE, URL, VALKEY, close_test_server, listening, open_test_server
+from ..unit.test_call_numbers_answer import ROWS as SECTION_6
+from ..unit.test_call_numbers_answer import SHOWN as SECTION_6_SHOWN
+from ..unit.test_call_numbers_answer import _answer, _client_args, _reported, _shown
 from ..unit.test_conversation_loose import _request, _streamed_answer
+from ..unit.test_given_back import _mediator
+from ..unit.test_unmask_checked import _learn
 
 # --- the customer, and what the model was shown -------------------------------------------------------------------------
 
@@ -572,18 +583,20 @@ def _conversation_row(row: Row) -> dict[str, str]:
             {"text": PROMPT + row.prompt, "kind": "user_text"},
             {"text": row.document(), "kind": "tool_result", "tool": "Bash"},
         ]
-        bridge._mask({"session": SESSION, "items": items})
+        # The hook of 0.19.0 tells a daemon of 0.19.0 that its session's calls put numbers back (``numbersBack`` in
+        # ``register.ts``, the switch ``NUMBERS_PUT`` on), with each mask and each tool call's input.
+        bridge._mask({"session": SESSION, "items": items, "numbers_back": True})
         out, _, checked = bridge._rehydrate({"session": SESSION, "items": [text]})
         found["plugin"] = outcome(text, out[0], real, list(leftover_counts(checked)))
         # A tool call's input as the hook sends it (``register.ts``, ``tool.call``): its strings, the keys of the objects
         # inside it, and its numbers (``numberLeaves``), each as its JSON text and whether those are the model's digits.
         given = json.loads(args)
         strings, keys, numbers = _hook_leaves(given)
-        data = {"session": SESSION, "items": [*strings, *keys], "json": False, "model": True}
+        data = {"session": SESSION, "items": [*strings, *keys], "json": False, "model": True, "numbers_back": True}
         if numbers:
             data.update(numbers=[t for t, _ in numbers], exact=[e for _, e in numbers])
         answer = json.loads(bytes(bridge._rehydrated(data).body))
-        got = _hook_put_back(given, answer["items"][: len(strings)])
+        got = _hook_put_back(given, answer["items"][: len(strings)], answer.get("numbers"))
         found["plugin tool"] = outcome(given, got, called_real, list(answer["leftovers"]))
         return found
     finally:
@@ -633,13 +646,21 @@ def _hook_leaves(value: Any) -> tuple[list[str], list[str], list[tuple[str, bool
     return strings, keys, numbers
 
 
-def _hook_put_back(value: Any, strings: list[str]) -> Any:
-    """``value`` with its strings replaced, in order, as the hook puts the restored ones back (``replaceStrings``)."""
+def _hook_put_back(value: Any, strings: list[str], numbers: list[str | None] | None = None) -> Any:
+    """``value`` with its strings replaced, in order, as the hook puts the restored ones back (``replaceStrings``), and
+    each of its numbers the daemon answered (``numbers``, in ``_hook_leaves``' order: the value's plain text, or None)
+    written as that number (``numbersPut`` in hooks/walk.ts: `Number(answer)` at the place the model wrote it)."""
     left = iter(strings)
+    answers = iter(numbers or [])
 
     def put(found: Any) -> Any:
         if isinstance(found, str):
             return next(left)
+        if isinstance(found, bool) or found is None:
+            return found
+        if isinstance(found, int | float):
+            answer = next(answers, None)
+            return found if answer is None else json.loads(answer)
         if isinstance(found, list):
             return [put(item) for item in found]
         if isinstance(found, dict):
@@ -688,7 +709,7 @@ MATRIX = """
 | phone-brackets    | - | ambiguous | R | R | R | R | R | R |
 | phone-tel         | - | ambiguous | R | R | R | R | R | R |
 | phone-wa          | - | ambiguous | R | R | R | R | R | R |
-| phone-json        | - | ambiguous | R | R | R | ambiguous | R | ambiguous |
+| phone-json        | - | ambiguous | R | R | R | R | R | R |
 | phone-json-string | - | ambiguous | R | R | R | R | R | R |
 | phone-0039        | - | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous |
 | phone-trunk       | - | - | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous |
@@ -795,6 +816,264 @@ def test_each_path_does_what_the_table_says(row, column, request):
     assert matrix[row][column] == EXPECTED[row][column]
 
 
+# --- marked values, and numbers in calls (0.19.0) ----------------------------------------------------------------------
+#
+# 0.19.0 hides a value Latet gave back to an agent wherever it comes back (notes/tool-numbers-design.md, section 4), and
+# puts back a fake the model wrote as a JSON number of a call (section 6). Two tables more (Task 16): what the last step
+# of masking does with a marked value in each kind of text of a request, and what a call's number becomes on each
+# protocol, streamed and whole, and through the plugin's bridge.
+
+GATE = ("QZX-7781-2290", "JHW-4410-7713")  # a strict code given back and shown: the conversation's step gate open
+# Each kind of value marked as given back (design section 4): what it is, its type, the value, its fake, and the value as
+# a text writes it (a phone's or a card's digits, as a number put back writes them).
+MARKED_KINDS: dict[str, tuple[str, str, str, str, str]] = {
+    "code": ("A code", "DATA", "AFT-8659-3438", "EES-1878-6009", "AFT-8659-3438"),
+    "phrase": ("A phrase", "DATA", "refused the treatment", "declined the offer", "refused the treatment"),
+    "amount": ("An amount", "DATA", "4500.05", "2145.13", "4500.05"),
+    "refund": ("A negative amount", "DATA", "-4500.05", "-7713.20", "-4500.05"),
+    "integer": ("An integer of 4 digits", "DATA", "2048", "7319", "2048"),
+    "rest": ("The rest (a word)", "DATA", "Bellini", "Moretti", "Bellini"),
+    "phone": ("A phone's digits", "PHONE", "+39 338 914 0233", "+39 313 697 6854", "393389140233"),
+    "card": ("A card's digits", "CREDIT_CARD", "4539 1488 0343 6467", "4916 3385 0601 2748", "4539148803436467"),
+}
+NUMERIC = frozenset({"amount", "refund", "integer", "phone", "card"})  # the kinds a JSON number can hold
+# Each kind of text of a request: its slot, whether the model wrote it, and the text it is with the value in it. The
+# plugin's column is a tool's prose through the bridge's ``/mask``, the hook saying its calls put numbers back.
+SLOTS: dict[str, tuple[SlotKind, bool, Callable[[str], str]]] = {
+    "model text": (SlotKind.ASSISTANT_TEXT, True, lambda v: f"Done: {v} today."),
+    "call string": (SlotKind.TOOL_INPUT, True, lambda v: json.dumps({"x": v})),
+    "call number": (SlotKind.TOOL_INPUT, True, lambda v: f'{{"x": {v}}}'),
+    "tool prose": (SlotKind.TOOL_RESULT, False, lambda v: f"Done: {v} today."),
+    "tool number": (SlotKind.TOOL_RESULT, False, lambda v: f'{{"x": {v}}}'),
+    "person": (SlotKind.USER_TEXT, False, lambda v: f"About {v}, please."),
+    "system": (SlotKind.SYSTEM, False, lambda v: f"Context: {v}."),
+    "tool definition": (SlotKind.TOOL_DESCRIPTION, False, lambda v: f"Pays such as {v}."),
+    "plugin tool prose": (SlotKind.TOOL_RESULT, False, lambda v: f"Done: {v} today."),
+}
+SLOT_COLUMNS = tuple(SLOTS)
+
+
+def _marked_cell(kind: str, slot: str) -> str:
+    """What leaves of ``kind``'s value, given back and shown to the conversation, written in ``slot``, in a project
+    without strict data mode: `hidden` (its fake in its place), `stays` (as written), `n/a` (no such text)."""
+    _, etype, value, fake, written = MARKED_KINDS[kind]
+    if slot.endswith("number") and kind not in NUMERIC:
+        return "n/a"
+    mediator = _mediator("balanced", projects=[ProjectEntry(path="/site", data="normal")])
+    engine = mediator.engine
+    try:
+        eclass = EntityClass.STRUCT if etype == "DATA" else EntityClass.PII
+        learnt = [
+            Entity(engine.vault.entity_id(t, v), t, c, v, f, 0, 0.0, "test", decoded=False)
+            for t, c, v, f in (("DATA", EntityClass.STRUCT, *GATE), (etype, eclass, value, fake))
+        ]
+        for entity in learnt:
+            engine.vault.learn(entity)
+        ids = [entity.id for entity in learnt]
+        assert engine.vault.mark(ids) == ids
+        kind_of, from_model, text_of = SLOTS[slot]
+        text = text_of(written)
+        if slot.startswith("plugin"):
+            engine.show(engine.session(f"cc:{SESSION}"), ids)
+            item = {"text": text, "kind": kind_of.value, "tool": "Bash"}
+            out = Bridge(mediator, "token")._mask({"session": SESSION, "items": [item], "numbers_back": True})[1][0]
+            sent = out["text"]
+        else:
+            session = engine.session("matrix")
+            engine.show(session, ids)
+            sent = mediator.mask_value(text, kind_of, session, MaskReport(), from_model=from_model, numbers_back=True)
+            sent = sent.text
+        if sent == text:
+            return "stays"
+        return "hidden" if written not in sent else "wrong"
+    finally:
+        mediator.bridge_executor.shutdown(wait=True)
+        mediator.executor.shutdown(wait=True)
+        mediator.close()
+
+
+# The design's section 4, a cell each: a code or a phrase, the vault's, wherever the model or a client wrote it but a
+# tool's definition; an amount and an integer, in what the model wrote and in what a tool repeats (the one test of both
+# sides, its fake coming back from a call), never where a person or the system prompt wrote it; the rest, in what the
+# model wrote alone; a phone's or a card's digits, in every project, in the model's texts and calls and a tool's result
+# (a person's text and a card anywhere are their detectors', as for any value).
+MARKED = """
+| marked    | model text | call string | call number | tool prose | tool number | person | system | tool definition | plugin tool prose |
+| code      | hidden | hidden | n/a | hidden | n/a | hidden | hidden | stays | hidden |
+| phrase    | hidden | hidden | n/a | hidden | n/a | hidden | hidden | stays | hidden |
+| amount    | hidden | hidden | hidden | hidden | hidden | stays | stays | stays | hidden |
+| refund    | hidden | hidden | hidden | hidden | hidden | stays | stays | stays | hidden |
+| integer   | hidden | hidden | hidden | hidden | hidden | stays | stays | stays | hidden |
+| rest      | hidden | hidden | n/a | stays | n/a | stays | stays | stays | stays |
+| phone     | hidden | hidden | hidden | hidden | hidden | hidden | stays | stays | hidden |
+| card      | hidden | hidden | hidden | hidden | hidden | hidden | hidden | hidden | hidden |
+"""
+
+# Design section 6's table (``test_call_numbers_answer.ROWS``), and a refund: what the model wrote in a call (the
+# fake as written, or a form of it), and the value its number is the fake of, which it comes back as where it does.
+# The conversation's tool showed every value (strict data mode masks them).
+NUMBER_SHOWN = {**SECTION_6_SHOWN, "refund": ("DATA", "-4500.05", "-7713.20")}
+_VALUE_OF = dict.fromkeys("abcde", "4500.00") | {
+    "f": "850.0",
+    "g": "120",
+    "h": "393389140233",
+    "i": "3389140233",
+    "j": "0644556677",
+    "k": "4539148803436467",
+    "l": "6011000990139424124",
+}
+NUMBER_ROWS: dict[str, tuple[str, str]] = {
+    **{key: (written, _VALUE_OF[key]) for key, (written, _, _) in SECTION_6.items()},
+    "m": ("-7713.20", "-4500.05"),  # a refund's fake, its sign the fake's
+}
+NUMBER_WHAT = {
+    "a": "`2145.1` for `4500.00` (fake `2145.1`)",
+    "b": "`2145.10`, the model's decimals",
+    "c": "`2145`, cut",
+    "d": "`2.1451e3`, an exponent",
+    "e": "`-2145.1`, a sign the fake has not",
+    "f": "`214.5` for `850.0`, under 4 digits",
+    "g": "`944` for `120`",
+    "h": "`393136976854`, a phone's digits",
+    "i": "`3136976854`, without its country code",
+    "j": "`698765432`, a landline's leading 0 lost",
+    "k": "`4916338506012748`, a card of 16 digits",
+    "l": "`6011555544443333114`, a card of 19 digits",
+    "m": "`-7713.20` for `-4500.05`, a refund",
+}
+NUMBER_COLUMNS = (
+    *(
+        f"{protocol} {how}"
+        for protocol in ("chat", "responses", "anthropic", "gemini")
+        for how in ("streamed", "whole")
+    ),
+    "plugin tool",
+)
+
+
+def _number_cell(written: str, got: Any, value: str, reasons: Sequence[str]) -> str:
+    """`R` where ``got`` (what the agent's tool gets) is ``value``, the value the model's number is the fake of; where
+    it is ``written`` as the model wrote it, the reason it is reported for (`-`: none); `wrong` for anything else."""
+    from decimal import Decimal
+
+    found = Decimal(str(got))
+    if found == Decimal(value):
+        return "R"
+    if found == Decimal(written):
+        return " + ".join(sorted(set(reasons))) or "-"
+    return "wrong"
+
+
+def _numbers_matrix() -> dict[str, dict[str, str]]:
+    from decimal import Decimal
+
+    found: dict[str, dict[str, str]] = {key: {} for key in NUMBER_ROWS}
+    args = "{" + ",".join(f'"{key}":{written}' for key, (written, _) in NUMBER_ROWS.items()) + "}"
+    for column in NUMBER_COLUMNS[:-1]:
+        protocol, how = column.split()
+        stream = how == "streamed"
+        mediator, prepared, _ = _shown(protocol, stream, NUMBER_SHOWN)
+        try:
+            wire = _answer(mediator, prepared, protocol, stream, args)
+            got = json.loads(_client_args(protocol, stream, wire), parse_float=Decimal)
+            reasons = _reported(prepared)
+            for key, (written, back) in NUMBER_ROWS.items():
+                found[key][column] = _number_cell(written, got[key], back, [reasons[key]] if key in reasons else [])
+        finally:
+            mediator.bridge_executor.shutdown(wait=True)
+            mediator.executor.shutdown(wait=True)
+            mediator.close()
+    # The plugin's tool: the hook sends each number of a call's input as JavaScript writes it, and writes back each the
+    # daemon answers (``numbersPut``); a call of one number each, so that its leftovers are that number's.
+    built = build(Config(profile=Profile.MAX, ner="off", identity=IdentityConfig(enabled=False)), Vault(ROOT_KEY))
+    mediator = Mediator(built.engine, built.verifier)
+    try:
+        for etype, value, fake in NUMBER_SHOWN.values():
+            _learn(built.engine, etype, EntityClass.STRUCT, value, fake)  # as ``_shown`` learns them
+        bridge = Bridge(mediator, "token")
+        doc = json.dumps({name: value for name, (_, value, _) in NUMBER_SHOWN.items()})
+        item = {"text": doc, "kind": "tool_result", "tool": "invoice"}
+        shown = bridge._mask({"session": SESSION, "items": [item], "numbers_back": True})[1][0]["text"]
+        assert not [value for _, value, _ in NUMBER_SHOWN.values() if value in shown], shown
+        for key, (written, back) in NUMBER_ROWS.items():
+            token, exact = _js_number(json.loads(written))
+            data = {"session": SESSION, "items": [], "json": False, "model": True, "numbers": [token], "exact": [exact],
+                    "numbers_back": True}  # fmt: skip
+            answer = json.loads(bytes(bridge._rehydrated(data).body))
+            [put] = answer["numbers"]
+            got = Decimal(put) if put is not None else Decimal(written)
+            found[key]["plugin tool"] = _number_cell(written, got, back, list(answer["leftovers"]))
+    finally:
+        mediator.bridge_executor.shutdown(wait=True)
+        mediator.executor.shutdown(wait=True)
+        mediator.close()
+    return found
+
+
+# Design section 6's table on each path: a row that comes back, back on every protocol, streamed and whole, and through
+# the plugin's tool; one that stays, reported for its reason. Where a call comes as an object (Anthropic's whole
+# answer, Gemini's) or through the hook (JavaScript's numbers), its number was written again by a reader: `2.1451e3` is
+# the float `2145.1` there, the fake as written, and comes back; JavaScript reads a 19-digit card rounded.
+NUMBERS = """
+| row | chat streamed | chat whole | responses streamed | responses whole | anthropic streamed | anthropic whole | gemini streamed | gemini whole | plugin tool |
+| a | R | R | R | R | R | R | R | R | R |
+| b | R | R | R | R | R | R | R | R | R |
+| c | number | number | number | number | number | number | number | number | number |
+| d | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | R | R | R | R |
+| e | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous |
+| f | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous |
+| g | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous |
+| h | R | R | R | R | R | R | R | R | R |
+| i | R | R | R | R | R | R | R | R | R |
+| j | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous |
+| k | R | R | R | R | R | R | R | R | R |
+| l | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous |
+| m | R | R | R | R | R | R | R | R | R |
+"""
+
+
+def _table(text: str, columns: Sequence[str]) -> dict[str, dict[str, str]]:
+    lines = [line.strip().strip("|").split("|") for line in text.strip().splitlines()]
+    header, *rows = [[cell.strip() for cell in line] for line in lines]
+    assert tuple(header[1:]) == tuple(columns), header
+    return {row[0]: dict(zip(columns, row[1:], strict=True)) for row in rows}
+
+
+MARKED_EXPECTED = _table(MARKED, SLOT_COLUMNS)
+NUMBERS_EXPECTED = _table(NUMBERS, NUMBER_COLUMNS)
+
+
+@pytest.fixture(scope="module")
+def marked_matrix() -> dict[str, dict[str, str]]:
+    return {kind: {slot: _marked_cell(kind, slot) for slot in SLOT_COLUMNS} for kind in MARKED_KINDS}
+
+
+@pytest.fixture(scope="module")
+def numbers_matrix() -> dict[str, dict[str, str]]:
+    return _numbers_matrix()
+
+
+def test_the_new_tables_have_each_row_once():
+    assert list(MARKED_EXPECTED) == list(MARKED_KINDS)
+    assert list(NUMBERS_EXPECTED) == list(NUMBER_ROWS) == list(NUMBER_WHAT)
+
+
+@pytest.mark.parametrize(
+    ("kind", "slot"),
+    [pytest.param(k, s, id=f"{k}:{s.replace(' ', '-')}") for k in MARKED_KINDS for s in SLOT_COLUMNS],
+)
+def test_a_marked_value_is_hidden_where_the_table_says(kind, slot, marked_matrix):
+    assert marked_matrix[kind][slot] == MARKED_EXPECTED[kind][slot]
+
+
+@pytest.mark.parametrize(
+    ("row", "column"),
+    [pytest.param(r, c, id=f"{r}:{c.replace(' ', '-')}") for r in NUMBER_ROWS for c in NUMBER_COLUMNS],
+)
+def test_a_calls_number_comes_back_where_the_table_says(row, column, numbers_matrix):
+    assert numbers_matrix[row][column] == NUMBERS_EXPECTED[row][column]
+
+
 # --- the table as the documentation reads it ---------------------------------------------------------------------------
 
 WRITTEN = Path(__file__).parents[1] / "data" / "coverage-matrix.md"
@@ -811,8 +1090,26 @@ path. A cell marked `*` is a defect the test expects to fail: the table gives wh
 Paths: `api`, the applications API's unmask with neither `shown` nor `check` (the exact restore of 0.17); `api check`,
 with `"check": true` and no `shown`; `api shown`, with `shown`; `sdk shown`, `latet-client` with `shown`; `stream`, a
 conversation's answer streamed through the gateway; `tool call`, a tool call's arguments in that answer; `plugin`, the
-Claude Code plugin's restore of the model's text; `plugin tool`, of a tool call's input as the hook sends it (its
-strings, its objects' keys, and its numbers, which are checked and never put back).
+Claude Code plugin's restore of the model's text; `plugin tool`, of a tool call's input as the hook of 0.19.0 sends it
+(its strings, its objects' keys, and its numbers, each put back where the daemon answers it).
+"""
+
+
+MARKED_LEGEND = """\
+A value Latet gave back to an agent (marked), shown to the conversation, written again in each kind of text of a
+request, in a project without strict data mode (0.19.0; design section 4): `hidden`, its fake in its place; `stays`, as
+written; `n/a`, no such text. `model text`, the model's text in the history; `call string` and `call number`, a string
+and a JSON number of a call the model wrote; `tool prose` and `tool number`, a tool's result as text and as a JSON
+number; `person`, a person's text; `system`, the system prompt; `tool definition`, a tool's description;
+`plugin tool prose`, a tool's result through the Claude Code plugin's bridge. A phone or a card in a person's text, and
+a card anywhere, are their detectors' too, as any value is.\
+"""
+NUMBERS_LEGEND = """\
+A fake the model wrote as a JSON number of a tool call (0.19.0; design section 6's table, and a refund), on each
+protocol, streamed and whole, and through the plugin's tool input: `R`, the agent's tool gets the value the number is
+the fake of; a reason, the number stays as the model wrote it and is reported for it. A call that comes as an object
+(Anthropic's whole answer, Gemini's) or through the plugin's hook (JavaScript's numbers) was written again by a reader:
+`2.1451e3` is the fake `2145.1` there, and comes back.\
 """
 
 
@@ -824,6 +1121,15 @@ def render() -> str:
             lines.append("| --- |" + " --- |" * len(COLUMNS))
         cells = [EXPECTED[row.id][c] + (" *" if (row.id, c) in DEFECTS else "") for c in COLUMNS]
         lines.append(f"| {row.what} | " + " | ".join(cells) + " |")
+    lines += ["", "## Marked values, by where they come back", "", MARKED_LEGEND, ""]
+    lines += ["| A value given back | " + " | ".join(SLOT_COLUMNS) + " |", "| --- |" + " --- |" * len(SLOT_COLUMNS)]
+    for kind, (what, *_) in MARKED_KINDS.items():
+        lines.append(f"| {what} | " + " | ".join(MARKED_EXPECTED[kind][c] for c in SLOT_COLUMNS) + " |")
+    lines += ["", "## Numbers in a tool call, on each protocol", "", NUMBERS_LEGEND, ""]
+    lines += ["| What the model wrote | " + " | ".join(NUMBER_COLUMNS) + " |"]
+    lines.append("| --- |" + " --- |" * len(NUMBER_COLUMNS))
+    for row, what in NUMBER_WHAT.items():
+        lines.append(f"| {what} | " + " | ".join(NUMBERS_EXPECTED[row][c] for c in NUMBER_COLUMNS) + " |")
     defects = sorted(set(DEFECTS.values()))
     if defects:
         lines += ["", "## Defects", ""] + [f"- {text}" for text in defects]

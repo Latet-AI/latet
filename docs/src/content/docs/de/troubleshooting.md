@@ -363,8 +363,9 @@ In Claude Code stoppt eine Meldung wie diese jede Anfrage einer Unterhaltung:
 ```text
 Latet stopped this request before it left your machine: this conversation already held values in
 clear before Latet checked it (PASSWORD (user text), EMAIL (tool result)). It began before Latet
-was on, or was resumed from then, and every request sends that history again. Start a new
-conversation with /clear: from there everything is masked as it comes in. Nothing was sent.
+was on, or was resumed from then or with another base URL, and every request sends that history
+again. Start a new conversation with /clear: from there everything is masked as it comes in.
+Nothing was sent.
 ```
 
 Die Unterhaltung begann, bevor Latet aktiv war, oder Sie haben eine aus dieser Zeit fortgesetzt
@@ -372,6 +373,9 @@ Die Unterhaltung begann, bevor Latet aktiv war, oder Sie haben eine aus dieser Z
 Tools sind im Klartext in den Verlauf gelangt. Claude Code sendet mit jeder Anfrage den ganzen
 Verlauf, daher trägt jede Anfrage diese Werte erneut, und Latet kann nicht wissen, dass sie Ihren
 Rechner bereits verlassen hatten. Im Dashboard haben diese Anfragen die Markierung *Aus dem Verlauf*.
+Derselbe Stopp kommt, wenn Sie eine Unterhaltung mit einer anderen Base-URL fortsetzen, etwa von
+einem lokalen Modell zu einem Cloud-Anbieter: Ihr Verlauf enthält Werte im Klartext, die nur der
+erste Anbieter erhalten hat, und der neue bekäme sie im Klartext.
 
 Beginnen Sie mit `/clear` eine neue Unterhaltung, oder eine neue Sitzung, mit eingeschaltetem
 Latet. Ab dann wird alles maskiert, sobald es hinzukommt.

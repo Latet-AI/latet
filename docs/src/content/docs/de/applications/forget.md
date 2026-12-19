@@ -94,7 +94,11 @@ unknown)` zurück. Ein Token ohne die Berechtigung erhält 403.
   Schlüssels Agenten über das Gateway bedient, verschwindet der Eintrag des Werts auch aus ihren
   Unterhaltungen, und der Verlauf des Schlüssels verliert die Texte, die Antworten des Modells und
   die Funde des lokalen Prüfers, die ihn nannten, mit seinem alten Ersatzwert. Eine frühere
-  Nachricht, die ein Agent erneut sendet, wird neu maskiert, mit dem neuen Ersatzwert.
+  Nachricht, die ein Agent erneut sendet, wird neu maskiert, mit dem neuen Ersatzwert. Seit Latet
+  0.19.0 entfernt Latet auch, was es von den Antworten des Modells aufbewahrt hat, die den Wert
+  nannten und über die es eine solche Antwort so an das Modell zurückgab, wie das Modell sie
+  geschrieben hatte: Erneut gesendet, wird die Antwort als neuer Text gelesen und kann den Wert im
+  Klartext tragen. Beginnen Sie die Unterhaltung des Agenten nach einem Vergessen neu.
 - **Sein alter Ersatzwert stellt nichts mehr wieder her, und kein anderer Wert erhält ihn je.** Eine
   früher maskierte Logzeile behält den alten Ersatzwert, und die Wiederherstellung lässt ihn, wie er
   ist. Der Ersatzwert wird stillgelegt: Der Tresor behält nur seinen schlüsselabhängigen Hash, an
@@ -123,10 +127,8 @@ Was bleibt:
 - die maskierten Texte, die Latet bereits verlassen haben, in Ihrem Log-Dienst oder Ihrem Index, die
   den alten Ersatzwert enthalten und die Sie dort löschen, wenn sie verschwinden sollen;
 - in Valkey, versiegelt, eine Woche lang nach ihrer letzten Verwendung: die Texte der Unterhaltungen
-  der Agenten des Schlüssels, so wie sie hinausgingen, und die Antworten des Modells, so wie es sie
-  geschrieben hat, die den alten Ersatzwert enthalten, nie den Wert. Eine frühere Nachricht, die
-  erneut gesendet wird, wird neu maskiert; eine Antwort des Modells geht so an es zurück, wie es sie
-  geschrieben hat;
+  der Agenten des Schlüssels, so wie sie hinausgingen, die den alten Ersatzwert enthalten, nie den
+  Wert. Eine frühere Nachricht, die erneut gesendet wird, wird neu maskiert;
 - höchstens eine Woche nach der letzten Verwendung einer Unterhaltung die ID des alten Eintrags in
   dieser Unterhaltung der Agenten des Schlüssels (ein schlüsselabhängiger Hash des Werts, nie der
   Wert), wenn Valkey direkt nach dem Vergessen nicht antwortete oder wenn eine Instanz die Nachricht

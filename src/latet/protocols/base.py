@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import itertools
 import json
+import math
+import operator
+import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from latet.engine import wellformed
+from latet.engine.json_numbers import from_float, plain
 from latet.engine.types import Replacement, SlotKind
 from latet.engine.vault import MaskingError
 
@@ -81,6 +86,98 @@ class JsonRef(SlotRef):
 
 
 @dataclass(slots=True)
+class NumberRef:
+    """A number of a tool call the model wrote, given as an object of the request (Anthropic's `input`, Gemini's `args`
+    and a streamed argument's `numberValue`, a Responses shell call's `action`): ``container[key]``, an int or a float
+    as Python read the body. ``path``: where it is in its call's object, as ``map_json_values`` names a value's
+    (``items[].qty``); ``at``: how many text slots come before it in the request (a person's text before it may have
+    typed its amount: ``Mediator.typed_before``). The last step of masking reads it as its plain value
+    (``number_token``), and writes a number in its place where it hides one (``Mediator._step_numbers``)."""
+
+    container: Any
+    key: Any
+    path: str
+    at: int
+
+    def get(self) -> int | float:
+        return self.container[self.key]
+
+    def put(self, value: int | float | str) -> None:
+        self.container[self.key] = value
+
+
+def number_token(value: int | float) -> str:
+    """A number of a body read as Python values, as the token it is: an integer's digits, a float's
+    ``json_numbers.from_float`` (`4500.0` for 4.5e3, its exponent applied)."""
+    return from_float(value) if isinstance(value, float) else int.__repr__(value)
+
+
+def _number_text(value: int | float) -> str:
+    """``json.dumps(value)`` for a number a JSON text was read as, without its encoder: an integer's repr, a finite
+    float's repr (what json writes), json's own text for the rest (`NaN`, `Infinity`)."""
+    if isinstance(value, int):
+        return int.__repr__(value)
+    return float.__repr__(value) if math.isfinite(value) else json.dumps(value)
+
+
+def plain_number(token: str) -> str | None:
+    """What the last step of masking reads a number of a model's call as (0.19.0's Task 10), given as Python's json
+    writes it (an integer's digits, a float's repr: ``map_json_values`` gives a number so, and ``number_token`` one
+    read as a Python value): its token's plain value where it is one (``json_numbers.plain``: `4500.5` for `4500.50`),
+    else Python's float with its exponent applied (`10000000000000000000000.0` for `1e+22`); None for a text that is
+    no JSON number (`4_500`, ` 4500`, `+4500`, digits of another script) and for the infinities.
+
+    A token written with a point or an exponent keeps a point (`4500.0` for `4500.0`, `4500.00` and `4.5e3`): it is an
+    amount by its token, read across the vault, never a plain integer of 4 digits, read for its conversation alone
+    (``marks``; review 1 of Task 11: an amount put back as `4500.0` left in clear in another conversation). An
+    integer's digits stay as they are (`4500`)."""
+    found = plain(token)  # a plain token is a JSON number: the other pattern read only where it is none
+    if found is None:
+        if _JSON_NUMBER.fullmatch(token) is None:
+            return None
+        try:
+            found = plain(from_float(float(token)))
+        except ValueError:
+            return None
+    if found is not None and "." not in found and any(c in token for c in ".eE"):
+        return found + ".0"
+    return found
+
+
+def json_number(text: str) -> int | float | None:
+    """``text`` as the JSON number it writes (an integer's digits as an int, else a float), as Python's json reads it;
+    None where it writes none."""
+    if _JSON_NUMBER.fullmatch(text) is None:
+        return None
+    return int(text) if text.lstrip("-").isdigit() else float(text)
+
+
+def is_number(value: Any) -> bool:
+    """Whether a value of a body read as Python values is a JSON number (a bool is none)."""
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def number_leaves(value: Any, at: int, path: str = "") -> Iterator[NumberRef]:
+    """Every number inside a JSON value (a tool call's input object), at every depth, with its path (``NumberRef``);
+    ``at``: how many text slots come before it in the request."""
+    if isinstance(value, dict):
+        for k in list(value.keys()):
+            inner = f"{path}.{k}" if path else str(k)
+            v = value[k]
+            if is_number(v):
+                yield NumberRef(value, k, inner, at)
+            elif isinstance(v, dict | list):
+                yield from number_leaves(v, at, inner)
+    elif isinstance(value, list):
+        inner = f"{path}[]"
+        for i, v in enumerate(value):
+            if is_number(v):
+                yield NumberRef(value, i, inner, at)
+            elif isinstance(v, dict | list):
+                yield from number_leaves(v, at, inner)
+
+
+@dataclass(slots=True)
 class ImageRef:
     """An image carried in a request as bytes: ``holder[key]`` is its base64, or a ``data:`` URL.
 
@@ -149,14 +246,25 @@ class BodyScan:
     # each with the kind of text its keys are and whether the model wrote them. Their values are among ``slots``; their
     # keys are masked in place (``Mediator._mask_slots``).
     keyed: list[tuple[Any, SlotKind, bool]] = field(default_factory=list)
+    # The numbers of the tool calls the model wrote as objects (``keyed``'s calls, ``call_numbers``), each read by the
+    # last step of masking as its plain value (``Mediator._step_numbers``).
+    numbers: list[NumberRef] = field(default_factory=list)
     # The fields that carry content in a form Latet does not read (a prompt given as tokens), each said in words that
     # name no content: Latet refuses the request, on a computer as on a server.
     unreadable: list[str] = field(default_factory=list)
     confidential_keys: list[dict[str, Any]] = field(default_factory=list)
+    # Whether it carries a tool's result whose call it does not (the call in a history the client did not send): its
+    # conversation's history holds texts Latet has not read (``Session.history_unread``).
+    orphan: bool = False
 
     def unread(self) -> list[str]:
         """What the request carries that Latet does not read: the images too, as long as nothing reads them."""
         return self.uninspected + ["image"] * len(self.images)
+
+    def call_numbers(self, given: Any) -> None:
+        """The numbers of ``given``, a tool call's input the model wrote as an object, at every depth, each after the
+        slots read so far (``number_leaves``)."""
+        self.numbers.extend(number_leaves(given, len(self.slots)))
 
     def first(self, other: BodyScan) -> None:
         """``other``'s slots before this scan's own, as a model reads a request's tools before its conversation, each
@@ -164,9 +272,12 @@ class BodyScan:
         alone (a request's tool definitions: ``definitions``)."""
         for image in self.images:
             image.at += len(other.slots)
+        for number in self.numbers:
+            number.at += len(other.slots)
         self.slots[:0] = other.slots
         self.unreadable += other.unreadable
         self.confidential_keys += other.confidential_keys
+        self.orphan = self.orphan or other.orphan
 
 
 # The arguments of a tool call that say where its output comes from: the file it reads, the web address it fetches.
@@ -354,11 +465,23 @@ def map_json_document(raw: str, transform: Callable[[str], str]) -> str:
     return map_json_values(raw, lambda value, _path, _number: transform(value))
 
 
+# A JSON text's strings (its keys too) and numbers, in order, each whole (a number inside a string is none). Python's
+# json reads `NaN`, `Infinity` and `-Infinity` as numbers too, and ASCII digits alone. A string's body is read as runs
+# of plain characters between escapes (``STRING``), the one way it reads: a character at a time it took twice as long
+# over a megabyte (0.19.0's Task 16B).
+STRING = r'"[^"\\]*(?:\\.[^"\\]*)*"'
+_TOKENS = re.compile(STRING + r"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?|-?Infinity|NaN", re.DOTALL)
+_JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?")
+
+
 def map_json_values(
     raw: str,
     transform: Callable[[str, str, bool], str],
     numbers: bool = False,
     keys: Callable[[str, str, str], str] | None = None,
+    *,
+    in_place: bool = False,
+    kept_number: Callable[[str], bool] | None = None,
 ) -> str:
     """Like :func:`map_json_document`, with the path of each value: ``transform(value, path, is_number)``.
 
@@ -376,6 +499,14 @@ def map_json_values(
     A document that gives a key twice in an object is read with its last copy, as Python's json reads
     it, and is never returned as it came: its text holds the other copy, which ``transform`` never saw
     (a model reads every copy). It is written anew from what was read, the copy masked alone.
+
+    ``in_place``: a document that changed keeps the rest of its bytes, each new value or key written in its token's
+    place (a model's call, whose blanks, order, escapes and numbers are the client's: 0.19.0's Task 10), a number's
+    new text as it is where it is a JSON number, as a string where it is none. One that gives a key twice is written
+    anew all the same.
+
+    ``kept_number``: with ``numbers``, a number's text it says ``transform`` would give back as it is, at any path, is
+    not given to it (a tool's numbers too short for the last step to read: 0.19.0's Task 16C).
     """
     try:
         found = wellformed.read(raw)
@@ -383,6 +514,7 @@ def map_json_values(
         return transform(raw, "", False)
     doc = found.doc
     changed = False
+    outs: list[str | None] = []  # with ``in_place``: each token's new text in the document's order, None where kept
     paths: dict[tuple[str, str | None], str] = {}  # (a path, a key under it or None for an array's items): its path
 
     def under(path: str, key: str | None) -> str:
@@ -395,11 +527,25 @@ def map_json_values(
         nonlocal changed
         if isinstance(v, str):
             out = transform(v, path, False)
-            changed = changed or out != v
+            if out != v:
+                changed = True
+            if in_place:
+                outs.append(None if out == v else json.dumps(out, ensure_ascii=False))
             return out
-        if numbers and isinstance(v, int | float) and not isinstance(v, bool):
-            text = json.dumps(v)
+        if isinstance(v, int | float) and not isinstance(v, bool) and (numbers or in_place):
+            if not numbers:
+                outs.append(None)  # a number of the text all the same: its tokens are counted
+                return v
+            text = _number_text(v)
+            if kept_number is not None and kept_number(text):
+                if in_place:
+                    outs.append(None)
+                return v
             out = transform(text, path, True)
+            if in_place:
+                outs.append(
+                    None if out == text else out if _JSON_NUMBER.fullmatch(out) else json.dumps(out, ensure_ascii=False)
+                )
             if out == text:
                 return v
             changed = True
@@ -409,14 +555,24 @@ def map_json_values(
                 return out
             return parsed if isinstance(parsed, int | float) and not isinstance(parsed, bool) else out
         if isinstance(v, dict):
-            if keys is None:
+            if keys is None and not in_place:
                 return {k: walk(x, under(path, k)) for k, x in v.items()}
-            others = "\n".join(v)  # the object's keys, once: a fake drawn for one must be none of them
-            named = [keys(k, path, others) for k in v]  # each key before the values under it
-            if len(set(named)) != len(named):
-                raise KeysCollide()
-            changed = changed or named != list(v)
-            return {new: walk(x, under(path, k)) for new, (k, x) in zip(named, v.items(), strict=True)}
+            if keys is None:
+                named = list(v)
+            else:
+                others = "\n".join(v)  # the object's keys, once: a fake drawn for one must be none of them
+                named = [keys(k, path, others) for k in v]  # each key before the values under it
+                if len(set(named)) != len(named):
+                    raise KeysCollide()
+                if named != list(v):
+                    changed = True
+            if not in_place:
+                return {new: walk(x, under(path, k)) for new, (k, x) in zip(named, v.items(), strict=True)}
+            rebuilt: dict[str, Any] = {}
+            for new, (k, x) in zip(named, v.items(), strict=True):
+                outs.append(None if new == k else json.dumps(new, ensure_ascii=False))  # a key before its value
+                rebuilt[new] = walk(x, under(path, k))
+            return rebuilt
         if isinstance(v, list):
             items = under(path, None)
             return [walk(x, items) for x in v]
@@ -425,7 +581,35 @@ def map_json_values(
     new = walk(doc, "")
     if not changed and not found.repeated:
         return raw
+    if in_place and not found.repeated and (spliced := _spliced(raw, outs)) is not None:
+        return spliced
     return json.dumps(new, ensure_ascii=False, separators=(",", ":"))
+
+
+def _spliced(raw: str, outs: Sequence[str | None]) -> str | None:
+    """``raw`` with its tokens (strings, keys and numbers: ``_TOKENS``), in order, written as ``outs`` gives them (None:
+    kept as written); None where its tokens are not one to one with ``outs`` (never for a document Python's json
+    read: a guard). The tokens kept are passed over without a step of Python each (``itertools.islice``): a megabyte's
+    56,000 tokens, of which a few change, cost the scan alone."""
+    tokens = _TOKENS.finditer(raw)
+    parts: list[str] = []
+    at = 0
+    taken = 0  # the tokens read so far
+    for index in itertools.compress(itertools.count(), map(operator.is_not, outs, itertools.repeat(None))):
+        match = next(itertools.islice(tokens, index - taken, None), None)
+        if match is None:
+            return None  # fewer tokens than ``outs``
+        parts.append(raw[at : match.start()])
+        parts.append(outs[index])  # type: ignore[arg-type]  # not None: ``compress`` kept it
+        at = match.end()
+        taken = index + 1
+    left = len(outs) - taken
+    if left and next(itertools.islice(tokens, left - 1, None), None) is None:
+        return None  # fewer tokens than ``outs``
+    if next(tokens, None) is not None:
+        return None  # more tokens than ``outs``
+    parts.append(raw[at:])
+    return "".join(parts)
 
 
 def dumps_compact(obj: Any) -> str:

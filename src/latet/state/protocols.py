@@ -281,6 +281,22 @@ class KeyVaultStore(VaultStore, Protocol):
         counts alone (no value read): kept as ``loose_ready`` and answered."""
         ...
 
+    def save_marks(self, entity_ids: Sequence[str]) -> tuple[int, list[str]]:
+        """Mark the entries of ``entity_ids`` as given back to an agent (``engine.vault.Vault.mark``: Latet 0.19.0,
+        notes/tool-numbers-design.md section 3), those the store holds alone (one forgotten meanwhile is no error), in
+        one transaction committed before it answers, and tell it: the count of the marks it committed (0 when it marked
+        none it had not marked before), and the ids of ``entity_ids`` marked once done, in their order. Ids and counts
+        alone, never a value. A store whose values are forgotten by themselves (an API key's) refuses: its vault marks
+        nothing."""
+        ...
+
+    def marks_since(self, count: int) -> tuple[int, list[str], bool]:
+        """The marks committed past ``count`` (``save_marks``'), read in one snapshot: the count read, the ids of the
+        entries marked past ``count`` and up to it, and whether a forget moved the count of forgets since this store
+        last read its marks (or it never read them, or ``count`` is 0): then the ids are every mark it holds, read
+        whole, since a forget takes its entry's mark with it, and the reader holds those alone."""
+        ...
+
 
 class Together(Protocol):
     """The values one thread keeps in a key's vault (``save_entity``) from when a store's ``together()`` gave it
@@ -433,17 +449,22 @@ class Conversations(Protocol):
     It is one Latet's: a computer's, or one identity's space on a server, where a conversation's key, a response id
     or a text of the model of one identity answers nothing to another.
 
-    What it may forget: a computer keeps the last 10,000 conversations, 50,000 texts of the model and 50,000 response
-    ids, and a server as many for each identity, which it also lets go by age and by what they take (an entity past a
-    conversation's own ceiling is restored only where the conversation is held). A conversation forgotten starts again:
-    the fakes it was shown are no longer restored in what the model writes next, and the texts approved in it wait once
-    more.
+    What it may forget: a computer keeps the last 10,000 conversations, 50,000 texts of the model (each with the ids
+    restored in it), 50,000 known lines and 50,000 response ids, and a server as many for each identity, which it also
+    lets go by age and by what they take (an entity past a conversation's own ceiling is restored only where the
+    conversation is held; a text of the model, its ids and a known line a week after their last use, within a limit in
+    bytes). A conversation forgotten starts again: the fakes it was shown are no longer restored in what the model
+    writes next, and the texts approved in it wait once more. A text of the model or a known line forgotten is read
+    for the marks as any other text. After a Forget (``forgotten``, where an implementation has it) nothing is kept of
+    the value: a text of the model and a known line that named its entry go whole.
 
-    Who calls: the threads that mask (the engine's and the plugin's) ``session``, ``update``, ``named`` and
-    ``recall``; the event loop ``name`` and ``remember`` while a response is restored (the engine's thread, for an
-    answer, an event or a message too large to restore on the loop: ``gateway.mediate.RESTORED_ON_LOOP``),
-    ``sessions`` for the dashboard, and at times ``session`` and ``update`` too (a WebSocket opening, a decision that
-    carries your masks, a plugin's route check). On the loop none may wait on a network."""
+    Who calls: the threads that mask (the engine's and the plugin's) ``session``, ``update``, ``named``, ``recall``,
+    ``recall_ids``, ``recall_lines`` and ``recall_written``; the event loop ``name``, ``remember``, ``remember_ids``,
+    ``remember_lines`` and ``remember_written``
+    while a response is restored (the engine's thread, for an answer, an event or a message too large to restore on
+    the loop: ``gateway.mediate.RESTORED_ON_LOOP``), ``sessions`` for the dashboard, and at times ``session`` and
+    ``update`` too (a WebSocket opening, a decision that carries your masks, a plugin's route check). On the loop none
+    may wait on a network."""
 
     def session(self, key: str) -> Session:
         """The conversation, made at its first use. The same object each time it is asked in one process: the engine,
@@ -451,13 +472,14 @@ class Conversations(Protocol):
         (``Engine.restores``), so what another process adds must reach that object, not a copy handed out later."""
         ...
 
-    def update(self, session: Session, shown: Iterable[str] = ()) -> None:
+    def update(self, session: Session, shown: Iterable[str] = (), typed: Iterable[str] = ()) -> None:
         """After its entities, its project or its approved texts changed: kept for every process that serves it.
         Entities and approved texts only add up (two processes adding to one conversation keep both). An
         implementation may forget the oldest approved texts of a conversation (the session it is given holds at most
         2,000, ``gateway.mediate.APPROVED_KEPT``): one forgotten only waits for you again. ``shown``: the entities the
         call just added to it (``Engine.show``), which an implementation that does not hold the conversation writes
-        alone."""
+        alone; ``typed``: likewise, the ids typed in clear the call just added to ``Session.typed`` (0.19.0's last step
+        of masking), so that one a Forget took is never written back."""
         ...
 
     def sessions(self) -> list[Session]:
@@ -472,6 +494,37 @@ class Conversations(Protocol):
 
     def recall(self, key: bytes) -> str | None:
         """What the model wrote for that key; None when it is not kept (any more)."""
+        ...
+
+    def remember_ids(self, key: bytes, ids: tuple[str, ...]) -> None:
+        """The ids of the entities restored in what the model wrote (0.19.0's Task 8: shown to the conversation that
+        sends it back, ``Engine.mask_text``), by the key of its record (``remember``), under a key of their own beside
+        it, so that a process of 0.18 reads the record as it did. It never waits on a network, as ``remember``."""
+        ...
+
+    def recall_ids(self, key: bytes) -> tuple[str, ...]:
+        """The ids kept for the record of that key; none when none are kept (any more, or a record of 0.18)."""
+        ...
+
+    def remember_lines(self, lines: Sequence[tuple[bytes, tuple[str, ...]]]) -> None:
+        """Known lines (0.19.0's Task 8, design section 5): each a keyed hash of a line of what the model wrote that
+        holds a given value, with the ids of the entities restored in it; never the line's text. It never waits on a
+        network, as ``remember``."""
+        ...
+
+    def recall_lines(self, keys: Sequence[bytes]) -> list[tuple[str, ...] | None]:
+        """The ids kept for each of ``keys``, in their order, None for one that is no known line (any more): asked
+        once for every line of a request, in one round trip on a server."""
+        ...
+
+    def remember_written(self, key: bytes) -> None:
+        """That the model wrote a text (``Verifier.wrote``), by a keyed hash of the verifier's own, so that another
+        process finds it: kept apart from the records of what the model wrote, an hour after its last use on a server,
+        as before 0.19.0. It never waits on a network, as ``remember``."""
+        ...
+
+    def recall_written(self, key: bytes) -> bool:
+        """Whether ``remember_written`` kept that key (still)."""
         ...
 
     def name(self, response_id: str, key: str) -> None:
@@ -509,15 +562,15 @@ class Left:
 class Given(Protocol):
     """What a conversation's texts were when they left, and what the final check saw leave, for every process that
     serves the conversation (on a server in Valkey, sealed with the identity's key, the replacements without their
-    values: below). A text sent again leaves as it left, whatever the vault learnt since; a block that left once never
-    blocks the conversation again.
+    values: below). A text sent again to the same provider leaves as it left, whatever the vault learnt since; a block
+    that left once to a provider never blocks the conversation again there.
 
     A text is kept as it is masked, before its request leaves (it may never leave: you decline it, its client gives
     up), and kept again when it is masked again (with what the local reviewer or you found in it, or what a later text
     of its request taught the vault). So before the mediator sends a text as it was kept, it asks whether the text
-    shows in clear no value the vault knows, or the final check saw that very text leave in its conversation: when the
-    text is masked, and again once every text of its request is, if a later one taught the vault a value
-    (``Mediator.mask_value``, ``Mediator.settle``). Otherwise the text is masked anew.
+    shows in clear no value the vault knows, or the final check saw that very text leave in its conversation to the
+    provider it goes to: when the text is masked, and again once every text of its request is, if a later one taught
+    the vault a value (``Mediator.mask_value``, ``Mediator.settle``). Otherwise the text is masked anew.
 
     What it may forget: a computer keeps the last 50,000 texts and 200,000 blocks, a server as many for each identity,
     which it also lets go by age and by the bytes the texts take, and no text larger than a limit. A text forgotten is
@@ -539,11 +592,13 @@ class Given(Protocol):
         ...
 
     def checked(self, session: str, key: bytes) -> bool:
-        """Whether the final check saw the block of ``key`` leave in ``session``."""
+        """Whether the final check saw the block of ``key`` leave in ``session``: the verifier's key, which names the
+        block and the provider it left to (``Verifier.sent``); one kept by 0.18, by the block alone, is never asked."""
         ...
 
     def keep_checked(self, session: str, keys: Iterable[bytes]) -> None:
-        """The blocks of ``keys`` left in ``session``: the final check let their request out."""
+        """The blocks of ``keys`` left in ``session``, each to the provider its key names: the final check let their
+        request out."""
         ...
 
 

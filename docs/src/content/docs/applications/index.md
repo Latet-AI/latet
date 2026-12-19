@@ -163,6 +163,15 @@ and then sent to a model through Latet's gateway is masked again there, and the 
 back with the API's fakes in it. A RAG application therefore sends the masked text to the model
 directly and unmasks the answer through the API ([RAG](rag/)).
 
+When a conversation with the model goes on, send it back the masked texts: your masked prompts and
+the model's answers as it wrote them, with their fakes, never the unmasked ones. An application holds
+both texts, so an API key's vault does not mark the values it gives back, as an agent's conversation
+through the gateway does ([once a value is given back](../concepts/production-data/#once-a-value-is-given-back)):
+masked again, an unmasked answer would be masked as new text, and a value that strict data mode masked
+in a table would leave in clear in prose. The agents an API key's token serves through the gateway
+share that vault: nothing given back to them is marked either, and a fake the model writes as a JSON
+number in a tool call stays the fake, reported, as in Latet 0.18.
+
 ## A model's answer
 
 Unmask puts a fake back where the text holds it as it was given, in capitals or small letters too, or

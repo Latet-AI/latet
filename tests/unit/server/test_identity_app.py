@@ -39,7 +39,7 @@ from latet.gateway.app import GatewayConfig, OnServer, create_app
 from latet.gateway.aws import profile_tag
 from latet.gateway.coverage import envelope_of
 from latet.gateway.forward import too_large
-from latet.gateway.mediate import Mediator
+from latet.gateway.mediate import Mediator, provider_name
 from latet.gateway.routes import destination_upstream
 from latet.projects import Projects
 from latet.protocols.base import ImageRef
@@ -1298,12 +1298,13 @@ def test_what_a_request_carried_is_recorded_as_left_once_it_has_left_and_never_b
     seen = _upstream(rt, maybe)
     body = {"model": MODEL, "messages": [{"role": "user", "content": "the status page is up"}]}
     headers = {**BEARER, "session-id": session}
+    llm = provider_name(destination_upstream(next(d for d in rt.config.upstreams if d.name == "llm")))
     with _client(rt) as c:
         assert c.post("/llm/v1/chat/completions", json=body, headers=headers).status_code == 502
-        assert not rt.mediator.verifier.sent(f"session-id:{session}", "the status page is up")
+        assert not rt.mediator.verifier.sent(f"session-id:{session}", "the status page is up", llm)
         assert c.post("/llm/v1/chat/completions", json=body, headers=headers).status_code == 200
     rt.mediator.executor.submit(lambda: None).result(5)  # what was handed to the engine's thread is done
-    assert len(seen) == 2 and rt.mediator.verifier.sent(f"session-id:{session}", "the status page is up")
+    assert len(seen) == 2 and rt.mediator.verifier.sent(f"session-id:{session}", "the status page is up", llm)
 
 
 def test_a_history_that_counts_as_empty_is_recorded_and_read(tmp_path):

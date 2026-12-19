@@ -95,6 +95,7 @@ from latet.engine.loose import (
     loose_key,
     windows_after,
 )
+from latet.engine.marks import Marked, marked
 from latet.engine.rehydrate import Restored, restores_for
 from latet.engine.response_guard import safe_text
 from latet.engine.types import EntityClass
@@ -778,6 +779,7 @@ class StoredVault(Vault):
         on_rule: Callable[[Entity], None] | None = None,
         on_learn: Callable[[Entity], None] | None = None,
         on_replace: Callable[[Entity, Entity], Entity | None] | None = None,
+        marks_on: bool = True,
     ) -> None:
         """Its values held for good and its ``working`` newest, from ``store``. A value it keeps goes through
         ``on_insert`` (the store's ``save_entity`` when none is given: a value kept nowhere would be lost once it left
@@ -793,9 +795,16 @@ class StoredVault(Vault):
         or fewer is held whole (``holds_all``, a person's: ``WHOLE_VALUES``); 0, never (an API key's). ``counted``: how
         many values the store holds, counted just before (``count_entities``: not counted again). A value learnt from
         another instance that ``on_learn`` refuses (its space past its share) while it is held whole lets go of all but
-        its working set first, where no call reads memory alone (``_let_go_of_whole``), and is tried once more."""
+        its working set first, where no call reads memory alone (``_let_go_of_whole``), and is tried once more.
+
+        ``marks_on`` (not an API key's vault, whose applications hold both texts): its marks (``Vault.mark``) are
+        written through its store's ``save_marks``, the count each committed kept (``_marks_saved``), and read at its
+        start, every one, an entry out of memory too (its readings are, Task 3's), then at each refresh where the
+        store's count moved past the one read (``KeyVaultStore.marks_since``); a store that keeps none, in memory
+        alone."""
         self.whole_at_most = whole_at_most
         self._holds_all = False  # every value of the store in memory (``holds_all``), from the build below
+        self._marks_committed = 0  # the count its last mark's write committed, until the mark is held (``_marks_held``)
         self._rereading = 0  # the values a whole read again holds while it runs (``whole_count``)
         self.whole_past_bounds = whole_past_bounds
         self.detectors_extra_most = detectors_extra_most
@@ -869,6 +878,7 @@ class StoredVault(Vault):
         recent, whole = self._recent(store, working, counted)
         for e in reversed(recent):  # the oldest first: the newest is the one used last
             held.setdefault(e.id, e)
+        marks = marks_on and getattr(store, "save_marks", None) is not None
         super().__init__(
             key,
             held.values(),
@@ -876,10 +886,15 @@ class StoredVault(Vault):
             on_rule=on_rule if on_rule is not None else store.save_rule,
             on_learn=self._learning(on_learn),
             on_replace=on_replace,
+            on_mark=self._marks_saved if marks else None,
+            marks_on=marks_on,
         )
         with self._lock:
             self._holds_all = whole and len(self._by_key) <= whole_at_most
             self._trim()
+        if marks:
+            self.marks_caught_up(self._store.marks_since)  # every mark it keeps, read whole
+            self.compile_marks()  # their automata at the start: off the event loop, as the space is made
 
     def _recent(self, store: KeyVaultStore, working: int, counted: int | None) -> tuple[list[Entity], bool]:
         """The values it holds from its build besides those held for good, the newest first: every one, and True, when
@@ -978,9 +993,10 @@ class StoredVault(Vault):
     def detectors_bytes(self) -> int:
         """What its detectors' RE2 alternations were granted past the ordinary budget (``_TextMatchers.extra_bytes``),
         weighed with its space: about a megabyte for each thousand bytes of the secrets they hold and of their fakes, 0
-        before they are made, never more than ``detectors_extra_most``."""
+        before they are made, never more than ``detectors_extra_most``. And what the automata of its marks were granted
+        so (``Marks.extra``), every text read for them too, within a ceiling of their own of as much."""
         texts = self._texts
-        return texts.extra_bytes if texts is not None else 0
+        return (texts.extra_bytes if texts is not None else 0) + self.marks.extra
 
     @property
     def matchers(self) -> Matchers:
@@ -1100,6 +1116,8 @@ class StoredVault(Vault):
         if current is None or on_a_loop():
             return False
         changed = self._asked(current)
+        if self._marks_behind():  # another instance's marks, or a forget's, read by their count: VaultUnread if not
+            self._asked(lambda: self.marks_caught_up(self._store.marks_since))
         observed = getattr(self._store, "freshness", None)
         if observed is not None:
             changed = observed != self._observed_store
@@ -1800,6 +1818,61 @@ class StoredVault(Vault):
         found = self._store.by_ids([entity_id])
         return _kept(found[0]) if found else None
 
+    def _marks_saved(self, entity_ids: Sequence[str]) -> list[str]:
+        """``mark``'s write (its ``on_mark``, under the marks' own lock): through the store's ``save_marks``, the ids it
+        marked answered, and the count it committed kept for ``_marks_held``."""
+        self._marks_committed = 0
+        count, marked = self._store.save_marks(entity_ids)
+        self._marks_committed = count
+        return marked
+
+    def _marks_unheld(self, ids: list[str]) -> dict[str, Entity]:
+        """``Vault._marks_unheld``: read from the store (``by_ids``), not brought into memory, those it still holds and
+        that open, of a kind that marks (``marked``: a secret read so is not marked). On the marks' thread or the
+        bridge's, never the event loop. Raises what the store raises: the mark fails, and the answer stops."""
+        found = (_kept(entity) for entity in self._store.by_ids(ids))
+        return {entity.id: entity for entity in found if marked(entity) is not None}
+
+    def _marks_readings(self, ids: Sequence[str]) -> list[Marked]:
+        """``Vault._marks_readings``, and those of the entries out of memory read from the store where it opens values
+        (``by_ids``, in parts), each entry let go after: a person's vault holds the readings of its every mark (design
+        section 3, "in memory, whole"), never every marked entry. One that does not open (its key gone: the store
+        leaves it out and says so by its id) has no reading: its value is known to nobody here, found in no text nor
+        written in one, and its mark stays (``is_marked``). Raises what the store raises: a mark that cannot be read
+        refuses the request, as a vault that cannot be read does. In the order of ``ids``, the order marked."""
+        held: dict[str, Entity] = {}
+        out: list[str] = []
+        for entity_id in ids:
+            entity = self._by_id.get(entity_id)
+            if entity is not None:
+                held[entity_id] = entity
+            else:
+                out.append(entity_id)
+        if out:
+            held.update((entity.id, _kept(entity)) for entity in self._store.by_ids(out))
+        return [found for entity_id in ids if (entity := held.get(entity_id)) is not None and (found := marked(entity))]
+
+    def _marks_extra_most(self) -> int | None:
+        """``Vault._marks_extra_most``: as much as its detectors may take (``detectors_extra_most``), a ceiling of their
+        own, weighed with them (``detectors_bytes``)."""
+        return self.detectors_extra_most
+
+    def _marks_held(self, every: bool) -> None:
+        """After ``mark``'s write and hold, under the marks' own lock: the count it committed kept as read
+        (``marks_read``), so that its next refresh does not read its own marks again, only where it follows the one
+        read (those committed elsewhere in between are read then) and ``every`` entry the store marked is held here.
+        One let go of from memory while its mark was written (``_trim``) is marked in the store and not here: the count
+        is left where it was, and the next refresh reads it back, marked (Task 2's review, finding 2)."""
+        count, self._marks_committed = self._marks_committed, 0
+        if every and count == self.marks_read + 1:
+            self.marks_read = count
+
+    def _marks_behind(self) -> bool:
+        """Whether its store says marks were committed past those it read, or a forget took one since
+        (``marks_behind``, by what ``current`` read): none where its marks are off, or kept in memory alone."""
+        behind = getattr(self._store, "marks_behind", None)
+        return self.marks_on and self._on_mark is not None and behind is not None and behind(self.marks_read)
+
     def _generation(self) -> int:
         """Its store's generation (``KeyVaultStore.generation``): moved by each forget of values by themselves (Task
         11b), read and written under this vault's lock alone (its draws, and the store's refusal of a value drawn in an
@@ -1823,6 +1896,7 @@ class StoredVault(Vault):
                 self._forgets += 1
                 self._gone[entity_id] = self._forgets
                 self._forget_words([entity_id])
+                self._unmarked(entity_id)  # as ``Vault.forget`` drops it (an API key's vault holds none)
                 entity = self._by_id.get(entity_id)
                 if entity is not None:
                     self._retire_loose(entity)  # its fake left its entry (Ruling R11), as ``forget`` retires it
@@ -2657,9 +2731,16 @@ class StoredVault(Vault):
         One resync of a vault at a time (``_resyncing``): two calls' refreshes at once each have theirs whole, so that
         neither drops what the other read (a resync revokes the reads begun before it, ``_resynced``), which no later
         telling names again (the review of the change of 2026-10-31: a value kept elsewhere was lost from a vault held
-        whole, as one held for good could be from a vault on its store)."""
+        whole, as one held for good could be from a vault on its store).
+
+        Then its marks, those another instance committed since it read them and those a forget took (``refresh``
+        reads them where their count moved, the beat's catch-up here), after the resync, never inside it: the marks'
+        own lock is taken alone."""
         with self._resyncing:
-            return self._resynced_now(invalidate, budget, only)
+            changed = self._resynced_now(invalidate, budget, only)
+        if self.marks_on and self._on_mark is not None:
+            self.marks_caught_up(self._store.marks_since)
+        return changed
 
     def _resynced_now(self, invalidate: bool, budget: LookupBudget | None, only: Iterable[str] | None) -> int:
         """``resync``'s, under ``_resyncing``; what a whole read again holds weighed while it runs (``_rereading``)."""

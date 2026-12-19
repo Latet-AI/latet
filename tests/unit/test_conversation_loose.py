@@ -18,6 +18,7 @@ import pytest
 from latet.api.rest import restore_detail
 from latet.bridge.api import Bridge
 from latet.config import Config, IdentityConfig
+from latet.engine import json_numbers
 from latet.engine.build import build
 from latet.engine.rehydrate import Restored
 from latet.engine.stored import on_a_loop
@@ -469,15 +470,23 @@ async def _recorded(tmp_path, profile, upstream, path, headers, body, answer, qu
         store.close()
 
 
+@pytest.fixture(params=[True, False], ids=["switch on", "switch off"])
+def put_back(request, monkeypatch) -> bool:
+    """``NUMBERS_PUT_BACK`` on (0.19.0: a `DATA` number of the conversation comes back as a JSON number of a call, and
+    by its value in a call's string whatever the request masked, design section 6) and off (each stays as in 0.18.0)."""
+    monkeypatch.setattr(json_numbers, "NUMBERS_PUT_BACK", request.param)
+    return request.param
+
+
 # A tool call's input given as an object, with the amount's fake as a JSON number (by value and exact) and in strings.
 _OBJECT_INPUT = {"total": 9974.760, "exact": 9974.76, "amount": "9,974.76", "again": "9974.76"}
 
 
 @pytest.mark.parametrize("shape", ["anthropic whole", "gemini whole", "gemini streamed"])
-async def test_the_history_reads_a_tool_input_given_as_an_object_as_the_client_got_it(tmp_path, shape):
+async def test_the_history_reads_a_tool_input_given_as_an_object_as_the_client_got_it(tmp_path, shape, put_back):
     """Review 1's I1: a tool call's input given as an object (Anthropic's whole answer, Gemini's arguments) has its
-    strings restored, its numbers never; the history reads it so (no restore counted where the client got none), and
-    its restored arguments are what the client got."""
+    strings restored, and its numbers by value once the switch is on (never while it is off); the history reads it so
+    (no restore counted where the client got none), and its restored arguments are what the client got."""
     output = json.dumps({"customer": "ACME", "amount": AMOUNT})
     if shape.startswith("anthropic"):
         call = {"type": "tool_use", "id": TOOL_ID, "name": "invoice", "input": {}}
@@ -512,11 +521,13 @@ async def test_the_history_reads_a_tool_input_given_as_an_object_as_the_client_g
     upstream, path, headers, query = route
     wire, detail, vault, row = await _recorded(tmp_path, "max", upstream, path, headers, body, answer, query)
     _, called = _read_stream(protocol, _events(wire)) if stream else _read_whole(protocol, json.loads(wire))
-    assert called == {"total": 9974.76, "exact": 9974.76, "amount": "4,500.00", "again": AMOUNT}
+    number = float(AMOUNT) if put_back else 9974.76  # the fake as a JSON number: its value once the switch is on
+    assert called == {"total": number, "exact": number, "amount": "4,500.00", "again": AMOUNT}
     [call] = detail["response"]["tool_calls"]
     restored, spans = reconstruct(call["args"], call["spans"], vault)
     assert json.loads(restored) == called
-    assert len(spans) == 2 and row["restored"] == 2  # the two strings: no number counted
+    counted = 4 if put_back else 2  # the two strings, and the two numbers put back where they are
+    assert len(spans) == counted and row["restored"] == counted
 
 
 def test_the_recorder_reads_an_answer_by_what_it_was_restored_with():
@@ -551,11 +562,14 @@ def _invoice(mediator: Mediator, stream: bool = False) -> bytes:
 
 
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
-def test_a_data_number_of_the_request_comes_back_by_value_in_a_tool_calls_arguments(stream):
+def test_a_data_number_of_the_request_comes_back_by_value_in_a_tool_calls_arguments(stream, put_back):
     """Revision 16: a `DATA` number of ``current`` written with other separators comes back by its value inside a
     string of a tool call's arguments; outside one, a JSON number (`9974.760`, `[9974,76]`), it is left as written and
     kept for the report, whatever restore it is of (review 1's I2: put back there, it would leave in clear when the
-    call is sent back); in prose it is never restored."""
+    call is sent back); in prose it is never restored. Once the switch is on, the JSON number `9974.760` comes back as
+    its value in the answer (design section 6: the step hides it when the call is sent back), and still stays, refused,
+    in a context that does not carry the request's word on numbers (``restore_context`` without the request); two
+    integers, `[9974,76]`, stay either way."""
     mediator = _mediator("max")
     amount = _learn(mediator.engine, "DATA", EntityClass.STRUCT, AMOUNT, AMOUNT_FAKE)
     prepared = mediator.prepare(OPENAI, "POST", "/openai/v1/chat/completions", BEARER, _invoice(mediator, stream))
@@ -569,7 +583,8 @@ def test_a_data_number_of_the_request_comes_back_by_value_in_a_tool_calls_argume
     else:
         said, called = _whole_answer(mediator, prepared, "chat", "Total 9,974.76.", args)
     assert said == "Total 9,974.76."  # prose: reported, never restored
-    assert called == {"amount": "4,500.00", "total": 9974.76, "split": [9974, 76], "exact": AMOUNT}
+    total = float(AMOUNT) if put_back else 9974.76
+    assert called == {"amount": "4,500.00", "total": total, "split": [9974, 76], "exact": AMOUNT}
     assert prepared.session is not None
     ctx = mediator.restore_context(prepared.session, prepared.current)
     ctx.checked = checked.append
@@ -583,9 +598,11 @@ def test_a_data_number_of_the_request_comes_back_by_value_in_a_tool_calls_argume
 
 
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
-def test_a_number_put_back_in_a_tool_call_leaves_masked_when_the_history_is_sent_back(stream):
-    """Review 1's I2: a `DATA` number put back as a JSON number of a tool call's arguments (by its value, or its exact
-    fake) goes back to the provider as the model wrote it when the agent sends that call back: never in clear."""
+def test_a_number_put_back_in_a_tool_call_leaves_masked_when_the_history_is_sent_back(stream, put_back):
+    """Review 1's I2: a `DATA` number of a tool call's arguments written as a JSON number (by its value, or its exact
+    fake) goes back to the provider as its fake when the agent sends that call back: never in clear. While the switch
+    is off the client got the model's own number; once it is on the client got the value (`4500.0`), which the step
+    hides as its fake, written as a JSON number in its place."""
     mediator = _mediator("max")
     _learn(mediator.engine, "DATA", EntityClass.STRUCT, AMOUNT, AMOUNT_FAKE)
     first = mediator.prepare(OPENAI, "POST", "/openai/v1/chat/completions", BEARER, _invoice(mediator, stream))
@@ -593,8 +610,14 @@ def test_a_number_put_back_in_a_tool_call_leaves_masked_when_the_history_is_sent
     args = '{"total":9974.760,"exact":9974.76,"amount":"9,974.76"}'
     answer = _streamed_answer if stream else _whole_answer
     _, called = answer(mediator, first, "chat", "", args)
-    assert called == {"total": 9974.76, "exact": 9974.76, "amount": "4,500.00"}  # outside a string: as written
-    restored = '{"total":9974.760,"exact":9974.76,"amount":"4,500.00"}'  # the arguments as the client got them
+    assert first.restored_by is not None  # what it put back marked as given back, as the gateway marks it before the
+    mediator.engine.vault.mark(sorted(first.restored_by.to_mark))  # answer goes out (``Mediator.marked_off_loop``)
+    if put_back:
+        assert called == {"total": 4500.0, "exact": 4500.0, "amount": "4,500.00"}  # put back by value
+        restored = '{"total":4500.000,"exact":4500.00,"amount":"4,500.00"}'  # as the client got them
+    else:
+        assert called == {"total": 9974.76, "exact": 9974.76, "amount": "4,500.00"}  # outside a string: as written
+        restored = '{"total":9974.760,"exact":9974.76,"amount":"4,500.00"}'  # the arguments as the client got them
     assert json.loads(restored) == called
     call = {"id": "call_2", "type": "function", "function": {"name": "pay", "arguments": restored}}
     messages = json.loads(_invoice(mediator))["messages"] + [
@@ -609,7 +632,10 @@ def test_a_number_put_back_in_a_tool_call_leaves_masked_when_the_history_is_sent
     assert json.loads(sent) == json.loads(args)  # the model's own bytes, as it wrote them
 
 
-def test_a_second_request_repeating_the_history_has_an_empty_current():
+def test_a_second_request_repeating_the_history_has_an_empty_current(put_back):
+    """A request that repeats the history masks nothing new (``current`` is empty). While the switch is off, a `DATA`
+    number of the conversation in a call's string comes back only for its own request's values, and stays here; once it
+    is on, it comes back whatever the request masked (design section 6, rule 8)."""
     mediator = _mediator("max")
     amount = _learn(mediator.engine, "DATA", EntityClass.STRUCT, AMOUNT, AMOUNT_FAKE)
     first = mediator.prepare(OPENAI, "POST", "/openai/v1/chat/completions", BEARER, _invoice(mediator))
@@ -618,7 +644,7 @@ def test_a_second_request_repeating_the_history_has_an_empty_current():
     assert again.block_reason is None and again.session is first.session
     assert again.current == frozenset()
     _, called = _whole_answer(mediator, again, "chat", "ok", '{"amount":"9,974.76"}')
-    assert called == {"amount": "9,974.76"}  # no fake of its own request: left as the model wrote it
+    assert called == {"amount": "4,500.00" if put_back else "9,974.76"}  # off: no fake of its own request, as written
 
 
 def test_a_tool_call_given_as_an_object_puts_a_data_number_back_inside_its_strings():
@@ -656,9 +682,11 @@ def test_a_data_number_left_as_written_is_shown_so_and_one_put_back_by_value_lai
 SESSION = "4f6c1a52-0d1e-4b8e-9a37-2c5e8d0b7a11"
 
 
-def test_the_plugins_rehydrate_restores_the_same():
+def test_the_plugins_rehydrate_restores_the_same(put_back):
     """The plugin masks a prompt (judged in the bridge's thread, once masked) and restores the model's text and a tool
-    call's input: the regrouped fake comes back, and a `DATA` number of the request in the tool's input by its value."""
+    call's input: the regrouped fake comes back, and a `DATA` number of the request in the tool's input by its value;
+    of a later request too once the switch is on (design section 6, rule 8), of its own request alone while it is
+    off."""
     mediator = _mediator("max")
     _learn(mediator.engine, "DATA", EntityClass.STRUCT, AMOUNT, AMOUNT_FAKE)
     bridge = Bridge(mediator, "token")
@@ -689,4 +717,5 @@ def test_the_plugins_rehydrate_restores_the_same():
     assert bridge._rehydrate({"session": SESSION, "items": ["9,974.76"]})[0] == ["9,974.76"]
     # The next request of the conversation masks nothing new: no number of its own.
     bridge._mask({"session": SESSION, "items": [{"text": "go on", "kind": "user_text"}]})
-    assert bridge._rehydrate({"session": SESSION, "items": ["9,974.76"], "model": True})[0] == ["9,974.76"]
+    later = bridge._rehydrate({"session": SESSION, "items": ["9,974.76"], "model": True})[0]
+    assert later == ["4,500.00" if put_back else "9,974.76"]

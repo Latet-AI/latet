@@ -731,6 +731,10 @@ class BodyProof:
 @dataclass(slots=True, repr=False)
 class BodyInspection:
     checked: list[str] = field(default_factory=list)
+    # The numbers of the tool calls the model wrote as objects (``BodyScan.numbers``) in a request the gateway rewrites,
+    # as their texts: checked as ``checked`` is, but for those the last step wrote in it and those that are a card's
+    # or a phone's fake of the vault (``Mediator._numbers_checked``).
+    call_numbers: list[str] = field(default_factory=list)
     rules: set[str] = field(default_factory=set)
     semantic: list[str] = field(default_factory=list)
     problem: str | None = None
@@ -931,6 +935,10 @@ class _Body:
         self.cache_create = cache_create  # a Gemini cache's creation: its model may be named models/{id}
         self.result = BodyInspection()
         self.selected = {(id(slot.container), slot.key) for slot in scan.slots}
+        # The numbers of the tool calls the model wrote as objects (``BodyScan.numbers``), in a request the gateway
+        # rewrites (``verify`` false): read apart (``BodyInspection.call_numbers``), for the final check to know those
+        # Latet wrote.
+        self.model_numbers = set() if verify else {(id(ref.container), ref.key) for ref in scan.numbers}
         self.json_roots = {id(slot.container[slot.key]) for slot in scan.slots if isinstance(slot, JsonRef)}
         self.declared: set[str] = set()
         self.references: list[str] = []
@@ -1506,6 +1514,9 @@ class _Body:
             elif isinstance(item, int | float) and not isinstance(item, bool):
                 if isinstance(item, float) and not math.isfinite(item):
                     raise BodyRefused("data")
+                if (holder, at) in self.model_numbers and not self.declarations:
+                    self.result.call_numbers.append(str(item))  # checked all the same, but for what Latet wrote
+                    continue
                 self.text(str(item))
 
     def tool_choice(self, value: Any) -> None:

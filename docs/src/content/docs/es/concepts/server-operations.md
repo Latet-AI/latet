@@ -259,47 +259,55 @@ las `options` de arranque requeridas por PostgreSQL.
 
 ### Dimensionar Valkey
 
-Los presupuestos en bytes por identidad son 32 MiB para textos tal como salieron,
-64 MiB para la cola de aprobación y 16 MiB para eventos del flujo guardados por referencia.
-La suma, **112 MiB, no es un límite de memoria total**. Otras familias se limitan por
-número de entradas, por lo que también importa el tamaño de sus registros. Las conversaciones
-admiten 1.000.000 de campos y textos aprobados en un máximo de 10.000 conversaciones.
-Las marcas de bloques comprobados y registrados admiten 200.000 entradas cada una;
-los textos inversos y las asociaciones de respuestas, 50.000 cada uno; las sesiones
-AWS, 200, y las sesiones del panel, 10 por persona.
-Los textos inversos son salidas del modelo guardadas para reconocerlas cuando vuelven
-en una petición posterior.
+Los presupuestos en bytes por identidad son 32 MiB para textos tal como salieron, 32 MiB para
+los textos del modelo, 32 MiB para sus líneas, 64 MiB para la cola de aprobación y 16 MiB para
+eventos del flujo guardados por referencia. La suma, **176 MiB, no es un límite de memoria
+total**. Otras familias se limitan por número de entradas, por lo que también importa el tamaño
+de sus registros. Las conversaciones admiten 1.000.000 de campos y textos aprobados en un máximo
+de 10.000 conversaciones. Las marcas de bloques comprobados y registrados admiten 200.000
+entradas cada una; los textos del modelo y sus líneas, 50.000 cada uno dentro de sus
+presupuestos; las notas de que el modelo escribió un texto y las asociaciones de respuestas,
+50.000 cada una; las sesiones AWS, 200, y las sesiones del panel, 10 por persona.
+Los textos del modelo son sus salidas que Latet restauró, guardadas para reconocerlas cuando vuelven
+en una petición posterior, con los identificadores de los valores restaurados en ellas; sus líneas
+son las de al menos 16 caracteres que contenían un valor devuelto por Latet, cada una guardada por
+un hash con clave con los identificadores de esos valores
+([una vez devuelto un valor](../production-data/#una-vez-devuelto-un-valor)). Ambos se guardan una
+semana desde su último uso. Las notas de que el modelo escribió un texto, que lee la comprobación
+final, se guardan una hora. Para que un *Olvidar* los encuentre, cada registro de un texto del modelo
+y cada línea se listan también por los identificadores de las entradas de la caja fuerte que nombran
+(`records-named:`, `lines-named:`, y una lista junto al tamaño de cada registro): esos
+identificadores están en claro en Valkey, como ya lo están los identificadores de las entradas de una
+conversación; los textos y las líneas están sellados.
 
 Son ejemplos de planificación, no mediciones. Se suponen 256 bytes asignados por entrada
 de conversación y 192 por marca de bloque. Los otros tamaños indican texto en claro
 codificado: las estimaciones añaden los 30 bytes de la estructura de cifrado, el redondeo
-de la asignación y 256 bytes estimados para clave e índice. Los tres presupuestos en
+de la asignación y 256 bytes estimados para clave e índice. Los cinco presupuestos en
 bytes ya cuentan estos costes.
 
 | Familia | Ejemplo de ocupación moderada | Cantidades saturadas, mismos tamaños de registro |
 | --- | --- | --- |
-| Textos / cola / eventos | 8 / 8 / 1 MiB | 32 / 64 / 16 MiB |
+| Textos / textos del modelo / sus líneas / cola / eventos | 8 / 8 / 2 / 8 / 1 MiB | 32 / 32 / 32 / 64 / 16 MiB |
 | Entradas de conversación | 20.000 de 256 bytes | 1.000.000 de 256 bytes |
 | Marcas comprobadas / registradas | 10.000 cada una de 192 bytes | 200.000 cada una de 192 bytes |
-| Textos inversos | 5000 de 2 KiB | 50.000 de 2 KiB |
+| Notas de que el modelo escribió un texto | 5000 de 1 byte | 50.000 de 1 byte |
 | Asociaciones de respuestas | 5000 de 64 bytes | 50.000 de 64 bytes |
 | Sesiones AWS | 10 de 2 KiB | 200 de 2 KiB |
 | Sesiones del panel | 2 de 128 bytes | 10 de 128 bytes |
-| **Subtotal modelado por identidad** | **40,76 MiB** | **581,75 MiB** |
+| **Subtotal modelado por identidad** | **38,70 MiB** | **525,21 MiB** |
 
-Con una reserva ilustrativa del 50 % resultan 61,13 y 872,62 MiB por identidad, o unos
-5,97 y 85,22 GiB para 100 identidades. Presupuesta por separado la memoria base de Valkey,
+Con una reserva ilustrativa del 50 % resultan 58,05 y 787,81 MiB por identidad, o unos
+5,67 y 76,93 GiB para 100 identidades. Presupuesta por separado la memoria base de Valkey,
 las conexiones, la replicación/persistencia y las estructuras restantes o fragmentación
 que superen esa reserva. Cuenta las identidades cuyos datos siguen retenidos, no solo
 las que hacen peticiones ahora. Las cachés del proceso de la aplicación y los modelos OCR requieren
 RAM separada.
 
 El ejemplo saturado **no es el peor caso absoluto**: los tamaños pequeños de sus registros
-son suposiciones. La cola de escrituras pendientes de 4 MiB no limita a 4 MiB la familia
-persistente de textos inversos. Una sucesión de registros cercanos a 4 MiB puede aproximarse
-a 195 GiB solo para 50.000 registros inversos, antes de otras familias. Es una estimación
-amplia derivada del código, no una carga medida ni una cuota total. Una clave de conversación
-o una ruta de carpeta larga también puede superar el tamaño supuesto. Conserva `noeviction`,
+son suposiciones. Los textos del modelo y sus líneas están limitados en bytes, como los textos
+tal como salieron; las familias limitadas solo por número de entradas no lo están, y una clave de
+conversación o una ruta de carpeta larga puede superar el tamaño supuesto. Conserva `noeviction`,
 vigila los tamaños y la ocupación reales y planifica para la carga admitida; no prometas un techo
 de memoria reducido por identidad basándote solo en el número de entradas.
 
@@ -613,6 +621,22 @@ podría volver como el valor del valor ficticio más reciente. Para ello hace fa
 al menos 12 caracteres sacados al azar, cuyo valor ficticio más reciente tenga las mismas letras y cifras que el
 antiguo, con una probabilidad cercana a una entre 10<sup>12</sup>, o un valor ficticio más reciente contenido en el
 `shown` de la llamada: un número de teléfono nunca vuelve desde otro formato sin `shown`.
+
+**A la 0.19.0.** Las tablas de Latet 0.19.0 cambian. La migración 022 añade una tabla donde la caja
+fuerte de una persona guarda cuáles de sus entradas devolvió Latet a un agente
+([una vez devuelto un valor](../production-data/#una-vez-devuelto-un-valor)): el identificador de
+cada entrada y el contador del cambio que la marcó, nada de un valor, y la marca se va con su
+entrada. Detén todas las instancias, ejecuta `latet server migrate` una vez con la 0.19.0, y vuelve a
+arrancarlas todas con ella: ninguna instancia de una versión anterior arranca sobre las tablas
+nuevas. Para volver a Latet 0.18, restaura la copia hecha antes de la actualización, como con
+cualquier versión cuyas tablas cambian: las marcas hechas desde entonces no están en ella, y una
+actualización posterior a la 0.19.0 no busca esos valores. Valkey guarda desde ahora una semana los
+textos del modelo y sus líneas, dentro de sus presupuestos ([dimensionar Valkey](#dimensionar-valkey)).
+Lo que Latet 0.18 guardaba de los textos que una conversación ya había enviado no nombra ningún
+proveedor, y la 0.19.0 lo lee como nada enviado: a través de la puerta de enlace un texto así se
+enmascara de nuevo la vez siguiente, y Claude Code, al que la puerta de enlace solo comprueba,
+detiene una conversación cuyo historial contiene un valor que Latet aprendió después del envío de ese
+texto, hasta `/clear`, una vez tras la actualización.
 
 **Una versión que declara algo aprobado antes** (su registro de cambios lo dice): sustituye todas las instancias a la
 vez. Una instancia de la versión anterior sigue considerando que esa parte hay que aprobarla, mientras que la nueva

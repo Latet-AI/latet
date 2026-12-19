@@ -24,34 +24,138 @@ export function collectStrings(value: unknown, skipTopLevel: ReadonlySet<string>
   return out
 }
 
-export type NumberLeaf = { text: string; exact: boolean }
+export type NumberLeaf = { path: PathKey[]; text: string; exact: boolean }
 
 /**
- * Every number inside a JSON value, skipping the given top-level keys, as its JSON text (``String(value)``) and whether
- * that text is the model's own digits: a whole number past 2^53 may have been rounded when Claude Code read the model's
- * JSON, and a fraction of more than 15 significant digits too. The daemon checks them for fakes the model wrote as
- * numbers (a phone, a card), and never puts one back: the hook masks a tool input's strings alone.
+ * Every number inside a JSON value, with its path, skipping the given top-level keys, as its JSON text
+ * (``String(value)``: the model's `2145.10` is `2145.1`, its `4500.0` is `4500`) and whether that text is the model's
+ * own digits (``exact``): false for a whole number past 2^53, which Claude Code's JSON reader may have rounded, for a
+ * fraction whose text still has more than 15 digits, and for one JavaScript writes with an exponent (`1e-7`). It cannot
+ * see every form the reader changed: ``String(value)`` is the shortest text that reads back as the same double, so the
+ * model's `2.1451e3`, or a fraction of more than 15 digits that rounds to a fake (`2145.1000000000000001`), comes as
+ * the plain `2145.1`, exact, and is put back as the right value. The daemon checks them for fakes the model wrote as
+ * numbers (a phone, a card, an amount), and answers each it puts back (``numbersPut``).
  */
 export function numberLeaves(value: unknown, skipTopLevel: ReadonlySet<string> = new Set()): NumberLeaf[] {
   const out: NumberLeaf[] = []
-  const walk = (v: unknown, depth: number): void => {
+  const walk = (v: unknown, path: PathKey[]): void => {
     if (typeof v === 'number') {
       if (!Number.isFinite(v)) return
       const text = String(v)
       const digits = text.replace(/^-/, '').replace(/[eE].*$/, '').replace('.', '').replace(/^0+/, '')
       const exact = Number.isInteger(v) ? Number.isSafeInteger(v) : !/[eE]/.test(text) && digits.length <= 15
-      out.push({ text, exact })
+      out.push({ path, text, exact })
     } else if (Array.isArray(v)) {
-      v.forEach((x) => walk(x, depth + 1))
+      v.forEach((x, i) => walk(x, [...path, i]))
     } else if (v !== null && typeof v === 'object') {
       for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-        if (depth === 0 && skipTopLevel.has(k)) continue
-        walk(x, depth + 1)
+        if (path.length === 0 && skipTopLevel.has(k)) continue
+        walk(x, [...path, k])
       }
     }
   }
-  walk(value, 0)
+  walk(value, [])
   return out
+}
+
+// A number the daemon puts back, as it answers it: its value's plain text (design section 6, condition 2), ASCII
+// digits, a `-` its only sign, no exponent and no zero before another digit at its start.
+const PLAIN_NUMBER = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/
+// A tool's name as Latet's words may repeat it: one of another shape is never repeated.
+export const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
+
+/**
+ * A JSON number's text as the decimal it writes: its exponent applied, without the zeros that begin it or end its
+ * decimals, nor a sign on zero; null where the text is no JSON number (or its exponent is past any double's). What two
+ * numbers are compared by, as numbers: `4500`, `4500.0` and `4.5e3` are one.
+ */
+function decimalOf(text: string): string | null {
+  const found = /^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/.exec(text)
+  if (!found) return null
+  const [, sign = '', whole = '0', fraction = '', exponent = '0'] = found
+  const shift = Number(exponent)
+  if (!Number.isSafeInteger(shift) || Math.abs(shift) > 400) return null
+  let digits = whole + fraction
+  let point = whole.length + shift
+  if (point < 0) {
+    digits = '0'.repeat(-point) + digits
+    point = 0
+  }
+  if (point > digits.length) digits += '0'.repeat(point - digits.length)
+  const integer = digits.slice(0, point).replace(/^0+/, '') || '0'
+  const decimals = digits.slice(point).replace(/0+$/, '')
+  const plain = decimals ? `${integer}.${decimals}` : integer
+  return plain === '0' ? plain : sign + plain
+}
+
+/** Whether two JSON numbers' texts are one number (``decimalOf``): never where either reads as no number. */
+export function sameNumber(a: string, b: string): boolean {
+  const read = decimalOf(a)
+  return read !== null && read === decimalOf(b)
+}
+
+/**
+ * Whether the daemon's ``numbers`` answer a tool call's numbers (``sent``, those the hook sent): one entry for each,
+ * the value's plain text or null.
+ */
+export function answersNumbers(answered: unknown, sent: unknown): boolean {
+  const count = Array.isArray(sent) ? sent.length : 0
+  return Array.isArray(answered) && answered.length === count &&
+    answered.every((answer) => answer === null || (typeof answer === 'string' && PLAIN_NUMBER.test(answer)))
+}
+
+/** What Claude Code shows of a tool call a number of which could not be written as its value: never a value. */
+function numberWords(tool: unknown): string {
+  const named = typeof tool === 'string' && TOOL_NAME.test(tool) ? `the tool ${tool}` : 'a tool'
+  return `Latet did not run this call to ${named}: a number in its input could not be written as its real value exactly.`
+}
+
+/**
+ * A tool call's input (``call``) with each of its numbers (``leaves``, ``numberLeaves``) the daemon put back written at
+ * its path (design section 6, "The plugin"), and the leaves written, with what the model wrote there; the call as it
+ * came where ``on`` is false (the hook's switch, ``NUMBERS_PUT``) or the daemon answered nothing (one before 0.19.0).
+ * ``answered``: the daemon's ``numbers``, one for each leaf, the value's plain text (`4500`) or null, where the number
+ * stays as the model wrote it (the fake, which the daemon reported).
+ *
+ * The call is denied (``deny``, its words naming no value) where a number would not read back equal, as a number, to
+ * what the daemon answered (past 2^53, more digits than a double holds, no plain number), where the daemon answered a
+ * number the hook did not send as the model's digits, or where its answer is no list of one entry for each leaf: the
+ * tool never gets another number than the value, nor the fake where the value was marked as given back.
+ */
+export function numbersPut<T>(
+  call: T,
+  leaves: readonly NumberLeaf[],
+  answered: unknown,
+  on: boolean,
+): { call: T; filled: NumberLeaf[] } | { deny: string } {
+  if (!on || answered === undefined) return { call, filled: [] }
+  const denied = { deny: numberWords((call as { tool?: unknown } | null)?.tool) }
+  if (!answersNumbers(answered, leaves)) return denied
+  const answers = answered as (string | null)[]
+  const put: { leaf: NumberLeaf; answer: string; last: PathKey }[] = []
+  for (const [i, leaf] of leaves.entries()) {
+    const answer = answers[i] ?? null
+    if (answer === null) continue
+    const last = leaf.path[leaf.path.length - 1]
+    if (!leaf.exact || last === undefined) return denied
+    put.push({ leaf, answer, last })
+  }
+  const filled = put.map(({ leaf }) => leaf)
+  if (put.length === 0) return { call, filled }
+  const copy = structuredClone(call) as unknown as Record<PathKey, unknown>
+  for (const { leaf, answer, last } of put) {
+    let node = copy
+    for (const key of leaf.path.slice(0, -1)) node = node[key] as Record<PathKey, unknown>
+    node[last] = Number(answer)
+  }
+  // Read back from the copy as the tool will get it: a number, equal to what the daemon answered (a double holds it:
+  // not past 2^53, nor of more digits than it keeps), at the place the model wrote it.
+  const reads = put.every(({ leaf, answer }) => {
+    let node: unknown = copy
+    for (const key of leaf.path) node = (node as Record<PathKey, unknown>)[key]
+    return typeof node === 'number' && sameNumber(String(node), answer)
+  })
+  return reads ? { call: copy as unknown as T, filled } : denied
 }
 
 /** A copy of ``value`` with the strings at ``leaves`` replaced by ``replacements`` (same order). */
@@ -124,10 +228,15 @@ export function renameKeys<T>(value: T, keys: KeyLeaf[], names: string[]): T {
   return copy as unknown as T
 }
 
-type Block = { type?: string; text?: unknown; content?: unknown; input?: unknown; tool_use_id?: unknown }
+type Block = { type?: string; text?: unknown; content?: unknown; input?: unknown; tool_use_id?: unknown; id?: unknown }
 type ApiMessage = { role?: string; content?: unknown }
 
-/** The text a Messages API conversation sends: text blocks, tool results and tool inputs. */
+/**
+ * The text a Messages API conversation sends: text blocks, tool results and tool inputs, a tool input's numbers too,
+ * each by its path as the hook reads a call's (``numberLeaves``), written as JavaScript writes it: a number Latet wrote
+ * for a tool that a request sent back (a phone's, a card's digits) is read by the daemon's final check as the input's
+ * strings are.
+ */
 export function apiSlots(messages: readonly ApiMessage[]): Slot[] {
   const slots: Slot[] = []
   for (const message of messages) {
@@ -156,10 +265,45 @@ export function apiSlots(messages: readonly ApiMessage[]): Slot[] {
         for (const leaf of collectStrings(block.input)) {
           slots.push({ text: leaf.value, kind: 'tool_input', from_model: true })
         }
+        for (const leaf of numberLeaves(block.input)) {
+          slots.push({ text: leaf.text, kind: 'tool_input', from_model: true })
+        }
       }
     }
   }
   return slots
+}
+
+/** A number the hook wrote in a tool call's input (``numbersPut``'s ``filled``): its place, by ``numberLeaves``'s path,
+ * and what the model wrote there, as JavaScript writes it (``String(value)``: the model's `2145.10` is `2145.1`). */
+export type NumberPut = { path: PathKey[]; written: string }
+
+/**
+ * The net (design section 6, "The plugin"): the ids of the tool calls in ``messages`` (Messages API) a copy of which
+ * holds, at a place the hook wrote a number in (``put``, by the call's tool_use id), anything but the number the model
+ * wrote there: another number (the value the tool got, `4500` or `4500.05` for the model's `2145.1`), a string, or
+ * nothing. Read as numbers (``sameNumber``), by the paths ``numberLeaves`` gives: the model's `2145.10` and `2145.1` are
+ * one, so are its `2145.00` and `2145`. A call no longer in ``messages`` is none (a compaction dropped it), and a
+ * number the hook never wrote (the model's own `limit: 2000`) is never read. The ids alone: never a number.
+ */
+export function callsChanged(messages: readonly ApiMessage[], put: ReadonlyMap<string, readonly NumberPut[]>): string[] {
+  const changed = new Set<string>()
+  if (put.size === 0) return []
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) continue
+    for (const block of message.content as Block[]) {
+      if (block?.type !== 'tool_use' || typeof block.id !== 'string') continue
+      const filled = put.get(block.id)
+      if (filled === undefined || changed.has(block.id)) continue
+      const there = new Map(numberLeaves(block.input).map((leaf) => [JSON.stringify(leaf.path), leaf.text]))
+      const holds = filled.every(({ path, written }) => {
+        const text = there.get(JSON.stringify(path))
+        return text !== undefined && sameNumber(text, written)
+      })
+      if (!holds) changed.add(block.id)
+    }
+  }
+  return [...changed]
 }
 
 /**

@@ -104,8 +104,11 @@ esce così:
   corrisponde alle sue colonne è mascherata per intero.
 - **Un valore trovato dentro un altro mantiene il suo tipo.** Il numero di telefono nella nota riceve
   un numero di telefono fittizio; il resto della nota viene mascherato come nota.
-- **Un valore resta nella sua struttura.** `SHIPPED` viene mascherato nella tabella, mai nel tuo
-  codice: la modalità dati rigorosa non aggiunge i suoi valori a quelli mascherati ovunque.
+- **Un valore viene mascherato nella sua struttura, e dove Latet l'ha restituito.** `SHIPPED` viene
+  mascherato nella tabella, non nel tuo codice: la modalità dati rigorosa non aggiunge i suoi valori a
+  quelli mascherati ovunque. Una volta che Latet ha rimesso a posto un valore per l'agente, in una
+  risposta o in una chiamata a uno strumento, lo cerca anche nelle richieste successive
+  ([quando un valore viene restituito](#quando-un-valore-viene-restituito)).
 - **I valori di uno o due caratteri restano in chiaro,** come `17` qui sopra: dicono poco, e un valore
   fittizio così corto non si potrebbe distinguere in una risposta. Restano in chiaro anche i valori
   vuoti e le parole che stanno per nessun valore o per sì e no, come `null`, `n/a`, `true` e `false`.
@@ -114,12 +117,14 @@ esce così:
 - **I file restano come sono.** L'output degli strumenti che leggono file (`Read`, `Grep`, `Glob`,
   `LS`... di Claude Code) è codice e documenti, non dati, a meno che una regola indichi il file
   ([file che contano come dati](#file-che-contano-come-dati)). Gli altri rilevatori vi si applicano
-  comunque.
+  comunque, e così ciò che Latet ha restituito: un codice o una frase che ha rimesso a posto per
+  l'agente viene mascherato anche in un file.
 - **Lo stesso vale per i risultati web.** I risultati delle ricerche e le pagine (`WebSearch`,
   `WebFetch`) sono contenuti pubblici, non i tuoi dati, e arrivano come JSON: la modalità dati
   rigorosa trasformerebbe ogni titolo e ogni indirizzo in lettere casuali, lasciando al modello niente
   da leggere o da citare. Gli altri rilevatori vi si applicano comunque, quindi una chiave o un
-  indirizzo email in una pagina viene mascherato come in qualsiasi altro posto. Per coprire comunque
+  indirizzo email in una pagina viene mascherato come in qualsiasi altro posto, e così un codice o una
+  frase che Latet ha restituito. Per coprire comunque
   una pagina web, indica il suo indirizzo in `data_hosts`
   ([indirizzi web che contano come dati](#indirizzi-web-che-contano-come-dati)). Per coprire uno
   strumento web, aggiungilo a `data_tools` insieme a ogni altro strumento che la modalità dati
@@ -304,6 +309,157 @@ frammento `"key": value`.
 Queste chiavi vengono cercate in un testo di qualsiasi lunghezza, in un solo passaggio qualunque sia
 il numero delle regole: oltre 2.000.000 di caratteri, dove tabelle, JSON e serie di coppie non
 vengono più lette, sono tutto ciò che si cerca.
+
+## Quando un valore viene restituito
+
+Quando il modello scrive un valore fittizio dato dalla modalità dati rigorosa, da una regola di campo o
+da un file che conta come dati, Latet rimette a posto il valore reale prima che il tuo agente legga la
+risposta. L'output di uno strumento elenca la fattura `AFT-8659-3438` di `4500.00`; il modello legge
+`KRW-2291-7406` e `2145.10`, e chiama con questi uno strumento di pagamento; lo strumento riceve
+`AFT-8659-3438` e `4500.00`.
+
+Da lì in poi l'agente ha i valori reali, e li invia di nuovo in altre forme: la risposta del modello
+con una riga aggiunta dall'agente, il riassunto di una conversazione compattata, il prompt di un
+subagente, un file di memoria, uno strumento che stampa di nuovo la fattura. Da Latet 0.19.0, Latet
+marca ogni valore che restituisce, nella cassaforte accanto al valore, prima che qualsiasi parte della
+risposta che lo contiene arrivi all'agente, e cerca i valori marcati come ultimo passo del
+mascheramento di ogni richiesta. Una marcatura che non si può scrivere ferma lì la risposta, con
+l'errore di Latet, prima che il valore esca; se le marcature non si possono leggere, la richiesta viene
+rifiutata, come quando non si può leggere la cassaforte. Un valore viene marcato una volta sola nella
+vita della cassaforte, e su un server per tutte le istanze nel giro di pochi secondi. Un segreto non
+viene mai marcato: è già mascherato ovunque.
+
+I valori tornano in quattro tipi:
+
+- **Codici e frasi:** un codice di almeno 5 lettere e cifre, di cui 4 cifre, che contiene una
+  lettera, un separatore o uno zero iniziale (`AFT-8659-3438`, `INV-1042`, `00123`); una frase di
+  almeno 3 parole, o di almeno 16 caratteri con uno spazio (`HIV positive, refused the treatment`). Un
+  numero o un importo, da solo o con la sua valuta, una data e un indirizzo IP non sono né codici né
+  frasi. Codici e frasi così non compaiono per caso in altri testi.
+- **Importi:** un numero di almeno 4 cifre (`4500.00`, `12480`), tranne un numero intero di 4 cifre.
+- **Numeri interi di 4 cifre:** `4500`, ma anche un anno, una porta o un limite. È il testo a dire
+  quale sia, non il valore: `2000.00`, una volta restituito, non maschera un semplice `2000` in altre
+  conversazioni.
+- **Il resto:** parole, date, codici brevi, numeri sotto le 4 cifre.
+
+| Dove torna | Codici e frasi | Importi | Numeri interi di 4 cifre | Il resto |
+| --- | --- | --- | --- | --- |
+| Il testo del modello, le stringhe e le chiavi delle sue chiamate | mascherato | mascherato | mascherato dove mostrato | mascherato dove mostrato |
+| Un numero nelle chiamate del modello | n/a | mascherato | mascherato dove mostrato | n/a |
+| L'output di uno strumento, testo o JSON | mascherato | mascherato dove mostrato (\*) | mascherato dove mostrato (\*) | in chiaro |
+| Una riga scritta dal modello, trovata nel tuo testo o nel prompt di sistema | mascherato | mascherato (\*) | mascherato (\*) | parole e date mascherate |
+| Il tuo testo, il prompt di sistema | mascherato | in chiaro | in chiaro | in chiaro |
+| La descrizione di uno strumento | in chiaro | in chiaro | in chiaro | in chiaro |
+
+- **Mascherato, o mascherato dove mostrato.** *Mascherato* vale per ogni valore restituito, in
+  qualsiasi conversazione in cui Latet li cerca (vedi *Quando non si cerca nulla* qui sotto). *Dove
+  mostrato* vale per un valore restituito che le richieste di questa conversazione hanno mostrato al
+  modello (con il plugin di Claude Code, la sua sessione). Una conversazione di cui Latet non ha
+  letto l'inizio conta come se le fosse stato mostrato ogni importo restituito, negli output dei
+  suoi strumenti: attraverso il gateway, una che prosegue da un `previous_response_id` che Latet non
+  conosce, o che comincia con l'output di uno strumento la cui chiamata non è nella richiesta; in
+  Claude Code, una sessione ripresa, o una che il daemon non ha letto da quando è partito. Un numero
+  sotto le 4 cifre non viene mai rimesso a posto in una chiamata, quindi lì non torna mai.
+- **Una riga scritta dal modello.** Latet ricorda ogni riga di almeno 16 caratteri che conteneva un
+  valore restituito, con un hash con chiave e i valori che vi ha restituito, mai con il suo testo.
+  Ritrovata in un altro testo, come il riassunto di una compattazione, il prompt di un subagente o la
+  risposta del modello con una riga aggiunta, dice quali valori cercarvi, parole e date comprese. I
+  rilevatori leggono comunque tutto il testo, quindi anche un nome o una password che Latet ha
+  imparato dopo che quella riga è stata scritta viene mascherato.
+- **(\*) Ciò che hai scritto tu o uno strumento.** Un importo, o un codice di sole cifre, scritto da
+  te o da uno strumento viene mascherato solo dove il suo valore fittizio, scritto dal modello come
+  numero in una chiamata di quella conversazione, tornerebbe come il valore
+  ([numeri in una chiamata a uno strumento](../restoring-answers/#numeri-in-una-chiamata-a-uno-strumento)).
+  Altrimenti resta com'è scritto: un subagente a cui si dice *Ordina 120 pezzi di AFT-8659-3438 per
+  il negozio 00123* ordina 120 pezzi per il negozio 00123, mai per quello di un valore fittizio. Dove
+  le chiamate di una conversazione non rimettono a posto nessun numero, anche questi restano come
+  sono scritti: con l'API di Gemini quando una richiesta chiede gli argomenti in streaming a pezzi
+  (`streamFunctionCallArguments`), e in Claude Code con un plugin precedente alla 0.19.0 o dopo che il
+  suo controllo delle chiamate ha fermato una richiesta.
+- **Un importo che scrivi tu resta.** L'agente chiede *La fattura AFT-8659-3438 è di 4500.00: la
+  pago?*, e tu rispondi *Sì, paga metà di 4500.00*. Calcolata sul valore fittizio, lo strumento
+  pagherebbe metà di `2145.10`, senza alcuna segnalazione; quindi il tuo importo arriva al provider
+  come l'hai scritto. Da quel messaggio in poi, anche le chiamate e gli output degli strumenti della
+  conversazione lasciano quell'importo in chiaro, così che il modello legga quello che gli è stato
+  chiesto di pagare, mai un valore fittizio che non ha scritto lui. Ciò che veniva prima del tuo
+  messaggio non cambia.
+- **Numeri di telefono e numeri di carta rimessi a posto come sole cifre**, come numero in JSON o in
+  una stringa (`393389140233`), vengono cercati per le loro cifre in ogni progetto, con o senza la
+  modalità dati rigorosa: nei testi e nelle chiamate del modello, e nell'output di uno strumento dove
+  le chiamate rimettono a posto i numeri. I rilevatori non trovano un numero di telefono senza il suo
+  `+`, e un numero di carta che uno strumento ripete come numero JSON fermerebbe tutte le richieste
+  successive.
+- **Quando non si cerca nulla.** Dove non è ancora stato restituito nessun valore; dove Latet è
+  spento; e, a parte numeri di telefono e numeri di carta, in un progetto senza modalità dati
+  rigorosa, regole di campo, o file e indirizzi web che contano come dati, in una conversazione a
+  cui non è stato mostrato nessuno dei loro valori. Una sessione senza progetto, come quella di un
+  subagente, viene letta come una che li usa quando li usano le tue regole globali o uno qualsiasi
+  dei tuoi progetti. Ciò che Latet ha scritto da sé, un valore fittizio della conversazione, non
+  viene mai letto, né ciò che lasci passare: la lista dei valori consentiti, *Non sensibile:
+  consenti sempre*, un campo con `mask: false`.
+- **Che cosa prende il posto del valore.** Un codice viene mascherato con il suo valore fittizio,
+  nel formato del punto in cui è tornato. Un importo viene mascherato con il suo valore fittizio come
+  era stato dato (`2145.10`), in qualunque formato sia tornato (`4,500.00`): il modello legge lo
+  stesso importo in un altro formato, e una chiamata scritta con quello dà allo strumento `4500.00`.
+  In un numero JSON il valore fittizio viene scritto come numero semplice. Il valore si aggiunge a
+  quelli della conversazione, così che la risposta lo rimetta a posto e la dashboard lo mostri.
+- **Un numero del modello stesso.** Un importo viene cercato per il suo valore: dove è stato
+  restituito `2000.00`, viene mascherato anche `2000.0`, `2e3` o `2000.00` scritto dal modello per
+  conto suo, e così un numero intero di almeno 5 cifre del modello, come un `timeout` di `10000` dove
+  è stato restituito `10,000.00`. Una chiamata scritta con il valore fittizio dà allo strumento lo
+  stesso numero.
+
+Ciò che una conversazione ha già inviato mantiene i suoi byte, così che la cache del provider regga:
+i testi del modello che Latet ha ripristinato tornano al modello così come li ha scritti, e un tuo
+testo o quello di uno strumento esce come era uscito, inviato di nuovo allo stesso provider, anche
+dove contiene un valore restituito dopo. Inviato a un altro provider, per esempio dopo un cambio
+dell'URL di base, quel testo viene mascherato da capo. Su un server di Latet questi registri, e le
+righe scritte dal modello, durano una settimana dal loro ultimo uso, su ogni istanza.
+
+### Cosa resta in chiaro
+
+- Tutto ciò che la modalità dati rigorosa ha mascherato in una tabella, dove non si usano la
+  modalità dati rigorosa, le regole di campo e i file che contano come dati, a meno che alla
+  conversazione sia stato mostrato un valore così.
+- Un importo che scrivi tu, e lo stesso importo dopo di esso in quella conversazione.
+- Un numero, o un codice di sole cifre, che una chiamata non rimetterebbe a posto, dove l'hai scritto
+  tu o uno strumento: sotto le 4 cifre, leggibile in due modi (`4,500`), oltre 2<sup>53</sup>, che
+  comincia con 0. E un importo scritto con un segno diverso da quello che Latet ha restituito: un
+  rimborso restituito come `-4500.05` che uno strumento scrive senza il meno, un importo restituito
+  come `4500.05` che uno strumento elenca come addebito (`-4500.05`), e un meno che Latet non legge
+  come tale: dopo uno spazio (`- 4500.05`, `-€ 4500.05`), dopo il numero (`4500.05-`), un trattino
+  medio, o le parentesi (`(4500.05)`).
+- Un numero intero di 4 cifre, fuori dalla conversazione a cui è stato mostrato.
+- Parole, date, codici brevi e numeri che uno strumento ripete, o che arrivano in un testo di cui
+  Latet non conosce le righe; nel testo del modello stesso dopo un riavvio, quando l'agente non invia
+  più l'output che li aveva mostrati.
+- In una risposta del modello che ha restituito valori su più di 256 righe, le righe oltre la 256ª:
+  Latet ricorda le prime 256, e legge una riga successiva come una riga che non conosce.
+- Dopo un riavvio, o su un server quando il registro della conversazione non c'è più, nella prima
+  richiesta di una conversazione che prosegue: un importo restituito il cui numero è anche quello
+  del valore fittizio di un altro valore (`4500.00` restituito, `4500.0` il valore fittizio di un
+  altro valore) viene preso per quel valore fittizio, e resta in chiaro.
+- Una frase che contiene una cifra, che il modello ha scritto raggruppata in altro modo e che Latet
+  ha restituito con lettere e cifre tutte attaccate (`North warehouse bay 7` come
+  `northwarehousebay7`), dove torna così; tranne una frase con almeno 6 cifre, di cui 4 di fila
+  (`Pier 7 Dock 448219`), che viene cercata anche per le sue lettere e cifre.
+- Un importo attaccato a un'unità (`4500.00EUR`) o scritto con un esponente, in un testo.
+- Un valore che uno strumento ha cambiato: un totale, una data in un altro formato. Un valore che hai
+  incollato prima che venisse restituito, nella stessa conversazione con lo stesso provider.
+- Ciò che è stato restituito prima di Latet 0.19.0, in una conversazione che prosegue dopo
+  l'aggiornamento: iniziane una nuova. Un valore restituito dopo un backup che poi ripristini: il
+  backup non contiene la sua marcatura.
+- In Claude Code con un plugin precedente alla 0.19.0, come in una sessione rimasta aperta durante
+  l'aggiornamento: un valore che solo il testo di una risposta ti mostra sullo schermo non viene
+  marcato, e resta in chiaro dove torna in un altro testo, come il tuo. Riavvia Claude Code dopo
+  l'aggiornamento.
+- Dopo un *Dimentica*, il valore: non se ne conserva nulla, marcatura compresa, e una vecchia
+  conversazione che prosegue può inviarlo di nuovo. Iniziane una nuova.
+- I valori che la cassaforte di una chiave API restituisce, a un'applicazione o agli agenti che il
+  suo token serve attraverso il gateway: una cassaforte così non marca nulla
+  ([l'API per le applicazioni](../../applications/#mascherato-due-volte-ripristinato-due-volte)).
+
+Un importo di 3 cifre o meno in una chiamata resta il valore fittizio, e viene segnalato.
 
 ## Scegliere le colonne da lasciare in chiaro
 

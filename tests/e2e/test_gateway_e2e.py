@@ -22,7 +22,7 @@ from latet.engine.types import EntityClass
 from latet.engine.vault import Vault
 from latet.gateway import ws as ws_relay
 from latet.gateway.app import GatewayConfig, create_app
-from latet.gateway.mediate import Mediator
+from latet.gateway.mediate import Mediator, provider_name
 from latet.gateway.routes import Upstream
 
 from ..conftest import ROOT_KEY
@@ -507,7 +507,8 @@ def test_what_a_websocket_turn_carried_is_recorded_as_left_once_it_left(upstream
         while json.loads(ws.receive_text())["type"] != "response.completed":
             pass
     mediator.executor.submit(lambda: None).result(5)  # what was handed to the engine's thread is done
-    assert mediator.verifier.sent(f"session-id:{S_LEFT}", "the page is up")
+    chatgpt = provider_name(Upstream("chatgpt", "/backend-api/codex", upstream.url))  # its route's provider
+    assert mediator.verifier.sent(f"session-id:{S_LEFT}", "the page is up", chatgpt)
 
 
 class _Counted:

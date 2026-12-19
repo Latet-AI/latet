@@ -60,7 +60,7 @@ def _accepted(events: list[dict]) -> None:
 
 def test_a_whole_answer_is_restored_and_remembered():
     remembered = []
-    ctx = _context(lambda masked, restored: remembered.append((masked, restored)))
+    ctx = _context(lambda masked, restored, ids, places: remembered.append((masked, restored)))
     answer = _event(
         {"text": "thinking of " + FAKE, "thought": True},
         {"text": "write to " + FAKE},
@@ -125,7 +125,7 @@ def test_held_text_goes_out_before_a_function_call():
 
 def test_a_function_calls_arguments_are_remembered():
     remembered = []
-    stream = GeminiStream(_context(lambda masked, restored: remembered.append((masked, restored))))
+    stream = GeminiStream(_context(lambda masked, restored, ids, places: remembered.append((masked, restored))))
     _run(stream, [_event({"functionCall": {"name": "send", "args": {"to": FAKE}}}, finish="STOP")])
     assert (FAKE, ORIGINAL) in remembered
 
@@ -276,7 +276,7 @@ def _streamed(events: list[dict], path: str) -> str:
 
 def test_streamed_arguments_are_restored_across_events():
     remembered = []
-    stream = GeminiStream(_context(lambda masked, restored: remembered.append((masked, restored))))
+    stream = GeminiStream(_context(lambda masked, restored, ids, places: remembered.append((masked, restored))))
     events = [
         _call(name="send"),
         _call(_piece("$.to", FAKE[:4])),

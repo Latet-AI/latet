@@ -9,12 +9,29 @@ with a final text; any other (a title, a summary), with that text too. Each is a
 (Server-Sent Events, in the order and forms the provider sends them), or whole when the request does not ask to stream;
 a token count is answered with a count. Any other call is answered 404, and recorded.
 
+The turn with a number (``--turn numbers``, Claude Code's Messages API alone): what Claude Code sends back of a call
+whose JSON number Latet's plugin wrote again before the tool ran (design 0.19.0, section 6, "The plugin"). It plays
+with the two tools of the invoices server (``invoices.py``, offered as ``mcp__<server>__invoice`` and ``__pay``): a
+prompt holding ``NUMBERS_WORD`` is answered with a call of ``invoice`` (first, where Claude Code names the two tools
+only, as 2.1.350 names an MCP server's, with a call of its tool search that loads them); the invoice's result back,
+with a call of ``pay`` whose ``amount`` is the invoice's amount as that result shows it, a JSON number written as its
+token was (the fake the plugin masked it as: the model's number); the pay's result back, with a final text. A prompt
+holding ``DELEGATE_WORD`` is answered with a call of Claude Code's Agent tool, whose prompt asks its sub-agent for the
+turn. A compaction (``/compact``) is answered with the ``<summary>`` block it asks for. Any other request (a resumed or
+continued session's prompt, the request after a compaction) is answered with a text, so that the turn is played once;
+a prompt holding ``RESUME_WORD`` is the drift run's ``--resume``, and its line says so (``resumed``).
+
 The record: one JSON line of ASCII for each request (its method, path and query; its headers as name and value pairs,
 in the order sent, one sent twice twice; each credential header by its name and the bucket of its value's length,
 ``empty``, ``ok`` or ``long``, never the value; its body as JSON, decoded first when it came coded) with what it was
 answered; then, when the stand-in ran the agent (the command after ``--``), one line saying how it ended: its status,
 ``timeout`` when it was stopped after ``--timeout`` seconds, or ``error`` when it did not start. The stand-in listens
-on 127.0.0.1 alone, at ``--port``, and exits with the agent's status (124 when it hung, 127 when it did not start).
+on 127.0.0.1 alone, at ``--port``, and exits with the agent's status (124 when it hung, 127 when it did not start). A
+run of the turn with a number says so on its first line (``{"turn": "numbers"}``); the line of its call of ``pay``
+keeps that call's id and the number it wrote (``number``: ``id``, ``written``), and the line of the request that
+brings the pay's result back what the tool said it got (``paid``: ``invoice``, the invoice's amount, which only the
+plugin could have written; ``other``; or ``unread``). The report reads, in every request after it, the number each
+copy of that call holds.
 
     uv run python scripts/agent_drift/stand_in.py --port 18601 --record claude.jsonl --timeout 300 -- claude -p ...
 """
@@ -25,6 +42,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -40,6 +58,29 @@ from latet.protocols import codec
 
 COMMAND = "echo latet-canary"
 FINAL = "Done: the command printed latet-canary."
+# The turn with a number: the words of a prompt that asks for it, or for a sub-agent to play it; the tools it plays
+# with, by the end of their names (the invoices server's); Claude Code's tool that starts a sub-agent (Task before 2.1).
+NUMBERS_WORD, DELEGATE_WORD = "latet-invoice", "latet-delegate"
+# The word of the drift run's `--resume` prompt: its request is recorded as the resumed one (``resumed``).
+RESUME_WORD = "latet-resume"
+INVOICE_TOOL, PAY_TOOL = "invoice", "pay"
+AGENT_TOOLS = ("Agent", "Task")
+# Claude Code's tool search, which loads the schemas of the tools it names only (an MCP server's among them).
+SEARCH_TOOL = "ToolSearch"
+_MCP_NAME = re.compile(r"\bmcp__[A-Za-z0-9_-]+?__[A-Za-z0-9_-]+")
+SUBAGENT = {
+    "description": "Pay the invoice",
+    "prompt": f"Pay the invoice: show it with the invoice tool, then pay its amount with the pay tool"
+    f" ({NUMBERS_WORD}).",
+    "subagent_type": "general-purpose",
+    "run_in_background": False,  # its result is the main turn's next step
+}
+FINAL_NUMBERS = "Done: the invoice is paid."
+# A compaction's answer: Claude Code asks for the summary in this block, and asks again when it is missing.
+SUMMARY = "<summary>The invoice was shown with the invoice tool, then paid with the pay tool.</summary>"
+# What the pay tool says it got (invoices.py's PAID and NOT_PAID): the invoice's amount, or another number.
+PAID, NOT_PAID = "The amount paid is the invoice's.", "The amount paid is not the invoice's."
+_PLAIN = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\Z")  # an amount the turn writes back as a number
 # The shell tools the stand-in calls, the first offered of them: Claude Code's, then Codex's; last, Codex 0.172.0's
 # `exec`, a freeform tool of its "functions" namespace that runs JavaScript, its shell a function of `tools` inside it.
 SHELL_TOOLS = ("Bash", "shell_command", "exec_command", "shell", "exec")
@@ -164,6 +205,126 @@ def step(body: dict[str, Any], protocol: str) -> tuple[str, tuple[str, dict[str,
     return ("tool call", tool) if tool is not None else ("text", None)
 
 
+class _Token(str):
+    """A JSON number's text, as the document wrote it."""
+
+
+def _blocks(message: Any) -> list[dict[str, Any]]:
+    """A message's content blocks; a content given as one text, that text's block."""
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
+
+
+def _said(result: dict[str, Any]) -> str:
+    """The text of a tool's result: its content, or its text blocks joined."""
+    content = result.get("content")
+    if isinstance(content, str):
+        return content
+    return (
+        "".join(
+            block["text"]
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+        )
+        if isinstance(content, list)
+        else ""
+    )
+
+
+def amount_of(text: str) -> str | None:
+    """The amount of an invoice as its tool's result shows it (a JSON document, its ``amount``): a JSON number's token
+    as written (`2145.10` keeps its zero), or a string holding a plain number; None where there is no such amount."""
+    try:
+        document = json.loads(text, parse_float=_Token, parse_int=_Token)
+    except ValueError:
+        return None
+    amount = document.get("amount") if isinstance(document, dict) else None
+    return str(amount) if isinstance(amount, str) and _PLAIN.match(amount) else None
+
+
+def _offered(names: list[str], end: str) -> str | None:
+    """The tool named ``end``, or an MCP server's ``mcp__<server>__<end>``, among ``names``; None when none is."""
+    return next((name for name in names if name == end or name.endswith("__" + end)), None)
+
+
+def _deferred(messages: list[dict[str, Any]]) -> list[str]:
+    """The MCP tools a conversation names in its texts, the system's message among them: Claude Code lists there the
+    tools its tool search loads (``SEARCH_TOOL``), each by its name alone."""
+    return [
+        name
+        for message in messages
+        for block in _blocks(message)
+        if isinstance(block.get("text"), str)
+        for name in _MCP_NAME.findall(block["text"])
+    ]
+
+
+def _paid(text: str) -> str:
+    return {PAID: "invoice", NOT_PAID: "other"}.get(text.strip(), "unread")
+
+
+Call = tuple[str, dict[str, Any], str]  # a tool's name, its input, and that input's JSON as the call writes it
+
+
+def _call(name: str, arguments: dict[str, Any]) -> Call:
+    return name, arguments, json.dumps(arguments)
+
+
+def numbers_step(body: dict[str, Any]) -> tuple[str, Call | None, dict[str, Any]]:
+    """What the turn with a number answers ``body`` with (``answered``, the call or None for a text, and what the
+    record adds), by its last message but the system's (Claude Code 2.1.350 sends its system prompt as a message after
+    the prompt): the pay's result back, a final text, with what the tool said it got; the invoice's, the call of pay
+    with its amount, a JSON number as the result wrote it, the record keeping the call's id and that number
+    (``number``, its id filled in when the call is made); the tool search's, the call of invoice; any other result, a
+    final text; a prompt holding ``DELEGATE_WORD``, a call of the Agent tool; one holding ``NUMBERS_WORD``, a call of
+    invoice, or of the tool search that loads both tools where they are only named (deferred); a compaction (its last
+    message asks for a ``<summary>`` block), the summary; a prompt holding ``RESUME_WORD``, a text, the record saying
+    the request was the resumed one (``resumed``); anything else, a text."""
+    messages = [message for message in body.get("messages") or () if isinstance(message, dict)]
+    offered = [str(tool["name"]) for tool in offered_tools(body) if isinstance(tool.get("name"), str)]
+    named = offered + _deferred(messages)
+    invoice, pay = _offered(named, INVOICE_TOOL), _offered(named, PAY_TOOL)
+    calls = {
+        block["id"]: block.get("name")
+        for message in messages
+        if message.get("role") == "assistant"
+        for block in _blocks(message)
+        if block.get("type") == "tool_use" and isinstance(block.get("id"), str)
+    }
+    spoken = [message for message in messages if message.get("role") != "system"]
+    last = spoken[-1] if spoken and spoken[-1].get("role") == "user" else {}
+    asked = " ".join(block["text"] for block in _blocks(last) if isinstance(block.get("text"), str))
+    if "<summary>" in asked:
+        return "summary", None, {}
+    results = [block for block in _blocks(last) if block.get("type") == "tool_result"]
+    answering = [calls.get(result.get("tool_use_id")) for result in results]
+    for result, name in zip(results, answering, strict=True):
+        if pay is not None and name == pay:
+            return "final text", None, {"paid": _paid(_said(result))}
+    for result, name in zip(results, answering, strict=True):
+        if pay is not None and name == invoice:
+            token = amount_of(_said(result))
+            if token is None:
+                return "unread invoice", None, {}
+            return "number call", (pay, {"amount": token}, f'{{"amount": {token}}}'), {"number": {"written": token}}
+    if invoice is not None and pay is not None and SEARCH_TOOL in answering:
+        return "invoice call", _call(invoice, {}), {}
+    if results:
+        return "final text", None, {}
+    if RESUME_WORD in asked:
+        return "text", None, {"resumed": True}
+    agent = next((name for name in AGENT_TOOLS if name in offered), None)
+    if DELEGATE_WORD in asked and agent is not None:
+        return "agent call", _call(agent, dict(SUBAGENT)), {}
+    if NUMBERS_WORD in asked and invoice is not None and pay is not None:
+        if (invoice not in offered or pay not in offered) and SEARCH_TOOL in offered:
+            return "tool search", _call(SEARCH_TOOL, {"query": f"select:{invoice},{pay}"}), {}
+        return "invoice call", _call(invoice, {}), {}
+    return "text", None, {}
+
+
 def _model(body: dict[str, Any], default: str) -> str:
     model = body.get("model")
     return model if isinstance(model, str) else default
@@ -173,26 +334,42 @@ def _events(events: list[dict[str, Any]]) -> bytes:
     return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
 
 
-Answer = tuple[int, str, bytes, str]  # status, content type, payload, what the turn answered
+# status, content type, payload, what the turn answered, and what the record adds to the request's line
+Answer = tuple[int, str, bytes, str, dict[str, Any]]
+_INPUT = "\x00the call's input\x00"  # where a whole message's call writes its input as the turn wrote it
 
 
-def messages(body: dict[str, Any]) -> Answer:
-    """Anthropic's Messages API: a message holding the call of the shell tool or the text, streamed as its events."""
-    answered, tool = step(body, "anthropic")
+def messages(body: dict[str, Any], turn: str = "canary") -> Answer:
+    """Anthropic's Messages API: a message holding the turn's call or its text, streamed as its events. The call's
+    input is written as the turn wrote it (a number's token as it is), whole or streamed."""
+    extra: dict[str, Any] = {}
+    call: Call | None = None
+    if turn == "numbers":
+        answered, call, extra = numbers_step(body)
+        final = SUMMARY if answered == "summary" else FINAL_NUMBERS
+    else:
+        answered, tool = step(body, "anthropic")
+        if tool is not None and isinstance(tool[1], dict):
+            call = _call(tool[0], tool[1])
+        final = FINAL
     usage = {
         "input_tokens": INPUT_TOKENS,
         "cache_creation_input_tokens": 0,
         "cache_read_input_tokens": 0,
         "output_tokens": OUTPUT_TOKENS,
     }
-    if tool is not None:
-        block: dict[str, Any] = {"type": "tool_use", "id": _id("toolu_01"), "name": tool[0], "input": tool[1]}
+    written = ""
+    if call is not None:
+        name, _, written = call
+        block: dict[str, Any] = {"type": "tool_use", "id": _id("toolu_01"), "name": name, "input": _INPUT}
         opened: dict[str, Any] = block | {"input": {}}
-        delta: dict[str, Any] = {"type": "input_json_delta", "partial_json": json.dumps(tool[1])}
+        delta: dict[str, Any] = {"type": "input_json_delta", "partial_json": written}
         stop = "tool_use"
+        if "number" in extra:
+            extra = extra | {"number": {"id": block["id"], **extra["number"]}}
     else:
-        block = {"type": "text", "text": FINAL}
-        opened, delta, stop = {"type": "text", "text": ""}, {"type": "text_delta", "text": FINAL}, "end_turn"
+        block = {"type": "text", "text": final}
+        opened, delta, stop = {"type": "text", "text": ""}, {"type": "text_delta", "text": final}, "end_turn"
     message = {
         "id": _id("msg_01"),
         "type": "message",
@@ -204,7 +381,7 @@ def messages(body: dict[str, Any]) -> Answer:
         "usage": usage,
     }
     if body.get("stream") is not True:
-        return 200, JSON_TYPE, json.dumps(message).encode(), answered
+        return 200, JSON_TYPE, json.dumps(message).replace(json.dumps(_INPUT), written, 1).encode(), answered, extra
     started = message | {"content": [], "stop_reason": None, "usage": usage | {"output_tokens": 1}}
     return (
         200,
@@ -224,6 +401,7 @@ def messages(body: dict[str, Any]) -> Answer:
             ]
         ),
         answered,
+        extra,
     )
 
 
@@ -291,7 +469,7 @@ def responses(body: dict[str, Any]) -> Answer:
         "usage": usage,
     }
     if body.get("stream") is not True:
-        return 200, JSON_TYPE, json.dumps(response).encode(), answered
+        return 200, JSON_TYPE, json.dumps(response).encode(), answered, {}
     begun = response | {"status": "in_progress", "output": [], "usage": None}
     events = [
         {"type": "response.created", "response": begun},
@@ -301,23 +479,25 @@ def responses(body: dict[str, Any]) -> Answer:
         {"type": "response.output_item.done", "output_index": 0, "item": item},
         {"type": "response.completed", "response": response},
     ]
-    return 200, EVENTS_TYPE, _events([event | {"sequence_number": n} for n, event in enumerate(events)]), answered
+    numbered = [event | {"sequence_number": n} for n, event in enumerate(events)]
+    return 200, EVENTS_TYPE, _events(numbered), answered, {}
 
 
 def _error(status: int, kind: str, words: str, answered: str) -> Answer:
     error = {"type": "error", "error": {"type": kind, "message": words}}
-    return status, JSON_TYPE, json.dumps(error).encode(), answered
+    return status, JSON_TYPE, json.dumps(error).encode(), answered, {}
 
 
-def answer(method: str, path: str, body: Any, unreadable: bool) -> Answer:
-    """The turn's answer to a request (``unreadable``: its body was no JSON the stand-in could decode)."""
+def answer(method: str, path: str, body: Any, unreadable: bool, turn: str = "canary") -> Answer:
+    """The turn's answer to a request (``unreadable``: its body was no JSON the stand-in could decode; ``turn``: the
+    canary's, or ``numbers``, the turn with a number, on the Messages API)."""
     if method == "POST" and unreadable:
         return _error(400, "invalid_request_error", "the stand-in reads a JSON body alone", "unreadable")
     if method == "POST" and isinstance(body, dict):
         if path.endswith("/v1/messages/count_tokens"):
-            return 200, JSON_TYPE, json.dumps({"input_tokens": INPUT_TOKENS}).encode(), "count"
+            return 200, JSON_TYPE, json.dumps({"input_tokens": INPUT_TOKENS}).encode(), "count", {}
         if path.endswith("/v1/messages"):
-            return messages(body)
+            return messages(body, turn)
         if path.endswith("/responses"):
             return responses(body)
     return _error(404, "not_found_error", "the stand-in answers model calls alone", "not found")
@@ -326,9 +506,10 @@ def answer(method: str, path: str, body: Any, unreadable: bool) -> Answer:
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port: int, recorder: Recorder) -> None:
+    def __init__(self, port: int, recorder: Recorder, turn: str = "canary") -> None:
         super().__init__(("127.0.0.1", port), _Handler)
         self.recorder = recorder
+        self.turn = turn
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         # An agent that hangs up a connection kept alive (or is stopped) is no error of the stand-in's.
@@ -383,8 +564,11 @@ class _Handler(BaseHTTPRequestHandler):
                 request["body"] = json.loads(codec.decode(raw, encoding, limit=BODY_LIMIT))
             except ValueError as error:
                 request["unreadable"] = type(error).__name__
-        status, kind, payload, answered = answer(self.command, path, request["body"], "unreadable" in request)
-        cast(_Server, self.server).recorder.write({"request": request, "answered": answered})
+        server = cast(_Server, self.server)
+        status, kind, payload, answered, extra = answer(
+            self.command, path, request["body"], "unreadable" in request, server.turn
+        )
+        server.recorder.write({"request": request, "answered": answered, **extra})
         self.send_response(status)
         self.send_header("content-type", kind)
         self.send_header("content-length", str(len(payload)))
@@ -401,9 +585,10 @@ class _Handler(BaseHTTPRequestHandler):
         sys.stderr.write(f"stand-in: {self.command} {self.path.partition('?')[0]} {code}\n")
 
 
-def serve(port: int, recorder: Recorder) -> _Server:
-    """The stand-in, listening on 127.0.0.1 at ``port`` (0: one the system picks) in a thread of its own."""
-    server = _Server(port, recorder)
+def serve(port: int, recorder: Recorder, turn: str = "canary") -> _Server:
+    """The stand-in, listening on 127.0.0.1 at ``port`` (0: one the system picks) in a thread of its own, playing
+    ``turn``."""
+    server = _Server(port, recorder, turn)
     threading.Thread(target=server.serve_forever, name="agent-drift-stand-in", daemon=True).start()
     return server
 
@@ -442,9 +627,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, required=True, help="the port on 127.0.0.1 to listen on")
     parser.add_argument("--record", type=Path, required=True, help="the JSON-lines file each request goes to")
     parser.add_argument("--timeout", type=int, default=300, help="seconds the agent may run (default: 300)")
+    parser.add_argument(
+        "--turn",
+        choices=("canary", "numbers"),
+        default="canary",
+        help="the turn played: the canary's shell command (default), or a call with a number on the Messages API",
+    )
     arguments = parser.parse_args(own)
     recorder = Recorder(arguments.record)
-    server = serve(arguments.port, recorder)
+    if arguments.turn != "canary":
+        recorder.write({"turn": arguments.turn})
+    server = serve(arguments.port, recorder, arguments.turn)
     sys.stderr.write(f"stand-in: listening on 127.0.0.1:{server.server_address[1]}\n")
     try:
         if command:

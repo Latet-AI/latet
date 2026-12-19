@@ -442,6 +442,9 @@ class StreamRehydrator:
         self.sources: list[tuple[int, int]] = []  # and where its run was in the text fed
         self.refused: list[Refusal] = []  # the matches left as written
         self.matched: list[Restore] = []  # the restore of each replacement, one for each of ``spans``
+        # What each replacement wrote, one for each of ``spans``: whether a phone or a card went back as digits alone
+        # (``rewrite.RestoreContext.given``, which marks those as given back). Never printed.
+        self.written: list[str] = []
         self.parts = 0  # the replacements of a part of a person's fake alone (``Restore.part``)
         self._fed = 0  # characters of the text fed taken from the buffer so far: where ``buf[0]`` is in it
 
@@ -528,6 +531,7 @@ class StreamRehydrator:
             self.spans.append((at, at + len(piece)))
             self.sources.append((source, source + len(run)))
             self.matched.append(restore)
+            self.written.append(piece)
             self.parts += restore.part
         return piece
 

@@ -178,6 +178,17 @@ nuovo lì, e la risposta del modello torna con i valori fittizi dell'API. Per qu
 RAG invia il testo mascherato direttamente al modello e ripristina la risposta con l'API
 ([RAG](rag/)).
 
+Quando una conversazione con il modello prosegue, rimandagli i testi mascherati: i tuoi prompt
+mascherati e le risposte del modello così come le ha scritte, con i loro valori fittizi, mai quelli
+ripristinati. Un'applicazione ha entrambi i testi, quindi la cassaforte di una chiave API non marca i
+valori che restituisce, come fa invece la conversazione di un agente attraverso il gateway
+([quando un valore viene restituito](../concepts/production-data/#quando-un-valore-viene-restituito)):
+mascherata di nuovo, una risposta ripristinata verrebbe mascherata come testo nuovo, e un valore che
+la modalità dati rigorosa ha mascherato in una tabella uscirebbe in chiaro nella prosa. Gli agenti
+che il token di una chiave API serve attraverso il gateway condividono quella cassaforte: nemmeno ciò
+che viene restituito a loro viene marcato, e un valore fittizio che il modello scrive come numero JSON
+in una chiamata a uno strumento resta il valore fittizio, segnalato, come in Latet 0.18.
+
 ## La risposta di un modello
 
 Il ripristino rimette a posto un valore fittizio dove il testo lo contiene così come era stato dato,

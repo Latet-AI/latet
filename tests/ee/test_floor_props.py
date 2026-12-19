@@ -156,11 +156,26 @@ def _taken_out(reason, excepted):
 
 S1_FLOOR = floor_from(ProjectSettings.model_validate({"policies": {"IBAN": "allow"}}), exceptions="company")
 S1_FIELDS = [FieldRule(name="iban", type="IBAN"), FieldRule(name="notes")]
+# Found by 0.19.0's whole suite: the company's secret field `notes`, which your `customer.*` of a type you let through
+# may name (`customer.notes`), makes that rule of yours a secret; in clear as it was, it leaves nothing more in clear.
+SECRET_FLOOR = floor_from(
+    ProjectSettings.model_validate(
+        {"data": "normal", "images": "allow", "include_private_ips": False, "ner": "auto", "ocr": "auto",
+         "fields": [{"name": "notes", "secret": True}]}
+    ),
+    exceptions="personal",
+)  # fmt: skip
+SECRET_FIELDS = [FieldRule(name="notes"), FieldRule(name="customer.*", type="CUSTOMER")]
+SECRET_FOUND = Config(profile="secrets", id_regions=[], include_private_ips=False, data="normal",
+                      policies={"CUSTOMER": "allow"}, fields=SECRET_FIELDS)  # fmt: skip
+SECRET_SHOP = [ProjectEntry(path="C:/work/shop", policies={"CUSTOMER": "allow"})]  # the rule at the top, in clear there
 
 
 @given(floors(), configs())
 @example(S1_FLOOR, Config(policies={"IBAN": "allow"}, fields=S1_FIELDS))
 @example(S1_FLOOR, Config(projects=[ProjectEntry(path="C:/work/shop", policies={"IBAN": "allow"}, fields=S1_FIELDS)]))
+@example(SECRET_FLOOR, SECRET_FOUND)
+@example(SECRET_FLOOR, Config(fields=SECRET_FIELDS, projects=SECRET_SHOP))
 def test_raising_to_the_floor_never_lowers_protection(floor, config):
     """Strictly, but for S1's field rules, weighed exactly: a field rule said changed only in a place where the raise
     took one of yours out of use, and without those rules the settings in use lower nothing at all."""

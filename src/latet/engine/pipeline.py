@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import contextlib
 import hashlib
 import hmac
 import itertools
@@ -10,14 +11,15 @@ import logging
 import string
 import sys
 import threading
+import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Collection, Container, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from latet import observe
-from latet.engine import document
+from latet.engine import document, json_numbers, step
 from latet.engine.detectors.terms import long_enough
 from latet.engine.guard import ConversationScope, Place, Unmasked, clear_words, leftovers
 from latet.engine.loose import (
@@ -34,6 +36,7 @@ from latet.engine.loose import (
     number_runs,
     number_value,
 )
+from latet.engine.marks import Hit, MarkKind, Marks, Wanted, mark_kind
 from latet.engine.masker import ExtraValue, Masker, MaskReport
 from latet.engine.rehydrate import (
     Annotator,
@@ -47,8 +50,9 @@ from latet.engine.rehydrate import (
     restores_for,
 )
 from latet.engine.response_guard import safe_text
+from latet.engine.step import Choice
 from latet.engine.stored import on_a_loop
-from latet.engine.types import EntityClass, Replacement, SlotKind, Span
+from latet.engine.types import EntityClass, Policy, Replacement, SlotKind, Span
 from latet.engine.vault import (
     Entity,
     Vault,
@@ -56,9 +60,11 @@ from latet.engine.vault import (
     data_code,
     data_number,
     data_number_like,
+    fake_reading,
     loose_keys,
     loose_patterns,
     loose_value,
+    short_fake,
 )
 from latet.vision.policy import ALLOW, ImagePolicy
 
@@ -86,11 +92,17 @@ SPACE_LOOSE_BYTES = 4 * 1024 * 1024
 SPACE_GUARD_BYTES = 8 * 1024 * 1024
 SPACE_GUARD_LARGEST = 4 * 1024 * 1024
 # What a conversation's entity weighs in the guard's tables, roughly (its places in them, and the keys and words of its
-# fake), beside the texts it holds (``_guard_weight``).
+# fake), and in the numbers its fake is (``ConversationScope.numbers``), beside the texts it holds (``_guard_weight``):
+# some 520 to 680 bytes and 75 bytes measured, for 10,000 and 1,000 entities of amounts, phones, cards and codes.
 _GUARD_ENTITY_BYTES = 768
 # And at most this much of the tries of its conversations' restores (``Engine.ready_restores``, plan 2's Task 10d), none
 # heavier than this (made with the answer's restore instead, as before).
 SPACE_TRIES_BYTES = 8 * 1024 * 1024
+# And at most this much of what the last step of masking reads of its conversations (``Engine._conversation_reads``:
+# their fakes' matchers among it) and of its person's texts (``Engine.typed_in``), none of a conversation heavier than
+# this (read again at each use).
+SPACE_STEP_BYTES = 8 * 1024 * 1024
+SPACE_STEP_LARGEST = 4 * 1024 * 1024
 SPACE_TRIES_LARGEST = 4 * 1024 * 1024
 # How many tries of conversations' restores an engine keeps, each mode apart, the least recently used going first: those
 # of the answers on their way, made where their requests were prepared (``Engine.ready_restores``). A trie is several
@@ -163,6 +175,83 @@ def unread_notice(count: int, seconds: float) -> str:
     )
 
 
+# How long the ids of entries forgotten in this process are remembered, and how many at most (``ForgottenLately``): an
+# answer that restored a value before its Forget and ends after it, its text then remembered, is done within that.
+FORGOTTEN_LATELY_SECONDS = 3600.0
+FORGOTTEN_LATELY = 10_000
+
+
+class ForgottenLately:
+    """The ids of the entries forgotten in this process lately, each ``FORGOTTEN_LATELY_SECONDS`` after its Forget and
+    ``FORGOTTEN_LATELY`` at most (past it the oldest go): a record of what the model wrote that names one is not kept
+    (``Engine.remember_model_output``, a server's writer), as an answer in flight at the Forget would keep it after the
+    Forget took what was kept before (the owner's decision 10.3; 0.19.0's final review, I1). Ids alone, never a value.
+    Added to by a Forget's thread and read on the event loop, under a lock of its own.
+
+    It fails closed past the number: once an id had to go before its hour was up (a Forget of more than
+    ``FORGOTTEN_LATELY`` entries at once, ``forget_all`` or a server's ``forget_entities``, or that many within the
+    hour), every record that names any entry is refused until that id's hour would have been up, as no one can tell
+    any longer whether it names the id let go (0.19.0's final re-review, N-1). What that costs: for up to an hour after
+    so large a Forget, no record of what the model wrote that names an entry is kept here, its text, its ids nor its
+    lines (by this process, or by this server instance's writer, whose own set refuses the same): those texts are masked
+    anew when sent back, as 0.18 reads them. A record that names none is kept. Memory stays bounded: one number more."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._lock = threading.Lock()
+        self._at: OrderedDict[str, float] = OrderedDict()  # by when each was forgotten, the oldest first
+        # Until when every record that names an entry is refused (an id let go before its hour: past the number), or
+        # None. Ids let go are older than those kept, so it ends before the last of those goes.
+        self._refusing_until: float | None = None
+        self._clock = clock
+
+    def add(self, entity_ids: Iterable[str]) -> None:
+        """``entity_ids`` forgotten now."""
+        now = self._clock()
+        with self._lock:
+            for entity_id in entity_ids:
+                self._at.pop(entity_id, None)
+                self._at[entity_id] = now
+            self._pruned(now)
+
+    def meets(self, entity_ids: Iterable[str]) -> bool:
+        """Whether one of ``entity_ids`` was forgotten lately, or any is given while every one is refused (an id let go
+        before its hour). Its caller holds the lock its ``add`` is made under where a Forget must fall wholly before or
+        after what it does (``unless_named``, a writer's own lock)."""
+        if not self._at and self._refusing_until is None:  # read with no lock: nothing forgotten lately, the usual case
+            return False
+        with self._lock:
+            self._pruned(self._clock())
+            refusing = self._refusing_until is not None  # an id let go before its hour: any id may be it
+            return any(refusing or entity_id in self._at for entity_id in entity_ids)
+
+    def unless_named(self, entity_ids: Collection[str], keep: Callable[[], None]) -> bool:
+        """``keep`` run unless one of ``entity_ids`` was forgotten lately, or any is given while every one is refused
+        (an id let go before its hour), under the lock ``add`` takes: a Forget falls wholly before it (and is met here)
+        or wholly after it (and takes what it kept). Whether it ran."""
+        with self._lock:
+            if entity_ids and (self._at or self._refusing_until is not None):
+                self._pruned(self._clock())
+                if self._refusing_until is not None:  # an id let go before its hour: any id may be it
+                    return False
+                if any(entity_id in self._at for entity_id in entity_ids):
+                    return False
+            keep()
+            return True
+
+    def _pruned(self, now: float) -> None:
+        """Under the lock: those forgotten too long ago gone; and past the number the oldest, each of which, let go
+        before its hour, has every record that names an entry refused until that hour would have been up."""
+        at, since = self._at, now - FORGOTTEN_LATELY_SECONDS
+        while at and next(iter(at.values())) <= since:
+            at.popitem(last=False)
+        while len(at) > FORGOTTEN_LATELY:
+            _, forgotten_at = at.popitem(last=False)
+            until = forgotten_at + FORGOTTEN_LATELY_SECONDS
+            self._refusing_until = until if self._refusing_until is None else max(self._refusing_until, until)
+        if self._refusing_until is not None and now >= self._refusing_until:
+            self._refusing_until = None
+
+
 class LRU[K, V]:
     def __init__(self, capacity: int) -> None:
         self.capacity = capacity
@@ -190,11 +279,20 @@ class LRU[K, V]:
 
     def discard_if(self, gone: Callable[[V], bool] | None = None) -> int:
         """What ``gone`` says of dropped, under its lock; every value when None. How many went."""
+        return len(self.drop_if(gone))
+
+    def drop_if(self, gone: Callable[[V], bool] | None = None) -> list[K]:
+        """What ``gone`` says of dropped, under its lock; every value when None. The keys of those that went."""
         with self._lock:
             keys = [key for key, value in self._data.items() if gone is None or gone(value)]
             for key in keys:
                 self._discard(key)
-            return len(keys)
+            return keys
+
+    def discard(self, key: K) -> None:
+        """What ``key`` holds dropped, under its lock."""
+        with self._lock:
+            self._discard(key)
 
     def _discard(self, key: K) -> None:
         self._data.pop(key, None)
@@ -287,6 +385,127 @@ def _loose_weight(record: _LooseOf) -> int:
     )
 
 
+def _place(hit: Hit) -> tuple[int, int]:
+    return hit.start, hit.end
+
+
+class _FakeNumbers(Container[str]):
+    """The numbers condition 7 of ``json_numbers.comes_back`` reads, where the step asks the one test of both sides
+    (``Engine._by_both_sides``), one for each call of the step (a document's values, a person's text): those of the
+    fakes of every entry the call may write (``mine``), and the conversation's (``made``: ``ConversationScope.numbers``,
+    which its guard keeps). The conversation after the call is the one before, and the entries it writes: so each value
+    is read as the answer side reads it once they are all shown, whatever the order the call reads them in, and neither
+    is made again for each value it hides. Each made once, where a number first reaches condition 7."""
+
+    __slots__ = ("_made", "_mine", "_ours", "_theirs")
+
+    def __init__(self, mine: Callable[[], Mapping[str, str]], made: Callable[[], Mapping[str, str]]) -> None:
+        self._mine = mine
+        self._made = made
+        self._ours: Mapping[str, str] | None = None
+        self._theirs: Mapping[str, str] | None = None
+
+    def __contains__(self, number: object) -> bool:
+        if self._ours is None:
+            self._ours = self._mine()
+        if number in self._ours:
+            return True
+        if self._theirs is None:
+            self._theirs = self._made()
+        return number in self._theirs
+
+
+@dataclass(frozen=True, slots=True)
+class _Placed:
+    """A text's places the last step of masking may write (``Engine._step_places``), read past all but a fake of the
+    conversation that may hold one (``_step_rest``): each place with its entry, each place's entries the step reads
+    (``candidates``), the readings of their entries (by id), what it was read with before (by place), whether one of
+    them is decided by the one test of both sides, and the places' readings, which a fake may hold."""
+
+    places: list[tuple[int, int, Hit]]
+    candidates: dict[tuple[int, int], list[Hit]]
+    readings: dict[str, Any]
+    chosen: dict[tuple[int, int], str]
+    tested: bool
+
+    @property
+    def written(self) -> frozenset[str]:
+        return frozenset(hit.written for _, _, hit in self.places)
+
+
+@dataclass(frozen=True, slots=True)
+class _StepReads:
+    """What the last step of masking reads of a conversation (``Engine._conversation_reads``): the ids of its values,
+    the entities read of them (by id), the vault's version and the marks' count they were read at, its entries marked
+    as the rest (words, dates, short codes), the numbers of its fakes (none of which is read as another value's) and
+    its fakes; the vault's ``swaps`` when each entity of ``of`` was found to be the one memory held, read before
+    (None: one was not, or it was not asked)."""
+
+    ids: frozenset[str]
+    of: Mapping[str, Entity]
+    version: int
+    marks_count: int
+    rest: frozenset[str]
+    numbers: frozenset[str]
+    fakes: step.Fakes
+    swaps: int | None = None
+
+    def weight(self) -> int:
+        """What it takes, roughly: itself, its ids and numbers, and its fakes with their matchers."""
+        return _IDS_BYTES * (2 + len(self.ids) + len(self.of) + len(self.rest) + len(self.numbers)) + self.fakes.bytes
+
+
+_IDS_BYTES = 96  # an id (or a number) held in a set, roughly: its string and the set's slot
+
+
+@dataclass(frozen=True, slots=True)
+class _Counted:
+    """A conversation's marked entries (``Engine.step_conversation``): how many, a digest of their ids (``_ids_digest``)
+    and the name made of both (``name``: the same for the same entries, whatever object holds the conversation), with
+    the count of its entries and the epoch of its ids (``Session.ids_epoch``), the marks' count and the rules' version
+    it was counted at, the entries counted (``ids``) and what named the marks' entries then (``Marks.entries``, a
+    number: none of the marks' tables, which it would keep alive unweighed)."""
+
+    size: int
+    epoch: int
+    count: int
+    rules: int
+    found: int
+    digest: int
+    name: str
+    ids: frozenset[str]
+    entries: int
+
+    def weight(self) -> int:
+        return _IDS_BYTES * (1 + len(self.ids))
+
+
+def _ids_digest(ids: Iterable[str]) -> int:
+    """A digest of ``ids``, a set: each id's own (128 bits of BLAKE2b) taken together by XOR, so that the digest of a
+    set grown by others is the digest before XOR theirs. Two sets of ids have the same digest only where they are the
+    same set, but for a chance of one in 2**128."""
+    digest = 0
+    for entity_id in ids:
+        digest ^= int.from_bytes(hashlib.blake2b(entity_id.encode(), digest_size=16).digest(), "little")
+    return digest
+
+
+# The epochs of conversations' ids (``Session.ids_epoch``): one counter for the process, so that a conversation's
+# object made anew never meets an epoch an object before it had.
+_ids_epochs = itertools.count(1)
+
+
+# The last step of masking reads a JSON document's values at once, each on a line of its own: no value of the marks
+# reaches across a line's end (a run of digits, a code, a phrase, a word alone), nor holds a NUL.
+_JOINT = "\n\x00\n"
+
+
+def _strict(entity: Entity) -> bool:
+    """Whether ``entity`` is a strict value as the gate of the last step of masking counts one: marked, when given
+    back, by a kind the gate answers for (``GATED_KINDS``)."""
+    return mark_kind(entity) in GATED_KINDS
+
+
 def _guard_weight(kept: tuple[int, int, ConversationScope]) -> int:
     """What a conversation's entities as its guard reads them take in memory, roughly, its tables made or not: each
     entity, its fake, and its share of the tables (``_GUARD_ENTITY_BYTES``)."""
@@ -300,6 +519,9 @@ class Session:
 
     key: str
     entity_ids: set[str] = field(default_factory=set)
+    # Moved whenever entries leave ``entity_ids`` (``drop``), and drawn anew for each object (``_ids_epochs``): within
+    # an epoch its entries only grow, so that their count names them (``Engine.step_conversation``). Never kept.
+    ids_epoch: int = field(default_factory=lambda: next(_ids_epochs))
     project_id: str | None = None  # the project of its working directory, once known
     cwd: str | None = None
     approved: set[str] = field(default_factory=set)  # keyed hashes of the texts you approved in it (Live Reviewer)
@@ -334,9 +556,28 @@ class Session:
     # answer), each looked up again at its next showing; while one is left, its answers are `not-checked` (a domain's
     # fake may be there that it does not restore, Ruling P2-37). This process's alone, replaced whole.
     domains_unread: frozenset[str] = frozenset()
+    # How many strict values it was shown (marked as given back by their kind: a code, a phrase, an amount, an integer,
+    # the rest; ``GATED_KINDS``), counted where ``Engine.show`` adds them, one the vault's store did not answer for
+    # counted too; on a Latet server kept with the conversation, at least as many as one instance counted
+    # (``ValkeyConversations``). What opens the last step of masking in a project that masks no structure
+    # (``Engine.step_open``).
+    strict_shown: int = 0
+    # Whether its history holds texts Latet has not read as they were written (design section 4): a request that
+    # continues a response Latet cannot name, or that carries a tool's result whose call it does not; a resumed session
+    # of the plugin, as its hook says (``Bridge.scope``). Never lowered once raised; kept with the conversation.
+    history_unread: bool = False
+    # The ids of the values the person typed in clear in it (the last step of masking leaves them: 0.19.0's Task 7).
+    # Replaced whole, never changed in place; kept with the conversation.
+    typed: frozenset[str] = frozenset()
 
     def add(self, ids: Iterable[str]) -> None:
         self.entity_ids.update(ids)
+
+    def drop(self, ids: Iterable[str]) -> None:
+        """``ids`` out of what it was shown (a Forget, ``ValkeyConversations.forgotten``), its ids' epoch moved: the one
+        way entries leave ``entity_ids``."""
+        self.entity_ids.difference_update(ids)
+        self.ids_epoch = next(_ids_epochs)
 
     def leftovers_unchecked(self) -> bool:
         """Whether its answers' blocks are `not-checked` whatever the guard finds in them: its last judgment could not
@@ -386,11 +627,175 @@ class RequestScope:
 
 request_scope: ContextVar[RequestScope | None] = ContextVar("request_scope", default=None)
 
+# The conversation whose request is masked on this thread and whose state held none of its entities while the request
+# carried a history (``Engine.resuming``): what a restart, which empties a conversation, looks like (P13).
+_resumed: ContextVar[str | None] = ContextVar("step_resumed", default=None)
+
+# Whether the last step of masking reads a text ahead on this thread (``Engine.reading_ahead``): a reading that would
+# show its conversation anything is stopped there (``ShowsAhead``), before the conversation changes.
+_ahead: ContextVar[bool] = ContextVar("step_ahead", default=False)
+
+
+class ShowsAhead(Exception):
+    """A reading ahead (``Engine.reading_ahead``) would show its conversation a value, or change what it holds unread:
+    stopped before it does, and nothing of it kept."""
+
+
+# A line of a model's text this long or longer, that holds a given value, is recorded by its keyed hash with the ids
+# restored in it (``Engine.remember_model_output``): a known line in another text has the last step of masking look for
+# its values there (design section 5). A shorter one is too common a line to tell anything.
+KNOWN_LINE_CHARS = 16
+# The known lines a computer keeps (``LocalConversations``), and the lines of one text of the model recorded at most:
+# past them a line is read for the marks as any other text's (the vault's codes and phrases everywhere).
+KNOWN_LINES = 50_000
+LINES_OF_A_TEXT = 256
+# The texts a known line is read in by its record, besides a model's (design section 4's row "a known line"): a
+# person's text and the system prompt.
+_KNOWN_LINES_READ: frozenset[SlotKind] = frozenset({SlotKind.USER_TEXT, SlotKind.SYSTEM})
+
+# The kinds of mark the last step of masking reads a text for only where its gate is open (``Engine.step_open``):
+# every kind but a phone's or a card's digits, which are looked for in every project (design section 4).
+GATED_KINDS: frozenset[MarkKind] = frozenset({"code", "phrase", "amount", "integer", "other"})
+_REST: frozenset[MarkKind] = frozenset({"other"})
+
+
+@dataclass(slots=True)
+class _LinesRead:
+    """The known lines of the texts masked together on this thread (``Engine.reading_lines``): the texts, whose lines
+    are asked of the conversations at once the first time one of them is read where the step's gate is open
+    (``known_lines``), less those a record answered by then (``mask_text``: they leave as the model wrote them); each
+    text's lines of ``KNOWN_LINE_CHARS`` or more cut and hashed once (by the text), and what the conversations answered
+    for each line's key (``Conversations.recall_lines``: the ids kept for it, None for no known line)."""
+
+    texts: list[str]
+    answered: set[str] = field(default_factory=set)
+    asked: bool = False
+    lines: dict[str, list[tuple[int, int, bytes]]] = field(default_factory=dict)
+    answers: dict[bytes, tuple[str, ...] | None] = field(default_factory=dict)
+
+
+_lines_read: ContextVar[_LinesRead | None] = ContextVar("lines_read", default=None)
+
+
+def long_lines(text: str) -> list[tuple[int, int, int, str]]:
+    """The lines of ``text`` of ``KNOWN_LINE_CHARS`` characters or more once the spaces around them are cut, each with
+    its index among the text's lines, its place in ``text`` (without those spaces) and its text so."""
+    out: list[tuple[int, int, int, str]] = []
+    at = 0
+    for index, line in enumerate(text.split("\n")):
+        if len(line) >= KNOWN_LINE_CHARS:
+            cut = line.strip()
+            if len(cut) >= KNOWN_LINE_CHARS:
+                start = at + len(line) - len(line.lstrip())
+                out.append((index, start, start + len(cut), cut))
+        at += len(line) + 1
+    return out
+
+
+def _line_starts(text: str) -> list[int]:
+    """Where each line of ``text`` starts, in order."""
+    starts: list[int] = []
+    at = 0
+    for line in text.split("\n"):
+        starts.append(at)
+        at += len(line) + 1
+    return starts
+
+
+def _placed(
+    restored: str, found: list[tuple[int, int, int, str]], ids: Sequence[str], places: Sequence[tuple[int, int]]
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Each line of ``found`` (``long_lines`` of ``restored``) a value was put back in, in the text's order, with the
+    ids put back there: each of ``ids`` by its place in ``restored`` (``places``, one for each), in every line the place
+    touches. The text read once, each place found by halves."""
+    starts = _line_starts(restored)
+    long = {index: line for index, _, _, line in found}
+    named: dict[int, list[str]] = {}
+    for entity_id, (start, end) in zip(ids, places, strict=True):
+        first, last = bisect.bisect_right(starts, start) - 1, bisect.bisect_right(starts, max(start, end - 1)) - 1
+        for index in range(first, last + 1):
+            if index in long:
+                named.setdefault(index, []).append(entity_id)
+    return [(long[index], tuple(dict.fromkeys(named[index]))) for index in sorted(named)]
+
+
+def placed_once(
+    restored: str, ids: Sequence[str], places: Sequence[tuple[int, int]]
+) -> tuple[tuple[str, ...], tuple[tuple[int, int], ...]]:
+    """``ids`` and ``places`` (where a restore put each id in ``restored``, one for each) as a model's text waiting to
+    be remembered holds them (``Engine.remember_model_output``): each id once for each run of lines one of its places
+    touches, at its first place there, in their order. ``_placed`` reads from them the same lines with the same ids in
+    the same order, and ``remember_model_output`` the same ids: a value put back again and again on a line is held
+    there once, not once each time (a stream's event of megabytes that repeats one value held a place for each, past
+    what a stream may hold). Where they are not one for each, or a place is outside ``restored``, none is read
+    (``_lines_restored``): the ids once each, and no place. Read in one pass, each place's line counted from the one
+    before it (by halves, once a place comes before the one before it)."""
+    size = len(restored)
+    if not places or len(places) != len(ids) or not all(0 <= start <= end <= size for start, end in places):
+        return tuple(dict.fromkeys(ids)), ()
+    seen: set[tuple[int, int, str]] = set()
+    kept_ids: list[str] = []
+    kept: list[tuple[int, int]] = []
+    starts: list[int] | None = None  # each line's start, made once a place comes before the one before it
+    line = at = 0  # the line of ``at``, the place before's start
+    for entity_id, (start, end) in zip(ids, places, strict=True):
+        if starts is None and start >= at:
+            line += restored.count("\n", at, start)
+            last = line + restored.count("\n", start, max(start, end - 1))
+        else:
+            if starts is None:
+                starts = _line_starts(restored)
+            line = bisect.bisect_right(starts, start) - 1
+            last = bisect.bisect_right(starts, max(start, end - 1)) - 1
+        at = start
+        key = (line, last, entity_id)
+        if key not in seen:
+            seen.add(key)
+            kept_ids.append(entity_id)
+            kept.append((start, end))
+    return tuple(kept_ids), tuple(kept)
+
+
+def _found_in_lines(
+    masked: str, restored: str, found: list[tuple[int, int, int, str]], entities: Mapping[str, Entity]
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Each line of ``found`` (``long_lines`` of ``restored``, as the client got it; ``masked`` as the model wrote it)
+    where something was restored, in the text's order, ``LINES_OF_A_TEXT`` at most, with the ids of ``entities``
+    restored in it: its value as written or by its letters and digits in the line, its fake in the model's, in any
+    case. Each line folded and keyed once, each entity once; an entity found in no line is named by none."""
+    written, read = masked.split("\n"), restored.split("\n")
+    # A restore writes no line's end: the lines pair, but for a value that holds one.
+    paired = len(written) == len(read)
+    unpaired = set() if paired else {line.strip() for line in written}
+    wanted: list[tuple[str, str, str, str]] = []
+    for entity_id, entity in entities.items():
+        key = loose_key(entity.original)
+        value, fake = entity.original.casefold(), entity.surrogate.casefold()
+        wanted.append((entity_id, value, fake, key if len(key) >= 4 else ""))
+    loosely = any(key for *_, key in wanted)
+    out: list[tuple[str, tuple[str, ...]]] = []
+    for index, _, _, line in found:
+        if (written[index] == read[index]) if paired else line in unpaired:
+            continue  # nothing restored in it
+        if len(out) == LINES_OF_A_TEXT:
+            break
+        here, model = read[index].casefold(), written[index].casefold() if paired else ""
+        keyed = loose_key(read[index]) if loosely else ""
+        ids = tuple(
+            entity_id
+            for entity_id, value, fake, key in wanted
+            if (value and value in here) or (model and fake and fake in model) or (key and key in keyed)
+        )
+        out.append((line, ids))
+    return out
+
 
 class ScopeSource(Protocol):
     def scope_for(self, session: Session) -> Scope | None: ...
 
     def attach(self, session: Session, cwd: Any) -> object: ...
+
+    def any_strict(self) -> bool: ...
 
 
 @dataclass(slots=True)
@@ -398,6 +803,12 @@ class SlotResult:
     text: str
     replacements: list[Replacement]
     cached: bool
+    # A model's text whose exact bytes a record gave back (``Conversations.recall``): the last step reads the rest
+    # (words, dates, short codes) only where no record answered (design section 4).
+    recalled: bool = False
+    # The places the last step of masking wrote a marked value's fake in, each with its entry (``step.Choice``), in
+    # ``text`` as the step read it: what a text once read keeps (``Engine.given_back``'s ``chosen``).
+    chosen: tuple[Choice, ...] = ()
 
 
 class Engine:
@@ -459,6 +870,21 @@ class Engine:
         # restores are kept by a conversation's key, so that no epoch is given twice, whatever object holds it.
         self._epochs = itertools.count(1)
         self.scopes: ScopeSource | None = None  # projects with rules of their own
+        # What the last step of masking reads of each conversation (``given_back``), by its key (``_StepReads``).
+        self._step_reads: WeighedLRU[str, _StepReads] = WeighedLRU(1_000, _StepReads.weight)
+        # The marked amounts and integers each person's text holds (``typed_in``), by a keyed hash of the text, with the
+        # marks' count they were read at: ids alone.
+        self._typed_reads: WeighedLRU[bytes, tuple[int, frozenset[str], frozenset[str]]] = WeighedLRU(
+            10_000, lambda kept: _IDS_BYTES * (2 + len(kept[1]) + len(kept[2]))
+        )
+        # Each conversation's marked entries (``step_conversation``), with the count of its entries and their epoch, the
+        # marks' count and the rules' version they were counted at, the entries counted and the marks' (``_Counted``).
+        self._step_conversations: WeighedLRU[str, _Counted] = WeighedLRU(1_000, _Counted.weight)
+        # The entries forgotten in this process lately (``forgotten``): an answer's text that names one is not kept
+        # (``remember_model_output``). The conversations' own where they keep one, which their Forget adds to too: an
+        # engine made again over them (its settings saved) reads the Forgets made before.
+        lately = getattr(self.conversations, "forgotten_lately", None)
+        self.forgotten_lately = lately if isinstance(lately, ForgottenLately) else ForgottenLately()
 
     def _key(self, tag: str, text: str) -> bytes:
         return hmac.new(self.vault.cache_key, f"{tag}\x00{text}".encode(), hashlib.sha256).digest()
@@ -476,13 +902,16 @@ class Engine:
         self._loose_of.bound(SPACE_LOOSE_BYTES, None)
         self._guard_scopes.bound(SPACE_GUARD_BYTES, SPACE_GUARD_LARGEST)
         self._tries.bound(SPACE_TRIES_BYTES, SPACE_TRIES_LARGEST)
+        self._step_reads.bound(SPACE_STEP_BYTES, SPACE_STEP_LARGEST)
+        self._typed_reads.bound(SPACE_STEP_BYTES, None)
 
     @property
     def cached_bytes(self) -> int:
-        """What the masked blocks, the restores, the records of loose fakes, the guard's entities and the restores'
-        tries kept take, roughly (a server's budget of spaces counts it)."""
+        """What the masked blocks, the restores, the records of loose fakes, the guard's entities, the restores' tries
+        and what the last step of masking read kept take, roughly (a server's budget of spaces counts it)."""
         held = self._frozen.weight + self._restores.weight + self._loose_of.weight + self._guard_scopes.weight
-        return held + self._tries.weight
+        stepped = self._step_reads.weight + self._typed_reads.weight + self._step_conversations.weight
+        return held + self._tries.weight + stepped
 
     def session(self, key: str) -> Session:
         return self.conversations.session(key)
@@ -540,13 +969,826 @@ class Engine:
         # in another thread) may have left an address unread meanwhile, which this one never asked about.
         with self._unread_lock:
             left = (session.domains_unread - looked) | unread
+            if _ahead.get() and (left != session.domains_unread or not shown <= session.entity_ids):
+                raise ShowsAhead  # a reading ahead changes no conversation (``reading_ahead``)
             if left != session.domains_unread:
                 session.domains_unread = frozenset(left)
         new = shown - session.entity_ids
         if new:
+            # The strict values among them (``Session.strict_shown``), each counted once, as it is new to the
+            # conversation; one whose entry the store did not answer for counts as one: the step reads more, never less.
+            strict = sum(1 for i in new if i in unread or ((e := read.get(i)) is not None and _strict(e)))
             session.add(new)
+            if strict:
+                session.strict_shown += strict
             if session.kept:
                 self.conversations.update(session, shown=new)
+
+    def step_open(self, session: Session) -> bool:
+        """Whether the last step of masking reads ``session``'s texts for the vault's marked codes, phrases, amounts,
+        integers and the rest (``GATED_KINDS``; design section 4, "When it does nothing at all"). Closed where the vault
+        holds no mark (or keeps none, ``Vault.marks_on``), for a session not ``kept`` (an application's, on the
+        applications API, which holds both texts), and where Latet is off in its project. Open where its project's
+        rules mask as strict data mode does (the mode on, a field rule, a file or an address a rule names:
+        ``Masker.masks_as_strict``), where the conversation was shown a strict value (``Session.strict_shown``), and,
+        for a session with no project (a sub-agent's, a summary's), where any project's rules do
+        (``ScopeSource.any_strict``). Phones and cards given back as digits never wait on it: they are looked for in
+        every project. Reads nothing of the vault's entries: asked of every text the step may read. The vault's marks as
+        memory holds them: on a Latet server, asked after the request's ``StoredVault.refresh`` (``Mediator.prepare``,
+        the bridge's calls), which reads another instance's marks by their count first."""
+        reads = self._step_scope(session)
+        return reads is not None and self._gate(session, reads[0], reads[1])
+
+    def step_conversation(self, session: Session) -> str:
+        """What names ``session``'s marked entries, whatever their kind (how many, and a digest of their ids:
+        ``_Counted.name``): with the marks' count and the rules, what names the conversation where the mediator keeps
+        what the step read of a model's text (``Mediator._step``). The step reads a conversation's integers and the
+        rest for its entries alone (``step.OF_A_CONVERSATION``), and a hit is classed by its token, not by its entry: a
+        plain token of 4 digits (`4500`, a JSON `4500.0`) is an integer that hits an entry marked an amount
+        (`4500.00`). Every marked entry is named so, and a text kept as read before the conversation was shown one is
+        read again once it is (Task 10's re-review). Named by their ids, not their count: a conversation that lost
+        entries (let go from memory, a record Valkey lost, a Forget that took them out) and was shown others as many
+        never meets what was read of it before (0.19.0's security review, carried 264). Counted again once the
+        conversation holds more entries, its ids' epoch moved (``Session.ids_epoch``), or the marks or the rules did."""
+        epoch = session.ids_epoch  # first: an epoch read before entries left is never kept with what is left
+        size, count, rules = len(session.entity_ids), self.vault.marks_count, self.rules_version
+        kept = self._step_conversations.get(session.key)
+        if kept is not None and (kept.size, kept.epoch, kept.count, kept.rules) == (size, epoch, count, rules):
+            return kept.name
+        marks = self.vault.marks
+        ids = frozenset(session.entity_ids)  # a copy at once
+        # Where the marks hold the entries they held at the last count, and the conversation all it held then: those it
+        # was shown since alone, each a lookup among a hundred thousand marks (0.19.0's Task 16C).
+        if kept is not None and kept.entries == marks.entries and kept.ids <= ids:
+            held = marks.held_in(ids - kept.ids)
+            found, digest = kept.found + len(held), kept.digest ^ _ids_digest(held)
+        else:
+            held = marks.held_in(ids)
+            found, digest = len(held), _ids_digest(held)
+        name = f"{found}:{digest:032x}"
+        counted = _Counted(len(ids), epoch, count, rules, found, digest, name, ids, marks.entries)
+        self._step_conversations.put(session.key, counted)
+        return counted.name
+
+    @contextlib.contextmanager
+    def resuming(self, session: Session, history: bool) -> Iterator[None]:
+        """While it is open (a request's texts masked, on this thread), ``session`` counts as resumed after a restart
+        where its state holds none of its entities and its request carries a history (``history``: a model's turn), as
+        a computer's conversation after a restart, or a server's whose record is gone: judged on the conversation's
+        state before the request's texts are masked, the same on every instance of a Latet server. Only there does the
+        last step of masking adopt a `DATA` number's fake by its number in another layout (``_fake_holding``)."""
+        token = _resumed.set(session.key if history and not session.entity_ids else None)
+        try:
+            yield
+        finally:
+            _resumed.reset(token)
+
+    @contextlib.contextmanager
+    def reading_ahead(self) -> Iterator[None]:
+        """While it is open, the last step of masking reads on this thread a text ahead of the request that will send
+        it (``Mediator.read_next``): what it reads is what that request would read, kept where the request finds it,
+        but it changes no conversation. A reading that would show its conversation a value, or change what it holds
+        unread (``show``), raises ``ShowsAhead`` before it does: that text is left for its request to read."""
+        token = _ahead.set(True)
+        try:
+            yield
+        finally:
+            _ahead.reset(token)
+
+    def step_resumed(self, session: Session) -> bool:
+        """Whether ``session`` counts as resumed after a restart in the request masked on this thread (``resuming``)."""
+        return _resumed.get() == session.key
+
+    @staticmethod
+    def reads_lines(kind: SlotKind, *, from_model: bool) -> bool:
+        """Whether the last step of masking reads a text of ``kind`` for its known lines (``known_lines``): a model's, a
+        person's, a system prompt (design section 4's row "a known line")."""
+        return from_model or kind in _KNOWN_LINES_READ
+
+    @contextlib.contextmanager
+    def reading_lines(self, texts: Iterable[str]) -> Iterator[None]:
+        """While it is open (texts masked together on this thread: a request's, the reviewers' of one), the known lines
+        of ``texts`` (``known_lines``) are asked of the conversations at once, in one call
+        (``Conversations.recall_lines``: one round trip on a Latet server), the first time a text is read for them where
+        the step's gate is open, and never where it stays shut; a text's lines are cut and hashed once; a line not asked
+        then (a text not among ``texts``) is asked where it is read. Opened inside another (the Live Reviewer's preview
+        inside its approval), it adds ``texts`` to that one's. What the store raises is raised: the text is refused,
+        never sent with a known line read as none (fail closed)."""
+        outer = _lines_read.get()
+        if outer is not None:
+            outer.texts.extend(text for text in texts if text)
+            yield
+            return
+        token = _lines_read.set(_LinesRead([text for text in texts if text]))
+        try:
+            yield
+        finally:
+            _lines_read.reset(token)
+
+    def _line_keys(self, text: str) -> list[tuple[int, int, bytes]]:
+        """The lines of ``text`` a record may know (``long_lines``), each with its place and its keyed hash: within
+        ``reading_lines`` made once for each text."""
+        read = _lines_read.get()
+        found = read.lines.get(text) if read is not None else None
+        if found is None:
+            found = [(start, end, self._key("L", line)) for _, start, end, line in long_lines(text)]
+            if read is not None:
+                read.lines[text] = found
+        return found
+
+    def _lines_answered(self, text: str, keys: list[bytes]) -> Mapping[bytes, tuple[str, ...] | None]:
+        """What the conversations keep for each of ``keys`` (the known lines of ``text``): within ``reading_lines``,
+        asked the first time with those of every text of it but the ones a record answered, then kept; those it did not
+        ask asked when read, at once."""
+        read = _lines_read.get()
+        if read is None:
+            return dict(zip(keys, self.conversations.recall_lines(keys), strict=True))
+        if not read.asked:
+            read.asked = True
+            others = (t for t in read.texts if t != text and t not in read.answered)
+            keys = [*keys, *(key for t in others for _, _, key in self._line_keys(t))]
+        missing = [key for key in dict.fromkeys(keys) if key not in read.answers]
+        if missing:
+            read.answers.update(zip(missing, self.conversations.recall_lines(missing), strict=True))
+        return read.answers
+
+    def known_lines(
+        self, original: str, session: Session, kind: SlotKind, *, from_model: bool, numbers: bool = False
+    ) -> tuple[tuple[int, int, frozenset[str]], ...]:
+        """The known lines of ``original`` (records by line, ``remember_model_output``), as the last step of masking
+        reads them (design section 4's row "a known line"): in a person's text, a system prompt or a model's text (a
+        line added, in another conversation), each with the ids of the rest (words, dates) restored in it that are
+        still marked (an entry forgotten since answers nothing), in ``original``'s places. None where the step's gate
+        is shut, and nothing hashed nor asked there. A line's codes and phrases are the vault's everywhere; its amounts
+        and integers are its ids too where ``numbers`` (``hides_numbers``: a person's text or a system prompt whose
+        request's calls put numbers back), each then hidden by the one test of both sides (``step.by_both_sides``)."""
+        if not original or not self.reads_lines(kind, from_model=from_model):
+            return ()
+        where = self._step_scope(session)
+        if where is None or not self._gate(session, where[0], where[1]):
+            return ()
+        lines = self._line_keys(original)
+        if not lines:
+            return ()
+        answers = self._lines_answered(original, [key for _, _, key in lines])
+        marks = self.vault.marks
+        read = _REST | step.NUMBERS if numbers and not from_model else _REST
+        out: list[tuple[int, int, frozenset[str]]] = []
+        for start, end, key in lines:
+            ids = answers.get(key)
+            if ids and (rest := frozenset(i for i in ids if marks.kind(i) in read)):
+                out.append((start, end, rest))
+        return tuple(out)
+
+    @staticmethod
+    def hides_numbers(session: Session, numbers_back: bool) -> bool:
+        """Whether the last step hides, in what a person or a tool wrote in ``session``, the numbers and the codes of
+        digits alone the one test of both sides would put back (design section 4's (*) rule: ``step.by_both_sides``,
+        ``json_numbers.puts_back``): only where its request's calls put numbers back (``numbers_back``), numbers are put
+        back at all (``json_numbers.NUMBERS_PUT_BACK``) and the conversation is one Latet keeps; never else, so that no
+        number is hidden that a call could not put back."""
+        return numbers_back and json_numbers.NUMBERS_PUT_BACK and session.kept
+
+    def step_reads(self, session: Session) -> bool:
+        """Whether the last step of masking reads ``session``'s texts at all (``_step_scope``): phones and cards as
+        digits at least."""
+        return self._step_scope(session) is not None
+
+    def _step_scope(self, session: Session) -> tuple[Scope | None, Masker] | None:
+        """The project and the masker the last step of masking reads ``session``'s texts by; None where it reads
+        nothing at all (no mark, a session not ``kept``, Latet off in its project)."""
+        if not session.kept or not self.vault.marks_on or len(self.vault.marks) == 0:
+            return None
+        scope = self.scope(session)
+        if scope is not None and not scope.enabled:
+            return None
+        return scope, scope.masker if scope is not None else self.masker
+
+    def _gate(self, session: Session, scope: Scope | None, masker: Masker) -> bool:
+        """``step_open``'s gate, once the step reads at all (``_step_scope``)."""
+        if session.strict_shown > 0 or masker.masks_as_strict():
+            return True
+        return session.project_id is None and self.scopes is not None and self.scopes.any_strict()
+
+    def given_back(
+        self,
+        result: SlotResult,
+        kind: SlotKind,
+        session: Session,
+        *,
+        from_model: bool,
+        tool: str | None,
+        path: str | None,
+        field: str | None,
+        number: bool,
+        typed: frozenset[str],
+        numbers_back: bool,
+        chosen: Sequence[Choice] | None = None,
+        read: bool = True,
+        known: Sequence[tuple[int, int, frozenset[str]]] = (),
+    ) -> SlotResult:
+        """The last step of masking (design section 4): ``result``, a text as masked (``mask_text``), with the fakes of
+        the vault's marked values (``Vault.marks``: given back to an agent) written where it holds them in clear, read
+        by where it sits (``step.kinds_read``: ``kind``, ``from_model``, ``number``, a JSON number's place). Never read:
+        what Latet itself wrote in it (``result.replacements``), a place inside a fake of the conversation (found as
+        ``Masker.surrogates_in`` finds one, among ``session.entity_ids``'s alone: ``step.Fakes``; an amount or an
+        integer that is the number of one, `2145.10` for `2145.1`), in a model's text one inside a fake of the vault
+        that the conversation adopts so (``_adopted``: a restart empties a conversation, P13),
+        what you let through (the allow list, a type your policies let through, a field your rule keeps in clear:
+        ``Masker.clear_fields``); a number the person typed in clear before this text (``typed``, their ids: it stays,
+        design section 4, "An amount the person types stays"). Of several entries of one place, the one ``chosen``
+        names there (what the text was read with before), else the one marked first. The entries written are shown to
+        the conversation (``show``) and join the replacements, in the original text's places, so that the answer
+        restores them and the dashboard shows them; ``chosen`` of the result names them, and ``read`` False writes those
+        places alone, unread (the text read with the same marks before: the mediator's ``_stepped``). ``numbers_back``:
+        whether the calls of its answer put numbers back, read by the numbers of design section 4's (*) (0.19.0's Task
+        12). ``known``: the known lines of the original text (``known_lines``, in its places), each read for the rest
+        of its own entries too (words and dates; its numbers stay), wherever the text sits and whatever conversation
+        holds them, where the gate is open (but in a JSON number's place, or a model's text a record gave back). An
+        empty addition returns ``result`` itself. The vault's marks as memory holds them (``step_open``)."""
+        return self.given_back_many(
+            [(result, field, number)], kind, session, from_model=from_model, tool=tool, path=path, typed=typed,
+            numbers_back=numbers_back, chosen={0: chosen} if chosen else None, read=read,
+            known={0: known} if known else None,
+        )[0]  # fmt: skip
+
+    def marked_in(self, texts: Sequence[str], kinds: frozenset[MarkKind]) -> set[int]:
+        """Which of ``texts`` hold a marked value of ``kinds``, the vault's whatever conversation, read at once joined
+        as ``given_back_many`` joins them (``_JOINT``: no value reads across two): what it would find in each of them,
+        those it reads for a conversation's values alone too. A tool's result's numbers, read by the one test of both
+        sides, are asked so first, and those that hold none are not given to the step: most hold none (a price, a
+        count), and each costs it as much as a string."""
+        if not texts or not kinds:
+            return set()
+        starts = list(itertools.accumulate((len(text) + len(_JOINT) for text in texts[:-1]), initial=0))
+        hits = self.vault.marks.find(_JOINT.join(texts), Wanted(kinds, None))
+        return {bisect.bisect_right(starts, hit.start) - 1 for hit in hits}
+
+    def given_back_many(
+        self,
+        texts: Sequence[tuple[SlotResult, str | None, bool]],
+        kind: SlotKind,
+        session: Session,
+        *,
+        from_model: bool,
+        tool: str | None,
+        path: str | None,
+        typed: frozenset[str],
+        numbers_back: bool,
+        chosen: Mapping[int, Sequence[Choice]] | None = None,
+        read: bool = True,
+        known: Mapping[int, Sequence[tuple[int, int, frozenset[str]]]] | None = None,
+    ) -> list[SlotResult]:
+        """``given_back`` on each of ``texts`` (a text as masked, its field, whether it is a JSON number's place), all
+        of one slot (a JSON document's values and keys): the marks read once for all of them, joined each on a line of
+        its own (``_JOINT``), a reading of the marks costing what the texts hold, not their count. ``chosen``: of each
+        text by its index, what it was read with before; ``known``: its known lines. Each text as ``given_back``
+        returns it, in the same order."""
+        out = [result for result, _, _ in texts]
+        where = self._step_scope(session) if any(result.text for result in out) else None
+        if where is None:
+            return out
+        scope, masker = where
+        gated = self._gate(session, scope, masker)
+        both = not from_model and self.hides_numbers(session, numbers_back)
+        unread = session.history_unread
+        by_flags: dict[tuple[bool, bool], tuple[frozenset[MarkKind], frozenset[MarkKind]]] = {}  # each made once
+
+        def kinds_of(number: bool, recalled: bool) -> tuple[frozenset[MarkKind], frozenset[MarkKind]]:
+            found = by_flags.get((number, recalled))
+            if found is None:
+                found = by_flags[number, recalled] = step.kinds_read(
+                    kind, from_model=from_model, number=number, gated=gated, digits=True, recalled=recalled,
+                    both=both, unread=unread,
+                )  # fmt: skip
+            return found
+
+        kinds = [kinds_of(number, r.recalled) for r, _, number in texts]
+        # Each text's known lines where it stands, as masked: read for their own rest (``known_lines``), and their own
+        # amounts and integers where the one test of both sides reads them (``both``).
+        lined: dict[int, list[tuple[int, int, frozenset[str]]]] = {}
+        for index, places in (known or {}).items() if gated else ():
+            result, _, number = texts[index]
+            if places and result.text and not number and not result.recalled:
+                lined[index] = step.masked_lines(result.replacements, places)
+        read_at: list[int] = []  # the texts read, by their index
+        starts: list[int] = []  # where each begins in the joined text
+        parts: list[str] = []
+        at = 0
+        for index, (result, (of_vault, of_conversation)) in enumerate(zip(out, kinds, strict=True)):
+            if not result.text or not (of_vault or of_conversation):
+                continue
+            if parts:
+                parts.append(_JOINT)
+                at += len(_JOINT)
+            read_at.append(index)
+            starts.append(at)
+            parts.append(result.text)
+            at += len(result.text)
+        if not read_at:
+            return out
+        # The count first, then the marks it names (``Vault.marks_count``): the conversation's reads are kept by it.
+        count, marks = self.vault.marks_count, self.vault.marks
+        hits: list[Hit] = []
+        reads: tuple[frozenset[str], frozenset[str], frozenset[str], step.Fakes] | None = None
+        if read:
+            joined = parts[0] if len(parts) == 1 else "".join(parts)
+            asked = frozenset().union(*(v | c for v, c in kinds)) - {"other"}
+            hits = marks.find(joined, Wanted(asked, None)) if asked else []
+            if any("other" in c for _, c in kinds):
+                reads = self._conversation_reads(session, marks, count)
+                if reads[1]:
+                    hits = sorted([*hits, *marks.find(joined, Wanted(frozenset({"other"}), reads[1]))], key=_place)
+        found: dict[int, list[Hit]] = {}
+        for hit in hits:
+            k = bisect.bisect_right(starts, hit.start) - 1
+            index = read_at[k]
+            offset = starts[k]
+            if hit.end > offset + len(out[index].text):
+                continue  # across two texts: none of their values (the joint is a line of its own)
+            found.setdefault(index, []).append(
+                replace(hit, start=hit.start - offset, end=hit.end - offset) if offset else hit
+            )
+        for index, places in lined.items() if read else ():
+            # The rest of a known line's own entries, where it stands: those the conversation's reading found already
+            # are found once.
+            ids = frozenset().union(*(found_ids for _, _, found_ids in places))
+            seen = {(hit.start, hit.end, hit.entity_id) for hit in found.get(index, ())}
+            more = [
+                hit
+                for hit in marks.find(out[index].text, Wanted(_REST | step.NUMBERS if both else _REST, ids))
+                if step.in_known_line(hit, places, numbers=both) and (hit.start, hit.end, hit.entity_id) not in seen
+            ]
+            if more:
+                found[index] = sorted([*found.get(index, ()), *more], key=_place)
+        for index in chosen or ():
+            found.setdefault(index, [])
+        others: _FakeNumbers | None = None
+        if both and any(found.values()):
+            # Condition 7 of every value of the call, read alike: the numbers of the fakes of each entry it may write
+            # (as ``_step_places`` keeps a place's entries), and the conversation's, each made once.
+            if reads is None:
+                reads = self._conversation_reads(session, marks, count)
+            conversation = reads[0]
+            ids = {
+                hit.entity_id
+                for index, hits in found.items()
+                for hit in hits
+                if hit.kind in kinds[index][0]
+                or (hit.kind in kinds[index][1] and hit.entity_id in conversation)
+                or step.in_known_line(hit, lined.get(index, ()), numbers=True)
+            }
+            others = self._fake_numbers(ids, session)
+        placed: list[tuple[int, _Placed]] = []
+        for index in sorted(found):
+            result, field, number = texts[index]
+            of_vault, of_conversation = kinds[index]
+            if not (of_vault or of_conversation):
+                continue
+            if reads is None:
+                reads = self._conversation_reads(session, marks, count)
+            wanted = of_vault | of_conversation
+            places = lined.get(index, ())
+            done = self._step_places(
+                result,
+                [hit for hit in found[index] if hit.kind in wanted or step.in_known_line(hit, places, numbers=both)],
+                of_vault, reads, masker, from_model=from_model, field=field, number=number, typed=typed,
+                before=(chosen or {}).get(index) or (), known=places, both=both,
+            )  # fmt: skip
+            if done is not None:
+                placed.append((index, done))
+        if not placed or reads is None:
+            return out
+        # The fakes of the conversation that may hold a place, read once for every text (``Fakes.holding_each``): what
+        # each text's own reading finds, as the texts read before it show their conversation nothing of the fakes the
+        # call reads (``reads``, made once).
+        fakes = reads[3]
+        held = fakes.holding_each([done.written for _, done in placed])
+        for (index, done), holding in zip(placed, held, strict=True):
+            out[index] = self._step_rest(
+                texts[index][0], done, fakes, holding, masker, session, from_model=from_model, number=texts[index][2],
+                fresh=read, numbers_back=numbers_back, others=others,
+            )  # fmt: skip
+        return out
+
+    def _fake_numbers(self, ids: Collection[str], session: Session) -> _FakeNumbers:
+        """Condition 7's numbers for one call of the step that may write the entries ``ids`` in ``session``: theirs
+        and the conversation's, each made where a number first reaches condition 7."""
+        return _FakeNumbers(
+            lambda: json_numbers.fake_numbers(self.vault.get_many(ids).values()),
+            lambda: self.guard_scope(session).numbers(),
+        )
+
+    def _step_places(
+        self,
+        result: SlotResult,
+        hits: list[Hit],
+        of_vault: frozenset[str],
+        reads: tuple[frozenset[str], frozenset[str], frozenset[str], step.Fakes],
+        masker: Masker,
+        *,
+        from_model: bool,
+        field: str | None,
+        number: bool,
+        typed: frozenset[str],
+        before: Sequence[Choice],
+        known: Sequence[tuple[int, int, frozenset[str]]],
+        both: bool,
+    ) -> _Placed | None:
+        """The places of ``result`` where the step may write the fake of one of its ``hits`` (``given_back``), read
+        past all but a fake of the conversation that may hold one (``_step_rest`` reads past those); None where it
+        writes in none. ``of_vault``: the kinds read for the vault's (the others, for the conversation's alone, or a
+        known line's: ``known``, where it stands in ``result``); ``reads``: the conversation's
+        (``_conversation_reads``); ``before``: what it was read with before. In what a person or a tool wrote, a number
+        or a code of digits alone (``step.by_both_sides``) is a place only where its request's calls put numbers back
+        (``both``: ``hides_numbers``), decided by its fake (``_step_rest``): else it stays."""
+        text = result.text
+        marks = self.vault.marks
+        chosen = {(start, end): entity_id for start, end, entity_id in before}
+        hits = self._kept_choices(text, hits, chosen, marks)
+        if number:
+            # In a JSON number's place a phone's or a card's digits are its whole integer, its point its own (Task 12's
+            # review): `33891402.33` is no phone.
+            hits = [hit for hit in hits if hit.kind != "digits" or step.whole_integer(text, hit.start, hit.end)]
+        if not hits:
+            return None
+        conversation, _, fake_numbers, _ = reads
+        readings: dict[str, Any] = {}
+
+        def reading(entity_id: str) -> Any:
+            found = readings.get(entity_id)
+            if found is None:
+                found = readings[entity_id] = marks.get(entity_id)
+            return found
+
+        candidates: dict[tuple[int, int], list[Hit]] = {}  # each place's entries the step reads
+        tested = False  # whether one of them is decided by the one test of both sides
+        for start, end, entries in step.places(hits):
+            kept = []
+            for hit in entries:
+                if (
+                    hit.kind not in of_vault
+                    and hit.entity_id not in conversation
+                    and not step.in_known_line(hit, known, numbers=both)
+                ):
+                    continue  # read for the conversation's alone (an integer, the rest), or a known line's
+                found = reading(hit.entity_id)
+                if found is None:
+                    continue
+                if not from_model and step.by_both_sides(found, hit):
+                    if not both:
+                        continue  # its request's calls put no number back: it stays
+                    tested = True
+                kept.append(hit)
+            if not kept:
+                continue
+            if any(hit.kind in step.NUMBERS and hit.entity_id in typed for hit in kept):
+                continue  # the person typed it in clear: it stays (and from there on)
+            candidates[start, end] = kept
+        places = [(start, end, step.chosen_entry(kept, chosen)) for (start, end), kept in candidates.items()]
+        if places:
+            places = self._read_past(result, places, fake_numbers, masker, field)
+        return _Placed(places, candidates, readings, chosen, tested) if places else None
+
+    def _step_rest(
+        self,
+        result: SlotResult,
+        placed: _Placed,
+        fakes: step.Fakes,
+        held: Mapping[str, list[int]] | None,
+        masker: Masker,
+        session: Session,
+        *,
+        from_model: bool,
+        number: bool,
+        fresh: bool,
+        numbers_back: bool,
+        others: _FakeNumbers | None,
+    ) -> SlotResult:
+        """``result`` with the fakes written at ``placed``'s places (``_step_places``) but those a fake of the
+        conversation holds (``fakes``, those that may hold each reading: ``held``, ``Fakes.holding_each``, None for
+        ``Fakes.within`` to read them); a number or
+        a code of digits alone decided by the one test of both sides (``_by_both_sides``, with condition 7's numbers for
+        the whole call: ``others``); ``fresh``: read now (else its places are those it was read with before alone, each
+        asked of the vault's fakes then: ``_adopted``)."""
+        text = result.text
+        readings = [(start, end, hit.written) for start, end, hit in placed.places]
+        inside = fakes.within(text, readings, self.vault.a_value_over_a_reading, held)
+        places = [(start, end, hit) for start, end, hit in placed.places if not inside.holds(start, end)]
+        entities: dict[str, Entity] | None = None
+        if places and placed.tested:
+            if others is None:  # one text alone: its own call
+                ids = {hit.entity_id for kept in placed.candidates.values() for hit in kept}
+                others = self._fake_numbers(ids, session)
+            places, entities = self._by_both_sides(
+                text, places, placed.candidates, placed.readings, placed.chosen, session, numbers_back, others
+            )
+        if places and from_model and fresh:
+            places = self._adopted(text, places, session)
+        if not places:
+            return result
+        if entities is None:
+            entities = self.vault.get_many(hit.entity_id for _, _, hit in places)
+        return self._written(result, places, entities, placed.readings, number, session, masker)
+
+    def _by_both_sides(
+        self,
+        text: str,
+        places: list[tuple[int, int, Hit]],
+        candidates: Mapping[tuple[int, int], list[Hit]],
+        readings: Mapping[str, Any],
+        chosen: dict[tuple[int, int], str],
+        session: Session,
+        numbers_back: bool,
+        others: _FakeNumbers,
+    ) -> tuple[list[tuple[int, int, Hit]], dict[str, Entity]]:
+        """``places`` (in ``text``, what a person or a tool wrote, those the step reads past nothing: ``_read_past``),
+        each with the entries of it the one test of both sides decides (``step.by_both_sides``) kept only where its
+        fake, written as a JSON number in ``session``, would be put back by its answer's calls
+        (``json_numbers.puts_back``): the number its place would be written as there (``step.written``'s in a JSON
+        number's place: the fake's plain number, the sign ``text`` holds before an amount or an integer with it,
+        ``step.signed``; a phone's or a card's digits as the place holds them), read with ``others``: the numbers the
+        conversation's fakes are and those of every entry the step's call may write (condition 7: what the answer side
+        reads, once they are shown; ``_FakeNumbers``). A place none of whose entries is left stays; of those left, the
+        one read before, else the one marked first. With the entities of all of them, read once."""
+        asked = [(start, end, candidates[start, end]) for start, end, _ in places]
+        ids = {hit.entity_id for _, _, entries in asked for hit in entries}
+        entities = self.vault.get_many(ids)
+        regions = self.vault.phone_regions
+        out: list[tuple[int, int, Hit]] = []
+        for start, end, entries in asked:
+            left = []
+            for hit in entries:
+                found = readings.get(hit.entity_id)
+                entity = entities.get(hit.entity_id)
+                if found is None or entity is None:
+                    continue  # forgotten meanwhile
+                if step.by_both_sides(found, hit):
+                    token = step.written(found, hit, number=True, regions=regions)
+                    if token is not None:
+                        token = step.signed(text, start, token, hit)
+                    if token is None or not json_numbers.puts_back(token, entity, session, others, numbers_back):
+                        continue  # its fake would not come back as the value: it stays
+                left.append(hit)
+            if left:
+                out.append((start, end, step.chosen_entry(left, chosen)))
+        return out, entities
+
+    def _kept_choices(self, text: str, hits: list[Hit], before: dict[tuple[int, int], str], marks: Marks) -> list[Hit]:
+        """``hits``, with each place a reading before wrote an entry in (``before``) that this one did not find there
+        (the conversation's values read since, the text being the same), while that entry is still marked: a text once
+        read keeps its choice (design section 4)."""
+        if not before:
+            return hits
+        found = {(hit.start, hit.end, hit.entity_id) for hit in hits}
+        added = [
+            Hit(start, end, entity_id, marked.kind, text[start:end])
+            for (start, end), entity_id in before.items()
+            if (start, end, entity_id) not in found and end <= len(text) and (marked := marks.get(entity_id))
+        ]
+        return sorted([*hits, *added], key=_place) if added else hits
+
+    def _read_past(
+        self,
+        result: SlotResult,
+        places: list[tuple[int, int, Hit]],
+        fake_numbers: frozenset[str],
+        masker: Masker,
+        field: str | None,
+    ) -> list[tuple[int, int, Hit]]:
+        """``places`` but those the last step never reads (``given_back``): Latet's own replacements, a field your
+        rule keeps in clear, the number of a fake of the conversation; a place inside a fake of the conversation is read
+        past after (``_step_rest``), only where a place is left to ask about, a text with no marked value in it costing
+        none of it. What you let through is asked by entry (``_written``)."""
+        text = result.text
+        own = step.Regions(step.masked_places(result.replacements))
+        clear = step.Regions(masker.clear_fields(text, field))
+        left = []
+        for start, end, hit in places:
+            if own.meets(start, end) or clear.meets(start, end):
+                continue
+            numbers = step.number_values(hit.written) if hit.kind in step.NUMBERS and fake_numbers else set()
+            if not numbers.isdisjoint(fake_numbers):
+                continue  # the number of a fake of the conversation (`2145.10` for `2145.1`): that fake's
+            left.append((start, end, hit))
+        return left
+
+    def _adopted(self, text: str, places: list[tuple[int, int, Hit]], session: Session) -> list[tuple[int, int, Hit]]:
+        """``places`` of a model's text but those a fake of the vault holds there (``_fake_holding``): the model wrote
+        the fake, which its conversation was shown. Each found is shown to the conversation (adopted), so that a
+        restart, which empties a conversation, leaves the step reading past it as before (P13), here and in the texts
+        read after it. Asked of memory, a vault that keeps most of its values elsewhere bringing in the fakes the text
+        holds out of memory first (``Vault.fakes_out_of_memory``), as a resumed conversation adopts them (``adopt``).
+        Only what may hold a place is asked for: a text of a thousand places costs a few thousand lookups, never a
+        reading of the vault's fakes."""
+        self.vault.fakes_out_of_memory(text)
+        resumed = self.step_resumed(session)
+        found: dict[str, None] = {}
+        left = []
+        for start, end, hit in places:
+            entity = self._fake_holding(text, start, end, hit, by_number=resumed)
+            if entity is None:
+                left.append((start, end, hit))
+            else:
+                found[entity.id] = None
+        if found:
+            self.show(session, found)
+        return left
+
+    def _fake_holding(self, text: str, start: int, end: int, hit: Hit, *, by_number: bool) -> Entity | None:
+        """The entity of a fake of the vault that holds ``text[start:end]``, ``hit``'s place: a fake as written there,
+        from a word's edge to a word's edge of the place's run (``step.stretches``), or as it reads where it is written
+        in escapes; and, ``by_number`` (a conversation resumed after a restart: ``resuming``), at an amount or an
+        integer, a `DATA` number's fake whose number is the place's in another layout (``step.number_layouts``:
+        `2145.10` for `2145.1`, as an answer restores a `DATA` number by its value). Elsewhere a number's other layout
+        is read past for the conversation's own fakes alone (``_read_past``): another conversation's fake never leaves
+        a given-back amount in clear. None where none does."""
+        vault = self.vault
+        for left, right in step.stretches(text, start, end):
+            written = text[left:right]
+            for form in (written, step.read_as(written)):
+                if form and (entity := vault.by_surrogate(form, as_read=False, memory_only=True)) is not None:
+                    return entity
+        if by_number and hit.kind in step.NUMBERS:
+            for value in step.number_values(hit.written):
+                for layout in step.number_layouts(value):
+                    entity = vault.by_surrogate(layout, as_read=False, memory_only=True)
+                    if entity is not None and (key := data_number(entity)) is not None and number_value(key) == value:
+                        return entity
+        return None
+
+    def _written(
+        self,
+        result: SlotResult,
+        places: list[tuple[int, int, Hit]],
+        entities: dict[str, Entity],
+        readings: dict[str, Any],
+        number: bool,
+        session: Session,
+        masker: Masker,
+    ) -> SlotResult:
+        """``result`` with each of ``places`` written (``step.written``) and joined to its replacements in the original
+        text's places; the entries written shown to the conversation."""
+        text = result.text
+        mapped = step.OriginalPlaces(result.replacements)
+        pieces: list[str] = []
+        added: list[Replacement] = []
+        chosen: list[Choice] = []
+        cursor = 0
+        for start, end, hit in places:
+            entity = entities.get(hit.entity_id)
+            found = readings.get(hit.entity_id)
+            if entity is None or found is None:
+                continue  # forgotten meanwhile
+            # What you let through, as the detectors ask it (a value of your exceptions, as written or as it reads; a
+            # type your policies let through): never a company's term, which the entry's rule names.
+            span = Span(start, end, entity.etype, entity.eclass, entity.rule or "")
+            if masker.lets_type_through(span) or masker.lets_through(span, text[start:end], entity.original):
+                continue
+            fake = step.written(found, hit, number=number, regions=self.vault.phone_regions)
+            if fake is None or fake == text[start:end]:
+                continue
+            pieces += (text[cursor:start], fake)
+            cursor = end
+            at = mapped.original(start)
+            added.append(
+                Replacement(
+                    at, at + end - start, text[start:end], fake, entity.etype, entity.eclass, "marks", Policy.MASK,
+                    entity.id,
+                )
+            )  # fmt: skip
+            chosen.append((start, end, entity.id))
+        if not added:
+            return result
+        pieces.append(text[cursor:])
+        replacements = sorted([*result.replacements, *added], key=lambda r: r.start)
+        self.show(session, [r.entity_id for r in added if r.entity_id])
+        return SlotResult("".join(pieces), replacements, result.cached, result.recalled, tuple(chosen))
+
+    def _conversation_reads(
+        self, session: Session, marks: Marks, count: int
+    ) -> tuple[frozenset[str], frozenset[str], frozenset[str], step.Fakes]:
+        """What the last step reads of ``session`` (``_step_reads``): its entities, those marked as the rest, the
+        numbers of its fakes (``step.number_values``) and its fakes (``step.Fakes``). Read for the entities it was shown
+        since it was last read, where each entity read then is still the one memory holds (an entity is never changed
+        in place: one given another fake, forgotten, learnt anew or let go of is another, or none); else read again
+        whole, as the guard's scope is (``guard_scope``). An entity out of memory is asked of the vault.
+
+        Where each entity read then was found to be the one memory held, and the vault has replaced or let go of none
+        since (``Vault.swaps``, read first: it moves once the entity left), each still is, unread (0.19.0's Task 16C:
+        a conversation's reads went over all its entities at each new value). Kept by ``count``, the marks' count read
+        before ``marks`` (``Vault.marks_count``): read after them, it could name marks newer than those read."""
+        ids = frozenset(session.entity_ids)  # a copy taken at once: another thread may be adding to the set
+        swaps = self.vault.swaps
+        version = self.vault.version
+        kept = self._step_reads.get(session.key)
+        if kept is not None and kept.version == version and kept.ids == ids and kept.marks_count == count:
+            return ids, kept.rest, kept.numbers, kept.fakes
+        since: _StepReads | None = None
+        held = False  # each entity of ``since.of`` found the one memory holds, with ``swaps`` read before
+        if kept is not None and kept.ids <= ids:
+            if kept.swaps is not None and kept.swaps == swaps:
+                since, held = kept, True
+            elif kept.version == version:
+                since = kept
+            elif all(self.vault.in_memory(i) is e for i, e in kept.of.items()):
+                since, held = kept, True
+        new = ids - since.ids | (since.ids - since.of.keys()) if since is not None else ids
+        found = self.vault.get_many(new)
+        if since is not None and not found and since.marks_count == count:
+            # Nothing more to read, of the same marks: what it read then, as reading it again would make it (a version
+            # moved by another conversation's values), the tables not copied.
+            read = _StepReads(
+                ids, since.of, version, count, since.rest, since.numbers, since.fakes, swaps if held else None
+            )
+            self._step_reads.put(session.key, read)
+            return ids, read.rest, read.numbers, read.fakes
+        if since is not None and since.marks_count == count:
+            rest = since.rest | {i for i in found if (mark := marks.get(i)) is not None and mark.kind == "other"}
+        else:
+            rest = frozenset(i for i in ids if (mark := marks.get(i)) is not None and mark.kind == "other")
+        numbers: set[str] = set(since.numbers) if since is not None else set()
+        values: list[step.Fake] = []
+        whole: list[str] = []
+        for entity in found.values():
+            # As ``known._Part`` reads its fakes: each, how one written in escapes reads, a short one as a whole word.
+            reading = fake_reading(entity)
+            values.append((entity.surrogate, entity.etype, entity.eclass))
+            if reading is not None:
+                values.append((reading, entity.etype, entity.eclass))
+            if short_fake(entity):
+                whole += [entity.surrogate] if reading is None else [entity.surrogate, reading]
+            if entity.eclass == EntityClass.STRUCT and (fake := as_read(entity)[0]):
+                numbers |= step.number_values(fake)  # none where it holds no digit, or a letter (a code's fake)
+        fakes = since.fakes.plus(values, whole) if since is not None else step.Fakes(values, whole)
+        of = {**since.of, **found} if since is not None else found
+        held = (since is None or held) and all(self.vault.in_memory(i) is e for i, e in found.items())
+        read = _StepReads(ids, of, version, count, frozenset(rest), frozenset(numbers), fakes, swaps if held else None)
+        self._step_reads.put(session.key, read)
+        return ids, read.rest, read.numbers, fakes
+
+    def forgotten(self, entity_ids: Collection[str]) -> None:
+        """What the last step read of the conversations and the person's texts that held one of ``entity_ids`` dropped
+        (``_step_reads``, which holds their entities; ``_typed_reads``), read again at their next step: nothing is kept
+        after a Forget. And the ids remembered as forgotten lately (``forgotten_lately``), first: an answer in flight
+        at the Forget keeps no record of the model's text that names one (``remember_model_output``)."""
+        gone = set(entity_ids)
+        self.forgotten_lately.add(gone)
+        self._step_reads.discard_if(lambda read: not gone.isdisjoint(read.of))
+        self._typed_reads.discard_if(lambda kept: not (gone.isdisjoint(kept[1]) and gone.isdisjoint(kept[2])))
+
+    def typed_in(self, text: str, session: Session, numbers_back: bool = False) -> frozenset[str]:
+        """The ids of the marked amounts, and of the conversation's marked integers, ``text`` holds in clear: a
+        person's text, whose amounts stay, and stay from there on in the calls and the tools' results after it (design
+        section 4, "And it stays from there on"). None where the step's gate is shut. Where its request's calls put
+        numbers back (``numbers_back``, ``hides_numbers``), an amount or an integer of a known line's own that the step
+        hides there (the one test of both sides: ``_by_both_sides``) is none the person typed in clear, but where the
+        text holds it in clear elsewhere too: a compaction's summary is no amount the person typed."""
+        reads = self._step_scope(session) if text else None
+        if reads is None or not self._gate(session, reads[0], reads[1]):
+            return frozenset()
+        # A request sends its person's texts again each time: each is read once for the marks it was read with.
+        key, count = self._key("T", text), self.vault.marks_count
+        kept = self._typed_reads.get(key)
+        if kept is None or kept[0] != count:
+            hits = self.vault.marks.find(text, Wanted(step.NUMBERS, None))
+            amounts = frozenset(hit.entity_id for hit in hits if hit.kind == "amount")
+            kept = (count, amounts, frozenset(hit.entity_id for hit in hits if hit.kind == "integer"))
+            self._typed_reads.put(key, kept)
+        conversation = session.entity_ids
+        typed = kept[1] | {entity_id for entity_id in kept[2] if entity_id in conversation}
+        if not typed or not self.hides_numbers(session, numbers_back):
+            return typed
+        lines = self.known_lines(text, session, SlotKind.USER_TEXT, from_model=False, numbers=True)
+        if not lines:
+            return typed
+        # A text with a known line holding one of them (a compaction's summary): each place of them read again, those
+        # the step hides there none the person typed.
+        marks = self.vault.marks
+        readings = {i: found for i in typed if (found := marks.get(i)) is not None}
+        inside: dict[tuple[int, int], list[Hit]] = {}
+        clear: set[str] = set()  # held in clear at a place outside its lines
+        for hit in marks.find(text, Wanted(step.NUMBERS, typed)):
+            if step.in_known_line(hit, lines, numbers=True):
+                inside.setdefault((hit.start, hit.end), []).append(hit)
+            else:
+                clear.add(hit.entity_id)
+        if inside:
+            places = [(start, end, hits[0]) for (start, end), hits in inside.items()]
+            others = self._fake_numbers({hit.entity_id for hits in inside.values() for hit in hits}, session)
+            hidden, _ = self._by_both_sides(text, places, inside, readings, {}, session, numbers_back, others)
+            held = {(start, end) for start, end, _ in hidden}
+            clear |= {hit.entity_id for place, hits in inside.items() if place not in held for hit in hits}
+        return frozenset(i for i in typed if i in clear)
+
+    def unread_history(self, session: Session) -> None:
+        """``session``'s history holds texts Latet has not read as they were written (``Session.history_unread``): said
+        once, and kept with the conversation for every process that serves it."""
+        if session.history_unread:
+            return
+        session.history_unread = True
+        if session.kept:
+            self.conversations.update(session)
 
     @staticmethod
     def _unread(error: Exception) -> None:
@@ -658,9 +1900,16 @@ class Engine:
         if scope is not None and not scope.enabled:
             return SlotResult(text, [], True)  # Latet is off in this project: what is there is restored, nothing more
         if from_model:
-            exact = self.conversations.recall(self._key("R", text))
+            key = self._key("R", text)
+            exact = self.conversations.recall(key)
             if exact is not None:
-                return SlotResult(exact, [], True)  # the bytes the model produced, restored earlier
+                # The bytes the model produced, restored earlier; the conversation shown the entities restored in them,
+                # but for those forgotten since (another conversation's text: its fakes are restored in its answers).
+                # Its lines are not read: it leaves as the model wrote it.
+                self._show_recalled(session, key)
+                if (read := _lines_read.get()) is not None:
+                    read.answered.add(text)
+                return SlotResult(exact, [], True, recalled=True)
         fkey = self._frozen_key(text, kind, scope, from_model, path, keep_surrogates, tool, field)
         # The values the text may hold, brought into memory where the vault keeps most of its values elsewhere (an API
         # key's: ``Vault.prefetch``), held there until it is masked: a value found once is masked for ever.
@@ -760,7 +2009,7 @@ class Engine:
             self.vault.holds_since(hit[2]) and not shows_known(masker, text, hit[0], hit[1])
         )
 
-    def adopt(self, session: Session, text: str, masker: Masker) -> None:
+    def adopt(self, session: Session, text: str, masker: Masker) -> list[str]:
         """Surrogates already in ``text`` (a resumed conversation) belong to ``session`` too, those its vault keeps out
         of memory as well (``Vault.fakes_out_of_memory``). For a text its vault reads from memory alone
         (``Vault.memory_alone``: one that holds a live launch key, the minors after 0.11, item 11), memory's alone: its
@@ -770,12 +2019,83 @@ class Engine:
         found = [
             e.id for s in masker.surrogates_in(text) if (e := self.vault.by_surrogate(s.of(text), memory_only=alone))
         ]
-        self.show(session, [*found, *(e.id for e in self.vault.fakes_out_of_memory(text))])
+        found += [e.id for e in self.vault.fakes_out_of_memory(text)]
+        self.show(session, found)
+        return found
 
-    def remember_model_output(self, masked: str, restored: str) -> None:
-        """When the client sends back ``restored`` as history, send the model's exact ``masked``."""
-        if masked != restored and safe_text(masked) and safe_text(restored):
-            self.conversations.remember(self._key("R", restored), masked)
+    def _show_recalled(self, session: Session, key: bytes) -> None:
+        """The entities restored in a text of the model whose record ``key`` answered (``remember_model_output``),
+        shown to ``session``: those it was not shown already, and of those the entries the vault holds still (an entry
+        forgotten since is never named again). What the store raises is raised, as ``recall`` raises it."""
+        ids = self.conversations.recall_ids(key)
+        new = [i for i in ids if i not in session.entity_ids]
+        if new:
+            held = self.vault.get_many(new)
+            self.show(session, [i for i in new if i in held])
+
+    def remember_model_output(
+        self, masked: str, restored: str, ids: Sequence[str], places: Sequence[tuple[int, int]] = ()
+    ) -> None:
+        """When the client sends back ``restored`` as history, send the model's exact ``masked``; with the ids of the
+        entities restored in it (``ids``, its restore's: ``Restored.ids``), which a conversation that sends it back is
+        shown (``mask_text``), and, by its keyed hash, never its text, each of its lines of ``KNOWN_LINE_CHARS``
+        characters or more that holds a given value (one that marks), with the ids restored in that line: a known line
+        in another text has the last step look for them there (``known_lines``; design section 5). ``places``: where the
+        restore put each of ``ids`` in ``restored`` (``Restored.spans``), which places each id in its line. A text with
+        nothing restored in it keeps nothing: its record would speak for a given value of the same form once the real
+        one is gone (the second review's C1). Nothing is kept where ``ids`` name an entry forgotten since its restore
+        (an answer in flight at the Forget: ``forgotten_lately``), its records written under the lock the Forget's ids
+        are added under, so that the Forget falls wholly before them or wholly after (the owner's decision 10.3;
+        0.19.0's final review, I1). On the event loop too: nothing here reads a store (the entities as memory holds
+        them), the text is read once, and the conversations write off the caller's thread."""
+        if masked == restored or not safe_text(masked) or not safe_text(restored):
+            return
+        key = self._key("R", restored)
+        held = tuple(dict.fromkeys(ids))
+        lines = self._lines_restored(masked, restored, ids, places) if held else []
+        conversations = self.conversations
+
+        def keep() -> None:
+            conversations.remember(key, masked)
+            if held:
+                conversations.remember_ids(key, held)
+                if lines:
+                    conversations.remember_lines(lines)
+
+        self.forgotten_lately.unless_named(held, keep)
+
+    def _lines_restored(
+        self, masked: str, restored: str, ids: Sequence[str], places: Sequence[tuple[int, int]]
+    ) -> list[tuple[bytes, tuple[str, ...]]]:
+        """The lines of ``restored`` (a model's text as the client got it, ``masked`` as the model wrote it) to keep as
+        known ones: each of ``KNOWN_LINE_CHARS`` characters or more where something was restored, with the ids of
+        ``ids`` restored in it of which one at least marks, ``LINES_OF_A_TEXT`` at most, the first. Each id is placed by
+        where the restore put it (``places``, one for each of ``ids``: ``_placed``); where they are not given so, each
+        line is read for the entities memory holds (``_found_in_lines``). An entity out of memory, whose kind is not
+        read here, counts as one that marks; one found in no line is named by none."""
+        vault = self.vault
+        if not vault.marks_on:
+            return []
+        held = tuple(dict.fromkeys(ids))
+        entities = {i: e for i in held if (e := vault.in_memory(i)) is not None}
+        given = {i for i in held if (e := entities.get(i)) is None or mark_kind(e) is not None}
+        if not given:
+            return []
+        found = long_lines(restored)
+        if not found:
+            return []
+        size = len(restored)
+        if places and len(places) == len(ids) and all(0 <= start <= end <= size for start, end in places):
+            named = _placed(restored, found, ids, places)
+        else:
+            named = _found_in_lines(masked, restored, found, entities)
+        out: list[tuple[bytes, tuple[str, ...]]] = []
+        for line, line_ids in named:
+            if any(i in given for i in line_ids):
+                out.append((self._key("L", line), line_ids))
+                if len(out) == LINES_OF_A_TEXT:
+                    break
+        return out
 
     def restores(self, session: Session, json_mode: bool) -> list[Restore]:
         """What the conversation's fakes restore to, every one it was shown, and the loose patterns of those whose
@@ -844,7 +2164,14 @@ class Engine:
         """What the `DATA` numbers of a tool call's arguments are restored by, by value (``conversation_numbers``,
         design revision item 16): the conversation's `DATA` entities, where ``current`` (the entities masked for the
         first time in the request the answer is to) holds one whose fake is a number (``vault.data_number``); none
-        else, there being no number to put back. From memory, as ``restores``: on the event loop too."""
+        else, there being no number to put back. Once ``json_numbers.NUMBERS_PUT_BACK`` is on, where any of them is
+        such a number, whatever the request (design section 6, rule 8: of every value the conversation was shown, the
+        turn after the one that showed it too). From memory, as ``restores``: on the event loop too."""
+        if json_numbers.NUMBERS_PUT_BACK:
+            shown = tuple(
+                e for i in tuple(session.entity_ids) if (e := self.vault.get(i)) is not None and e.etype == "DATA"
+            )
+            return shown if any(data_number(e) is not None for e in shown) else ()
         if not any((e := self.vault.get(i)) is not None and data_number(e) is not None for i in tuple(current)):
             return ()
         return tuple(e for i in tuple(session.entity_ids) if (e := self.vault.get(i)) is not None and e.etype == "DATA")
@@ -867,11 +2194,20 @@ class Engine:
     def ready_guard(self, session: Session) -> None:
         """The tables of ``session``'s guard made now (``guard_scope``), off the event loop, where its request is
         prepared: its answer's blocks find them made, and the loop makes none but a small conversation's
-        (``guard.light``). A making that fails fails no request: its answer's blocks are checked on the engine's
-        thread, which tries again, and are `not-checked` where it fails again (``rewrite.Guard``); its type logged
-        alone."""
+        (``guard.light``). Once numbers are put back (``json_numbers.NUMBERS_PUT_BACK``), the numbers its fakes are
+        too (``ConversationScope.numbers``), which every JSON number of its answers' calls is read by (Task 11's review,
+        M5: some 14 ms for 1,000 entities, 140 ms for 10,000, made for each answer before, on the event loop for an
+        answer of 64 KiB or less), and those two of its fakes or more are (``ConversationScope.shared_numbers``), which
+        every number of a call given as an object is read by (``rewrite.NumbersBack.as_written``; Task 13's re-review
+        1, Minor 1: some 3 ms for 1,000 entities, 30 ms for 10,000). A making that fails fails no request: its
+        answer's blocks are checked on the engine's thread, which tries again, and are `not-checked` where it fails
+        again (``rewrite.Guard``), and its numbers are made where its answer asks; its type logged alone."""
         try:
-            self.guard_scope(session).tables(self.vault.phone_regions)
+            scope = self.guard_scope(session)
+            scope.tables(self.vault.phone_regions)
+            if json_numbers.NUMBERS_PUT_BACK:
+                scope.numbers()
+                scope.shared_numbers()
         except Exception as error:
             log.error("a conversation's guard tables could not be made: %s", type(error).__name__)
 
@@ -1471,5 +2807,10 @@ def conversation_numbers(text: str, scope: Sequence[Entity], current: Container[
     a conversation (design revision item 16): ``_number_restores``' with ``scope`` the conversation's `DATA` entities
     (``Engine.number_scope``), each put back where its fake is in ``current`` (masked for the first time in the request
     the answer is to), and refused where it is refused (two fakes or a value of the conversation have that number), left
-    as written and kept for the report. Never in prose, where such a number is reported, not restored."""
-    return [r for r in _number_restores(text, scope) if r.refused or r.entity_id in current]
+    as written and kept for the report. Never in prose, where such a number is reported, not restored. Once
+    ``json_numbers.NUMBERS_PUT_BACK`` is on, each is put back whatever ``current`` holds (design section 6, rule 8:
+    a `DATA` number by its value, of every value the conversation was shown)."""
+    found = _number_restores(text, scope)
+    if json_numbers.NUMBERS_PUT_BACK:
+        return found
+    return [r for r in found if r.refused or r.entity_id in current]

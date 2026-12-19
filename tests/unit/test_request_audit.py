@@ -5958,6 +5958,7 @@ async def test_server_security_checks_finish_while_native_status_publication_is_
                         0,
                         [],
                         None,
+                        0,  # the marks' counter (0.19.0's query reads it after the vault's limit)
                     )
                 )
             return SimpleNamespace(fetchall=lambda: rows)

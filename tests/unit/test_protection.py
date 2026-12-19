@@ -27,7 +27,7 @@ from latet.engine.build import build, build_masker
 from latet.engine.detectors.pii import effective_pii
 from latet.engine.types import SlotKind
 from latet.engine.vault import Vault
-from latet.protection import _terms_lowered, changed_keys, guidance_changes, loosened
+from latet.protection import FIELD_PAIRS_WEIGHED, _terms_lowered, changed_keys, guidance_changes, loosened
 
 from ..conftest import ROOT_KEY
 
@@ -771,6 +771,141 @@ def test_a_term_or_a_field_rule_of_a_type_masked_or_in_clear_already_lowers_noth
         assert loosened(Config(terms=[term, exact], **URL_ALLOWED), Config(terms=[term, wider], **URL_ALLOWED)) == [
             IN_CLEAR_TERMS
         ]
+
+
+def test_a_field_rule_of_a_type_let_through_made_a_secret_lowers_nothing_new():
+    """Found by the floor's property test in 0.19.0's whole suite: a company's secret field that your rule may name makes
+    your rule a secret, as you may yourself. A secret masks as much (``_masks_as_much``): of a type let through, the
+    rule leaves in clear nothing more of a type the settings mask (the next test), so it is not one more that leaves
+    what it finds in clear where it is held already but for that: at the top, in a project, at the top for a folder
+    that lets its type through, and there over the folder's own. The other way, a secret no longer one, is said as
+    before."""
+    plain = FieldRule(name="password", type="URL")
+    secret = plain.model_copy(update={"secret": True})
+    assert loosened(Config(fields=[plain], **URL_ALLOWED), Config(fields=[secret], **URL_ALLOWED)) == []
+    assert loosened(Config(projects=_shop(fields=[plain])), Config(projects=_shop(fields=[secret]))) == []
+    for old, new in (
+        (Config(fields=[plain], projects=_shop()), Config(fields=[secret], projects=_shop())),
+        (Config(projects=_shop(fields=[plain])), Config(fields=[secret], projects=_shop(fields=[plain]))),
+    ):
+        assert loosened(old, new) == [] == _in_every_folder(old, new)
+    assert loosened(Config(fields=[secret], **URL_ALLOWED), Config(fields=[plain], **URL_ALLOWED)) == [
+        "field rules: changed or removed",
+        IN_CLEAR_FIELDS,
+    ]
+
+
+def test_a_field_rule_of_a_type_let_through_made_a_secret_leaves_in_clear_nothing_more_of_a_type_masked():
+    """M2 of 0.19.0's third re-review, what ``_held`` rests on: made a secret, a field rule of a type let through
+    leaves in clear nothing more of a type the settings mask; what more it may leave in clear is of types let through.
+    An address let through around a term masked is masked whole under the plain rule (its span, carved around what
+    else is found, leaves them to merge) and around the term alone under the secret (whose span names them all, each
+    value masked where it sits). A change of how the masker ranks them shows here."""
+    text = json.dumps({"customer.note": "write to info@acme.it today"})
+    notes = {}
+    for secret in (False, True):
+        config = Config(
+            ner="off",
+            policies={"CUSTOMER": "allow", "EMAIL": "allow"},
+            terms=[TermConfig(value="Acme")],
+            fields=[FieldRule(name="customer*", type="CUSTOMER", secret=secret)],
+        )
+        masker, _ = build_masker(config, Vault(ROOT_KEY))
+        notes[secret] = json.loads(masker.mask(text, SlotKind.TOOL_RESULT).text)["customer.note"]
+    for note in notes.values():
+        assert note.startswith("write to ") and note.endswith(" today") and "acme" not in note.lower()
+    assert "info@" not in notes[False] and ".it " not in notes[False]  # the address masked whole
+    assert notes[True].startswith("write to info@") and notes[True].endswith(".it today")  # the term alone
+
+
+NOTES = FieldRule(name="notes", secret=True)
+CUSTOMERS = FieldRule(name="customer.*", type="CUSTOMER")
+CUSTOMER_ALLOWED = {"policies": {"CUSTOMER": "allow"}}
+CHANGED_FIELDS = "field rules: changed or removed"
+
+
+def _work(path: str = "/work/shop", **settings) -> list[ProjectEntry]:  # named as ``_in_every_folder`` names it
+    return [ProjectEntry(path=path, **CUSTOMER_ALLOWED, **settings)]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "at_top"),
+    [
+        ([NOTES, CUSTOMERS], [CUSTOMERS.model_copy(update={"secret": True}), NOTES], False),
+        ([NOTES, CUSTOMERS], [CUSTOMERS, NOTES], True),
+        ([NOTES, FieldRule(name="customer.*", mask=False)], [FieldRule(name="customer.*", mask=False), NOTES], True),
+    ],
+    ids=["made-a-secret", "moved", "kept-in-clear"],
+)  # fmt: skip
+def test_a_field_rule_moved_before_another_that_may_name_one_of_its_fields_is_weighed_as_the_rule_in_use(
+    before, after, at_top
+):
+    """The third re-review of 0.19.0 (probes d1 and d2, its M1), on 0.18.2 already: the engine applies the first rule
+    whose name matches a field, its whole name or its last part (``FieldDetector._rule``), so `customer.*` moved before
+    `notes` sends `customer.notes` in clear, of a type let through or kept in clear. Weighed by their names alone, as
+    the first rule of each, such a change said nothing: said as a rule changed now, at the top, in your settings for a
+    folder, and at the top for a folder that lets its type through and for a repository there. ``at_top``: it lowers
+    at the top too, where the type is masked (the secret's rule is no longer one): said there once."""
+    assert loosened(Config(fields=before, **CUSTOMER_ALLOWED), Config(fields=after, **CUSTOMER_ALLOWED)) == [
+        CHANGED_FIELDS
+    ]
+    assert loosened(Config(projects=_work(fields=before)), Config(projects=_work(fields=after))) == [
+        f"project shop: {CHANGED_FIELDS}"
+    ]
+    old, new = Config(fields=before, projects=_work()), Config(fields=after, projects=_work())
+    found = loosened(old, new)
+    assert found == [CHANGED_FIELDS if at_top else f"project shop: {CHANGED_FIELDS}"]
+    assert sorted(r for r in found if r.startswith("project")) == _in_every_folder(old, new)
+    # A repository under a folder of yours that lets the type through, its file with a rule of its own.
+    old, new = Config(fields=before, projects=_work("C:/work")), Config(fields=after, projects=_work("C:/work"))
+    repository = (SHOP, ProjectSettings(fields=[FieldRule(name="sku")]))
+    assert loosened(old, new, [repository]) == (
+        [CHANGED_FIELDS] if at_top else [f"project work: {CHANGED_FIELDS}", f"project shop: {CHANGED_FIELDS}"]
+    )
+
+
+def test_a_field_rule_added_before_another_that_may_name_one_of_its_fields_is_weighed_as_the_rule_in_use():
+    """A rule added before another that may name one of its fields is the rule in use there: one masking less (not a
+    secret where the other was) lowers, one masking as much or added after it does not."""
+    assert loosened(Config(fields=[NOTES]), Config(fields=[CUSTOMERS, NOTES])) == [CHANGED_FIELDS]
+    assert loosened(Config(fields=[NOTES]), Config(fields=[FieldRule(name="customer.notes"), NOTES])) == [
+        CHANGED_FIELDS
+    ]
+    assert loosened(Config(fields=[NOTES]), Config(fields=[CUSTOMERS.model_copy(update={"secret": True}), NOTES])) == []
+    assert loosened(Config(fields=[NOTES]), Config(fields=[NOTES, CUSTOMERS])) == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ([NOTES, FieldRule(name="email", type="CUSTOMER")], [FieldRule(name="email", type="CUSTOMER"), NOTES]),
+        ([NOTES, FieldRule(name="order.id", mask=False)], [FieldRule(name="order.id", mask=False), NOTES]),
+        ([NOTES, CUSTOMERS.model_copy(update={"secret": True})], [CUSTOMERS.model_copy(update={"secret": True}), NOTES]),
+        ([NOTES, CUSTOMERS], [NOTES, CUSTOMERS, FieldRule(name="customer.id", type="URL")]),
+    ],
+    ids=["apart", "apart-in-clear", "as-strict", "after"],
+)  # fmt: skip
+def test_field_rules_reordered_where_no_rule_put_in_use_masks_less_lower_nothing(before, after):
+    """Rules that cannot match one field (neither is the other nor its last part, and neither has a star), or one
+    moved before another that masks as much there (a secret of a type masked), or one added after them: their order
+    changes no value's rule for one that masks less, and the check says nothing of it."""
+    for policies in ({}, {"policies": {"EMAIL": "allow"}}):
+        assert loosened(Config(fields=before, **policies), Config(fields=after, **policies)) == []
+    folders = [ProjectEntry(path="/work/shop", policies={"EMAIL": "allow", "URL": "redact"})]
+    old, new = Config(fields=before, projects=folders), Config(fields=after, projects=folders)
+    assert loosened(old, new) == [] == _in_every_folder(old, new)
+
+
+def test_field_rules_turned_around_past_the_pairs_weighed_are_said_without_weighing_each_pair():
+    """A change that moves more rules ahead of more others than ``FIELD_PAIRS_WEIGHED`` pairs is said as a rule
+    changed without weighing each pair, which only asks for an approval: 2,000 rules with a star turned around made
+    two million pairs. Within the bound, rules that mask alike turned around lower nothing."""
+    few = [FieldRule(name=f"*column_{n}") for n in range(100)]
+    assert len(few) * (len(few) - 1) // 2 <= FIELD_PAIRS_WEIGHED
+    assert loosened(Config(fields=few), Config(fields=few[::-1])) == []
+    many = [FieldRule(name=f"*column_{n}") for n in range(300)]
+    assert len(many) * (len(many) - 1) // 2 > FIELD_PAIRS_WEIGHED
+    assert loosened(Config(fields=many), Config(fields=many[::-1])) == [CHANGED_FIELDS]
 
 
 def test_a_policy_set_to_allow_is_said_once_for_the_terms_and_field_rules_of_its_type():

@@ -63,14 +63,14 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from cryptography.exceptions import InvalidTag
 
-from latet.engine.pipeline import LRU, Session, WeighedLRU
+from latet.engine.pipeline import LRU, ForgottenLately, Session, WeighedLRU
 from latet.engine.types import EntityClass, Policy, Replacement
 from latet.gateway.aws import AwsError
 from latet.gateway.mediate import APPROVED_KEPT
@@ -92,7 +92,11 @@ log = logging.getLogger(__name__)
 
 CONVERSATION_TTL = 7 * 86400  # a conversation is remembered a week after its last use
 GIVEN_TTL = CONVERSATION_TTL  # a text as it left, and what the final check let leave: a week after its last use
-REVERSE_TTL = 3600  # what the model wrote, by its restored form: re-sent within the providers' cache times
+# What the model wrote, by its restored form, the ids restored in it and its known lines (0.19.0's Task 8): a week
+# after their last use, as the texts kept as they left (an hour before: a record is used to give the model's exact bytes
+# back, and to show a conversation that sends them the entities restored in them).
+RECORD_TTL = GIVEN_TTL
+REVERSE_TTL = 3600  # that the model wrote a text (``Verifier.wrote``): re-sent within the providers' cache times
 RESPONSE_TTL = 7 * 86400
 SENT_TTL = 7 * 86400
 HELD_TTL = 3600  # an AWS session, an hour after its last use, and never past its end
@@ -109,7 +113,10 @@ GIVEN_BYTES = 32 * 1024 * 1024  # what Valkey takes for them, sealed (``weighed`
 GIVEN_LARGEST = 1024 * 1024  # bytes of one text as it left, sealed: a larger one is not kept (masked anew when sent)
 CHECKED_KEPT = 200_000  # blocks the final check let leave, in all the identity's conversations
 SENT_KEPT = 200_000  # blocks recorded, in all its conversations
-REVERSE_KEPT = 50_000  # texts of the model
+REVERSE_KEPT = 50_000  # texts of the model, and apart the texts the verifier knows the model wrote
+REVERSE_BYTES = 32 * 1024 * 1024  # what Valkey takes for them and their ids, sealed (``weighed``)
+LINES_KEPT = 50_000  # known lines
+LINES_BYTES = 32 * 1024 * 1024  # what Valkey takes for them, sealed (``weighed``)
 RESPONSES_KEPT = 50_000  # response ids
 AWS_SESSIONS_KEPT = 200
 # An AWS session's end further than this counts as none (no credentials of AWS's last longer): the session is then kept
@@ -204,7 +211,8 @@ end
 # The families of keys this module keeps for an identity, each named ``<family>:<identity>`` or begun so: what goes when
 # the identity is removed (Ruling 21's purge). Its jobs' locks (``lock:<job>:<identity>``) end by themselves.
 FAMILIES = (
-    "conv", "convs", "convs-size", "approved", "reverse", "reverses", "response", "responses", "given", "givens",
+    "conv", "convs", "convs-size", "approved", "reverse", "reverses", "reverse-ids", "records", "records-size",
+    "records-named", "line", "lines", "lines-size", "lines-named", "response", "responses", "given", "givens",
     "givens-size", "checked", "sent", "aws", "aws-sessions", "event", "events",
 )  # fmt: skip
 # Seconds Valkey keeps a conversation or a text as it left past the week this module applies itself: a backstop, so
@@ -221,8 +229,15 @@ _ITEM_BYTES = 192
 # What an instance's note of one conversation takes, at most (its name, the note, two digests, the memory's entry).
 _NOTE_BYTES = 512
 # What a write waiting for the space's writer takes beside its value and its record's name: its objects, its key in the
-# queue, the queue's entry.
+# queue, the queue's entry; and each id it names, beside its string.
 _WRITE_BYTES = 256
+_NAME_BYTES = 64
+# An id a record names, as ``named`` lists it (an entity's id: 20 hexadecimal characters; a test's, shorter): one of
+# another form is not listed.
+_NAME = re.compile(r"[0-9A-Za-z_-]{1,64}")
+# That the model wrote a text, as the verifier keeps it (``remember_written``): sealed under ``reverse:``, as before
+# 0.19.0.
+_WRITTEN = b"w"
 # What a sealed value raises when it does not open, or what it holds when it is not what was sealed: written by hand,
 # moved from another key, sealed with another key.
 _UNREADABLE = (InvalidTag, ValueError, TypeError, KeyError)
@@ -261,7 +276,7 @@ def _hash(text: str) -> str:
 # label (``latet_valkey_unreadable``): a family outside it is counted as ``other``.
 UNREADABLE_FAMILIES = frozenset(
     {"answer", "approved", "audit-chain", "aws", "batch", "batches", "conv", "decision", "event", "feed", "given",
-     "image", "polls", "response", "reverse", "seen", "signin", "viewers"}
+     "image", "line", "polls", "response", "reverse", "seen", "signin", "viewers"}
 )  # fmt: skip
 
 
@@ -312,9 +327,13 @@ def _drop_oldest(bus: Bus, index: str, count: int, records: Callable[[str], Iter
 
 @dataclass(slots=True)
 class _Write:
-    """A record the space's writer keeps: a text of the model's, or the conversation of a response id, sealed. Its value
-    goes under ``prefix + member`` for ``ttl`` seconds, listed in ``index`` by when it was written (``at``), and past
-    ``most`` the oldest go with their records."""
+    """A record the space's writer keeps: a text of the model's, the ids restored in it, a known line, that the model
+    wrote a text (the verifier's), or the conversation of a response id, sealed. Its value goes under ``prefix +
+    member`` for ``ttl`` seconds, listed in ``index`` by when it was written (``at``), and past ``most`` the oldest go
+    with their records. Where ``sizes`` names the identity's count of what they take (``_KEEP_RECORD``), past
+    ``budget`` bytes too; each member of the index then has a record under each of ``parts`` (prefixes), which go with
+    it, and the ids it names (``names``, the record's own: the ids restored in a text, a line's) are listed in
+    ``named`` beside the member, so that a Forget finds it (``forget_named``)."""
 
     index: str
     prefix: str
@@ -323,29 +342,51 @@ class _Write:
     ttl: int
     most: int
     at: float
+    sizes: str | None = None
+    budget: int = 0
+    parts: tuple[str, ...] = ()
+    named: str = ""
+    names: tuple[str, ...] = ()
 
     @property
     def weight(self) -> int:
         """What it takes while it waits, at most."""
-        return len(self.value) + len(self.prefix) + len(self.member) + _WRITE_BYTES
+        names = sum(len(name) + _NAME_BYTES for name in self.names)
+        return len(self.value) + len(self.prefix) + len(self.member) + names + _WRITE_BYTES
 
 
 class _Writer:
-    """What a space writes off its caller's thread (``ValkeyConversations.remember`` and ``name``).
+    """What a space writes off its caller's thread (``ValkeyConversations.remember`` and ``name``), and the records a
+    Forget takes (``forget``).
 
     Each write is queued, the same record queued again replacing what waited for it, ``WRITES_QUEUED`` at most taking
     ``WRITES_QUEUED_BYTES`` at most (past either the oldest goes). A thread of the space's own writes them,
     ``WRITES_AT_ONCE`` to a round trip: it starts at the first write and ends once nothing came to write for
     ``WRITER_IDLE`` seconds. A round trip that Valkey fails goes back to the queue and is tried again ``WRITER_RETRY``
     seconds later, said once a minute by the error's type. What is dropped is counted (``dropped``) and said once a
-    minute by number alone."""
+    minute by number alone. Entries forgotten are taken out of what waits, then out of Valkey's records
+    (``forget_named``) by the same thread, after the round trip it may be in: a record it sent before is taken too.
+    A member (a text of the model and its ids, a known line) one of whose writes names one, waiting or in the round trip
+    under way, is taken out of Valkey whole by member too, after that round trip: its text, sent before its ids or with
+    them, never stays there with no ids to find it by (0.19.0's final review, I1). And a write that names an entry
+    forgotten lately (``ForgottenLately``: an answer in flight at the Forget) is not kept, its member taken out so."""
 
     def __init__(self, bus: Bus, identity_id: str) -> None:
         self.bus, self.identity = bus, identity_id
+        self._keep = bus.client.register_script(_KEEP_RECORD)
         self._lock = threading.Condition()
-        self._queued: OrderedDict[tuple[str, str], _Write] = OrderedDict()  # by list and member, the oldest first
+        # By list, record and member (a text of the model and its ids are two records of one member), the oldest first.
+        self._queued: OrderedDict[tuple[str, str, str], _Write] = OrderedDict()
         self._bytes = 0  # what the queued writes take
         self._sending = 0  # writes the thread took and Valkey has not answered for yet
+        self._forgetting: set[str] = set()  # entries forgotten whose records the thread is to take out of Valkey
+        # Members the thread is to take out of Valkey whole (by index and member: one of its writes, for its keys).
+        self._dropping: dict[tuple[str, str], _Write] = {}
+        self._batch: list[_Write] = []  # what the thread is sending
+        # Entries forgotten lately: a write that names one is not kept; one that names any, for up to an hour after a
+        # Forget of more than it holds (``ForgottenLately``: it fails closed, those texts masked anew when sent back).
+        self._forgotten = ForgottenLately()
+        self._drop = bus.client.register_script(_DROP_MEMBERS)
         self._thread: threading.Thread | None = None
         self._closing = False
         self.dropped = 0  # writes dropped since the space opened
@@ -362,9 +403,15 @@ class _Writer:
         return self._bytes
 
     def put(self, write: _Write) -> None:
-        """``write`` queued, in place of what waited for its record: it never waits on Valkey."""
+        """``write`` queued, in place of what waited for its record: it never waits on Valkey. One that names an entry
+        forgotten lately is not: its member goes, from what waits and from Valkey (``forget``'s way). So is one that
+        names any entry while the set refuses them all (an id let go before its hour: ``ForgottenLately``)."""
         with self._lock:
-            key = (write.index, write.member)
+            if write.names and self._forgotten.meets(write.names):
+                self._drop_members({(write.index, write.member)}, [write])
+                self._wake()
+                return
+            key = (write.index, write.prefix, write.member)
             replaced = self._queued.pop(key, None)
             if replaced is not None:
                 self._bytes -= replaced.weight
@@ -378,6 +425,39 @@ class _Writer:
                 self._lock.notify_all()
         self._say_dropped(dropped)
 
+    def forget(self, entity_ids: set[str]) -> None:
+        """Entries forgotten: every queued write of a member that names one (its ids, a known line's) goes with the
+        other parts of that member, and the thread takes the records of Valkey that name one out (``forget_named``),
+        after what it is sending; and each such member, waiting or in that round trip, out of Valkey whole by member
+        (its text may be there with no ids). A write that names one later is not kept (``put``). It never waits on
+        Valkey."""
+        with self._lock:
+            self._forgotten.add(entity_ids)
+            writes = [*self._queued.values(), *self._batch]
+            members = {(w.index, w.member) for w in writes if not entity_ids.isdisjoint(w.names)}
+            self._drop_members(members, writes)
+            self._forgetting |= entity_ids
+            self._wake()
+
+    def _drop_members(self, members: set[tuple[str, str]], writes: Iterable[_Write]) -> None:
+        """Under the lock: the queued writes of ``members`` (by index and member) gone, and each of them, as one of
+        ``writes`` names its keys, to be taken out of Valkey whole by the thread, after the round trip under way."""
+        if not members:
+            return
+        for key in [key for key in self._queued if (key[0], key[2]) in members]:
+            self._bytes -= self._queued.pop(key).weight
+        for write in writes:
+            if write.sizes is not None and (write.index, write.member) in members:
+                self._dropping.setdefault((write.index, write.member), write)
+
+    def _wake(self) -> None:
+        """Under the lock: the thread started, or told that something came."""
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name=f"latet-writer-{self.identity}", daemon=True)
+            self._thread.start()
+        else:
+            self._lock.notify_all()
+
     def _trim(self) -> int:
         """Past the bounds, the oldest queued go (under the lock): how many went."""
         dropped = 0
@@ -390,36 +470,52 @@ class _Writer:
     def _run(self) -> None:
         while True:
             with self._lock:
-                if not self._queued and not self._closing:
-                    self._lock.wait_for(lambda: bool(self._queued) or self._closing, WRITER_IDLE)
-                if not self._queued:  # nothing came, or the space closes with nothing left: the thread ends
-                    self._thread = None
+                if not self._queued and not self._forgetting and not self._dropping and not self._closing:
+                    self._lock.wait_for(
+                        lambda: bool(self._queued or self._forgetting or self._dropping) or self._closing, WRITER_IDLE
+                    )
+                if not self._queued and not self._forgetting and not self._dropping:  # nothing came, or the space
+                    self._thread = None  # closes with nothing left
                     self._lock.notify_all()
                     return
-                batch = [self._queued.popitem(last=False)[1] for _ in range(min(WRITES_AT_ONCE, len(self._queued)))]
+                forgetting, self._forgetting = self._forgetting, set()
+                dropping, self._dropping = self._dropping, {}
+                count = 0 if forgetting or dropping else min(WRITES_AT_ONCE, len(self._queued))
+                batch = [self._queued.popitem(last=False)[1] for _ in range(count)]
+                self._batch = batch
                 self._bytes -= sum(write.weight for write in batch)
-                self._sending = len(batch)
+                self._sending = len(batch) + len(forgetting) + len(dropping)
             failed: Exception | None = None
             try:
-                self._send(batch)
+                if dropping:
+                    self._dropped_from_valkey(dropping.values())
+                if forgetting:
+                    forget_named(self.bus, self.identity, forgetting)
+                if batch:
+                    self._send(batch)
             except Exception as exc:  # Valkey did not answer: the batch waits again (or goes, the space closing)
                 failed = exc
-            dropped = 0
+            dropped = unforgotten = 0
             with self._lock:
-                self._sending = 0
+                self._sending, self._batch = 0, []
                 if failed is not None and self._closing:
-                    dropped = len(batch)
+                    dropped, unforgotten = len(batch), len(forgetting) + len(dropping)
                     self.dropped += dropped
                 elif failed is not None:
-                    for write in reversed(batch):  # back at the front, but for a record queued again since
-                        key = (write.index, write.member)
-                        if key not in self._queued:
+                    self._forgetting |= forgetting
+                    for member, write in dropping.items():
+                        self._dropping.setdefault(member, write)
+                    for write in reversed(batch):  # back at the front, but for a record queued again since, and
+                        key = (write.index, write.prefix, write.member)  # one a Forget met meanwhile
+                        if key not in self._queued and (write.index, write.member) not in self._dropping:
                             self._queued[key] = write
                             self._queued.move_to_end(key, last=False)
                             self._bytes += write.weight
                     dropped = self._trim()
                 self._lock.notify_all()
             self._say_dropped(dropped)
+            if unforgotten and failed is not None:
+                self._say_unforgotten(unforgotten, failed)
             if failed is not None:
                 if said := self._failed_said.due():
                     log.warning(
@@ -431,24 +527,60 @@ class _Writer:
                 with self._lock:
                     self._lock.wait_for(lambda: self._closing, WRITER_RETRY)
 
+    def _dropped_from_valkey(self, writes: Iterable[_Write]) -> None:
+        """The members of ``writes`` taken out of Valkey whole, each with its parts, ``NAMED_AT_ONCE`` to a call."""
+        groups: dict[tuple[str, str, str, tuple[str, ...]], list[str]] = {}
+        for write in writes:
+            if write.sizes is not None:
+                groups.setdefault((write.index, write.sizes, write.named, write.parts), []).append(write.member)
+        for (index, sizes, named, parts), members in groups.items():
+            for start in range(0, len(members), NAMED_AT_ONCE):
+                part = members[start : start + NAMED_AT_ONCE]
+                self._drop(keys=[index, sizes, named], args=[len(parts), *parts, *part])
+
     def _send(self, batch: list[_Write]) -> None:
         """The batch in one round trip, each record kept and listed and each list rid of what expired; one more round
-        trip for each list past its ceiling, whose oldest go with their records."""
+        trip for each list past its ceiling, whose oldest go with their records. A record kept by what it takes too
+        (``_Write.sizes``) is kept by ``_KEEP_RECORD`` in the same round trip, which drops the oldest itself."""
         pipe = self.bus.client.pipeline()
         latest: dict[str, _Write] = {}
         for write in batch:
+            if write.sizes is not None:
+                self._keep(
+                    keys=[write.index, write.sizes, write.named],
+                    args=[
+                        write.member, write.parts.index(write.prefix) + 1, write.value, write.at, write.at - write.ttl,
+                        write.ttl + _BACKSTOP, write.budget, write.most, len(write.parts), *write.parts, *write.names,
+                    ],
+                    client=pipe,
+                )  # fmt: skip
+                continue
             pipe.set(write.prefix + write.member, write.value, ex=write.ttl)
             pipe.zadd(write.index, {write.member: write.at})
             latest[write.index] = write
+        counted: list[int] = []  # where each list's count is among the answers
         for index, write in latest.items():
             pipe.zremrangebyscore(index, "-inf", write.at - write.ttl)
+            counted.append(len(pipe))
             pipe.zcard(index)
             pipe.expire(index, write.ttl)
-        counts = pipe.execute()[2 * len(batch) + 1 :: 3]
-        for (index, write), count in zip(latest.items(), counts, strict=True):
-            if int(count) > write.most:
+        answers = pipe.execute()
+        for (index, write), at in zip(latest.items(), counted, strict=True):
+            count = int(answers[at])
+            if count > write.most:
                 prefix = write.prefix
-                _drop_oldest(self.bus, index, int(count) - write.most, lambda member, p=prefix: (p + member,))
+                _drop_oldest(self.bus, index, count - write.most, lambda member, p=prefix: (p + member,))
+
+    def _say_unforgotten(self, count: int, failed: Exception) -> None:
+        """Records of entries forgotten that the space, closing, could not take out of Valkey: said by number and the
+        error's type alone."""
+        log.warning(
+            "the records of %s's model texts may still name %d entries forgotten (%s): they go a week after their last "
+            "use at most, and another instance that hears of the forget takes them out",
+            self.identity,
+            count,
+            described(failed),
+        )
 
     def _say_dropped(self, count: int) -> None:
         """Writes dropped: said by number alone, once a minute at most."""
@@ -462,9 +594,12 @@ class _Writer:
                 )
 
     def flush(self, timeout: float) -> bool:
-        """Waits until what was queued is in Valkey, or dropped: True then; False when ``timeout`` ran out first."""
+        """Waits until what was queued is in Valkey, or dropped, and the records of entries forgotten out of it: True
+        then; False when ``timeout`` ran out first."""
         with self._lock:
-            return self._lock.wait_for(lambda: not self._queued and not self._sending, timeout)
+            return self._lock.wait_for(
+                lambda: not self._queued and not self._forgetting and not self._dropping and not self._sending, timeout
+            )
 
     def close(self) -> None:
         """What is queued goes to Valkey, waited for ``WRITER_CLOSE`` seconds at most; what is left then is dropped. A
@@ -472,12 +607,18 @@ class _Writer:
         with self._lock:
             self._closing = True
             self._lock.notify_all()
-            self._lock.wait_for(lambda: not self._queued and not self._sending, WRITER_CLOSE)
-            dropped = len(self._queued)
+            self._lock.wait_for(
+                lambda: not self._queued and not self._forgetting and not self._dropping and not self._sending,
+                WRITER_CLOSE,
+            )
+            dropped, unforgotten = len(self._queued), len(self._forgetting) + len(self._dropping)
             self._queued.clear()
+            self._forgetting, self._dropping = set(), {}
             self._bytes = 0
             self.dropped += dropped
         self._say_dropped(dropped)
+        if unforgotten:
+            self._say_unforgotten(unforgotten, TimeoutError())
 
 
 # A conversation's update, in one step with the identity's count of what its conversations hold (``convs-size:``: each
@@ -629,22 +770,154 @@ return value
 """
 
 
+# What drops a member of an index of records (``_KEEP_RECORD``, ``_FORGET_NAMED``) with each of its parts, its fields
+# in the identity's count (``<part>:<member>``, what each part takes, and ``#total``) and the ids it named (listed in
+# ``named`` as ``<id>|<member>``, and beside its count as ``n:<member>``, comma-separated).
+_DROP_RECORD_LUA = """
+local function unname(named, sizes, other)
+  local held = redis.call('HGET', sizes, 'n:' .. other)
+  if held then
+    for id in string.gmatch(held, '[^,]+') do redis.call('ZREM', named, id .. '|' .. other) end
+    redis.call('HDEL', sizes, 'n:' .. other)
+  end
+end
+local function drop(index, sizes, named, prefixes, other)
+  for i, prefix in ipairs(prefixes) do
+    local field = i .. ':' .. other
+    local size = tonumber(redis.call('HGET', sizes, field) or '0')
+    if size ~= 0 then
+      redis.call('HDEL', sizes, field)
+      redis.call('HINCRBY', sizes, '#total', -size)
+    end
+    redis.call('DEL', prefix .. other)
+  end
+  unname(named, sizes, other)
+  redis.call('ZREM', index, other)
+end
+"""
+# A record of what the model wrote (one of its ``parts``: the text, the ids restored in it; or a known line) kept, in
+# one step with the identity's count of what they take (``records-size:``, ``lines-size:``: what Valkey takes for each
+# record, ``weighed``, by its part's place and its member, and their total under ``#total``). It drops the members last
+# kept or read more than a week ago, each with all of its parts, keeps the record in place of what its part held for
+# the member, the ids the record names (the ids restored in a text, a line's) listed in place of those it named before,
+# and drops the least recently used members, whole, while the identity is past its budget or its number. KEYS: the
+# index, the count, the list of ids named. ARGV: the member, its part's place (from 1), the record, now, the oldest
+# moment kept, the record's life, the budget, the number, how many parts, the prefix of each, then the ids it names.
+_KEEP_RECORD: Final = (
+    WEIGHED_LUA
+    + _DROP_RECORD_LUA
+    + """
+local index, sizes, named = KEYS[1], KEYS[2], KEYS[3]
+local member, part, record, now, stale = ARGV[1], tonumber(ARGV[2]), ARGV[3], ARGV[4], ARGV[5]
+local life, budget, most, count = tonumber(ARGV[6]), tonumber(ARGV[7]), tonumber(ARGV[8]), tonumber(ARGV[9])
+local prefixes = {unpack(ARGV, 10, 9 + count)}
+for _, other in ipairs(redis.call('ZRANGEBYSCORE', index, '-inf', stale, 'LIMIT', 0, 1000)) do
+  drop(index, sizes, named, prefixes, other)
+end
+local field = part .. ':' .. member
+local before = tonumber(redis.call('HGET', sizes, field) or '0')
+local weight = weighed(#record)
+if #ARGV > 9 + count then
+  unname(named, sizes, member)
+  local held = {}
+  for i = 10 + count, #ARGV do
+    redis.call('ZADD', named, 0, ARGV[i] .. '|' .. member)
+    weight = weight + weighed(#ARGV[i] + 1 + #member)
+    held[#held + 1] = ARGV[i]
+  end
+  local list = table.concat(held, ',')
+  redis.call('HSET', sizes, 'n:' .. member, list)
+  weight = weight + weighed(#list)
+end
+redis.call('SET', prefixes[part] .. member, record, 'EX', life)
+redis.call('ZADD', index, now, member)
+redis.call('HSET', sizes, field, weight)
+local total = redis.call('HINCRBY', sizes, '#total', weight - before)
+while total > budget or redis.call('ZCARD', index) > most do
+  local oldest = redis.call('ZRANGE', index, 0, 0)[1]
+  if not oldest then break end
+  drop(index, sizes, named, prefixes, oldest)
+  total = tonumber(redis.call('HGET', sizes, '#total') or '0')
+end
+redis.call('EXPIRE', index, life)
+redis.call('EXPIRE', sizes, life)
+redis.call('EXPIRE', named, life)
+return total
+"""
+)
+# The members of an index of records that name entries forgotten (``forget_named``), dropped whole with each of their
+# parts (``_DROP_RECORD_LUA``), ``NAMED_AT_ONCE`` at most to a call. KEYS: the index, the count, the list of ids named.
+# ARGV: how many at most, how many parts, the prefix of each, then the ids. It answers how many members went, and how
+# many entries of the list it read (as many as asked: there may be more).
+_FORGET_NAMED: Final = (
+    _DROP_RECORD_LUA
+    + """
+local index, sizes, named = KEYS[1], KEYS[2], KEYS[3]
+local most, count = tonumber(ARGV[1]), tonumber(ARGV[2])
+local prefixes = {unpack(ARGV, 3, 2 + count)}
+local dropped, read = 0, 0
+for i = 3 + count, #ARGV do
+  local id = ARGV[i]
+  while read < most do
+    local found = redis.call('ZRANGEBYLEX', named, '[' .. id .. '|', '(' .. id .. '}', 'LIMIT', 0, most - read)
+    if #found == 0 then break end
+    for _, name in ipairs(found) do
+      local other = string.sub(name, #id + 2)
+      if redis.call('HEXISTS', sizes, 'n:' .. other) == 1 then
+        drop(index, sizes, named, prefixes, other)
+        dropped = dropped + 1
+      else
+        redis.call('ZREM', named, name)
+      end
+      read = read + 1
+    end
+  end
+end
+return {dropped, read}
+"""
+)
+NAMED_AT_ONCE = 1000
+# Members of an index of records taken out of Valkey whole, each with its parts (``_DROP_RECORD_LUA``), by member:
+# those a Forget met in the writer's round trip under way or in its queue, whose other part (a text of the model, which
+# names no id) may be in Valkey with no ids beside it, or come there so (``_Writer``). KEYS: the index, the count, the
+# list of ids named. ARGV: how many parts, the prefix of each, then the members. It answers how many it was given.
+_DROP_MEMBERS: Final = (
+    _DROP_RECORD_LUA
+    + """
+local index, sizes, named = KEYS[1], KEYS[2], KEYS[3]
+local count = tonumber(ARGV[1])
+local prefixes = {unpack(ARGV, 2, 1 + count)}
+for i = 2 + count, #ARGV do
+  drop(index, sizes, named, prefixes, ARGV[i])
+end
+return #ARGV - 1 - count
+"""
+)
+# The indexes of records whose members name ids (``named``), each with the prefixes of its members' parts in order.
+_NAMED_FAMILIES = (("records", ("reverse", "reverse-ids")), ("lines", ("line",)))
+
+
 @dataclass(eq=False)
 class _Kept:
-    """A conversation as an instance holds it: the one object its requests change, the entities and approved texts the
-    instance knows Valkey holds of it, which it does not write again (its marks), and its note (``_Note``), which lasts
-    as long as the conversation is held whatever the memory of notes forgets: what the instance heard of a later project
-    and folder is never forgotten while it holds an older one."""
+    """A conversation as an instance holds it: the one object its requests change, the entities, approved texts and
+    ids typed in clear the instance knows Valkey holds of it, which it does not write again (its marks), and its note
+    (``_Note``), which lasts as long as the conversation is held whatever the memory of notes forgets: what the instance
+    heard of a later project and folder is never forgotten while it holds an older one."""
 
     session: Session
     entities: set[str] = field(default_factory=set)
     approved: set[str] = field(default_factory=set)
+    typed: set[str] = field(default_factory=set)
     note: _Note | None = None
 
-    def forget(self) -> None:
+    def forget(self, *, whole: bool = False) -> None:
         """Valkey lost something the marks say it holds: they go, the read that found it short marks what Valkey still
-        holds, and the next ``update`` writes what it lacks."""
+        holds, and the next ``update`` writes what it lacks. The ids typed in clear go only when Valkey lost the whole
+        conversation (``whole``, its key gone): a Forget takes an ``e:`` and a ``t:`` field and never the key, and a
+        typed id it took is never written back (0.19.0's Task 5, fix round 1)."""
         self.entities, self.approved = set(), set()
+        if whole:
+            self.typed = set()
 
 
 @dataclass(slots=True)
@@ -653,7 +926,10 @@ class _Note:
     may hold (a heavy one it does not): how many fields the last read or write found there, whether its key is there,
     its project and folder there (a keyed digest) and their version, the project and folder of the latest version the
     instance knows, which stay when Valkey turns out to have lost them (a new one is announced against them), and the
-    latest version the identity's channel said was written (``heard``)."""
+    latest version the identity's channel said was written (``heard``); and what the last read or write found of the
+    last step of masking's own (0.19.0's Task 5): how many strict values it was shown (``strict``) and whether its
+    history holds texts Latet has not read (``unread``), so that each is written only where the conversation holds more
+    (its ids typed in clear are marked as written as its entities are: ``_Kept.typed``)."""
 
     fields: int = 0
     key: bool = False
@@ -661,6 +937,8 @@ class _Note:
     version: int = 0
     known: bytes | None = None
     heard: int = 0
+    strict: int = 0
+    unread: bool = False
 
     def forget(self) -> None:
         """Valkey lost what this says is there: written again at the next ``update`` (the version and the project and
@@ -670,13 +948,14 @@ class _Note:
 
 def forget_shown(bus: Bus, identity_id: str, entity_ids: Iterable[str]) -> int:
     """The entries of values forgotten by themselves (an API key's, Task 11b) out of every conversation of the identity
-    in Valkey: each conversation's ``e:<id>`` field (in clear, a keyed hash of the value: Ruling 11b-R1), its count
-    with it. The conversations are read from the identity's index, then taken a part at a time, each part in a call of
-    its own (``SHOWN_AT_ONCE`` conversations, ``SHOWN_FIELDS_AT_ONCE`` fields asked: review 11b's N1), so that Valkey,
-    which serves every identity, is never held for long. Each instance's own memory of its conversations drops them as
-    it hears of the forget (``ValkeyConversations.forgotten``). How many fields went. No root key is needed (the
-    administration's forget has none open)."""
-    fields = [f"e:{entity_id}" for entity_id in dict.fromkeys(entity_ids)]
+    in Valkey: each conversation's ``e:<id>`` field (in clear, a keyed hash of the value: Ruling 11b-R1) and its
+    ``t:<id>`` (the value typed in clear in it, 0.19.0's Task 5), its count with them. The conversations are read from
+    the identity's index, then taken a part at a time, each part in a call of its own (``SHOWN_AT_ONCE``
+    conversations, ``SHOWN_FIELDS_AT_ONCE`` fields asked: review 11b's N1), so that Valkey, which serves every
+    identity, is never held for long. Each instance's own memory of its conversations drops them as it hears of the
+    forget (``ValkeyConversations.forgotten``). How many fields went. No root key is needed (the administration's
+    forget has none open)."""
+    fields = [f"{kind}:{entity_id}" for entity_id in dict.fromkeys(entity_ids) for kind in ("e", "t")]
     if not fields:
         return 0
     names = [name.decode(errors="replace") for name in bus.client.zrange(bus.key(f"convs:{identity_id}"), 0, -1)]
@@ -691,10 +970,40 @@ def forget_shown(bus: Bus, identity_id: str, entity_ids: Iterable[str]) -> int:
     return gone
 
 
+def _names(ids: Iterable[str]) -> tuple[str, ...]:
+    """The ids a record names as ``named`` lists them: each once, those of another form left out (``_NAME``)."""
+    return tuple(entity_id for entity_id in dict.fromkeys(ids) if _NAME.fullmatch(entity_id))
+
+
+def forget_named(bus: Bus, identity_id: str, entity_ids: Iterable[str]) -> int:
+    """Nothing kept of values forgotten (the owner's decision 10.3): every record of what the model wrote whose ids name
+    one of ``entity_ids``, with its ids, and every known line that names one, taken out of Valkey whole, the others
+    they named losing that help (their texts masked anew when sent back, their lines read as any other). Found by the
+    identity's lists of the ids each names (``records-named:``, ``lines-named:``), ``NAMED_AT_ONCE`` to a call, so that
+    Valkey, which serves every identity, is never held for long. How many went. No root key is needed (the
+    administration's forget has none open); off the event loop, as it waits on Valkey."""
+    ids = _names(entity_ids)
+    if not ids:
+        return 0
+    script = bus.client.register_script(_FORGET_NAMED)
+    gone = 0
+    for family, prefixes in _NAMED_FAMILIES:
+        keys = [bus.key(f"{family}:{identity_id}"), bus.key(f"{family}-size:{identity_id}")]
+        keys.append(bus.key(f"{family}-named:{identity_id}"))
+        parts = [bus.key(f"{prefix}:{identity_id}:") for prefix in prefixes]
+        while True:
+            dropped, read = script(keys=keys, args=[NAMED_AT_ONCE, len(parts), *parts, *ids])
+            gone += int(dropped)
+            if int(read) < NAMED_AT_ONCE:
+                break
+    return gone
+
+
 def _kept_weight(kept: _Kept) -> int:
     """What a conversation an instance holds takes in its memory, at most."""
     session = kept.session
     items = len(session.entity_ids) + len(session.approved) + len(kept.entities) + len(kept.approved)
+    items += len(session.typed) + len(kept.typed)
     texts = len(session.key) + len(session.cwd or "") + len(session.project_id or "")
     return _CONVERSATION_BYTES + _ITEM_BYTES * items + texts
 
@@ -703,21 +1012,24 @@ class ValkeyConversations:
     """An identity's conversations, so that any instance restores what another masked: each a hash in Valkey named by a
     keyed hash of the conversation's key (``conv:<identity>:<name>``) that holds the key itself (``k``) and its project
     and folder (``w``, with the version they were written at), both sealed and bound to the conversation, and each
-    entity it was shown (``e:<id>``) with a tag only the identity's key makes, bound to the conversation; its approved
-    texts beside it (``approved:``, the latest ``APPROVED_KEPT``). A conversation is kept a week after its last use,
-    each instance's reading or writing it renewing that (Valkey's own lifetimes a day longer, a backstop); it holds
-    ``ENTITIES_KEPT`` fields at most (an entity past them is restored only where the conversation is held); and an index
+    entity it was shown (``e:<id>``) with a tag only the identity's key makes, bound to the conversation; what the
+    last step of masking reads of it (0.19.0's Task 5, P4): how many strict values it was shown (``s``, sealed and
+    bound to it, at least as many as an instance counted), whether its history holds texts Latet has not read (``u``)
+    and each id typed in clear in it (``t:<id>``), the two with a tag of the same kind; its approved texts beside it
+    (``approved:``, the latest ``APPROVED_KEPT``). A conversation is kept a week after its last use, each instance's
+    reading or writing it renewing that (Valkey's own lifetimes a day longer, a backstop); it holds ``ENTITIES_KEPT``
+    entities' fields at most (an entity past them is restored only where the conversation is held); and an index
     by last use (``convs:``) keeps at most ``CONVERSATIONS_KEPT`` of the identity's conversations and
     ``CONVERSATION_ENTRIES`` fields and approved texts in all, counted exactly beside it (``convs-size:``): past them
     the least recently used go, whole.
 
     Here, by the conversation's name, one object per conversation, which only grows (the engine's caches count its
-    entities), with the entities and approved texts this instance knows Valkey holds, so that what is there is not
-    written again; and apart, a small note of what the last read or write found (how many fields; the key; the project
-    and folder and their version). An update sends only what Valkey lacks: what this instance's marks lack, or, for a
-    conversation it does not hold (one heavier than ``CONVERSATIONS_LARGEST``, which ``ENTITIES_KEPT`` leaves room
-    under), the entities the call just showed it; and no entity once the note says the conversation is full. When Valkey
-    turns out to have lost some of it, the next ``update`` writes what it lacks.
+    entities), with the entities, approved texts and ids typed in clear this instance knows Valkey holds, so that what
+    is there is not written again; and apart, a small note of what the last read or write found (how many fields; the
+    key; the project and folder and their version). An update sends only what Valkey lacks: what this instance's marks
+    lack, or, for a conversation it does not hold (one heavier than ``CONVERSATIONS_LARGEST``, which ``ENTITIES_KEPT``
+    leaves room under), the entities and ids typed the call just added to it; and no entity once the note says the
+    conversation is full. When Valkey turns out to have lost some of it, the next ``update`` writes what it lacks.
 
     An entity id or a project that does not hold (written by hand, copied from another conversation) is not taken, nor
     a project and folder older than those this instance knows (written back: they do not open for it). One this instance
@@ -726,9 +1038,13 @@ class ValkeyConversations:
     instance that holds an older version forgets the folder a client reported to it for that conversation and, until it
     reads the new one, writes back no older one it knows (``heard``).
 
-    What the model wrote (``reverse:``, by a keyed hash of its restored form) and the conversation of each response id
-    (``response:``, by a keyed hash of the id), each sealed and listed by when it was written, are written by the
-    space's writer, off the caller's thread (``_Writer``): ``flush`` waits for them, ``close`` sends what is left."""
+    What the model wrote (``reverse:``, by a keyed hash of its restored form), the ids restored in it (``reverse-ids:``,
+    a key of their own beside it, so that 0.18 reads the record as it did), its known lines (``line:``, by a keyed hash
+    of each line, with the ids restored in it), and the conversation of each response id (``response:``, by a keyed hash
+    of the id), each sealed and listed by when it was last used, are written by the space's writer, off the caller's
+    thread (``_Writer``): ``flush`` waits for them, ``close`` sends what is left. The records and their ids, and the
+    known lines, are kept a week after their last use, within ``REVERSE_BYTES`` and ``LINES_BYTES`` beside their
+    number (``records-size:``, ``lines-size:``, ``_KEEP_RECORD``): a record goes with its ids."""
 
     def __init__(self, bus: Bus, identity_id: str, root_key: bytes, *, clock: Callable[[], float] = time.time) -> None:
         self.bus, self.identity, self._clock = bus, identity_id, clock
@@ -739,9 +1055,18 @@ class ValkeyConversations:
         )
         self._notes: LRU[str, _Note] = LRU(CONVERSATIONS_HERE)
         self._write = bus.client.register_script(_WRITE_CONVERSATION)
+        # The entries forgotten lately, which the engines over these conversations read (``Engine.forgotten_lately``).
+        self.forgotten_lately = ForgottenLately()
         self._index = bus.key(f"convs:{identity_id}")
         self._counts = bus.key(f"convs-size:{identity_id}")
-        self._reverses = bus.key(f"reverses:{identity_id}")
+        self._records = bus.key(f"records:{identity_id}")
+        self._records_size = bus.key(f"records-size:{identity_id}")
+        self._records_named = bus.key(f"records-named:{identity_id}")
+        self._lines = bus.key(f"lines:{identity_id}")
+        self._lines_size = bus.key(f"lines-size:{identity_id}")
+        self._lines_named = bus.key(f"lines-named:{identity_id}")
+        self._reverses = bus.key(f"reverses:{identity_id}")  # what the verifier knows the model wrote
+        self._ids_read = threading.local()  # the ids ``recall`` read beside a record, for ``recall_ids`` right after
         self._responses = bus.key(f"responses:{identity_id}")
         self._writer = _Writer(bus, identity_id)  # what the model wrote and the response ids, off the caller's thread
         # Told the entities a conversation was shown on another instance, the first time they are seen here: the space
@@ -774,6 +1099,27 @@ class ValkeyConversations:
         """What says that the conversation ``key`` was shown ``entity``: only the identity's key makes it."""
         return self._sealer.keyed(f"entity\x00{key}\x00{entity}").hex().encode()
 
+    def _typed_tag(self, key: str, entity: str) -> bytes:
+        """What says that the person typed ``entity`` in clear in the conversation ``key``: only the identity's key
+        makes it."""
+        return self._sealer.keyed(f"typed\x00{key}\x00{entity}").hex().encode()
+
+    def _unread_tag(self, key: str) -> bytes:
+        """What says that the history of the conversation ``key`` holds texts Latet has not read."""
+        return self._sealer.keyed(f"unread\x00{key}").hex().encode()
+
+    def _strict(self, name: str, raw: bytes) -> int | None:
+        """How many strict values a conversation was shown, as Valkey holds it; None when it does not open for it."""
+        try:
+            count = self._sealer.open_json(raw, self._aad("strict", name))["n"]
+        except _UNREADABLE:
+            UNREADABLE.met("conv")
+            return None
+        if type(count) is not int or count < 1:
+            UNREADABLE.met("conv")
+            return None
+        return count
+
     def _opened(self, raw: bytes, kind: str, name: str, family: str) -> str | None:
         """A sealed text of this module's; None, counted and said, when it does not open for its place."""
         try:
@@ -802,11 +1148,19 @@ class ValkeyConversations:
         the lock, but for a list's own objects); answers the entities new here. An entity is taken when its tag holds,
         each checked once here; a project and folder written since by another instance, at a later version, replace
         this one's, and an older one counts as unreadable. The marks are forgotten when the hash lacks a field they say
-        is there, and those of the approved texts when none is left while they say some are."""
+        is there, and those of the approved texts when none is left while they say some are. What the last step of
+        masking reads (its strict values' count, its history unread, its ids typed) only adds to the object's: the
+        larger count, a history unread, more ids (marked as there); one whose tag or seal does not hold counts for
+        nothing. A typed id the marks say is there and the hash lacks while it keeps its key was taken by a Forget
+        (``forget_shown``), which this instance may not have heard of yet: it stays marked, so that no update writes it
+        back, and goes from the object when the Forget is heard (``forgotten``)."""
         session = kept.session
         present: set[str] = set()
+        typed: set[str] = set()
         where: tuple[str | None, str | None, int] | None = None
         has_key, texts = False, list(approved)
+        strict: int | None = None
+        unread = False
         for raw, value in fields.items():
             try:
                 found = raw.decode()
@@ -819,6 +1173,18 @@ class ValkeyConversations:
                     present.add(entity)
                 else:  # written by hand, or copied from another conversation
                     UNREADABLE.met("conv")
+            elif found.startswith("t:"):
+                if hmac.compare_digest(value, self._typed_tag(session.key, found[2:])):
+                    typed.add(found[2:])
+                else:
+                    UNREADABLE.met("conv")
+            elif found == "u":
+                if hmac.compare_digest(value, self._unread_tag(session.key)):
+                    unread = True
+                else:
+                    UNREADABLE.met("conv")
+            elif found == "s":
+                strict = self._strict(name, value)
             elif found == "w":
                 where = self._where(name, value)
                 if where is not None and where[2] < note.version:  # older than what this instance knows: written back
@@ -826,8 +1192,9 @@ class ValkeyConversations:
                     where = None
             elif found == "k":
                 has_key = True
-        if (note.key and not has_key) or (note.where is not None and where is None) or kept.entities - present:
-            kept.forget()  # gone, or short of what this instance wrote: the next update writes what it lacks
+        lost = note.key and not has_key  # the whole conversation gone (expired, dropped, deleted)
+        if lost or (note.where is not None and where is None) or kept.entities - present:
+            kept.forget(whole=lost)  # gone, or short of what this instance wrote: the next update writes what it lacks
             note.forget()
         if kept.approved and not texts:  # its approved texts gone (expired, deleted): written again at the next update
             kept.approved = set()
@@ -843,6 +1210,14 @@ class ValkeyConversations:
         new = present - session.entity_ids
         session.add(new)
         kept.entities |= present
+        note.strict, note.unread = strict or 0, unread
+        kept.typed |= typed
+        if strict is not None and strict > session.strict_shown:
+            session.strict_shown = strict
+        if unread:
+            session.history_unread = True
+        if not typed <= session.typed:
+            session.typed = session.typed | typed
         for raw in texts:
             try:
                 text = raw.decode()
@@ -885,7 +1260,7 @@ class ValkeyConversations:
             self.learn(new)
         return kept.session
 
-    def update(self, session: Session, shown: Iterable[str] = ()) -> None:
+    def update(self, session: Session, shown: Iterable[str] = (), typed: Iterable[str] = ()) -> None:
         key = session.key
         name, now = self._name(key), self._clock()
         with self._lock:
@@ -902,9 +1277,12 @@ class ValkeyConversations:
             if kept is not None:
                 entities = [e for e in tuple(session.entity_ids) if e not in kept.entities]
                 approved = [text for text in tuple(session.approved) if text not in kept.approved]
-            else:  # what the call just showed it, or else its approved texts
+                # Those neither written nor read here: one a Forget took stays marked until the Forget is heard.
+                added = sorted(session.typed - kept.typed)
+            else:  # what the call just showed it, or else its approved texts; the ids typed the call added
                 entities = list(dict.fromkeys(shown))
                 approved = [] if entities else list(tuple(session.approved))
+                added = list(dict.fromkeys(typed))
             if note.fields >= ENTITIES_KEPT:
                 entities = []  # full when last read or written: an entity past it is restored where it is held
             where = (session.project_id, session.cwd)
@@ -915,7 +1293,11 @@ class ValkeyConversations:
             write_key = not note.key
             # Later than any this instance read or heard of, and than its past.
             version = max(note.version + 1, note.heard + 1, int(now * 1000))
-        if not (write_key or write_where or entities or approved):
+            # What the last step of masking reads, where the conversation holds more than Valkey did when last read or
+            # written: few fields, written whatever room its entities leave.
+            strict = session.strict_shown if session.strict_shown > note.strict else 0
+            unread = session.history_unread and not note.unread
+        if not (write_key or write_where or entities or approved or strict or unread or added):
             return
         plain: list[str | bytes] = []
         if write_key:
@@ -923,6 +1305,12 @@ class ValkeyConversations:
         if write_where:
             sealed = self._sealer.seal_json({"p": where[0], "c": where[1], "v": version}, self._aad("where", name))
             plain += ["w", sealed]
+        if strict:
+            plain += ["s", self._sealer.seal_json({"n": strict}, self._aad("strict", name))]
+        if unread:
+            plain += ["u", self._unread_tag(key)]
+        for entity in added:
+            plain += [f"t:{entity}", self._typed_tag(key, entity)]
         tags: list[str | bytes] = []
         for entity in entities:
             tags += [f"e:{entity}", self._tag(key, entity)]
@@ -940,6 +1328,7 @@ class ValkeyConversations:
         )  # fmt: skip
         with self._lock:
             note.key, note.fields = True, fields
+            note.strict, note.unread = max(note.strict, strict), note.unread or unread
             moved = write_where and digest != note.known  # a project or folder other than the one this replaces
             if write_where:
                 note.where, note.version, note.known = digest, version, digest
@@ -948,6 +1337,7 @@ class ValkeyConversations:
                 kept.entities.update(entities[:written])
                 kept.approved.update(approved)
                 kept.approved.intersection_update(session.approved)  # no more marks than the conversation has texts
+                kept.typed.update(added)
                 self._here.put(name, kept)  # weighed again
         if moved:  # the other instances' clients reported another folder: what they reported no longer holds
             self.bus.publish(f"identity:{self.identity}", {"kind": "where", "conversation": name, "version": version})
@@ -977,16 +1367,25 @@ class ValkeyConversations:
 
     def forgotten(self, entity_ids: Iterable[str]) -> None:
         """Entries forgotten with their values by themselves (an API key's, Task 11b), which Valkey's conversations no
-        longer name (``forget_shown``): out of every conversation this instance holds, and out of its marks, so that no
-        update writes them back, nor a read that finds them gone takes the conversation for one Valkey lost. No round
-        trip: for the event loop too."""
+        longer name (``forget_shown``): out of every conversation this instance holds (its ids typed in clear too), and
+        out of its marks, so that no update writes them back, nor a read that finds them gone takes the conversation
+        for one Valkey lost. And nothing kept of their values (the owner's decision 10.3): the records of what the model
+        wrote and the known lines that name one go whole, those waiting to be written and those in Valkey
+        (``forget_named``), by the space's writer, after what it is sending. No round trip: for the event loop too.
+        An instance that has not heard of the Forget yet may still write back a record it restored before (its own
+        forget, once it hears, takes it out)."""
         gone = set(entity_ids)
         if not gone:
             return
+        self.forgotten_lately.add(gone)  # first: an answer's text remembered after this names none of them
         with self._lock:
             for kept in self._here.values():
-                kept.session.entity_ids.difference_update(gone)
+                kept.session.drop(gone)  # its ids' epoch moved: what names its marked entries is counted anew
                 kept.entities.difference_update(gone)
+                kept.typed.difference_update(gone)
+                if not gone.isdisjoint(kept.session.typed):
+                    kept.session.typed = kept.session.typed - gone
+        self._writer.forget(gone)
 
     def sessions(self) -> list[Session]:
         """The conversations of the identity, the most recently used first, each with the entities it was shown (what
@@ -1012,20 +1411,120 @@ class ValkeyConversations:
     def remember(self, key: bytes, masked: str) -> None:
         member = key.hex()
         sealed = self._sealer.seal(masked.encode(), self._aad("reverse", member))
+        self._writer.put(self._record_write(self._reverse(""), member, sealed))
+
+    def remember_ids(self, key: bytes, ids: tuple[str, ...]) -> None:
+        member = key.hex()
+        sealed = self._sealer.seal_json(list(ids), self._aad("reverse-ids", member))
+        self._writer.put(self._record_write(self._reverse_ids(""), member, sealed, _names(ids)))
+
+    def _record_write(self, prefix: str, member: str, sealed: bytes, names: tuple[str, ...] = ()) -> _Write:
+        return _Write(
+            self._records, prefix, member, sealed, RECORD_TTL, REVERSE_KEPT, self._clock(), self._records_size,
+            REVERSE_BYTES, (self._reverse(""), self._reverse_ids("")), self._records_named, names,
+        )  # fmt: skip
+
+    def recall(self, key: bytes) -> str | None:
+        member = key.hex()
+        life = RECORD_TTL + _BACKSTOP
+        pipe = self.bus.client.pipeline()
+        pipe.getex(self._reverse(member), ex=life)
+        pipe.getex(self._reverse_ids(member), ex=life)
+        pipe.zadd(self._records, {member: self._clock()}, xx=True)
+        pipe.expire(self._records, life)
+        pipe.expire(self._records_size, life)
+        pipe.expire(self._records_named, life)
+        found, ids, *_ = pipe.execute()
+        text = self._opened(found, "reverse", member, "reverse") if found is not None else None
+        self._ids_read.last = (key, self._ids_opened(ids, member) if text is not None and ids is not None else ())
+        return text
+
+    def recall_ids(self, key: bytes) -> tuple[str, ...]:
+        last = getattr(self._ids_read, "last", None)
+        self._ids_read.last = None
+        if last is not None and last[0] == key:
+            return last[1]  # read beside the record, by ``recall``, just now
+        member = key.hex()
+        found = self.bus.client.getex(self._reverse_ids(member), ex=RECORD_TTL + _BACKSTOP)
+        return self._ids_opened(found, member) if found is not None else ()
+
+    def _ids_opened(self, raw: bytes, member: str) -> tuple[str, ...]:
+        """The ids restored in a text of the model, sealed beside its record; none, counted and said, when what is
+        there does not open for it."""
+        try:
+            ids = self._sealer.open_json(raw, self._aad("reverse-ids", member))
+        except _UNREADABLE:
+            UNREADABLE.met("reverse")
+            return ()
+        if not isinstance(ids, list) or not all(isinstance(i, str) and i for i in ids):
+            UNREADABLE.met("reverse")
+            return ()
+        return tuple(ids)
+
+    def remember_lines(self, lines: Sequence[tuple[bytes, tuple[str, ...]]]) -> None:
+        for key, ids in lines:
+            member = key.hex()
+            sealed = self._sealer.seal_json(list(ids), self._aad("line", member))
+            write = _Write(
+                self._lines, self._line(""), member, sealed, RECORD_TTL, LINES_KEPT, self._clock(), self._lines_size,
+                LINES_BYTES, (self._line(""),), self._lines_named, _names(ids),
+            )  # fmt: skip
+            self._writer.put(write)
+
+    def recall_lines(self, keys: Sequence[bytes]) -> list[tuple[str, ...] | None]:
+        if not keys:
+            return []
+        members = [key.hex() for key in keys]
+        life, now = RECORD_TTL + _BACKSTOP, self._clock()
+        pipe = self.bus.client.pipeline()
+        for member in members:
+            pipe.getex(self._line(member), ex=life)
+        pipe.zadd(self._lines, dict.fromkeys(members, now), xx=True)
+        pipe.expire(self._lines, life)
+        pipe.expire(self._lines_size, life)
+        pipe.expire(self._lines_named, life)
+        found = pipe.execute()[: len(members)]
+        out: list[tuple[str, ...] | None] = []
+        for member, raw in zip(members, found, strict=True):
+            out.append(self._line_opened(raw, member) if raw is not None else None)
+        return out
+
+    def _line_opened(self, raw: bytes, member: str) -> tuple[str, ...] | None:
+        """A known line's ids; None, counted and said, when what is there does not open for that line (written by
+        hand, or another line's moved there)."""
+        try:
+            ids = self._sealer.open_json(raw, self._aad("line", member))
+        except _UNREADABLE:
+            UNREADABLE.met("line")
+            return None
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
+            UNREADABLE.met("line")
+            return None
+        return tuple(ids)
+
+    def remember_written(self, key: bytes) -> None:
+        member = key.hex()
+        sealed = self._sealer.seal(_WRITTEN, self._aad("reverse", member))
         self._writer.put(
             _Write(self._reverses, self._reverse(""), member, sealed, REVERSE_TTL, REVERSE_KEPT, self._clock())
         )
 
-    def recall(self, key: bytes) -> str | None:
+    def recall_written(self, key: bytes) -> bool:
         member = key.hex()
         pipe = self.bus.client.pipeline()
         pipe.getex(self._reverse(member), ex=REVERSE_TTL)
         pipe.zadd(self._reverses, {member: self._clock()}, xx=True)
         found, _ = pipe.execute()
-        return self._opened(found, "reverse", member, "reverse") if found is not None else None
+        return found is not None and self._opened(found, "reverse", member, "reverse") == _WRITTEN.decode()
 
     def _reverse(self, member: str) -> str:
         return self.bus.key(f"reverse:{self.identity}:{member}")
+
+    def _reverse_ids(self, member: str) -> str:
+        return self.bus.key(f"reverse-ids:{self.identity}:{member}")
+
+    def _line(self, member: str) -> str:
+        return self.bus.key(f"line:{self.identity}:{member}")
 
     def _response(self, member: str) -> str:
         return self.bus.key(f"response:{self.identity}:{member}")
@@ -1139,6 +1638,8 @@ class ValkeyGiven:
     its record kept by Valkey a day longer as a backstop. The blocks the final check let leave are one sorted set for
     the identity (``checked:``), each member a keyed hash of the conversation and the block, which nobody makes without
     the key and which matches nothing in another conversation; ``CHECKED_KEPT`` at most, a week after their last use.
+    The block's key is the verifier's, which names the provider it left to too (``Verifier.sent``): one kept by an
+    instance of 0.18, by the block alone, is never asked, and goes with its week.
 
     A memory in front keeps the texts this instance read or kept, and the blocks it knows left (a block that left stays
     left: asked again, it costs no round trip), each asked of Valkey again after ``HERE_FOR``."""

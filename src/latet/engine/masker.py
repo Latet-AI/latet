@@ -185,6 +185,7 @@ class Masker:
         self._skips: dict[str, Paced] = {}  # each detector's texts not read, as the log says them
         self._joining = threading.local()  # the call ``joined`` reads, in each thread
         self._unjoined = Paced()  # joined readings that failed, their texts read alone, as the log says them
+        self._strict: bool | None = None  # ``masks_as_strict``, read once
 
     def _refresh(self) -> tuple[PartedValues, PartedValues]:
         """The vault's values and their fakes, as detectors, kept with the vault (``Vault.matchers``) for every masker
@@ -315,6 +316,21 @@ class Masker:
         document came from (a file, a web address), when known."""
         ctx = DetectContext(kind, tool=tool, source=path)
         return any(isinstance(d, FieldDetector) and d.numbers_for(ctx) for d in self.detectors)
+
+    def masks_as_strict(self) -> bool:
+        """Whether its rules mask values by the field they sit in, as strict data mode does: the mode on, a field rule,
+        a file or an address a rule names (``FieldDetector.masks_as_strict``). What opens the last step of masking in
+        a project (``Engine.step_open``). Read once: a masker's detectors are its rules, and new rules make a new
+        masker (``Engine.use``)."""
+        strict = self._strict
+        if strict is None:
+            strict = self._strict = any(isinstance(d, FieldDetector) and d.masks_as_strict() for d in self.detectors)
+        return strict
+
+    def clear_fields(self, text: str, field: str | None) -> list[tuple[int, int]]:
+        """Where ``text`` holds a value a field rule of yours keeps in clear (`mask: false`,
+        ``FieldDetector.clear_fields``): what the last step of masking never reads (``Engine.given_back``)."""
+        return [place for d in self.detectors if isinstance(d, FieldDetector) for place in d.clear_fields(text, field)]
 
     def _known_values(self, text: str | None = None) -> PartedValues:
         """The vault's values, as a detector: what every masking and every check reads, those it answers for ``text``

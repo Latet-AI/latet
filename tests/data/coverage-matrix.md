@@ -10,8 +10,8 @@ path. A cell marked `*` is a defect the test expects to fail: the table gives wh
 Paths: `api`, the applications API's unmask with neither `shown` nor `check` (the exact restore of 0.17); `api check`,
 with `"check": true` and no `shown`; `api shown`, with `shown`; `sdk shown`, `latet-client` with `shown`; `stream`, a
 conversation's answer streamed through the gateway; `tool call`, a tool call's arguments in that answer; `plugin`, the
-Claude Code plugin's restore of the model's text; `plugin tool`, of a tool call's input as the hook sends it (its
-strings, its objects' keys, and its numbers, which are checked and never put back).
+Claude Code plugin's restore of the model's text; `plugin tool`, of a tool call's input as the hook of 0.19.0 sends it
+(its strings, its objects' keys, and its numbers, each put back where the daemon answers it).
 
 ## Whole fakes
 
@@ -49,7 +49,7 @@ strings, its objects' keys, and its numbers, which are checked and never put bac
 | Phone as `(338) 914 0233` | - | ambiguous | R | R | R | R | R | R |
 | Phone in a `tel:` link | - | ambiguous | R | R | R | R | R | R |
 | Phone in a `wa.me` link | - | ambiguous | R | R | R | R | R | R |
-| Phone in JSON as a number | - | ambiguous | R | R | R | ambiguous | R | ambiguous |
+| Phone in JSON as a number | - | ambiguous | R | R | R | R | R | R |
 | Phone in JSON as a string | - | ambiguous | R | R | R | R | R | R |
 
 ## Hidden runs
@@ -141,3 +141,48 @@ strings, its objects' keys, and its numbers, which are checked and never put bac
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | IBAN regrouped in a text past the call's lookups (a long table of numbers) | - | ambiguous + not-checked | ambiguous + not-checked | ambiguous + not-checked | R | R | R | R |
 | IBAN regrouped where the conversation's last judgment could not decide (the store did not answer) | n/a | n/a | n/a | n/a | ambiguous + not-checked | ambiguous + not-checked | ambiguous + not-checked | ambiguous + not-checked |
+
+## Marked values, by where they come back
+
+A value Latet gave back to an agent (marked), shown to the conversation, written again in each kind of text of a
+request, in a project without strict data mode (0.19.0; design section 4): `hidden`, its fake in its place; `stays`, as
+written; `n/a`, no such text. `model text`, the model's text in the history; `call string` and `call number`, a string
+and a JSON number of a call the model wrote; `tool prose` and `tool number`, a tool's result as text and as a JSON
+number; `person`, a person's text; `system`, the system prompt; `tool definition`, a tool's description;
+`plugin tool prose`, a tool's result through the Claude Code plugin's bridge. A phone or a card in a person's text, and
+a card anywhere, are their detectors' too, as any value is.
+
+| A value given back | model text | call string | call number | tool prose | tool number | person | system | tool definition | plugin tool prose |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A code | hidden | hidden | n/a | hidden | n/a | hidden | hidden | stays | hidden |
+| A phrase | hidden | hidden | n/a | hidden | n/a | hidden | hidden | stays | hidden |
+| An amount | hidden | hidden | hidden | hidden | hidden | stays | stays | stays | hidden |
+| A negative amount | hidden | hidden | hidden | hidden | hidden | stays | stays | stays | hidden |
+| An integer of 4 digits | hidden | hidden | hidden | hidden | hidden | stays | stays | stays | hidden |
+| The rest (a word) | hidden | hidden | n/a | stays | n/a | stays | stays | stays | stays |
+| A phone's digits | hidden | hidden | hidden | hidden | hidden | hidden | stays | stays | hidden |
+| A card's digits | hidden | hidden | hidden | hidden | hidden | hidden | hidden | hidden | hidden |
+
+## Numbers in a tool call, on each protocol
+
+A fake the model wrote as a JSON number of a tool call (0.19.0; design section 6's table, and a refund), on each
+protocol, streamed and whole, and through the plugin's tool input: `R`, the agent's tool gets the value the number is
+the fake of; a reason, the number stays as the model wrote it and is reported for it. A call that comes as an object
+(Anthropic's whole answer, Gemini's) or through the plugin's hook (JavaScript's numbers) was written again by a reader:
+`2.1451e3` is the fake `2145.1` there, and comes back.
+
+| What the model wrote | chat streamed | chat whole | responses streamed | responses whole | anthropic streamed | anthropic whole | gemini streamed | gemini whole | plugin tool |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `2145.1` for `4500.00` (fake `2145.1`) | R | R | R | R | R | R | R | R | R |
+| `2145.10`, the model's decimals | R | R | R | R | R | R | R | R | R |
+| `2145`, cut | number | number | number | number | number | number | number | number | number |
+| `2.1451e3`, an exponent | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | R | R | R | R |
+| `-2145.1`, a sign the fake has not | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous |
+| `214.5` for `850.0`, under 4 digits | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous |
+| `944` for `120` | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous |
+| `393136976854`, a phone's digits | R | R | R | R | R | R | R | R | R |
+| `3136976854`, without its country code | R | R | R | R | R | R | R | R | R |
+| `698765432`, a landline's leading 0 lost | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous |
+| `4916338506012748`, a card of 16 digits | R | R | R | R | R | R | R | R | R |
+| `6011555544443333114`, a card of 19 digits | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous | ambiguous |
+| `-7713.20` for `-4500.05`, a refund | R | R | R | R | R | R | R | R | R |

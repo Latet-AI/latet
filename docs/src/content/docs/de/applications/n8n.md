@@ -90,7 +90,13 @@ Ein Workflow, der Support-Nachrichten mit einem Modell beantwortet:
    an eine Person.
 
 Das Modell sieht nur Ersatzwerte, dieselben über die Nachrichten eines Kunden hinweg, und der Kunde
-liest die echten Werte. Geben Sie einem KI-Agenten die Operation Unmask nicht als Tool: Sie würde
+liest die echten Werte. Wo das Modell eine Unterhaltung führt (ein AI Agent mit Memory), sollte
+sein Memory die maskierte Nachricht und die Antwort so enthalten, wie das Modell sie geschrieben hat,
+nie die Ausgabe von Unmask: Die API für Anwendungen markiert die Werte nicht, die sie zurückgibt,
+daher kann eine wiederhergestellte und erneut maskierte Antwort einen Wert des strikten Datenmodus
+im Klartext hinauslassen
+([zweimal maskiert, zweimal wiederhergestellt](../#zweimal-maskiert-zweimal-wiederhergestellt)).
+Geben Sie einem KI-Agenten die Operation Unmask nicht als Tool: Sie würde
 dem Modell genau die Werte geben, die das Maskieren vor ihm verbirgt, und ein Agent liest nur den
 ersten Ausgang eines Nodes, die Items von Needs Review würden ihn also nie erreichen.
 

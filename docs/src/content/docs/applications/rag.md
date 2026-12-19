@@ -159,6 +159,10 @@ that names someone by the first name alone could get another person's first name
   looks up only so much of the key's vault: an answer whose prompt holds many long documents may come
   back `not-checked`, with none of its fakes restored from another layout. Retrieve fewer or shorter
   pieces if it does.
+- **A conversation that goes on.** Keep the masked question and the model's answer as it wrote it
+  for the next turn, and unmask only what a person reads: the applications API marks nothing it gives
+  back, so an unmasked answer sent to the model again is masked as new text
+  ([masked twice, unmasked twice](../#masked-twice-unmasked-twice)).
 - **Index from the originals.** To index a document again, mask its original: the same values get the
   same fakes. Masking a masked copy gives fakes of fakes, which one unmask takes back one step only.
 - **Long lists.** A call takes up to 1,000 texts and the server's `apps_request_mb`; the client

@@ -263,48 +263,56 @@ muss die erforderlichen PostgreSQL-Startparameter `options` erhalten.
 
 ### Valkey dimensionieren
 
-Die Bytebudgets pro Identität betragen 32 MiB für Texte in ihrer versendeten Form,
-64 MiB für die Freigabewarteschlange und 16 MiB für per Referenz gespeicherte
-Feed-Ereignisse. Ihre Summe, **112 MiB, ist keine Gesamtspeichergrenze**. Andere Familien
-sind nach Anzahl begrenzt; daher zählt auch die Datensatzgröße. Für Unterhaltungen sind
-1.000.000 Felder und freigegebene Texte in höchstens 10.000 Unterhaltungen vorgesehen.
-Markierungen geprüfter und aufgezeichneter Blöcke erlauben jeweils 200.000 Einträge;
-Rückzuordnungstexte und Antwortzuordnungen jeweils 50.000, AWS-Sitzungen 200 und
-Dashboard-Sitzungen 10 pro Person.
-Rückzuordnungstexte sind gespeicherte Modellausgaben, die wiedererkannt werden, wenn sie
-in einer späteren Anfrage zurückkommen.
+Die Bytebudgets pro Identität betragen 32 MiB für Texte in ihrer versendeten Form, 32 MiB
+für die Texte des Modells, 32 MiB für deren Zeilen, 64 MiB für die Freigabewarteschlange und
+16 MiB für per Referenz gespeicherte Feed-Ereignisse. Ihre Summe, **176 MiB, ist keine
+Gesamtspeichergrenze**. Andere Familien sind nach Anzahl begrenzt; daher zählt auch die
+Datensatzgröße. Für Unterhaltungen sind 1.000.000 Felder und freigegebene Texte in höchstens
+10.000 Unterhaltungen vorgesehen. Markierungen geprüfter und aufgezeichneter Blöcke erlauben
+jeweils 200.000 Einträge; die Texte des Modells und deren Zeilen jeweils 50.000 innerhalb ihrer
+Budgets; die Vermerke, dass das Modell einen Text geschrieben hat, und Antwortzuordnungen jeweils
+50.000, AWS-Sitzungen 200 und Dashboard-Sitzungen 10 pro Person.
+Die Texte des Modells sind seine Ausgaben, die Latet wiederhergestellt hat, gespeichert, damit sie
+wiedererkannt werden, wenn sie in einer späteren Anfrage zurückkommen, mit den IDs der darin
+wiederhergestellten Werte; ihre Zeilen sind die mit mindestens 16 Zeichen, die einen von Latet
+zurückgegebenen Wert enthielten, jede über einen schlüsselabhängigen Hash mit den IDs dieser Werte
+gespeichert ([wenn ein Wert zurückgegeben wurde](../production-data/#wenn-ein-wert-zurückgegeben-wurde)).
+Beide werden eine Woche nach ihrer letzten Verwendung aufbewahrt. Die Vermerke, dass das Modell
+einen Text geschrieben hat, die die abschließende Prüfung liest, werden eine Stunde aufbewahrt.
+Damit ein *Vergessen* sie findet, wird jede Aufzeichnung eines Texts des Modells und jede Zeile auch
+nach den IDs der Tresoreinträge geführt, die sie nennt (`records-named:`, `lines-named:` und eine
+Liste neben der Größe jeder Aufzeichnung): Diese IDs stehen im Klartext in Valkey, wie die IDs der
+Einträge einer Unterhaltung bereits; die Texte und die Zeilen sind versiegelt.
 
 Dies sind Planungsbeispiele, keine Messwerte. Angenommen werden 256 belegte Bytes pro
 Unterhaltungseintrag und 192 pro Blockmarkierung. Die anderen Größen bezeichnen den
 kodierten Klartext: Die Schätzung addiert den 30-Byte-Verschlüsselungsrahmen,
-Allokationsrundung und geschätzte 256 Bytes für Schlüssel und Index. Die drei Bytebudgets
+Allokationsrundung und geschätzte 256 Bytes für Schlüssel und Index. Die fünf Bytebudgets
 berücksichtigen diesen Aufwand bereits.
 
 | Familie | Beispiel mit mäßiger Belegung | Ausgeschöpfte Anzahlen bei gleichen Datensatzgrößen |
 | --- | --- | --- |
-| Texte / Warteschlange / Ereignisse | 8 / 8 / 1 MiB | 32 / 64 / 16 MiB |
+| Texte / Texte des Modells / deren Zeilen / Warteschlange / Ereignisse | 8 / 8 / 2 / 8 / 1 MiB | 32 / 32 / 32 / 64 / 16 MiB |
 | Unterhaltungseinträge | 20.000 zu 256 Bytes | 1.000.000 zu 256 Bytes |
 | Geprüfte / aufgezeichnete Markierungen | Je 10.000 zu 192 Bytes | Je 200.000 zu 192 Bytes |
-| Rückzuordnungstexte | 5.000 zu 2 KiB | 50.000 zu 2 KiB |
+| Vermerke, dass das Modell einen Text geschrieben hat | 5.000 zu 1 Byte | 50.000 zu 1 Byte |
 | Antwortzuordnungen | 5.000 zu 64 Bytes | 50.000 zu 64 Bytes |
 | AWS-Sitzungen | 10 zu 2 KiB | 200 zu 2 KiB |
 | Dashboard-Sitzungen | 2 zu 128 Bytes | 10 zu 128 Bytes |
-| **Modellierte Zwischensumme pro Identität** | **40,76 MiB** | **581,75 MiB** |
+| **Modellierte Zwischensumme pro Identität** | **38,70 MiB** | **525,21 MiB** |
 
-Mit einer beispielhaften Reserve von 50 % ergeben sich 61,13 und 872,62 MiB pro Identität
-oder etwa 5,97 und 85,22 GiB für 100 Identitäten. Planen Sie Valkeys Grundspeicher,
+Mit einer beispielhaften Reserve von 50 % ergeben sich 58,05 und 787,81 MiB pro Identität
+oder etwa 5,67 und 76,93 GiB für 100 Identitäten. Planen Sie Valkeys Grundspeicher,
 Verbindungen, Replikation/Persistenz sowie weitere Strukturen oder Fragmentierung, die
 diese Reserve übersteigen, gesondert ein. Zählen Sie Identitäten, deren Daten noch
 gespeichert sind, nicht nur die momentan anfragenden. Anwendungscaches und OCR-Modelle
 benötigen eigenen Arbeitsspeicher.
 
 Das ausgeschöpfte Beispiel ist **kein absoluter ungünstigster Fall**: Kleine Datensätze
-bleiben eine Annahme. Die 4-MiB-Warteschlange des Schreibers begrenzt die dauerhaft
-gespeicherten Rückzuordnungstexte nicht auf 4 MiB. Aufeinanderfolgende Datensätze von
-knapp 4 MiB können bei 50.000 Rückzuordnungsdatensätzen allein in die Größenordnung von
-195 GiB kommen, vor allen anderen Familien. Das ist eine grobe Abschätzung aus dem
-Quellcode, keine Messung oder Gesamtquote. Auch ein langer Unterhaltungsschlüssel oder
-Ordnerpfad kann die angenommene Eintragsgröße überschreiten. Behalten Sie `noeviction`
+bleiben eine Annahme. Die Texte des Modells und deren Zeilen sind in Bytes begrenzt, wie die
+Texte in ihrer versendeten Form; die nur nach Anzahl begrenzten Familien sind es nicht, und ein
+langer Unterhaltungsschlüssel oder Ordnerpfad kann die angenommene Eintragsgröße überschreiten.
+Behalten Sie `noeviction`
 bei, beobachten Sie tatsächliche Größen und Belegung und planen Sie für die zugelassene
 Last; versprechen Sie aus den Eintragszahlen allein keine kleine Speicherobergrenze pro Identität.
 
@@ -626,6 +634,22 @@ braucht es eine IBAN oder eine Kartennummer mit mindestens 12 gezogenen Zeichen,
 Buchstaben und Ziffern hat wie der alte, mit einer Wahrscheinlichkeit von etwa eins zu 10<sup>12</sup>, oder einen
 neueren Ersatzwert, den das `shown` des Aufrufs enthält: Eine Telefonnummer kommt ohne `shown` nie aus einer anderen
 Schreibweise zurück.
+
+**Auf 0.19.0.** Die Tabellen von Latet 0.19.0 ändern sich. Migration 022 fügt eine Tabelle hinzu, in
+der der Tresor einer Person festhält, welche seiner Einträge Latet einem Agenten zurückgegeben hat
+([wenn ein Wert zurückgegeben wurde](../production-data/#wenn-ein-wert-zurückgegeben-wurde)): die ID
+jedes Eintrags und den Zähler der Änderung, die ihn markiert hat, nichts von einem Wert, und die
+Markierung geht mit ihrem Eintrag. Stoppen Sie alle Instanzen, führen Sie `latet server migrate`
+einmal mit 0.19.0 aus und starten Sie sie alle damit: Keine Instanz einer früheren Version startet
+auf den neuen Tabellen. Um zu Latet 0.18 zurückzukehren, stellen Sie die vor dem Update angelegte
+Kopie wieder her, wie bei jeder Version, deren Tabellen sich ändern: Die seither gesetzten
+Markierungen sind nicht darin, und ein späteres Update auf 0.19.0 sucht diese Werte nicht. Valkey
+bewahrt die Texte des Modells und deren Zeilen von nun an eine Woche auf, innerhalb ihrer Budgets
+([Valkey dimensionieren](#valkey-dimensionieren)). Was Latet 0.18 von den Texten aufbewahrt hat, die
+eine Unterhaltung bereits gesendet hat, nennt keinen Anbieter, und 0.19.0 liest es als nichts
+Gesendetes: Über das Gateway wird ein solcher Text beim nächsten Mal neu maskiert, und Claude Code,
+das das Gateway nur prüft, stoppt eine Unterhaltung, deren Verlauf einen Wert enthält, den Latet nach
+dem Senden dieses Texts gelernt hat, bis `/clear`, einmal nach dem Update.
 
 **Eine Version, die etwas deklariert, das vorher freigegeben wurde** (ihr Änderungsprotokoll sagt es): Ersetzen Sie
 alle Instanzen zusammen. Eine Instanz der älteren Version hält einen solchen Teil noch für freigabepflichtig, während

@@ -25,6 +25,14 @@ that server first. That covers:
   your text, the model's earlier answers, tool calls and tool results. Embeddings input too. A final
   check then reads those texts before the request is sent, as in client mode.
 
+A value that strict data mode or a field rule masked, once Latet has put it back for the agent in an
+answer or a tool call, is looked for in the later requests of both modes, wherever it comes back in
+a form Latet can tell: a code or a phrase in what the model, you or a tool wrote, an amount where
+the model wrote it or a tool repeats it. That holds in a project that uses strict data mode, field
+rules, or files and web addresses that count as data, and in a conversation that was shown one of
+their values; elsewhere only a phone number or a card number put back as digits alone is looked for
+([once a value is given back](../production-data/#once-a-value-is-given-back)).
+
 Gateway responses, streams and tool-call arguments are restored where Latet runs: on
 the computer for local use, or on the server for a connected gateway. Claude Code's plugin
 restores tool arguments and interactive on-screen text on the computer; `claude -p`
@@ -95,6 +103,12 @@ pass through. Names and street addresses in free text are found only with the op
 [local name model](../../getting-started/installation/) or the [local reviewer](../llm-review/),
 both best effort; without them, only your own git author name, your terms and values already in the
 vault are masked. Dates of birth are not detected. Detection always has false negatives.
+
+**Production data given back, in some forms.** A value of strict data mode is masked in its
+structure. Once Latet has given it back to the agent, it is looked for in later texts too, but not in
+every form: an amount you type, a whole number of 4 digits in another conversation, a word or a date
+a tool repeats, a total a tool computed, among others, leave in clear. [What stays in
+clear](../production-data/#what-stays-in-clear) lists them.
 
 **Images.** With the optional [text recognition](../images/), the text in a screenshot is read on
 your machine and each value found is covered with its fake. It is best effort, like names: text it
@@ -265,7 +279,11 @@ the network sends the real value. Run the agent in a sandbox when it needs one.
 halfway through a conversation. New content is masked from then on, but the earlier turns that
 already reached Anthropic with the name in clear are sent again with every request. Latet flags
 them in the dashboard instead of blocking them: they were sent already, and blocking would stop the
-conversation. Start a new conversation to leave them behind.
+conversation. Start a new conversation to leave them behind. They count as sent only to the provider
+they reached: a conversation resumed with another base URL sends them to a provider that never had
+them, so in Claude Code it stops until `/clear`, and through the gateway they are masked anew.
+Amazon Bedrock and Google Vertex count as one provider each: what was sent to one region, account or
+project counts as sent to every other one of that cloud.
 
 **Data sent earlier.** Anything sent before Latet was installed, or, before 0.11, from a project
 where it was off, is already with the provider. Your agents keep their conversations on disk:

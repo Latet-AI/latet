@@ -459,12 +459,16 @@ _BLANKS = frozenset(" " + chr(0xA0) + chr(0x2009) + chr(0x202F))
 _GROUPING = _BLANKS | {"'", chr(0x2019)}
 _POINTS = {".": ".", ",": ",", chr(0xFF0E): ".", chr(0xFF0C): ","}
 _SIGNS = frozenset("+-" + chr(0x2212))
+_MINUS = frozenset("-" + chr(0x2212))
 # A run of digits (of any script) one separator apart, no letter, digit or underscore before it: what may be a number.
 _NUMBER_RUN = re.compile(r"(?<!\w)\d+(?:[" + re.escape("".join(sorted(_GROUPING | set(_POINTS)))) + r"]\d+)*")
 _PIECE = re.compile("[^" + "".join(sorted(_BLANKS)) + "]+")  # a run's pieces between its blanks
 # A piece that may go on a number begun before a blank: a group of three digits, the last with its decimals.
 _GROUP_PIECE = re.compile(r"\d{3}(?:[" + re.escape("".join(sorted(_POINTS))) + r"]\d+)?")
 _GROUPS_MOST = 6  # pieces a number begun before a blank is read over, at most (a number of 21 digits)
+# A letter, or a digit that is no decimal one (`²`, `½`): no part of a number nor of what may stand around one (a
+# blank, a sign, a currency sign), so that a text holding one is no number (``number_readings``), read no further.
+_NO_NUMBER = re.compile(r"[^\W\d_]")
 
 
 def _number_parts(core: str) -> tuple[list[str], list[str]] | None:
@@ -522,13 +526,35 @@ def number_readings(text: str) -> tuple[str, ...]:
     point stands before three digits (`9,974`, nine thousand or nine and a fraction), none where it is no number.
     Around it, blanks and currency signs (`€ 9.974,76`), and before it a sign (`-`, the minus sign), are no part of
     it; inside it, only digits of any script and their separators (the spaces, the apostrophes, `.` and `,`)."""
+    if _NO_NUMBER.search(text) is not None:  # a code's fake (`QZX-4410-2981`): most of a conversation's
+        return ()
+    parts = _number_parts(number_core(text))
+    return _readings(*parts) if parts is not None else ()
+
+
+def number_core(text: str) -> str:
+    """``text`` without what ``number_readings`` reads as no part of a number: the blanks and currency signs around it,
+    and a sign before it (`2.145,10` for `-€ 2.145,10`). What the step writes for an amount's fake in the place of a
+    number it found in a text, which begins and ends with a digit: the sign and the currency the text holds around it
+    stay, as they were."""
     start, end = 0, len(text)
     while start < end and (text[start].isspace() or text[start] in _SIGNS or unicodedata.category(text[start]) == "Sc"):
         start += 1
     while end > start and (text[end - 1].isspace() or unicodedata.category(text[end - 1]) == "Sc"):
         end -= 1
-    parts = _number_parts(text[start:end])
-    return _readings(*parts) if parts is not None else ()
+    return text[start:end]
+
+
+def minus_before(text: str, start: int) -> bool:
+    """Whether a minus (`-`, or the minus sign) stands right before ``text[start:]``, a number found in a text, a
+    currency sign between the two or none (`-4500.05`, `-€4500.05`), and no letter, digit or underscore before it: a
+    `-` after a word joins words (`Ref-4500`), and is no sign."""
+    at = start
+    while at > 0 and unicodedata.category(text[at - 1]) == "Sc":
+        at -= 1
+    if at == 0 or text[at - 1] not in _MINUS:
+        return False
+    return at == 1 or not (text[at - 2].isalnum() or text[at - 2] == "_")
 
 
 def number_key(text: str) -> str | None:

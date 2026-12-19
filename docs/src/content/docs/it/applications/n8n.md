@@ -88,7 +88,12 @@ Un workflow che risponde ai messaggi dell'assistenza con un modello:
    una persona.
 
 Il modello vede solo valori fittizi, sempre gli stessi nei messaggi di uno stesso cliente, e il
-cliente legge i valori reali. Non dare a un agente AI l'operazione Unmask come strumento:
+cliente legge i valori reali. Dove il modello tiene una conversazione (un AI Agent con memoria), la
+sua memoria dovrebbe contenere il messaggio mascherato e la risposta come l'ha scritta il modello, mai
+l'output di Unmask: l'API per le applicazioni non marca i valori che restituisce, quindi una risposta
+ripristinata e mascherata di nuovo può lasciare uscire in chiaro un valore della modalità dati
+rigorosa ([mascherato due volte, ripristinato due volte](../#mascherato-due-volte-ripristinato-due-volte)).
+Non dare a un agente AI l'operazione Unmask come strumento:
 consegnerebbe al modello proprio i valori che il mascheramento gli tiene nascosti, e un agente legge
 solo la prima uscita di un nodo, quindi gli item di Needs Review non gli arriverebbero mai.
 

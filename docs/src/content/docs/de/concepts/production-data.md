@@ -103,8 +103,11 @@ geht so hinaus:
   Tabellenzeile, die nicht zu ihren Spalten passt, wird ganz maskiert.
 - **Ein Fund innerhalb eines Werts behält seinen eigenen Typ.** Die Telefonnummer in der Notiz
   erhält eine erfundene Telefonnummer; der Rest der Notiz wird als Notiz maskiert.
-- **Ein Wert bleibt in seiner Struktur.** `SHIPPED` wird in der Tabelle maskiert, nie in Ihrem
-  Code: Der strikte Datenmodus fügt seine Werte nicht zu denen hinzu, die überall maskiert werden.
+- **Ein Wert wird in seiner Struktur maskiert, und dort, wo Latet ihn zurückgegeben hat.**
+  `SHIPPED` wird in der Tabelle maskiert, nicht in Ihrem Code: Der strikte Datenmodus fügt seine
+  Werte nicht zu denen hinzu, die überall maskiert werden. Sobald Latet einen Wert für den Agenten
+  wieder eingesetzt hat, in einer Antwort oder einem Tool-Aufruf, sucht es ihn auch in den späteren
+  Anfragen ([wenn ein Wert zurückgegeben wurde](#wenn-ein-wert-zurückgegeben-wurde)).
 - **Werte aus einem oder zwei Zeichen bleiben im Klartext,** etwa `17` oben: Solche Werte sagen
   wenig aus, und ein so kurzer Ersatzwert ließe sich in einer Antwort nicht unterscheiden. Leere
   Werte und Wörter, die für nichts oder für Ja und Nein stehen, etwa `null`, `n/a`, `true` und
@@ -114,12 +117,14 @@ geht so hinaus:
 - **Dateien bleiben unberührt.** Die Ausgabe der Tools, die Dateien lesen (`Read`, `Grep`, `Glob`,
   `LS`... von Claude Code), ist Code und Dokumente, keine Daten, es sei denn, eine Regel nennt die
   Datei ([Dateien, die als Daten gelten](#dateien-die-als-daten-gelten)). Die anderen Detektoren
-  gelten trotzdem dafür.
+  gelten trotzdem dafür, ebenso das, was Latet zurückgegeben hat: Ein Code oder eine Wortfolge, die
+  es für den Agenten wieder eingesetzt hat, wird auch in einer Datei maskiert.
 - **Ebenso Web-Ergebnisse.** Suchergebnisse und Seiten (`WebSearch`, `WebFetch`) sind öffentliche
   Inhalte, nicht Ihre Daten, und sie kommen als JSON: Der strikte Datenmodus würde jeden Titel und
   jede Adresse in zufällige Buchstaben verwandeln und dem Modell nichts zum Lesen oder Zitieren
   lassen. Die anderen Detektoren gelten trotzdem dafür, sodass ein Schlüssel oder eine
-  E-Mail-Adresse in einer Seite maskiert wird wie überall sonst. Um eine Webseite dennoch
+  E-Mail-Adresse in einer Seite maskiert wird wie überall sonst, ebenso ein Code oder eine
+  Wortfolge, die Latet zurückgegeben hat. Um eine Webseite dennoch
   abzudecken, nennen Sie ihre Adresse in `data_hosts`
   ([Webadressen, die als Daten gelten](#webadressen-die-als-daten-gelten)). Um ein Web-Tool
   abzudecken, nehmen Sie es zusammen mit jedem anderen Tool, das der strikte Datenmodus abdecken
@@ -307,6 +312,164 @@ Regel nennt, liest Latet nur wie bisher: in einer Folge von Paaren und in einem 
 Diese Schlüssel sucht Latet in einem Text jeder Länge, in einem einzigen Durchgang, wie viele Regeln
 es auch gibt: Über 2.000.000 Zeichen, wo Tabellen, JSON und Folgen von Paaren nicht mehr gelesen
 werden, sind sie alles, was gesucht wird.
+
+## Wenn ein Wert zurückgegeben wurde
+
+Schreibt das Modell einen Ersatzwert, den der strikte Datenmodus, eine Feldregel oder eine Datei, die
+als Daten gilt, vergeben hat, setzt Latet den echten Wert wieder ein, bevor Ihr Agent die Antwort
+liest. Die Ausgabe eines Tools listet die Rechnung `AFT-8659-3438` über `4500.00`; das Modell liest
+`KRW-2291-7406` und `2145.10` und ruft damit ein Zahlungstool auf; das Tool erhält `AFT-8659-3438`
+und `4500.00`.
+
+Ab dann hat der Agent die echten Werte und sendet sie in anderen Formen erneut: die Antwort des
+Modells mit einer Zeile, die der Agent hinzugefügt hat, die Zusammenfassung einer kompaktierten
+Unterhaltung, den Prompt eines Subagenten, eine Memory-Datei, ein Tool, das die Rechnung erneut
+ausgibt. Seit Latet 0.19.0 markiert Latet jeden Wert, den es zurückgibt, im Tresor neben dem Wert,
+bevor irgendein Teil der Antwort, der ihn enthält, den Agenten erreicht, und sucht die markierten
+Werte als letzten Schritt der Maskierung jeder Anfrage. Kann eine Markierung nicht geschrieben werden,
+endet die Antwort an dieser Stelle mit dem Fehler von Latet, bevor der Wert hinausgeht; können die
+Markierungen nicht gelesen werden, wird die Anfrage abgelehnt, wie bei einem Tresor, der sich nicht
+lesen lässt. Ein Wert wird einmal im Leben des Tresors markiert, auf einem Server innerhalb weniger
+Sekunden für alle Instanzen. Ein Geheimnis wird nie markiert: Es wird ohnehin überall maskiert.
+
+Werte kommen in vier Arten zurück:
+
+- **Codes und Wortfolgen:** ein Code aus mindestens 5 Buchstaben und Ziffern, davon 4 Ziffern, der
+  einen Buchstaben, ein Trennzeichen oder eine führende Null enthält (`AFT-8659-3438`, `INV-1042`,
+  `00123`); eine Wortfolge aus mindestens 3 Wörtern oder aus mindestens 16 Zeichen mit einem
+  Leerzeichen (`HIV positive, refused the treatment`). Eine Zahl oder ein Betrag, allein oder mit
+  Währung, ein Datum und eine IP-Adresse sind keines von beiden. Solche Codes und Wortfolgen tauchen
+  in anderen Texten nicht zufällig auf.
+- **Beträge:** eine Zahl mit mindestens 4 Ziffern (`4500.00`, `12480`), außer einer ganzen Zahl mit
+  4 Ziffern.
+- **Ganze Zahlen mit 4 Ziffern:** `4500`, aber auch eine Jahreszahl, ein Port oder ein Limit. Was es
+  ist, sagt der Text, nicht der Wert: `2000.00` maskiert, einmal zurückgegeben, keine einfache `2000`
+  in anderen Unterhaltungen.
+- **Der Rest:** Wörter, Datumsangaben, kurze Codes, Zahlen unter 4 Ziffern.
+
+| Wo er zurückkommt | Codes und Wortfolgen | Beträge | Ganze Zahlen mit 4 Ziffern | Der Rest |
+| --- | --- | --- | --- | --- |
+| Der Text des Modells, die Zeichenketten und Schlüssel seiner Tool-Aufrufe | maskiert | maskiert | maskiert, wo gezeigt | maskiert, wo gezeigt |
+| Eine Zahl in den Tool-Aufrufen des Modells | entf. | maskiert | maskiert, wo gezeigt | entf. |
+| Die Ausgabe eines Tools, Text oder JSON | maskiert | maskiert, wo gezeigt (\*) | maskiert, wo gezeigt (\*) | im Klartext |
+| Eine Zeile, die das Modell geschrieben hat, in Ihrem Text oder im System-Prompt | maskiert | maskiert (\*) | maskiert (\*) | Wörter und Datumsangaben maskiert |
+| Ihr Text, der System-Prompt | maskiert | im Klartext | im Klartext | im Klartext |
+| Die Beschreibung eines Tools | im Klartext | im Klartext | im Klartext | im Klartext |
+
+- **Maskiert, oder maskiert, wo gezeigt.** *Maskiert* gilt für jeden zurückgegebenen Wert, in jeder
+  Unterhaltung, in der Latet nach ihnen sucht (siehe *Wann nichts gesucht wird* weiter unten). *Wo
+  gezeigt* gilt für einen zurückgegebenen Wert, den die Anfragen dieser Unterhaltung dem Modell
+  gezeigt haben (mit dem Plugin für Claude Code: seine Sitzung). Eine Unterhaltung, deren Anfang
+  Latet nicht gelesen hat, gilt in den Ausgaben ihrer Tools so, als wäre ihr jeder zurückgegebene
+  Betrag gezeigt worden: über das Gateway eine, die an eine `previous_response_id` anschließt, die
+  Latet nicht kennt, oder die mit der Ausgabe eines Tools beginnt, dessen Aufruf nicht in der
+  Anfrage steht; in Claude Code eine fortgesetzte Sitzung oder eine, die der Daemon seit seinem
+  Start nicht gelesen hat. Eine Zahl unter 4 Ziffern wird in einem Tool-Aufruf nie wieder
+  eingesetzt, sie kommt dort also nie zurück.
+- **Eine Zeile, die das Modell geschrieben hat.** Latet merkt sich jede Zeile aus mindestens 16
+  Zeichen, die einen zurückgegebenen Wert enthielt, über einen schlüsselabhängigen Hash und die Werte,
+  die es dort zurückgegeben hat, nie über ihren Text. In einem anderen Text wiedergefunden, etwa in der
+  Zusammenfassung einer Kompaktierung, im Prompt eines Subagenten oder in der Antwort des Modells mit
+  einer hinzugefügten Zeile, sagt sie, welche Werte dort zu suchen sind, Wörter und Datumsangaben
+  eingeschlossen. Die Detektoren lesen weiterhin den ganzen Text, sodass auch ein Name oder ein
+  Passwort maskiert wird, das Latet erst nach dieser Zeile gelernt hat.
+- **(\*) Was Sie oder ein Tool geschrieben haben.** Ein Betrag oder ein Code nur aus Ziffern, den Sie
+  oder ein Tool geschrieben haben, wird nur dort maskiert, wo sein Ersatzwert, vom Modell als Zahl in
+  einem Tool-Aufruf dieser Unterhaltung geschrieben, als der Wert zurückkäme
+  ([Zahlen in einem Tool-Aufruf](../restoring-answers/#zahlen-in-einem-tool-aufruf)). Sonst bleibt er,
+  wie er geschrieben ist: Ein Subagent, dem gesagt wird *Bestelle 120 Stück von AFT-8659-3438 für die
+  Filiale 00123*, bestellt 120 Stück für die Filiale 00123, nie für die eines Ersatzwerts. Wo die
+  Tool-Aufrufe einer Unterhaltung keine Zahl wieder einsetzen, bleiben auch diese, wie sie geschrieben
+  sind: mit der API von Gemini, wenn eine Anfrage die Argumente stückweise gestreamt anfordert
+  (`streamFunctionCallArguments`), und in Claude Code mit einem Plugin vor 0.19.0 oder sobald seine
+  Prüfung der Aufrufe eine Anfrage gestoppt hat.
+- **Ein Betrag, den Sie tippen, bleibt.** Der Agent fragt *Rechnung AFT-8659-3438 beträgt 4500.00:
+  Soll ich sie bezahlen?*, und Sie antworten *Ja, zahle die Hälfte von 4500.00*. Auf den Ersatzwert
+  gerechnet, würde das Tool die Hälfte von `2145.10` zahlen, ohne Meldung; daher erreicht Ihr Betrag
+  den Anbieter so, wie Sie ihn getippt haben. Ab dieser Nachricht lassen auch die Tool-Aufrufe und
+  die Ausgaben der Tools der Unterhaltung diesen Betrag im Klartext, damit das Modell liest, was es
+  zahlen soll, nie einen Ersatzwert, den es nicht geschrieben hat. Was vor Ihrer Nachricht kam,
+  ändert sich nicht.
+- **Telefonnummern und Kartennummern, die als bloße Ziffern wieder eingesetzt wurden**, als Zahl in
+  JSON oder in einer Zeichenkette (`393389140233`), werden in jedem Projekt über ihre Ziffern
+  gesucht, mit oder ohne strikten Datenmodus: in den Texten und Aufrufen des Modells, und in der
+  Ausgabe eines Tools, wo die Tool-Aufrufe Zahlen wieder einsetzen. Die Detektoren finden eine
+  Telefonnummer ohne ihr `+` nicht, und eine Kartennummer, die ein Tool als JSON-Zahl wiederholt,
+  würde jede spätere Anfrage stoppen.
+- **Wann nichts gesucht wird.** Wo noch kein Wert zurückgegeben wurde; wo Latet aus ist; und, außer
+  bei Telefon- und Kartennummern, in einem Projekt ohne strikten Datenmodus, Feldregeln oder Dateien
+  und Webadressen, die als Daten gelten, in einer Unterhaltung, der keiner ihrer Werte gezeigt
+  wurde. Eine Sitzung ohne Projekt, etwa die eines Subagenten, wird als eine gelesen, die sie nutzt,
+  sobald Ihre globalen Regeln oder eines Ihrer Projekte sie nutzen. Was Latet selbst geschrieben
+  hat, ein Ersatzwert der Unterhaltung, wird nie gelesen, ebenso wenig, was Sie durchlassen: die
+  Zulassungsliste, *Nicht sensibel: immer zulassen*, ein Feld mit `mask: false`.
+- **Was an die Stelle des Werts tritt.** Ein Code wird durch seinen Ersatzwert maskiert, in der
+  Schreibweise der Stelle, an der er zurückkam. Ein Betrag wird durch seinen Ersatzwert maskiert, so
+  wie dieser vergeben wurde (`2145.10`), in welcher Schreibweise er auch zurückkam (`4,500.00`): Das
+  Modell liest denselben Betrag in einer anderen Schreibweise, und ein damit geschriebener Aufruf gibt
+  dem Tool `4500.00`. In einer JSON-Zahl wird der Ersatzwert als einfache Zahl geschrieben. Der Wert
+  kommt zu denen der Unterhaltung hinzu, damit die Antwort ihn wieder einsetzt und das Dashboard ihn
+  zeigt.
+- **Eine eigene Zahl des Modells.** Ein Betrag wird über seinen Wert gesucht: Wo `2000.00`
+  zurückgegeben wurde, wird auch die eigene `2000.0`, `2e3` oder `2000.00` des Modells maskiert, und
+  ebenso eine eigene ganze Zahl des Modells mit mindestens 5 Ziffern, etwa ein `timeout` von `10000`,
+  wo `10,000.00` zurückgegeben wurde. Ein mit dem Ersatzwert geschriebener Aufruf gibt dem Tool
+  dieselbe Zahl.
+
+Was eine Unterhaltung bereits gesendet hat, behält seine Bytes, damit der Cache des Anbieters hält:
+Die Texte des Modells, die Latet wiederhergestellt hat, gehen so an das Modell zurück, wie es sie
+geschrieben hat, und ein Text von Ihnen oder von einem Tool geht so hinaus, wie er hinausging, erneut
+an denselben Anbieter gesendet, auch wo er einen Wert enthält, der seither zurückgegeben wurde. An
+einen anderen Anbieter gesendet, etwa nach einem Wechsel der Base-URL, wird dieser Text neu maskiert.
+Auf einem Latet-Server halten diese Aufzeichnungen, und die Zeilen, die das Modell geschrieben hat,
+eine Woche nach ihrer letzten Verwendung, auf jeder Instanz.
+
+### Was im Klartext bleibt
+
+- Alles, was der strikte Datenmodus in einer Tabelle maskiert hat, wo strikter Datenmodus, Feldregeln
+  und Dateien, die als Daten gelten, nicht verwendet werden, es sei denn, der Unterhaltung wurde ein
+  solcher Wert gezeigt.
+- Ein Betrag, den Sie tippen, und derselbe Betrag danach in dieser Unterhaltung.
+- Eine Zahl oder ein Code nur aus Ziffern, den ein Tool-Aufruf nicht wieder einsetzen würde, wo Sie
+  oder ein Tool ihn geschrieben haben: unter 4 Ziffern, auf zwei Arten lesbar (`4,500`), über
+  2<sup>53</sup>, mit 0 am Anfang. Und ein Betrag mit einem anderen Vorzeichen als dem, das Latet
+  zurückgegeben hat: eine als `-4500.05` zurückgegebene Erstattung, die ein Tool ohne ihr Minus
+  schreibt, ein als `4500.05` zurückgegebener Betrag, den ein Tool als Belastung (`-4500.05`) listet,
+  und ein Minus, das Latet nicht als solches liest: nach einem Leerzeichen (`- 4500.05`,
+  `-€ 4500.05`), nach der Zahl (`4500.05-`), ein Halbgeviertstrich oder Klammern (`(4500.05)`).
+- Eine ganze Zahl mit 4 Ziffern außerhalb der Unterhaltung, der sie gezeigt wurde.
+- Wörter, Datumsangaben, kurze Codes und Zahlen, die ein Tool wiederholt oder die in einem Text
+  kommen, dessen Zeilen Latet nicht kennt; im eigenen Text des Modells nach einem Neustart, sobald der
+  Agent die Ausgabe, die sie gezeigt hat, nicht mehr sendet.
+- In einer Antwort des Modells, die auf mehr als 256 Zeilen Werte zurückgegeben hat, die Zeilen nach
+  der 256.: Latet merkt sich die ersten 256 und liest eine spätere als Zeile, die es nicht kennt.
+- Nach einem Neustart, oder auf einem Server, sobald die Aufzeichnung der Unterhaltung fehlt, in der
+  ersten Anfrage einer Unterhaltung, die weitergeht: Ein zurückgegebener Betrag, dessen Zahl auch
+  die Zahl des Ersatzwerts eines anderen Werts ist (`4500.00` zurückgegeben, `4500.0` der Ersatzwert
+  eines anderen Werts), wird für diesen Ersatzwert gehalten und bleibt im Klartext.
+- Eine Wortfolge mit einer Ziffer, die das Modell anders gruppiert geschrieben und Latet mit ihren
+  Buchstaben und Ziffern in einem Stück zurückgegeben hat (`North warehouse bay 7` als
+  `northwarehousebay7`), wo sie so zurückkommt; außer einer Wortfolge mit mindestens 6 Ziffern,
+  davon 4 hintereinander (`Pier 7 Dock 448219`), die auch nach ihren Buchstaben und Ziffern gesucht
+  wird.
+- Ein Betrag, an dem eine Einheit klebt (`4500.00EUR`) oder der mit einem Exponenten geschrieben ist,
+  in einem Text.
+- Ein Wert, den ein Tool verändert hat: eine Summe, ein Datum in einem anderen Format. Ein Wert, den
+  Sie eingefügt haben, bevor er zurückgegeben wurde, in derselben Unterhaltung mit demselben Anbieter.
+- Was vor Latet 0.19.0 zurückgegeben wurde, in einer Unterhaltung, die nach dem Update weitergeht:
+  Beginnen Sie eine neue. Ein Wert, der nach einem Backup zurückgegeben wurde, das Sie dann
+  wiederherstellen: Das Backup enthält keine Markierung von ihm.
+- In Claude Code mit einem Plugin vor 0.19.0, etwa in einer Sitzung, die über das Update offen
+  blieb: Ein Wert, den Ihnen nur der Text einer Antwort auf dem Bildschirm zeigt, wird nicht
+  markiert und bleibt im Klartext, wo er in einem anderen Text zurückkommt, etwa in Ihrem. Starten
+  Sie Claude Code nach dem Update neu.
+- Nach einem *Vergessen* der Wert: Nichts von ihm wird aufbewahrt, seine Markierung eingeschlossen,
+  und eine alte Unterhaltung, die weitergeht, kann ihn erneut senden. Beginnen Sie eine neue.
+- Die Werte, die der Tresor eines API-Schlüssels zurückgibt, an eine Anwendung oder an die Agenten,
+  die sein Token über das Gateway bedient: Ein solcher Tresor markiert nichts
+  ([die API für Anwendungen](../../applications/#zweimal-maskiert-zweimal-wiederhergestellt)).
+
+Ein Betrag mit 3 Ziffern oder weniger in einem Tool-Aufruf bleibt der Ersatzwert und wird gemeldet.
 
 ## Die Spalten wählen, die im Klartext bleiben
 

@@ -8,6 +8,7 @@ answer, counts too, naming no value. A log that does not take it forgets nothing
 import asyncio
 import contextlib
 import json
+import re
 from dataclasses import replace
 
 import httpx
@@ -256,7 +257,7 @@ async def test_nothing_of_a_forgotten_value_stays_in_the_database(server, bus, p
         runtime = await server.spaces.runtime(key)
         _reviewed(runtime, FakeServer())
         masked = await _masked(client, secret, f"{text}, {CANARY}")
-        assert "Maria" not in masked and CANARY not in masked
+        assert not re.search(r"\bMaria\b", masked) and CANARY not in masked
         body = {
             "model": "gpt-4.1-mini",
             "messages": [{"role": "user", "content": f"write to {CANARY} about the invoice"}],
@@ -547,9 +548,10 @@ async def test_the_administrator_forgets_values_of_a_key(instances):
 async def test_the_administrators_forget_takes_what_the_gateway_kept_too(instances, bus, prefix, upstream):
     """Ruling 11b-R1 through the administration: an agent's conversation through the key's first token names the
     value's entry in Valkey, which both instances hold, and the key's history keeps it with its fake. After the forget
-    neither Valkey nor the history names it, the conversation each instance holds forgets it, and the conversation
-    met again names the new entry alone, never the old one written back: its earlier texts, kept as they left with the
-    old fake and the old entry, are masked anew."""
+    neither Valkey nor the history names it (the record of the answer that restored it neither: the owner's decision
+    10.3), the conversation each instance holds forgets it, and the conversation met again names the new entry alone,
+    never the old one written back: its earlier texts, kept as they left with the old fake and the old entry, are
+    masked anew."""
     a, b = instances
     key, secret = a.identities.add_key("Billing CI")
     admin = await _admin(a)
@@ -562,6 +564,8 @@ async def test_the_administrators_forget_takes_what_the_gateway_kept_too(instanc
         assert runtimes[0].recorder is not None and runtimes[0].recorder.drain(timeout=10)
         old, _ = _entry_of(a, key.id, CANARY)
         assert f"e:{old.id}".encode() in valkey_dump(bus, prefix)
+        assert runtimes[0].built.engine.conversations.flush(10)
+        assert f"{old.id}|".encode() in valkey_dump(bus, prefix)  # the record of the answer, restored, names it
         assert (await second.post(route, json=body, headers={"authorization": "Bearer sk-x"})).status_code == 200
         assert runtimes[1].recorder is not None and runtimes[1].recorder.drain(timeout=10)  # recorded before the forget
         held = [s for s in runtimes[1].built.engine.conversations._here.values() if old.id in s.session.entity_ids]

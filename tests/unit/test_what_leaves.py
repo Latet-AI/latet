@@ -14,13 +14,13 @@ from functools import partial
 import pytest
 
 from latet.bridge.api import Bridge
-from latet.config import Config, IdentityConfig, LiveReview, TermConfig
+from latet.config import Config, IdentityConfig, LiveReview, Profile, TermConfig
 from latet.engine import wellformed
 from latet.engine.build import build
 from latet.engine.types import EntityClass, SlotKind
-from latet.engine.vault import Vault
+from latet.engine.vault import Entity, Vault
 from latet.gateway.approvals import batch_version
-from latet.gateway.mediate import _CHECK_BYTES, REWRITE, VERIFY, Mediator
+from latet.gateway.mediate import _CHECK_BYTES, REWRITE, VERIFY, Mediator, provider_name
 from latet.gateway.routes import Upstream
 from latet.protocols.base import map_json_values
 from latet.state import IdentityRef
@@ -337,9 +337,9 @@ def test_the_check_records_nothing_as_left_before_the_request_has_left():
     mediator = _mediator()
     prepared = _prepared(mediator, "chat completions", "the status page is up", {"session-id": "s-1"})
     assert prepared.block_reason is None
-    assert not mediator.verifier.sent("session-id:s-1", "the status page is up")
+    assert not mediator.verifier.sent("session-id:s-1", "the status page is up", provider_name(OPENAI))
     mediator.record_left(prepared)
-    assert mediator.verifier.sent("session-id:s-1", "the status page is up")
+    assert mediator.verifier.sent("session-id:s-1", "the status page is up", provider_name(OPENAI))  # to its provider
 
 
 def test_a_type_your_policy_lets_through_is_not_stopped_as_a_key_either():
@@ -372,7 +372,7 @@ def test_what_the_model_wrote_is_not_stopped_when_its_conversation_sends_it_back
     first = mediator.prepare(OPENAI, "POST", "/openai/v1/chat/completions", headers, json.dumps(asked).encode())
     fake = json.loads(first.body)["messages"][0]["content"].removeprefix("write to ")
     wrote = f'I wrote to {fake}, and the test reads:\npassword = "hunter2"\n'
-    mediator.engine.remember_model_output(wrote, wrote.replace(fake, EMAIL))  # as the answer's restore does
+    mediator.engine.remember_model_output(wrote, wrote.replace(fake, EMAIL), [])  # as the answer's restore does
     history = [*asked["messages"], {"role": "assistant", "content": wrote.replace(fake, EMAIL)}]
     body = {"model": GPT, "messages": [*history, {"role": "user", "content": "thanks"}]}
     again = mediator.prepare(OPENAI, "POST", "/openai/v1/chat/completions", headers, json.dumps(body).encode())
@@ -407,7 +407,8 @@ def test_the_memory_of_texts_found_clean_is_weighed():
     memory = mediator.verifier._clean._data
     found, one = len(memory), mediator.verifier.cached_bytes
     assert found > 0 and one % found == 0
-    assert mediator.checked_bytes == len(mediator._as_it_left) * _CHECK_BYTES + one
+    stepped = mediator._stepped.weight + mediator._stepped_values.weight
+    assert mediator.checked_bytes == len(mediator._as_it_left) * _CHECK_BYTES + stepped + one
     for n in range(20_000):  # as full as a busy space's: keys of 32 bytes, vault versions past the small numbers
         mediator.verifier._clean.put(("", True, n.to_bytes(32, "big")), 1_000_000 + n)
     taken = sys.getsizeof(memory) + sum(
@@ -415,6 +416,56 @@ def test_the_memory_of_texts_found_clean_is_weighed():
     )
     weighed = mediator.verifier.cached_bytes
     assert weighed == one // found * len(memory) and weighed >= taken
+
+
+@pytest.mark.parametrize("json_result", [False, True])
+def test_what_the_last_step_read_is_weighed(json_result):
+    """What the last step of masking read of each text and of each document (``Mediator._stepped``,
+    ``Mediator._stepped_values``) is weighed with the checks' memory, and what it read of each conversation and person's
+    text (``Engine._step_reads``, ``Engine._typed_reads``, and the count of each conversation's marked entries that
+    names its readings, ``Engine._step_conversations``: a tool's result asks it once the one test of both sides reads
+    its numbers) with the engine's: a server counts both in the space."""
+    engine, verifier = _strict_given()
+    mediator = Mediator(engine, verifier)
+    result = json.dumps({"ref": GIVEN, "note": "All good."}) if json_result else f"Paid {GIVEN} today.\nAll good."
+    _prepared(mediator, "chat completions", result)
+    stepped = mediator._stepped.weight + mediator._stepped_values.weight
+    assert stepped > 0
+    assert mediator.checked_bytes == len(mediator._as_it_left) * _CHECK_BYTES + stepped + verifier.cached_bytes
+    assert engine._typed_reads.weight > 0 and (json_result or engine._step_reads.weight > 0)
+    held = engine._frozen.weight + engine._restores.weight + engine._loose_of.weight + engine._guard_scopes.weight
+    reads = engine._step_reads.weight + engine._typed_reads.weight + engine._step_conversations.weight
+    assert engine.cached_bytes == held + engine._tries.weight + reads
+
+
+# --- the last step of masking, checked as any masking -------------------------------------------------------------------
+
+GIVEN, GIVEN_FAKE = "AFT-8659-3438", "EES-1878-6009"  # a strict value, given back to an agent before (marked)
+
+
+def _strict_given() -> tuple:
+    """An engine and its verifier in strict data mode, ``GIVEN`` known and marked."""
+    built = build(Config(profile=Profile.MAX, ner="off", identity=IdentityConfig(enabled=False)), Vault(ROOT_KEY))
+    entity = Entity(
+        id=built.engine.vault.entity_id("DATA", GIVEN), etype="DATA", eclass=EntityClass.STRUCT, original=GIVEN,
+        surrogate=GIVEN_FAKE, counter=0, created=0.0, rule="test", decoded=False,
+    )  # fmt: skip
+    built.engine.vault.learn(entity)
+    built.engine.vault.mark([entity.id])
+    return built.engine, built.verifier
+
+
+@pytest.mark.parametrize("route", list(ROUTES))
+def test_a_value_the_last_step_hid_leaves_as_its_fake_and_the_check_lets_its_request_out(route):
+    """What the last step wrote is a fake as any other: the request leaves with it, the check stops nothing, and the
+    value given back is nowhere in what leaves, in a tool's output as in the plugin's items."""
+    mediator = Mediator(*_strict_given())
+    prepared = _prepared(mediator, route, f"Paid {GIVEN} today.\nAll good.")
+    assert prepared.block_reason is None and not [leak for leak in prepared.leaks if leak.blocks]
+    assert GIVEN not in prepared.body.decode() and GIVEN_FAKE in prepared.body.decode()
+    bridge = Bridge(mediator, "token")
+    _, out, _, _, _ = bridge._mask({"session": "s1", "items": [{"text": f"paid {GIVEN}", "kind": "tool_result"}]})
+    assert out[0]["text"] == f"paid {GIVEN_FAKE}"
 
 
 # --- the reviewers' masks, checked gone ---------------------------------------------------------------------------------

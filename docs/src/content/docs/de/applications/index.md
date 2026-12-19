@@ -181,6 +181,17 @@ erneut maskiert, und die Antwort des Modells kommt mit den Ersatzwerten der API 
 RAG-Anwendung sendet den maskierten Text deshalb direkt an das Modell und stellt die Antwort über die
 API wieder her ([RAG](rag/)).
 
+Wenn eine Unterhaltung mit dem Modell weitergeht, senden Sie ihm die maskierten Texte zurück: Ihre
+maskierten Prompts und die Antworten des Modells, so wie es sie geschrieben hat, mit ihren
+Ersatzwerten, nie die wiederhergestellten. Eine Anwendung hat beide Texte, daher markiert der Tresor
+eines API-Schlüssels die Werte nicht, die er zurückgibt, wie es die Unterhaltung eines Agenten über
+das Gateway tut ([wenn ein Wert zurückgegeben wurde](../concepts/production-data/#wenn-ein-wert-zurückgegeben-wurde)):
+Erneut maskiert, würde eine wiederhergestellte Antwort als neuer Text maskiert, und ein Wert, den der
+strikte Datenmodus in einer Tabelle maskiert hat, ginge in der Prosa im Klartext hinaus. Die
+Agenten, die das Token eines API-Schlüssels über das Gateway bedient, teilen diesen Tresor: Auch was
+ihnen zurückgegeben wird, wird nicht markiert, und ein Ersatzwert, den das Modell als JSON-Zahl in
+einen Tool-Aufruf schreibt, bleibt der Ersatzwert, gemeldet, wie in Latet 0.18.
+
 ## Die Antwort eines Modells
 
 Wiederherstellen setzt einen Ersatzwert dort zurück, wo der Text ihn so enthält, wie er ausgegeben

@@ -38,7 +38,7 @@ from latet.engine.surrogates.generators import Drbg, email_domain, gen_data
 from latet.engine.types import EntityClass, SlotKind, Span
 from latet.engine.vault import Entity, Vault
 from latet.gateway import mediate as mediate_module
-from latet.gateway.mediate import REWRITE, Mediator
+from latet.gateway.mediate import REWRITE, Mediator, provider_name
 from latet.gateway.routes import Upstream
 from latet.projects import effective_config
 from latet.protocols import anthropic, openai_chat, openai_responses
@@ -69,10 +69,11 @@ def _mask(mediator, session, text, tool="Bash", kind=SlotKind.TOOL_RESULT):
     return mediator.mask_value(text, kind, session, MaskReport(), tool=tool)
 
 
-def _left(mediator, session, text, kind=SlotKind.TOOL_RESULT):
-    """The request that carried ``text`` left in the conversation ``session`` (a key): the final check let it out,
-    and keeps it as left. A text sent again leaves as it left only once it is known to have left so."""
-    assert mediator.verifier.verify([(text, kind, False)], session).blocking == []
+def _left(mediator, session, text, kind=SlotKind.TOOL_RESULT, upstream=""):
+    """The request that carried ``text`` left in the conversation ``session`` (a key) to ``upstream``: the final check
+    let it out, and keeps it as left. A text sent again leaves as it left only once it is known to have left so, to the
+    same provider."""
+    assert mediator.verifier.verify([(text, kind, False)], session, upstream=upstream).blocking == []
 
 
 def _by_field(text: str) -> dict[str, list[str]]:
@@ -887,7 +888,7 @@ def test_a_value_masked_before_gets_the_domain_a_later_key_of_a_new_output_teach
 def test_in_claude_code_another_conversation_sends_masked_what_one_sent_in_clear_before():
     """Claude Code's plugin masks an output that left in clear before the vault knew its domain: in another conversation
     the same output is masked, and the daemon's check of that conversation's request stops nothing."""
-    from latet.bridge.api import Bridge
+    from latet.bridge.api import UNKNOWN_PROVIDER, Bridge
 
     mediator, _ = _mediator()
     bridge = Bridge(mediator, "token")
@@ -898,7 +899,8 @@ def test_in_claude_code_another_conversation_sends_masked_what_one_sent_in_clear
 
     output = json.dumps({"site": PORTAL})
     assert mask("a", output) == output
-    _left(mediator, "cc:a", output)  # the plugin's check let the request out
+    # the plugin's check let the request out, to the provider of a session with no route check here
+    _left(mediator, "cc:a", output, upstream=UNKNOWN_PROVIDER)
     mask("a", "write to ops@acme-intra.it")
     other = mask("b", output)
     assert "acme-intra.it" not in other and _blocking(mediator, other, "cc:b") == []
@@ -933,7 +935,7 @@ def test_through_the_gateway_another_conversation_sends_masked_what_one_sent_in_
         assert prepared.mode == REWRITE and prepared.session is not None
         sent = [message["content"][0]["content"] for message in json.loads(prepared.body)["messages"][2::2]]
         for text in sent:  # the request leaves
-            _left(mediator, prepared.session.key, text)
+            _left(mediator, prepared.session.key, text, upstream=provider_name(upstream))
         return sent
 
     site = json.dumps({"site": PORTAL})
@@ -990,7 +992,7 @@ def test_an_output_sent_before_is_sent_as_it_left_when_a_new_output_of_the_reque
         assert prepared.session is not None
         sent = [message["content"][0]["content"] for message in json.loads(prepared.body)["messages"][2::2]]
         for text in sent:  # the request leaves
-            _left(mediator, prepared.session.key, text)
+            _left(mediator, prepared.session.key, text, upstream=provider_name(upstream))
         return sent
 
     site, status = json.dumps({"site": PORTAL}), json.dumps({"url": PORTAL, "status": "down"})
@@ -1842,9 +1844,12 @@ def test_a_field_longer_than_a_rule_can_name_is_named_by_its_kind_in_a_values_ru
         assert rules == sorted([strict or f"strict:{key}", secret or f"field-secret:{secret_key}"]), length
 
 
-def _map_json_values_before(raw, transform, numbers=False, keys=None):
+def _map_json_values_before(raw, transform, numbers=False, keys=None, *, in_place=False, kept_number=None):
     """``map_json_values`` before it made a key's path once for every value under it: the oracle (its keys masked as
-    they are now, each before the values under it)."""
+    they are now, each before the values under it). ``in_place`` (a model's call's, and a tool's output whose numbers
+    its rules mask: Task 16A's review, Important 1) is not read: the oracle writes a document that changed anew, and
+    the test reads what is written in place in that form (``_written_anew``). Nor is ``kept_number`` (Task 16C): the
+    oracle gives every number to ``transform``, which gives such a one back as it is."""
     try:
         doc = json.loads(raw)
     except (ValueError, TypeError):
@@ -1899,6 +1904,15 @@ def _documents(rng: random.Random, count: int) -> list[str]:
     return [json.dumps({rng.choice(keys): make(0) for _ in range(rng.randrange(1, 4))}) for _ in range(count)]
 
 
+def _written_anew(text: str, doc: str) -> str:
+    """``text``, masked from ``doc``, as the oracle writes a document that changed: anew, compact. One written in place
+    (strict data mode reads a tool's numbers) holds the same values, its blanks the tool's, its numbers as the step
+    wrote them (`2145.10`), which Python's json reads alike."""
+    if text == doc or not doc.startswith(("{", "[")):
+        return text
+    return json.dumps(json.loads(text), ensure_ascii=False, separators=(",", ":"))
+
+
 @pytest.mark.parametrize("data", ["normal", "strict"])
 def test_a_documents_values_are_masked_as_they_were_with_their_paths_read_once(monkeypatch, data):
     rng = random.Random(23)
@@ -1910,7 +1924,7 @@ def test_a_documents_values_are_masked_as_they_were_with_their_paths_read_once(m
     monkeypatch.setattr("latet.engine.document.reading", contextlib.nullcontext)
     found_before = [_mask(before, before.engine.session("a"), doc) for doc in corpus]
     for doc, a, b in zip(corpus, found_now, found_before, strict=True):
-        assert a.text == b.text, doc
+        assert (a.text if data == "normal" else _written_anew(a.text, doc)) == b.text, doc
         assert [(r.start, r.end, r.etype, r.eclass, r.rule) for r in a.replacements] == [
             (r.start, r.end, r.etype, r.eclass, r.rule) for r in b.replacements
         ], doc

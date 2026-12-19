@@ -1,8 +1,11 @@
 import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import type { On, TurnStepChunk, TurnStepResult } from 'claude-code'
 
-import { collectKeys, numberLeaves, renameKeys, rowTexts } from '../hooks/walk.ts'
+import { apiSlots, callsChanged, collectKeys, numberLeaves, numbersPut, renameKeys, rowTexts, sameNumber } from '../hooks/walk.ts'
 
-// A fake bridge: masks SECRET-123 as FAKE-999, restores it, and reports leaks of LEAK-1.
+// A fake bridge: masks SECRET-123 as FAKE-999, restores it, and reports leaks of LEAK-1. Its ping says `version`, and
+// the start of the daemon's process (`started`) where one is given.
 function bridge(
   on,
   calls: string[] = [],
@@ -10,6 +13,8 @@ function bridge(
   bodies: Record<string, unknown>[] = [],
   findings: unknown[] = [],
   verdict: Record<string, unknown> = { ok: true, reason: null, toast: null },
+  version: string | (() => string) = '0.19.0',
+  started: () => string | undefined = () => undefined,
 ) {
   on('http.fetch', ($, e) => {
     const path = e.url.split('/_latet/engine/v1/')[1]
@@ -44,7 +49,21 @@ function bridge(
     if (path === 'rehydrate' && body.model && (body.numbers ?? []).includes('393136976854')) {
       reply = { items: body.items, restored: 0, leftovers: { ambiguous: 1 }, held: ['ambiguous'] }
     }
-    if (path === 'ping') reply = { ok: true, version: '0.18.2' }
+    // A tool call's numbers answered (0.19.0): 2145.1, the fake of the amount 4500.00, comes back as 4500, and so does
+    // 2145, the model's 2145.00, as JavaScript writes it; any other stays as the model wrote it (null). Answered whatever
+    // the hook said of its numbers (`numbers_back`): the hook writes none it did not ask for.
+    if (path === 'rehydrate' && body.model && Array.isArray(body.numbers) && !('held' in (reply as object))) {
+      const back = (n: string) => (n === '2145.1' || n === '2145' ? '4500' : null)
+      reply = { ...(reply as object), numbers: body.numbers.map(back) }
+    }
+    // A value whose mark as given back the daemon cannot write: its store did not answer (503).
+    if (path === 'rehydrate' && body.items.some((t: string) => t.includes('NO-MARK'))) {
+      return { value: { status: 503, ok: false, headers: {}, text: JSON.stringify({ error: 'store' }) } }
+    }
+    if (path === 'ping') {
+      const start = started()
+      reply = { ok: true, version: typeof version === 'function' ? version() : version, ...(start ? { started: start } : {}) }
+    }
     if (path === 'outbound') {
       const fake = body.values.some((v) => v.includes('FAKE-999'))
       reply = fake ? { found: ['PERSON'], reason: `Latet stopped this ${body.tool} call.` } : { found: [], reason: null }
@@ -127,6 +146,274 @@ test('a local tool\'s input goes to the daemon marked as the model\'s own, and n
   expect(bodies[calls.indexOf('rehydrate')].model).toBeUndefined()
 })
 
+test('an assistant message is sent with shown assistant', async ($, on) => {
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, false, bodies, [], undefined, '0.19.0')
+  on('ui.render', () => ({ type: 'Text' }))
+  await startLocal($, on, calls, bodies)
+  await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { text: 'saved FAKE-999' } })
+  expect(bodies[calls.indexOf('rehydrate')].shown).toBe('assistant') // the daemon marks what it puts back
+  calls.length = 0
+  bodies.length = 0
+  // A text you typed and a tool's output on the screen are never sent so: a tool's output marks nothing.
+  await $.ui.render({ surface: 'terminal', component: 'UserMessage', requestId: 'm2', props: { text: 'my FAKE-999' } })
+  await $.ui.render({
+    surface: 'terminal', component: 'ToolResult', requestId: 't1',
+    props: { tool_use_id: 't1', tool: 'Bash', output: { stdout: 'KEY=FAKE-999', stderr: '' }, isErrored: false },
+  })
+  expect(calls.filter((c) => c === 'rehydrate')).toHaveLength(2)
+  expect(bodies.every((b) => !('shown' in b))).toBe(true)
+})
+
+test('an old daemon gets no shown key', async ($, on) => {
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, false, bodies, [], undefined, '0.18.1') // a daemon that would refuse the key
+  on('ui.render', () => ({ type: 'Text' }))
+  await startLocal($, on, calls, bodies)
+  await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { text: 'saved FAKE-999' } })
+  expect(calls).toContain('rehydrate')
+  expect('shown' in bodies[calls.indexOf('rehydrate')]).toBe(false)
+})
+
+test('the scope says unread to a new daemon and nothing to an old one', async ($, on) => {
+  // A resumed session: its history holds texts the daemon never read as they were written.
+  const history: unknown[] = [{ role: 'user', content: 'pay FAKE-999' }, { role: 'assistant', content: 'paid FAKE-999' }]
+  let version = '0.19.0'
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, false, bodies, [], undefined, () => version)
+  session(on, { LATET_BRIDGE_URL: 'http://127.0.0.1:5283', LATET_AUTOSTART: '0' }, {}, history)
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  const told = bodies[calls.indexOf('scope')]
+  expect(told.items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
+  expect(told.unread).toBe(true)
+  // An older daemon would refuse the key: it reads the history as read, as it always did.
+  version = '0.18.1'
+  calls.length = 0
+  bodies.length = 0
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  const old = bodies[calls.indexOf('scope')]
+  expect(old.items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
+  expect('unread' in old).toBe(false)
+  // A new session holds no history: no scope is asked, and nothing is said unread.
+  version = '0.19.0'
+  history.length = 0
+  calls.length = 0
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  expect(calls).not.toContain('scope')
+})
+
+// A resumed session: its history holds texts the daemon never read as they were written.
+const RESUMED = [{ role: 'user', content: 'pay FAKE-999' }, { role: 'assistant', content: 'paid FAKE-999' }]
+
+// Each step of a turn, as Claude Code asks it of the model: answered at once.
+function steps($, on) {
+  on('clock.sleep', () => ({ value: undefined })) // a daemon not answering at the start is not waited for
+  on('ui.toast', () => ({ value: undefined }))
+  on('turn.step', async function* ($, e) {
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  return async (n: number) => {
+    const stream = $.turn.step({ turnId: `t${n}`, index: 0, model: 'claude-test', messageCount: 2 })
+    let step = await stream.next()
+    while (step.done !== true) step = await stream.next()
+  }
+}
+
+test('a daemon restarted during the session is asked the scope again, its history unread', async ($, on) => {
+  let started = 'a'.repeat(32)
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, false, bodies, [], undefined, '0.19.0', () => started)
+  const step = steps($, on)
+  await startLocal($, on, calls, bodies, RESUMED)
+  await step(1)
+  expect(calls).toContain('ping') // each step asks whether the daemon is the one that read the history
+  expect(calls).not.toContain('scope')
+  started = 'b'.repeat(32) // restarted or upgraded: what it held of the session in memory is gone
+  calls.length = 0
+  bodies.length = 0
+  await step(2)
+  const told = bodies[calls.indexOf('scope')]
+  expect(told.items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
+  expect(told.unread).toBe(true)
+  expect(calls.indexOf('scope')).toBeLessThan(calls.indexOf('verify')) // before the step's request is checked
+  calls.length = 0
+  await step(3)
+  expect(calls).not.toContain('scope') // once
+})
+
+test('a session resumed while the daemon was down is scoped at the first check that reaches it', async ($, on) => {
+  let up = false
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, () => !up, bodies, [], undefined, '0.19.0', () => 'a'.repeat(32))
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  const step = steps($, on)
+  await startLocal($, on, calls, bodies, RESUMED)
+  up = true
+  await $.prompt.submit({ text: 'and the next one', wait: false })
+  expect(calls.slice(0, 3)).toEqual(['route-check', 'ping', 'scope'])
+  expect(bodies[2].items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
+  expect(bodies[2].unread).toBe(true)
+  calls.length = 0
+  await step(1)
+  await $.prompt.submit({ text: 'and another', wait: false })
+  expect(calls).not.toContain('scope')
+})
+
+test('an old daemon is never told unread, nor asked its start or the scope again at each call', async ($, on) => {
+  let up = false
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, () => !up, bodies, [], undefined, '0.18.1') // its ping says no start
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  on('tool.call', () => ({ result: 'ok' }))
+  const step = steps($, on)
+  await startLocal($, on, calls, bodies, RESUMED)
+  up = true
+  await $.prompt.submit({ text: 'and the next one', wait: false })
+  const told = bodies[calls.indexOf('scope')]
+  expect(told.items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
+  expect('unread' in told).toBe(false)
+  calls.length = 0
+  for (let n = 1; n < 4; n++) await step(n)
+  await $.prompt.submit({ text: 'again', wait: false })
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'toolu_1', command: 'cat FAKE-999' })
+  const row = { type: 'tool_result', tool_use_id: 'toolu_1', content: 'paid FAKE-999' }
+  await $.session.append({ door: 'tool-result', message: { role: 'user', content: [row] } }).catch(() => undefined)
+  expect(calls).not.toContain('ping') // only Task 4's version re-ask, every twenty assistant texts shown
+  expect(calls).not.toContain('scope')
+})
+
+test('a daemon restarted between turns is asked the scope again before the next prompt is masked', async ($, on) => {
+  let started = 'a'.repeat(32)
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, false, bodies, [], undefined, '0.19.0', () => started)
+  on('ui.toast', () => ({ value: undefined }))
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  await startLocal($, on, calls, bodies, RESUMED)
+  await $.prompt.submit({ text: 'my key is SECRET-123', wait: false })
+  expect(calls).toEqual(['ping', 'mask']) // the same daemon: no scope
+  started = 'b'.repeat(32) // `latet upgrade`, then the next prompt
+  calls.length = 0
+  bodies.length = 0
+  await $.prompt.submit({ text: 'pay half of it', wait: false })
+  expect(calls).toEqual(['ping', 'scope', 'mask'])
+  expect(bodies[1].items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
+  expect(bodies[1].unread).toBe(true)
+})
+
+test('a daemon restarted during a turn is asked the scope again before the next tool call and result', async ($, on) => {
+  let started = 'a'.repeat(32)
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, false, bodies, [], undefined, '0.19.0', () => started)
+  on('ui.toast', () => ({ value: undefined }))
+  on('tool.call', () => ({ result: 'ok' }))
+  await startLocal($, on, calls, bodies, RESUMED)
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'toolu_1', command: 'cat FAKE-999' })
+  expect(calls).toEqual(['ping', 'rehydrate'])
+  started = 'b'.repeat(32) // restarted while the turn ran
+  calls.length = 0
+  bodies.length = 0
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'toolu_2', command: 'pay FAKE-999' })
+  expect(calls).toEqual(['ping', 'scope', 'rehydrate'])
+  expect(bodies[1].unread).toBe(true)
+  // Restarted again while the tool ran: its result, which a handler of its own masks, waits for the scope too.
+  started = 'c'.repeat(32)
+  calls.length = 0
+  bodies.length = 0
+  const row = { type: 'tool_result', tool_use_id: 'toolu_2', content: 'paid FAKE-999' }
+  await $.session.append({ door: 'tool-result', message: { role: 'user', content: [row] } }).catch(() => undefined)
+  expect(calls).toEqual(['ping', 'scope', 'mask'])
+  expect(bodies[1].unread).toBe(true)
+})
+
+test('a daemon restarted is asked the scope again before a skill prompt and the context are masked', async ($, on) => {
+  // The system prompt, a skill's and the context are read for the values given back too (0.19.0's last step of
+  // masking), by a daemon that knows the session's history: one restarted since is asked the scope first.
+  let started = 'a'.repeat(32)
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, false, bodies, [], undefined, '0.19.0', () => started)
+  on('ui.toast', () => ({ value: undefined }))
+  on('skill.prompt', ($, e) => ({ text: e.text }))
+  on('prompt.context', ($, e) => ({ blocks: e.blocks, instructionFiles: e.instructionFiles }))
+  await startLocal($, on, calls, bodies, RESUMED)
+  started = 'b'.repeat(32)
+  calls.length = 0
+  bodies.length = 0
+  await $.skill.prompt({ skill: 'pay', text: 'pay the invoice SECRET-123' })
+  expect(calls).toEqual(['ping', 'scope', 'mask'])
+  expect(bodies[1]?.unread).toBe(true)
+  started = 'c'.repeat(32)
+  calls.length = 0
+  bodies.length = 0
+  await $.prompt.context({ blocks: [{ name: 'claudeMd', text: 'the key is SECRET-123' }], instructionFiles: [] })
+  expect(calls).toEqual(['ping', 'scope', 'mask'])
+  calls.length = 0
+  await $.skill.prompt({ skill: 'pay', text: 'pay it again' })
+  expect(calls).toEqual(['ping', 'mask']) // the same daemon: no scope
+})
+
+test('a daemon that answers only after the start is asked its version at the first prompt', async ($, on) => {
+  let up = false
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, () => !up, bodies, [], undefined, '0.19.0')
+  on('clock.sleep', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  on('ui.render', () => ({ type: 'Text' }))
+  await startLocal($, on, calls, bodies) // not answering: its version is not known
+  up = true
+  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false })
+  expect(result.text).toBe('my key is FAKE-999')
+  expect(calls.slice(0, 2)).toEqual(['route-check', 'ping']) // the route checked, then the version asked
+  calls.length = 0
+  bodies.length = 0
+  await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { text: 'saved FAKE-999' } })
+  expect(bodies[calls.indexOf('rehydrate')].shown).toBe('assistant')
+})
+
+test('a daemon upgraded during the session is asked its version again', async ($, on) => {
+  let version = '0.18.1'
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, false, bodies, [], undefined, () => version)
+  on('ui.render', () => ({ type: 'Text' }))
+  await startLocal($, on, calls, bodies)
+  version = '0.19.0' // upgraded: the plugin knows the old version still
+  const shown = async (n: number) => {
+    calls.length = 0
+    bodies.length = 0
+    await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: `m${n}`, props: { text: `saved FAKE-999 ${n}` } })
+    return bodies[calls.indexOf('rehydrate')].shown
+  }
+  expect(await shown(0)).toBeUndefined()
+  for (let n = 1; n < 19; n++) await shown(n)
+  expect(calls).not.toContain('ping')
+  expect(await shown(19)).toBe('assistant') // the twentieth asks again first
+  expect(calls).toContain('ping')
+})
+
+test('a tool call whose values the daemon cannot mark is denied', async ($, on) => {
+  bridge(on, [], false, [], [], undefined, '0.19.0')
+  let ran = false
+  on('tool.call', () => {
+    ran = true
+    return { result: 'ok' }
+  })
+  await startLocal($, on)
+  const call = await $.tool.call({ tool: 'Bash', command: 'pay NO-MARK FAKE-999' })
+  expect(ran).toBe(false)
+  expect(call.deny).toContain('Latet could not restore the real values for this tool call')
+})
+
 test('test_plugin_hold_denies_a_leftover: a tool input with a place is denied under hold, naming the tool and the reason', async ($, on) => {
   const calls: string[] = []
   bridge(on, calls)
@@ -192,10 +479,147 @@ test('a tool input of numbers alone is checked too, and held when the daemon hol
 })
 
 test('numberLeaves reads every number of a value but the pinned top-level ones', () => {
+  // eslint-disable-next-line no-loss-of-precision
   expect(numberLeaves({ tool: 'Bash', tool_use_id: 1, a: [1, { b: -0.5 }], c: '9', d: 9007199254740993 }, new Set(['tool_use_id'])))
-    .toEqual([{ text: '1', exact: true }, { text: '-0.5', exact: true }, { text: '9007199254740992', exact: false }])
-  expect(numberLeaves({ x: 0.1234567890123456 })).toEqual([{ text: '0.1234567890123456', exact: false }])
-  expect(numberLeaves({ x: 1e21 })).toEqual([{ text: '1e+21', exact: false }])
+    .toEqual([
+      { path: ['a', 0], text: '1', exact: true },
+      { path: ['a', 1, 'b'], text: '-0.5', exact: true },
+      { path: ['d'], text: '9007199254740992', exact: false },
+    ])
+  // eslint-disable-next-line no-loss-of-precision
+  expect(numberLeaves({ x: 0.1234567890123456 })).toEqual([{ path: ['x'], text: '0.1234567890123456', exact: false }])
+  expect(numberLeaves({ x: 1e21 })).toEqual([{ path: ['x'], text: '1e+21', exact: false }])
+})
+
+// Claude Code's own fields of a tool.call event: never a number of the tool's input (register.ts's PINNED).
+const PINNED = new Set(['tool', 'tool_use_id', 'agentId', 'turnId'])
+
+test('numberLeaves reads every number with its path', () => {
+  // As JavaScript writes each (String(value)): the model's 2145.10 is 2145.1, its 4500.0 is 4500.
+  const call = { tool: 'mcp__pay__invoice', tool_use_id: 't1', amount: 2145.10, lines: [{ qty: 7, price: 4500.0 }, [3]], meta: { 'a.b': -0.5 } }
+  expect(numberLeaves(call, PINNED)).toEqual([
+    { path: ['amount'], text: '2145.1', exact: true },
+    { path: ['lines', 0, 'qty'], text: '7', exact: true },
+    { path: ['lines', 0, 'price'], text: '4500', exact: true },
+    { path: ['lines', 1, 0], text: '3', exact: true },
+    { path: ['meta', 'a.b'], text: '-0.5', exact: true },
+  ])
+})
+
+// With the switch on (`NUMBERS_PUT`, register.ts): the hook's tool.call writes what `numbersPut` gives it, so these
+// read the switch on there.
+test('a number the bridge answers is written at its path', () => {
+  const call = { tool: 'mcp__pay__invoice', tool_use_id: 't1', invoice: 'FAKE-999', amount: 2145.1, lines: [{ qty: 7, price: 2145.1 }] }
+  const leaves = numberLeaves(call, PINNED)
+  const put = numbersPut(call, leaves, ['4500', null, '4500'], true)
+  if ('deny' in put) throw new Error(put.deny)
+  expect(put.call).toEqual({ tool: 'mcp__pay__invoice', tool_use_id: 't1', invoice: 'FAKE-999', amount: 4500, lines: [{ qty: 7, price: 4500 }] })
+  expect(put.filled).toEqual([leaves[0], leaves[2]]) // the places written, with what the model wrote there
+  expect(call.amount).toBe(2145.1) // the call as Claude Code gave it is untouched
+  // A phone's digits, a negative amount, a fraction: each a number, read back equal.
+  const more = { tool: 'Bash', phone: 393136976854, refund: -2145.1, rate: 0.0021451 }
+  const back = numbersPut(more, numberLeaves(more, PINNED), ['393389140233', '-4500.5', '0.0045'], true)
+  expect(back).toEqual({ call: { tool: 'Bash', phone: 393389140233, refund: -4500.5, rate: 0.0045 }, filled: numberLeaves(more, PINNED) })
+  // Compared as numbers: JavaScript writes 0.00000045 as 4.5e-7, and 4500.50 as 4500.5, each equal to the answer.
+  const small = { tool: 'Bash', rate: 0.0021451, total: 2145.1 }
+  expect(numbersPut(small, numberLeaves(small, PINNED), ['0.00000045', '4500.50'], true))
+    .toEqual({ call: { tool: 'Bash', rate: 4.5e-7, total: 4500.5 }, filled: numberLeaves(small, PINNED) })
+})
+
+test('a number that does not read back equal denies the call', () => {
+  const call = { tool: 'Bash', tool_use_id: 't1', amount: 2145.1, port: 8080 }
+  const leaves = numberLeaves(call, PINNED)
+  const denied = 'Latet did not run this call to the tool Bash: a number in its input could not be written as its real value exactly.'
+  // Past 2^53, more digits than a double holds, no plain number (an exponent, a separator, a sign of its own), no text.
+  for (const answer of ['9007199254740993', '0.10000000000000001', '4500.0000000000000001', '4.5e3', '4,500', '+4500', '04500', '', 'NaN', 4500, true]) {
+    const put = numbersPut(call, leaves, [answer, null], true)
+    expect(put).toEqual({ deny: denied })
+    expect(JSON.stringify(put)).not.toContain('2145')
+  }
+  // An answer that is no list of one entry for each number: denied, never a number put back by guess.
+  for (const answered of ['4500', ['4500'], ['4500', null, null], { 0: '4500' }, null]) {
+    expect(numbersPut(call, leaves, answered, true)).toEqual({ deny: denied })
+  }
+  // A number the hook did not send as the model's digits (rounded by the JSON reader) is never written, even as a
+  // value a double holds.
+  // eslint-disable-next-line no-loss-of-precision
+  const card = { tool: 'Bash', card: 6011555544443333111 }
+  expect(numbersPut(card, numberLeaves(card, PINNED), ['6011000990139424'], true)).toEqual({ deny: denied })
+  // A tool's name of another shape is never repeated.
+  expect(numbersPut({ tool: 'x y', amount: 2145.1 }, numberLeaves({ tool: 'x y', amount: 2145.1 }, PINNED), ['1e3'], true))
+    .toEqual({ deny: 'Latet did not run this call to a tool: a number in its input could not be written as its real value exactly.' })
+})
+
+test('two numbers are one only where both read as numbers', () => {
+  // The read-back of a number written (numbersPut): equal as numbers, whatever JavaScript or the daemon wrote.
+  expect(sameNumber('4500', '4500.0')).toBe(true)
+  expect(sameNumber('4.5e3', '4500')).toBe(true)
+  expect(sameNumber('4.5e-7', '0.00000045')).toBe(true)
+  expect(sameNumber('-0', '0')).toBe(true)
+  expect(sameNumber('4500', '4500.05')).toBe(false)
+  // Two texts that read as no number are never one: the read-back fails closed.
+  for (const text of ['NaN', 'Infinity', '4,500', '', '1e999']) expect(sameNumber(text, text)).toBe(false)
+})
+
+test('the bridges null leaves the fake', () => {
+  const call = { tool: 'Bash', amount: 2145.1, port: 8080 }
+  const leaves = numberLeaves(call, PINNED)
+  expect(numbersPut(call, leaves, [null, null], true)).toEqual({ call, filled: [] })
+  // A daemon before 0.19.0 answers no numbers at all: none is written.
+  expect(numbersPut(call, leaves, undefined, true)).toEqual({ call, filled: [] })
+})
+
+test('no number is written', async ($, on) => {
+  // With the switch off, what the daemon answers is never written.
+  const call = { tool: 'Bash', amount: 2145.1 }
+  expect(numbersPut(call, numberLeaves(call, PINNED), ['4500'], false)).toEqual({ call, filled: [] })
+  // Nor where the daemon was not told the calls put numbers back: one before 0.19.0, which is told nothing (the
+  // switch on since Task 15; after the net stopped, `after the net stopped no number is put back`).
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, false, bodies, [], undefined, '0.18.1')
+  let ran: Record<string, unknown> = {}
+  on('tool.call', ($, e) => {
+    ran = e
+    return { result: 'ok' }
+  })
+  await startLocal($, on, calls, bodies)
+  const result = await $.tool.call({ tool: 'Bash', command: 'pay FAKE-999', amount: 2145.1 } as never)
+  expect(result.deny).toBeUndefined()
+  const sent = bodies[calls.indexOf('rehydrate')]!
+  expect(sent.numbers).toEqual(['2145.1'])
+  expect('numbers_back' in sent).toBe(false)
+  expect(ran.command).toBe('pay SECRET-123')
+  expect(ran.amount).toBe(2145.1) // the 4500 it answered unasked is not written
+})
+
+test('an old daemon gets no numbers_back', async ($, on) => {
+  let version = '0.18.1'
+  const calls: string[] = []
+  const bodies: Record<string, unknown>[] = []
+  bridge(on, calls, false, bodies, [], undefined, () => version)
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  on('tool.call', () => ({ result: 'ok' }))
+  on('ui.render', () => ({ type: 'Text' }))
+  const asked = async () => {
+    calls.length = 0
+    bodies.length = 0
+    await $.prompt.submit({ text: 'pay SECRET-123', wait: false, origin: { kind: 'composer' } })
+    await $.tool.call({ tool: 'Bash', command: 'pay FAKE-999', amount: 2145.1 } as never)
+    // A text not shown before: one shown is drawn again from the plugin's cache, never asked again.
+    const text = `my FAKE-999 in ${version}`
+    await $.ui.render({ surface: 'terminal', component: 'UserMessage', requestId: `m-${version}`, props: { text, origin: { kind: 'composer' }, isExpanded: false } })
+    return calls.map((path, i) => [path, bodies[i] ?? {}] as const).filter(([path]) => path === 'mask' || path === 'rehydrate')
+  }
+  await startLocal($, on, calls, bodies)
+  const old = await asked()
+  expect(old.map(([path]) => path)).toEqual(['mask', 'rehydrate', 'rehydrate'])
+  expect(old.every(([, body]) => !('numbers_back' in body))).toBe(true) // an older daemon could refuse the key
+  version = '0.19.0'
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true }) // a new session asks its version
+  const told = await asked()
+  // Each mask and each tool call's input say it (the switch on); a text restored for the screen holds no call.
+  expect(told.map(([path, body]) => [path, body.numbers_back])).toEqual([['mask', true], ['rehydrate', true], ['rehydrate', undefined]])
 })
 
 test('under report a tool input with a place runs, restored as before', async ($, on) => {
@@ -298,7 +722,11 @@ test('a conversation that began before Latet is told to start again', async ($, 
   const bodies: Record<string, unknown>[] = []
   bridge(on, [], false, bodies)
   mock.clock(on)
-  on('ui.toast', () => ({ value: undefined }))
+  const toasts: string[] = []
+  on('ui.toast', ($, e) => {
+    toasts.push(String(e.text))
+    return { value: undefined }
+  })
   const old = [
     { role: 'user', content: [{ type: 'text', text: 'the db password is LEAK-1' }] },
     { role: 'assistant', content: [{ type: 'text', text: 'noted' }] },
@@ -312,6 +740,8 @@ test('a conversation that began before Latet is told to start again', async ($, 
   while (step.done !== true) step = await stream.next()
   expect(step.value.answer).toContain('/clear')
   expect(step.value.answer).toContain('already held values in clear')
+  // The notice names the two causes, a conversation older than Latet and one moved to another base URL.
+  expect(toasts.join(' ')).toContain('began before Latet was on, or moved to another base URL')
   const check = bodies.find((b) => Array.isArray(b.slots) && 'history' in b)
   expect(check?.history).toBe(2) // the two messages before the last one
 })
@@ -453,7 +883,7 @@ function liveBridge(on, decide: 'approve' | 'reject', calls: string[] = [], view
     calls.push(path)
     const body = e.init?.body ? JSON.parse(e.init.body) : {}
     let reply: unknown = { pending: 'b1', viewers, ...(path === 'mask' ? extra : {}) } // who decides: said by `mask` alone
-    if (path === 'ping') reply = { ok: true, version: '0.18.2' }
+    if (path === 'ping') reply = { ok: true, version: '0.19.0' }
     if (path === 'route-check') reply = { ok: true, reason: null, toast: null }
     if (path === 'instructions') reply = { findings: [] }
     if (path === 'approvals/wait') {
@@ -737,7 +1167,7 @@ test('an image result is refused when the daemon cannot mask it', async ($, on) 
   on('http.fetch', ($, e) => {
     if (down) return { deny: 'connection refused' }
     const path = e.url.split('/_latet/engine/v1/')[1]
-    if (path === 'ping') return { value: { status: 200, ok: true, headers: {}, text: '{"version":"0.18.2"}' } }
+    if (path === 'ping') return { value: { status: 200, ok: true, headers: {}, text: '{"version":"0.19.0"}' } }
     if (path === 'route-check') return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
     if (path === 'instructions') return { value: { status: 200, ok: true, headers: {}, text: '{"findings":[]}' } }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ items: [], restored: 0 }) } }
@@ -872,7 +1302,7 @@ function checking(on, status: number, calls: string[] = []) {
     calls.push(path)
     const body = e.init?.body ? JSON.parse(e.init.body) : {}
     if (path === 'route-check') return { value: { status, ok: status < 300, headers: {}, text: '{"error":"no"}' } }
-    let reply: unknown = { ok: true, version: '0.18.2', findings: [] }
+    let reply: unknown = { ok: true, version: '0.19.0', findings: [] }
     if (path === 'mask') reply = { items: body.items.map((i) => ({ text: i.text.replaceAll('SECRET-123', 'FAKE-999'), count: 1 })) }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(reply) } }
   })
@@ -1046,4 +1476,351 @@ test('a row appended while the session starts waits for its route and is masked,
   await row
   expect(JSON.stringify(appended)).toContain('hook context FAKE-999')
   expect(JSON.stringify(appended)).not.toContain('withheld by Latet')
+})
+
+// --- 0.19.0's Task 15: the net, and the switch -----------------------------------------------------------------------
+//
+// The hook writes the value of a number the daemon puts back in a tool call's input (`NUMBERS_PUT`), and keeps, by the
+// call's tool_use id, the places it wrote and what the model wrote there. At each step of a turn, each copy of the call
+// still in the history must hold the model's number at each of them: one that holds another would send the value the
+// tool got, and the request stops (design section 6, "The plugin").
+
+const PAY = 'mcp__invoices__pay'
+const PAY_ID = 'toolu_01PayPayPay'
+
+/** The history Claude Code sends back after the pay call: the call's input as it holds it (`input`), and its result. */
+function paid(input: Record<string, unknown>, id = PAY_ID) {
+  return [
+    { role: 'user', content: [{ type: 'text', text: 'Pay the invoice.' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'Paying it.' }, { type: 'tool_use', id, name: PAY, input }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'The amount paid is the invoice\'s.' }] },
+  ]
+}
+
+test('apiSlots reads a tool calls numbers by their paths, as the model wrote them', () => {
+  const slots = apiSlots(paid({ amount: 2145.10, lines: [{ qty: 7 }], note: 'FAKE-999' }))
+  expect(slots.filter((slot) => slot.kind === 'tool_input')).toEqual([
+    { text: 'FAKE-999', kind: 'tool_input', from_model: true },
+    { text: '2145.1', kind: 'tool_input', from_model: true },
+    { text: '7', kind: 'tool_input', from_model: true },
+  ])
+})
+
+test('callsChanged reads each copy of a call by the places the hook wrote, as numbers', () => {
+  const put = new Map([[PAY_ID, [{ path: ['amount'], written: '2145.1' }]]])
+  // The model's number, however JavaScript holds it: passes.
+  for (const amount of [2145.1, 2145.10]) expect(callsChanged(paid({ amount }), put)).toEqual([])
+  // An integral amount: the model's 2145.00 is 2145, which the hook keeps so.
+  const whole = new Map([[PAY_ID, [{ path: ['amount'], written: '2145' }]]])
+  for (const amount of [2145, 2145.0, 2145.00]) expect(callsChanged(paid({ amount }), whole)).toEqual([])
+  // Another number (the value the tool got, as JavaScript writes it, or one the model did not write, its decimals
+  // alone apart), a string, an object, or nothing: changed.
+  for (const amount of [4500, 4500.05, 2145, 2145.13, -2145.1, '4500', '2145.1', { value: 2145.1 }, null]) {
+    expect(callsChanged(paid({ amount }), put)).toEqual([PAY_ID])
+  }
+  expect(callsChanged(paid({}), put)).toEqual([PAY_ID])
+  expect(callsChanged(paid({ amount: 4500 }), whole)).toEqual([PAY_ID])
+  // One copy holding another number is enough, wherever it is.
+  expect(callsChanged([...paid({ amount: 2145.1 }), ...paid({ amount: 4500 })], put)).toEqual([PAY_ID])
+  // A call no longer in the history is none, nor one the hook never wrote in.
+  expect(callsChanged([{ role: 'user', content: 'Summary: the invoice was paid.' }], put)).toEqual([])
+  expect(callsChanged(paid({ amount: 4500 }, 'toolu_other'), put)).toEqual([])
+  // A place the hook never wrote (the model's own limit) is never read, whatever it holds.
+  const nested = new Map([[PAY_ID, [{ path: ['lines', 0, 'price'], written: '2145.1' }]]])
+  expect(callsChanged(paid({ limit: 20, lines: [{ price: 2145.1, qty: 7 }] }), nested)).toEqual([])
+  expect(callsChanged(paid({ limit: 2000, lines: [{ price: 4500, qty: 7 }] }), nested)).toEqual([PAY_ID])
+  expect(callsChanged(paid({ limit: 2000, lines: [2145.1] }), nested)).toEqual([PAY_ID])
+})
+
+type Net = {
+  calls: string[]
+  bodies: Record<string, unknown>[]
+  toasts: string[]
+  ran: Record<string, unknown>[]
+  history: unknown[]
+  sent: () => number
+}
+
+/** A session of a 0.19.0 daemon (the kit's bridge, which puts 2145.1 and 2145 back as 4500), its tools recorded as
+ * they ran, its toasts, and its history (`history`), which Claude Code reads for each step of a turn. */
+async function netted($: Engine, on: On): Promise<Net> {
+  const net: Net = { calls: [], bodies: [], toasts: [], ran: [], history: [], sent: () => sent }
+  let sent = 0
+  bridge(on, net.calls, false, net.bodies, [], undefined, '0.19.0')
+  mock.clock(on)
+  on('ui.toast', ($, e) => {
+    net.toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('tool.call', ($, e) => {
+    net.ran.push(e)
+    return { result: 'ok' }
+  })
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  on('turn.step', async function* ($, e) {
+    sent += 1
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await startLocal($, on, net.calls, net.bodies, net.history)
+  return net
+}
+
+/** One step of a turn, as Claude Code asks it of the model: what it answered (the model's, or Latet's words). */
+async function stepped($: Engine, n = 0): Promise<{ answer: string }> {
+  const stream = $.turn.step({ turnId: `t${n}`, index: 0, model: 'claude-test', messageCount: 3 })
+  let step = await stream.next()
+  while (step.done !== true) step = await stream.next()
+  return step.value
+}
+
+/** Whether a text names a number of the invoice's: its fake, or its value. */
+const names = (text: string) => /2145|4500/.test(text)
+
+test('one call gets a number put back, a string restored and a key renamed', async ($, on) => {
+  // The hook's wiring with the switch on (Task 13's review, M1): the numbers first, at the places the model wrote them,
+  // then the strings and the keys, which move those places.
+  const net = await netted($, on)
+  await $.tool.call({ tool: 'Bash', tool_use_id: PAY_ID, command: 'pay FAKE-999', amount: 2145.1, lines: { 'FAKE-999': 2145.1 } } as never)
+  const sent = net.bodies[net.calls.indexOf('rehydrate')]!
+  expect(sent.numbers).toEqual(['2145.1', '2145.1'])
+  expect(sent.numbers_back).toBe(true) // a daemon of 0.19.0 is told the calls put numbers back
+  expect(net.ran).toHaveLength(1)
+  expect(net.ran[0]).toMatchObject({ command: 'pay SECRET-123', amount: 4500 })
+  expect(net.ran[0]!.lines).toEqual({ 'SECRET-123': 4500 }) // the number put back where the key it is under was renamed
+})
+
+test('a call no longer in the history passes', async ($, on) => {
+  const net = await netted($, on)
+  await $.tool.call({ tool: PAY, tool_use_id: PAY_ID, amount: 2145.1 } as never)
+  expect(net.ran[0]!.amount).toBe(4500) // the hook wrote the value for the tool
+  net.history.push(...paid({ amount: 2145.1 })) // the history holds the number the model wrote
+  expect((await stepped($, 1)).answer).toBe('ok')
+  // A compaction: the call is gone, its summary in its place.
+  net.history.splice(0, net.history.length, { role: 'user', content: [{ type: 'text', text: 'Summary: the invoice was paid.' }] })
+  net.calls.length = 0
+  expect((await stepped($, 2)).answer).toBe('ok')
+  expect(net.sent()).toBe(2)
+  expect(net.calls).toContain('verify')
+  await $.tool.call({ tool: PAY, tool_use_id: 'toolu_02PayPayPay', amount: 2145.1 } as never)
+  expect(net.ran[1]!.amount).toBe(4500) // and the calls put numbers back as before
+})
+
+test('a call that holds another number stops the request and says /clear', async ($, on) => {
+  const net = await netted($, on)
+  await $.tool.call({ tool: PAY, tool_use_id: PAY_ID, amount: 2145.1 } as never)
+  expect(net.ran[0]!.amount).toBe(4500)
+  // The history's copy of the call holds the value the tool got (as JavaScript writes it), or a string of it, or
+  // nothing at the place the hook wrote: each would send it, and the request stops before it leaves.
+  for (const input of [{ amount: 4500 }, { amount: '4500' }, {}]) {
+    net.history.splice(0, net.history.length, ...paid(input))
+    net.calls.length = 0
+    net.toasts.length = 0
+    const step = await stepped($)
+    expect(net.sent()).toBe(0)
+    expect(net.calls).not.toContain('verify') // nothing of it sent anywhere, the daemon's check included
+    expect(step.answer).toContain('Latet stopped this request before it left your machine')
+    expect(step.answer).toContain('/clear')
+    expect(net.toasts.join(' ')).toContain('/clear')
+    expect(names(step.answer) || names(net.toasts.join(' '))).toBe(false) // no number of it, fake or value
+  }
+})
+
+test('after the net stopped no number is put back', async ($, on) => {
+  const net = await netted($, on)
+  await $.tool.call({ tool: PAY, tool_use_id: PAY_ID, amount: 2145.1 } as never)
+  net.history.push(...paid({ amount: 4500 }))
+  expect((await stepped($)).answer).toContain('/clear')
+  net.calls.length = 0
+  net.bodies.length = 0
+  await $.prompt.submit({ text: 'pay SECRET-123 again', wait: false, origin: { kind: 'composer' } })
+  await $.tool.call({ tool: PAY, tool_use_id: 'toolu_02PayPayPay', amount: 2145.1 } as never)
+  expect(net.ran[1]!.amount).toBe(2145.1) // the daemon's 4500 is not written
+  const told = net.calls.map((path, i) => [path, net.bodies[i]?.numbers_back] as const)
+  expect(told.filter(([path]) => path === 'mask' || path === 'rehydrate')).toEqual([['mask', false], ['rehydrate', false]])
+  // The rest of the session: the call stays in its history, and every step stops.
+  expect((await stepped($, 2)).answer).toContain('/clear')
+  expect(net.sent()).toBe(0)
+  // A new session puts numbers back again, and its net still knows the call: its history holding it stops.
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: PAY, tool_use_id: 'toolu_03PayPayPay', amount: 2145.1 } as never)
+  expect(net.ran[2]!.amount).toBe(4500)
+  expect((await stepped($, 3)).answer).toContain('/clear')
+})
+
+test('a models own limit of 2000 is never compared with a value', async ($, on) => {
+  const net = await netted($, on)
+  await $.tool.call({ tool: PAY, tool_use_id: PAY_ID, amount: 2145.1, limit: 2000 } as never)
+  expect(net.ran[0]).toMatchObject({ amount: 4500, limit: 2000 }) // the daemon answered null for 2000: left
+  net.history.push(...paid({ amount: 2145.1, limit: 2000 }))
+  expect((await stepped($, 1)).answer).toBe('ok')
+  // A place the hook never wrote is never read, whatever the history holds there.
+  net.history.splice(0, net.history.length, ...paid({ amount: 2145.1, limit: 4500 }))
+  expect((await stepped($, 2)).answer).toBe('ok')
+  expect(net.sent()).toBe(2)
+})
+
+test('an integral amount put back is told from the models number in the history', async ($, on) => {
+  // The model's 2145.00 (the fake of 4500.00) is 2145 in JavaScript, and the value the hook writes is 4500: the
+  // history holding the model's 2145 passes, one holding 4500 stops.
+  const net = await netted($, on)
+  await $.tool.call({ tool: PAY, tool_use_id: PAY_ID, amount: 2145 } as never)
+  expect(net.ran[0]!.amount).toBe(4500)
+  net.history.push(...paid({ amount: 2145.00 }))
+  expect((await stepped($, 1)).answer).toBe('ok')
+  net.history.splice(0, net.history.length, ...paid({ amount: 4500.00 }))
+  expect((await stepped($, 2)).answer).toContain('/clear')
+  expect(net.sent()).toBe(1)
+})
+
+test('a call the net has no room to keep gets no number put back', async ($, on) => {
+  // The net never drops a call it knows: once it holds 2000 (the bound of the plugin's maps), the daemon is told no
+  // number is put back in another, and the call keeps the model's. A tool's result is masked as the calls are told
+  // (Task 15's review, I1): one masked as if they put numbers back would hide an amount no call can give back.
+  const net = await netted($, on)
+  for (let n = 0; n < 2000; n++) await $.tool.call({ tool: PAY, tool_use_id: `toolu_${n}`, amount: 2145.1 } as never)
+  expect(net.ran.every((call) => call.amount === 4500)).toBe(true)
+  net.calls.length = 0
+  net.bodies.length = 0
+  const row = { type: 'tool_result', tool_use_id: 'toolu_result', content: 'Refund of SECRET-123 sent.' }
+  await $.session.append({ door: 'tool-result', message: { role: 'user', content: [row] } } as never)
+  await $.tool.call({ tool: PAY, tool_use_id: 'toolu_past', amount: 2145.1 } as never)
+  expect(net.ran[2000]!.amount).toBe(2145.1)
+  const told = net.calls.map((path, i) => [path, net.bodies[i]?.numbers_back] as const)
+  expect(told.filter(([path]) => path === 'mask' || path === 'rehydrate')).toEqual([['mask', false], ['rehydrate', false]])
+  // The first call is still known: a history whose copy of it holds the value stops.
+  net.history.push(...paid({ amount: 4500 }, 'toolu_0'))
+  expect((await stepped($)).answer).toContain('/clear')
+})
+
+// A stop's words are the turn's text (side fix S1). Claude Code shows and records what a step streams, never its
+// result's `answer`, which only the hooks above read: a stop that only returned its words left the person Claude Code's
+// "No response requested.", and a `claude -p` run printed nothing and exited 0. Each stop streams its words, as they
+// were, as one text block, and returns them as its answer.
+
+/** A step run to its end as Claude Code runs it: what it streamed (what the person sees, what a `claude -p` run prints
+ * and the transcript keeps) and its result's answer (what the hooks above read). */
+async function streamed(stream: { next(): Promise<IteratorResult<TurnStepChunk, TurnStepResult>> }) {
+  const chunks: TurnStepChunk[] = []
+  let step = await stream.next()
+  while (step.done !== true) {
+    chunks.push(step.value)
+    step = await stream.next()
+  }
+  return { chunks, answer: step.value.answer }
+}
+
+/** What a stop with these words streams and answers. */
+function stoppedWith(words: string) {
+  return { chunks: [{ kind: 'text', index: 0, text: words }], answer: words }
+}
+
+const step = (turnId: string) => ({ turnId, index: 0, model: 'claude-test', messageCount: 1 })
+
+test('a stop for a route around Latet is the turns text', async ($, on) => {
+  bridge(on, [], false, [], [], { ok: false, reason: 'Claude Code sends its requests to api.anthropic.com directly', toast: null })
+  on('ui.toast', () => ({ value: undefined }))
+  session(on, { LATET_BRIDGE_URL: 'http://127.0.0.1:5283' })
+  on('turn.step', async function* ($, e) {
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await $.session.start({ cwd: '/work', surface: null, isInteractive: false })
+  expect(await streamed($.turn.step(step('t-route')))).toEqual(
+    stoppedWith('Latet did not send this request: Claude Code sends its requests to api.anthropic.com directly.'),
+  )
+})
+
+test('a stop for a value in clear is the turns text', async ($, on) => {
+  bridge(on)
+  mock.clock(on)
+  on('ui.toast', () => ({ value: undefined }))
+  let sent = false
+  on('turn.step', async function* ($, e) {
+    sent = true
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await startLocal($, on, [], [], [{ role: 'user', content: [{ type: 'text', text: 'password LEAK-1' }] }])
+  expect(await streamed($.turn.step(step('t-leak')))).toEqual(stoppedWith(
+    'Latet stopped this request before it left your machine: PASSWORD (tool result) would have been sent in clear. ' +
+      'Nothing was sent. Run `latet dashboard` to see where it was, and `latet doctor` to see why it was not masked.',
+  ))
+  expect(sent).toBe(false)
+})
+
+test('a stop for a conversation from before Latet is the turns text', async ($, on) => {
+  bridge(on)
+  mock.clock(on)
+  on('ui.toast', () => ({ value: undefined }))
+  on('turn.step', async function* ($, e) {
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await startLocal($, on, [], [], [
+    { role: 'user', content: [{ type: 'text', text: 'the db password is LEAK-1' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'noted' }] },
+    { role: 'user', content: [{ type: 'text', text: 'hello again' }] },
+  ])
+  expect(await streamed($.turn.step({ ...step('t-old'), messageCount: 3 }))).toEqual(stoppedWith(
+    'Latet stopped this request before it left your machine: this conversation already held values in clear before ' +
+      'Latet checked it (PASSWORD (tool result)). It began before Latet was on, or was resumed from then or with ' +
+      'another base URL, and every request sends that history again. Start a new conversation with /clear: from ' +
+      'there everything is masked as it comes in. Nothing was sent.',
+  ))
+})
+
+test('a stop of the net is the turns text', async ($, on) => {
+  const net = await netted($, on)
+  await $.tool.call({ tool: PAY, tool_use_id: PAY_ID, amount: 2145.1 } as never)
+  net.history.push(...paid({ amount: 4500 }))
+  const stopped = await streamed($.turn.step({ ...step('t-net'), messageCount: 3 }))
+  expect(stopped).toEqual(stoppedWith(
+    'Latet stopped this request before it left your machine: a tool call in this conversation no longer holds the ' +
+      'number the model wrote, where Latet gave the tool its real value, and every request sends that call again. ' +
+      'Start a new conversation with /clear. Nothing was sent, and Latet puts no number back in a tool call for the ' +
+      'rest of this session.',
+  ))
+  expect(names(JSON.stringify(stopped))).toBe(false)
+  expect(net.sent()).toBe(0)
+})
+
+test('a stop for a daemon that did not answer is the turns text', async ($, on) => {
+  let down = false
+  bridge(on, [], () => down)
+  mock.clock(on)
+  on('ui.toast', () => ({ value: undefined }))
+  let sent = false
+  on('turn.step', async function* ($, e) {
+    sent = true
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await startLocal($, on)
+  down = true
+  expect(await streamed($.turn.step(step('t-down')))).toEqual(stoppedWith(
+    'Latet could not check this request (the local daemon did not answer, or failed on it), so it was not sent. Run ' +
+      '`latet doctor`.',
+  ))
+  expect(sent).toBe(false)
+})
+
+test('a step that passes streams the models text as it came, and nothing of Latets', async ($, on) => {
+  bridge(on)
+  mock.clock(on)
+  on('turn.step', async function* ($, e) {
+    yield { kind: 'text', index: 0, text: 'hello' }
+    return { turnId: e.turnId, index: e.index, answer: 'hello', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await startLocal($, on)
+  expect(await streamed($.turn.step(step('t-pass')))).toEqual({ chunks: [{ kind: 'text', index: 0, text: 'hello' }], answer: 'hello' })
+})
+
+test('a model stream that fails beneath Latet gets no words of a stop after it', async ($, on) => {
+  // The request went out (the check passed): what failed is the model's stream, and Latet's words would say wrongly
+  // that nothing was sent, after the model's text. The handler streams nothing; its answer is for the hooks above.
+  bridge(on)
+  mock.clock(on)
+  on('turn.step', async function* () {
+    yield { kind: 'text', index: 0, text: 'hel' }
+    throw new Error('the stream broke')
+  })
+  await startLocal($, on)
+  const { chunks } = await streamed($.turn.step(step('t-broke')))
+  expect(chunks).toEqual([{ kind: 'text', index: 0, text: 'hel' }])
 })

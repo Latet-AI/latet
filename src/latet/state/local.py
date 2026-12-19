@@ -35,7 +35,7 @@ from latet.config import (
     write_settings_file,
 )
 from latet.engine.detectors.terms import TERM_LONGEST
-from latet.engine.pipeline import LRU, Session
+from latet.engine.pipeline import KNOWN_LINES, LRU, ForgottenLately, Session
 from latet.fileio import own_file  # the list below is read by it; ``projects`` reads a project's file by it
 from latet.logline import described
 from latet.protection import SETTINGS_REVISION, move_to_ask, moves_a_value
@@ -76,13 +76,20 @@ class LocalJobLock:
 
 class LocalConversations:
     """The conversations of this process, as the engine kept them: the last 10,000, each the one object its requests
-    change; what the model wrote, by its restored form; the conversation of each Responses API id."""
+    change; what the model wrote, by its restored form, with the ids restored in it; the known lines, each with the ids
+    restored in it (0.19.0's Task 8); the texts the verifier knows the model wrote; the conversation of each Responses
+    API id."""
 
     def __init__(self, reverse: int = 50_000) -> None:
         self._sessions: LRU[str, Session] = LRU(10_000)
         self._lock = threading.Lock()  # one thread at a time looks a conversation up and makes it when it is new
         self._reverse: LRU[bytes, str] = LRU(reverse)
+        self._ids: LRU[bytes, tuple[str, ...]] = LRU(reverse)
+        self._lines: LRU[bytes, tuple[str, ...]] = LRU(KNOWN_LINES)
+        self._written: LRU[bytes, bool] = LRU(reverse)
         self._responses: LRU[str, str] = LRU(50_000)
+        # The entries forgotten lately, which the engines over these conversations read (``Engine.forgotten_lately``).
+        self.forgotten_lately = ForgottenLately()
 
     def session(self, key: str) -> Session:
         # In one step: two threads asking for the same new conversation at once (the engine's and the bridge's, at
@@ -94,8 +101,29 @@ class LocalConversations:
                 self._sessions.put(key, found)
             return found
 
-    def update(self, session: Session, shown: Iterable[str] = ()) -> None:
+    def update(self, session: Session, shown: Iterable[str] = (), typed: Iterable[str] = ()) -> None:
         """Nothing to write: the object every request of the conversation changes is the one kept."""
+
+    def forgotten(self, entity_ids: Iterable[str]) -> None:
+        """Entries forgotten (a Forget of yours): out of the ids each conversation holds as typed in clear by the person
+        (``Session.typed``), so that nothing is kept of them (``latet.server.live.ValkeyConversations.forgotten``'s, on
+        a computer); and nothing kept of their values (the owner's decision 10.3): every text of the model whose ids
+        name one goes, whole, with its ids, and every known line that names one (0.19.0's Task 8). The others they named
+        lose that help: those texts are masked anew when sent back, and those lines read as any other."""
+        gone = frozenset(entity_ids)
+        if not gone:
+            return
+        self.forgotten_lately.add(gone)  # first: a text of the model remembered after this names none of them
+        for session in self._sessions.values():
+            if not gone.isdisjoint(session.typed):
+                session.typed = session.typed - gone  # replaced whole, never changed in place
+
+        def named(ids: tuple[str, ...]) -> bool:
+            return not gone.isdisjoint(ids)
+
+        for key in self._ids.drop_if(named):
+            self._reverse.discard(key)
+        self._lines.discard_if(named)
 
     def sessions(self) -> list[Session]:
         return self._sessions.values()
@@ -105,6 +133,25 @@ class LocalConversations:
 
     def recall(self, key: bytes) -> str | None:
         return self._reverse.get(key)
+
+    def remember_ids(self, key: bytes, ids: tuple[str, ...]) -> None:
+        self._ids.put(key, ids)
+
+    def recall_ids(self, key: bytes) -> tuple[str, ...]:
+        return self._ids.get(key) or ()
+
+    def remember_lines(self, lines: Sequence[tuple[bytes, tuple[str, ...]]]) -> None:
+        for key, ids in lines:
+            self._lines.put(key, ids)
+
+    def recall_lines(self, keys: Sequence[bytes]) -> list[tuple[str, ...] | None]:
+        return [self._lines.get(key) for key in keys]
+
+    def remember_written(self, key: bytes) -> None:
+        self._written.put(key, True)
+
+    def recall_written(self, key: bytes) -> bool:
+        return self._written.get(key) is not None
 
     def name(self, response_id: str, key: str) -> None:
         self._responses.put(response_id, key)
@@ -134,6 +181,7 @@ class LocalGiven:
 
     def __init__(self, texts: int = 50_000, blocks: int = 200_000) -> None:
         self._masked: LRU[bytes, Left] = LRU(texts)
+        # By conversation and the verifier's key, which names the block and the provider it left to (``Verifier.sent``).
         self._checked: LRU[tuple[str, bytes], bool] = LRU(blocks)
 
     def masked(self, key: bytes) -> Left | None:

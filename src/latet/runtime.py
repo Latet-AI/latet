@@ -11,7 +11,7 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1524,23 +1524,71 @@ class Runtime:
             self.mediator.vision.start()
 
     def forget(self, entity_id: str) -> Entity | None:
-        """Remove a value from the vault (and so from the dashboard's history)."""
+        """Remove a value from the vault (and so from the dashboard's history): from memory and the store together,
+        no mark of it checked, written or held in between (``Vault.forgetting``); a computer's upgrade copies after
+        (``_forget_stored``); the marks' automata compiled again once the runtime's lock is let go of."""
         with self._lock:
-            entity = self.built.vault.forget(entity_id)
+            vault = self.built.vault
+            copies = None
+            with vault.forgetting(then_compile=False):
+                entity = vault.forget(entity_id)
+                if entity is not None:
+                    copies = self._forget_stored([entity_id], one=True)
             if entity is not None:
-                self.store.forget_entity(entity_id)
                 self.built.engine.rules_changed()  # cached masked blocks may hold its surrogate
-            return entity
+                self._forget_typed([entity_id])
+            if copies is not None:
+                copies()
+        vault.compile_marks()  # its parts that held the value's terms: a save does not wait for them
+        return entity
 
     def forget_all(self, entity_ids: Iterable[str]) -> list[Entity]:
         """Remove values from the vault at once: the store asked once for all of them (a computer's upgrade copies
-        opened once each), the masked blocks cached dropped once."""
+        opened once each), the masked blocks cached dropped once; no mark of them checked, written or held in between
+        (``Vault.forgetting``); a computer's upgrade copies after (``_forget_stored``); the marks' automata compiled
+        again once the runtime's lock is let go of."""
         with self._lock:
-            gone = [entity for entity_id in entity_ids if (entity := self.built.vault.forget(entity_id)) is not None]
+            vault = self.built.vault
+            copies = None
+            with vault.forgetting(then_compile=False):
+                gone = [entity for entity_id in entity_ids if (entity := vault.forget(entity_id)) is not None]
+                if gone:
+                    copies = self._forget_stored([entity.id for entity in gone])
             if gone:
-                self.store.forget_entities([entity.id for entity in gone])
                 self.built.engine.rules_changed()  # cached masked blocks may hold their surrogates
-            return gone
+                self._forget_typed([entity.id for entity in gone])
+            if copies is not None:
+                copies()
+        vault.compile_marks()  # their parts that held the values' terms: a save does not wait for them
+        return gone
+
+    def _forget_typed(self, ids: list[str]) -> None:
+        """Forgotten entries out of the ids the conversations this process holds say the person typed in clear
+        (``Session.typed``) and out of what the last step of masking read of them (``Engine.forgotten``): nothing is
+        kept after a Forget (a computer's ``LocalConversations.forgotten``; a server's are dropped where its spaces hear
+        of the Forget)."""
+        engine = self.built.engine
+        engine.forgotten(ids)
+        forgotten = getattr(engine.conversations, "forgotten", None)
+        if forgotten is not None:
+            forgotten(ids)
+
+    def _forget_stored(self, ids: list[str], *, one: bool = False) -> Callable[[], None] | None:
+        """The store's part of a Forget of ``ids`` (``one``: of a value, ``forget_entity``), done inside the vault's
+        marks' lock (``Vault.forgetting``); and, of a computer's vault, its upgrade copies' part, returned to be done
+        after it: a copy another process holds is waited for seconds, and an answer that gives a value back waits for
+        its mark (``Mediator.marked_off_loop``), never for the copies, which no mark is written to."""
+        from latet.storage.db import Store
+
+        store = self.store
+        if isinstance(store, Store):
+            store.forget_entities(ids, copies=False)
+            return functools.partial(store.forget_in_copies, ids)
+        if one:
+            store.forget_entity(ids[0])
+        else:
+            store.forget_entities(ids)
+        return None
 
     def close(self) -> None:
         # First: a floor that changes while the runtime closes applies nothing. Stopped once: closing twice is no harm.
@@ -1676,7 +1724,7 @@ def _key_vault(
     vault's entries of those kinds once. And the store counts the vault's values itself, for its limit, as the space no
     longer loads them all, and the generation its new fakes are drawn in (Task 11b: moved by each forget of values by
     themselves). ``detectors_most``: what its detectors may take past the ordinary RE2 budget at most
-    (``StoredVault.detectors_extra_most``)."""
+    (``StoredVault.detectors_extra_most``). It marks nothing (``marks_on``): its applications hold both texts."""
     filled = store.backfill_words()
     if filled:
         log.info("the words of %d values of an API key's vault were made, so that they are found in its texts", filled)
@@ -1687,7 +1735,7 @@ def _key_vault(
         key, store, working=working, held_at_most=held, detectors_extra_most=detectors_most,
         on_insert=new_values.keep, on_rule=store.save_rule,
         on_learn=new_values.learn,
-        on_replace=store.replace_fake,
+        on_replace=store.replace_fake, marks_on=False,
     )  # fmt: skip
 
 
@@ -1702,7 +1750,9 @@ def _person_vault(
     take past the ordinary budget is weighed in the space's size, never in its share, and never refuses a value. A vault
     of ``stored.WHOLE_VALUES`` values or fewer (as it is at this build) is held whole, every value in memory and none
     asked of the store for a text (``StoredVault.holds_all``), until it holds more. Whether its loose keys are all made
-    is judged as an API key's are (``loose_complete``), and made likewise in the background (Ruling R21)."""
+    is judged as an API key's are (``loose_complete``), and made likewise in the background (Ruling R21). Its marks are
+    its store's: written through it (``StoredVault`` gives its ``save_marks`` as the vault's ``on_mark``, keeping the
+    count each committed), read at its start and at each refresh."""
     store.loose_complete()
     store.count = store.count_entities()
     store.load_generation()
@@ -1712,6 +1762,12 @@ def _person_vault(
         on_insert=new_values.keep,
         on_rule=store.save_rule, on_learn=new_values.learn, on_replace=store.replace_fake,
     )  # fmt: skip
+
+
+def _marked_on(store: KeyVaultStore, entity_ids: Sequence[str]) -> list[str]:
+    """The marks of a person's vault held in memory on a server (``Vault``'s ``on_mark``), written in its store: the ids
+    it marked. Their count is read again as the space hears of them (``spaces._marks``)."""
+    return store.save_marks(entity_ids)[1]
 
 
 def _words_complete(store: KeyVaultStore) -> bool:
@@ -1895,6 +1951,8 @@ def _started(
     raised = raised_to(floor_used, config)
     named = named_in(raised, provided)
     effective = provider_named(raised, named)
+    from latet.storage.db import Store
+
     store = backends.vault
     new_values = NewValues(store)
     # A fake kept before the vault refused one that shows its value is drawn again as the vault loads (``on_replace``).
@@ -1905,10 +1963,24 @@ def _started(
         vault = _person_vault(key, store, new_values, working, held, detectors_most)
     else:  # a computer; a person's whose words are not all made yet (its space makes them in the background, and the
         # space built after is on its store); a space over a store that reads no vault by parts: all of it in memory
+        # A computer's marks are kept in its vault's file and read with its entries; a person's on a server in its
+        # store, read whole once the vault is made, then as the space hears of them (``spaces._marks``). An API key's
+        # vault marks nothing.
+        local = store if not space and isinstance(store, Store) else None
+        keyed = identity is not None and identity.kind == "key"
+        served = store if space and not keyed and isinstance(store, KeyVaultStore) else None
+        on_mark: Callable[[Sequence[str]], list[str]] | None = None
+        if local is not None:
+            on_mark = local.save_marks
+        elif served is not None:
+            on_mark = functools.partial(_marked_on, served)
         vault = Vault(
             key, store.load_entities(), on_insert=new_values.keep, on_rule=store.save_rule, on_learn=new_values.learn,
-            on_replace=store.replace_fake,
+            on_replace=store.replace_fake, on_mark=on_mark, marked=local.load_marks() if local is not None else (),
+            marks_on=not keyed,
         )  # fmt: skip
+        if served is not None:
+            vault.marks_caught_up(served.marks_since)
     identity_config = resolve_identity(effective, detect=not space)
     built = build(
         effective, vault, identity_config, conversations=backends.conversations, given=backends.given, extra=extra
@@ -1990,8 +2062,6 @@ def _started(
         extra=extra,
     )
     runtime.use_reviewer(effective)
-    from latet.storage.db import Store
-
     if not space and isinstance(store, Store):
         # Judged by the clock a request exception is (this computer's), and kept apart from the settings and the
         # routes: a revoke moves the content epoch alone (``live_changed``), an approval nothing (Ruling R28), and

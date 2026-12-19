@@ -2,6 +2,8 @@
 it is read when the agent sends it again, though it comes from the space's cache, and what the reviewer answered is
 kept (in PostgreSQL), so that, once the text left so, it is not asked about again."""
 
+import re
+
 import pytest
 
 from latet.config import LlmReview
@@ -34,7 +36,9 @@ async def test_a_text_stopped_before_the_reviewer_read_it_is_read_when_it_is_sen
         fake.status, fake.texts, records[:] = 200, [], []
         again = await send()  # the agent sends it again: the text comes from the space's cache
         assert any("chemio" in text for text in fake.texts) and not again.block_reason and len(records) == 1
-        assert "Maria" not in again.body.decode() and "chemio" not in again.body.decode()
+        body = again.body.decode()
+        # The word: another name's fake may begin with it (Mariapaola for Ferri), the server's key being drawn anew.
+        assert not re.search(r"\bMaria\b", body) and "chemio" not in body
         await mediator.run(mediator.record_left, again)  # it reached its provider (the forwarder records it so)
         fake.texts.clear()
         third = await send()

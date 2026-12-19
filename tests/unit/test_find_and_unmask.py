@@ -46,6 +46,10 @@ class _Projects:
     def attach(self, session: Session, cwd: Any) -> None:
         session.project_id, session.cwd = "acme", cwd
 
+    def any_strict(self) -> bool:
+        """Whether a project masks as strict data mode does (``ScopeSource.any_strict``): as its rules say."""
+        return self.scope is not None and self.scope.masker.masks_as_strict()
+
 
 def test_findings_write_nothing(engine):
     before = (engine.vault.count, engine.vault.version)

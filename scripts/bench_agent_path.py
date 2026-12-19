@@ -3,12 +3,13 @@ the gateway as it streams, and by the Claude Code plugin, on this tree against m
 its own, in memory, with no server.
 
     uv run --frozen python scripts/bench_agent_path.py --main-src .superpowers/tmp/main-src/src [--runs 3] [--repeats 7]
+        [--case agent|step] [--main main]
 
-``--main-src``: the ``src`` folder of main at this tree's merge base with it (``git merge-base HEAD main``), extracted
-there by the script from ``git archive`` (never a worktree) when it is not there yet, the commit written beside it
-(``COMMIT``; a folder of another commit is refused), imported in place of this tree's by the processes that measure
-main. Each run starts one process for main and one for this
-tree, one after the other, never side by side (this tree's first in the second run); each figure is the median of
+``--main-src``: the ``src`` folder of main at this tree's merge base with it (``git merge-base HEAD main``, or the
+branch or commit ``--main`` names), extracted there by the script from ``git archive`` (never a worktree) when it
+is not there yet, the commit written beside it (``COMMIT``; a folder of another commit is refused), imported in place
+of this tree's by the processes that measure main. Each run starts one process for main and one for this tree, one
+after the other, never side by side (this tree's first in the second run); each figure is the median of
 ``--repeats`` timings in its process (two more, not counted, before them), and the figures written are the median of
 the runs, each beside the machine's load while its process ran.
 
@@ -60,7 +61,25 @@ Figures, each the time of one answer:
   5 ms.
 
 It prints each run's figures, the medians, and each gate's verdict as a table; its exit status is 0 when every gate
-holds, 1 when one misses."""
+holds, 1 when one misses.
+
+``--case step`` (0.19.0's speed gate, its Task 16): the last step of masking, which reads a request's texts against the
+vault's marks (the values given back to an agent), on 100,000 marks. Both sides hold the same 100,000 `DATA` entries
+(40,000 codes, 40,000 amounts, 10,000 integers of more than 4 digits, 10,000 phrases), marked on this tree and on none
+on main, which marks nothing. Each figure is a request prepared through ``Mediator.prepare`` (chat completions,
+streamed), a new vault and mediator for each cold one:
+
+- ``history cold`` and ``history kept``, strict data mode off and on: the design's 1,400-call history (an invoice
+  each, its result a JSON document of a code, an amount, a customer and a status), first sent to a daemon that knows
+  none of it (a new vault of the 100,000 entries), then sent again with two turns more. The gates: off, within 5% of
+  main; on, cold within 1.1 times main.
+- ``result``: a request whose tool's result is the 1.1 MB document of 4,000 rows and 24,000 numbers (given-back codes,
+  amounts and phrases in its notes, some written in escapes, a marked amount as a JSON number), strict data mode off,
+  its step's gate shut; ``result, gate open``: the same where a strict value was shown to the conversation (the step
+  reads every kind). The gate: shut, within 5% of main; open, written.
+- ``step`` (this tree): the step's own time on that document's values and keys, read at once on the engine's thread
+  (``Mediator._step_values`` and ``_step`` inside ``_mask_new``), strict data mode on, cold (what it read before
+  dropped). The gate: under 50 ms."""
 
 from __future__ import annotations
 
@@ -91,6 +110,12 @@ GUARD_PIECE = 10 * 1024
 RESTORE_CEILING = 1.2  # times main's
 JUDGE_CEILING_MS = 5.0
 GUARD_CEILING_MS = 5.0  # a piece of 10 KiB, on the event loop
+# The step's case (``--case step``): the ceilings of 0.19.0's Global Constraints.
+MARKS = 100_000
+HISTORY_CALLS = 1_400
+OFF_CEILING = 1.05  # strict data mode off: a request within 5% of main's
+ON_CEILING = 1.1  # strict data mode on: the history masked cold within 1.1 times main's
+STEP_CEILING_MS = 50.0  # the step on the 1.1 MB result, leaf by leaf, on the engine's thread
 _now = time.perf_counter
 
 FIRST_NAMES = (
@@ -496,6 +521,167 @@ def side(repeats: int) -> dict[str, Any]:
     return out
 
 
+# --- the step's case: 100,000 marks, the 1.1 MB result, a 1,400-call history ------------------------------------------
+
+
+def step_shapes() -> tuple[list[str], str, list[dict[str, Any]]]:
+    """The marked values (the design's measure: codes, amounts, integers and phrases), the 1.1 MB tool result (4,000
+    rows, 24,000 numbers; given-back values in its notes, as written, regrouped, in capitals, in escapes, and a marked
+    amount as a JSON number), and the 1,400-call history's messages, the same on both sides."""
+    rng = random.Random(7)
+
+    def code() -> str:
+        return f"{rng.choice(['AFT', 'INV', 'ORD', 'PO'])}-{rng.randrange(1000, 9999)}-{rng.randrange(1000, 9999)}"
+
+    def amount() -> str:
+        return f"{rng.randrange(1000, 99999)}.{rng.randrange(0, 99):02d}"
+
+    words = ("refused", "treatment", "positive", "negative", "clinic", "north", "warehouse", "contract", "account")
+    codes = [code() + f"-{i}" for i in range(MARKS * 4 // 10)]
+    amounts = [amount() for _ in range(MARKS * 4 // 10)]
+    integers = [str(rng.randrange(1000, 9999)) + str(i) for i in range(MARKS // 10)]
+    phrases = [" ".join(rng.choice(words) for _ in range(4)) + f" {i}" for i in range(MARKS // 10)]
+    note = "standard delivery to the north warehouse, bay B, on the pallet numbered {}, to be checked by the receiving"
+    rows: list[dict[str, Any]] = [
+        {
+            "id": i, "sku": f"SKU-{i:05d}", "price": float(amount()), "qty": rng.randrange(1, 500),
+            "tax": round(rng.random() * 30, 2), "total": float(amount()),
+            "note": note.format(rng.randrange(1, 999)) + " team before the end of the shift and signed on the note",
+        }
+        for i in range(4000)
+    ]  # fmt: skip
+    for i in range(0, 4000, 40):
+        rows[i]["note"] += f" ref {codes[i]} paid {amounts[i]}"
+        rows[i + 1]["note"] += " ref " + "".join(c for c in codes[i + 1] if c.isalnum())  # regrouped
+        rows[i + 2]["note"] += f" note {phrases[i // 40].upper()}"
+        a, c = amounts[i + 3], codes[i + 3]
+        rows[i + 3]["note"] += f" paid &#{ord(a[0])};{a[1:]} ref \\u{ord(c[0]):04x}{c[1:]}"  # in escapes
+        rows[i + 4]["total"] = float(amounts[i + 4])  # a marked amount as a JSON number
+    result = json.dumps({"rows": rows})
+    hrng = random.Random(11)
+    history: list[dict[str, Any]] = [{"role": "user", "content": "Go through the open invoices and pay the due ones."}]
+    for i in range(HISTORY_CALLS):
+        invoice = f"{hrng.choice(['AFT', 'INV'])}-{hrng.randrange(1000, 9999)}-{hrng.randrange(1000, 9999)}"
+        doc = {"invoice": invoice, "amount": float(f"{hrng.randrange(1000, 99999)}.{hrng.randrange(0, 99):02d}")}
+        doc |= {"customer": f"Customer {i}", "status": "open"}
+        asked = {"name": "invoice", "arguments": json.dumps({"n": i})}
+        call = {"id": f"call_{i}", "type": "function", "function": asked}
+        history.append({"role": "assistant", "content": None, "tool_calls": [call]})
+        history.append({"role": "tool", "tool_call_id": f"call_{i}", "content": json.dumps(doc)})
+    return [*codes, *amounts, *integers, *phrases], result, history
+
+
+def step_side(repeats: int) -> dict[str, Any]:
+    """The step's case's figures, on the ``latet`` this process imports (main's when ``--src`` put it first)."""
+    import inspect
+
+    import latet
+    from latet.config import Config, IdentityConfig, Profile
+    from latet.engine.build import build
+    from latet.engine.masker import MaskReport
+    from latet.engine.types import EntityClass, SlotKind
+    from latet.engine.vault import Entity, Vault
+    from latet.gateway.mediate import Mediator
+    from latet.gateway.routes import Upstream
+
+    branch = "marked" in inspect.signature(Vault.__init__).parameters
+    values, result, history = step_shapes()
+    rng = random.Random(13)
+
+    def fake(value: str) -> str:
+        return "".join(
+            rng.choice("0123456789") if c.isdigit() else rng.choice("KXBQZ") if c.isalpha() else c for c in value
+        )
+
+    entities = [Entity(f"{n:032x}", "DATA", EntityClass.STRUCT, v, fake(v), 0, 0.0) for n, v in enumerate(values)]
+    openai = Upstream("openai", "/openai", "http://127.0.0.1:1")
+
+    def mediator(profile: Profile) -> Mediator:
+        """A new vault of the 100,000 entries (marked on this tree, their readings compiled as at a start) and its
+        mediator: a daemon that has read none of the request."""
+        if branch:
+            vault = Vault(ROOT_KEY, entities=entities, marked=[e.id for e in entities])
+            vault.compile_marks()  # type: ignore[attr-defined]
+        else:
+            vault = Vault(ROOT_KEY, entities=entities)
+        built = build(Config(profile=profile, ner="off", identity=IdentityConfig(enabled=False)), vault)
+        return Mediator(built.engine, built.verifier)
+
+    def prepare(m: Mediator, messages: list[dict[str, Any]]) -> None:
+        body = json.dumps({"model": "gpt-4.1-mini", "messages": messages, "stream": True}).encode()
+        headers = {"session-id": "bench", "authorization": "Bearer sk-test"}
+        done = m.prepare(openai, "POST", "/openai/v1/chat/completions", headers, body)
+        assert done.block_reason is None, done.block_reason
+
+    def cold_and_kept(profile: Profile, messages: list[dict[str, Any]], again: list[dict[str, Any]], open_gate: bool):
+        cold: list[float] = []
+        kept: list[float] = []
+        for n in range(repeats + 1):  # the first not counted
+            m = mediator(profile)
+            if open_gate:  # a strict value shown to the conversation: the step's gate open
+                m.engine.show(m.engine.session("session-id:bench"), [entities[0].id])
+            gc.collect()
+            started = _now()
+            prepare(m, messages)
+            first = (_now() - started) * 1000
+            gc.collect()
+            started = _now()
+            prepare(m, again)
+            if n:
+                cold.append(first)
+                kept.append((_now() - started) * 1000)
+            m.close()
+        return statistics.median(cold), statistics.median(kept)
+
+    out: dict[str, Any] = {"latet": str(Path(latet.__file__).parent), "marks": len(entities) if branch else 0}
+    more = [*history, {"role": "assistant", "content": "Done."}, {"role": "user", "content": "Thanks, go on."}]
+    for label, profile in (("strict off", Profile.BALANCED), ("strict on", Profile.MAX)):
+        cold, kept = cold_and_kept(profile, history, more, False)
+        out[f"history cold, {label}"], out[f"history kept, {label}"] = cold, kept
+    call = {"id": "call_big", "type": "function", "function": {"name": "prices", "arguments": "{}"}}
+    big = [
+        {"role": "user", "content": "Load the price list."},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_big", "content": result},
+    ]
+    out["result"], out["result kept"] = cold_and_kept(Profile.BALANCED, big, big, False)
+    out["result, gate open"], out["result kept, gate open"] = cold_and_kept(Profile.BALANCED, big, big, True)
+    if branch:
+        # The step alone, strict data mode on, on the engine's thread (here this one): the time spent in the mediator's
+        # two readings of it, around the whole masking of the result; what it read before dropped for each.
+        from latet.engine.pipeline import WeighedLRU
+
+        m = mediator(Profile.MAX)
+        session = m.engine.session("bench")
+        spent: list[float] = []
+        for name in ("_step", "_step_values"):
+            original = getattr(Mediator, name)
+
+            def timed_step(self: Mediator, *a: Any, _original: Any = original, **k: Any) -> Any:
+                started = _now()
+                try:
+                    return _original(self, *a, **k)
+                finally:
+                    spent.append((_now() - started) * 1000)
+
+            setattr(Mediator, name, timed_step)
+        steps: list[float] = []
+        for n in range(repeats + 1):  # the first masks the result's values anew, not counted
+            m._stepped = WeighedLRU(50_000, lambda kept: 320 + 120 * len(kept[1]))  # type: ignore[attr-defined]
+            m._stepped_values = WeighedLRU(10_000, lambda kept: 320 + 120 * len(kept[1]))  # type: ignore[attr-defined]
+            spent.clear()
+            gc.collect()
+            m._mask_new(  # type: ignore[call-arg]
+                result, SlotKind.TOOL_RESULT, session, MaskReport(), False, None, "prices", True, False, (),
+                numbers_back=True,
+            )  # fmt: skip
+            if n:
+                steps.append(sum(spent))
+        out["step"] = statistics.median(steps)
+        m.close()
+    return out
+
+
 # --- the runs, in turn, and the gates ---------------------------------------------------------------------------------
 
 
@@ -505,9 +691,10 @@ def _load() -> Any:
     return Load()
 
 
-def merge_base() -> str:
-    """The commit main is measured at: this tree's merge base with main."""
-    done = subprocess.run(["git", "merge-base", "HEAD", "main"], capture_output=True, text=True, check=True, cwd=ROOT)
+def merge_base(main: str = "main") -> str:
+    """The commit main is measured at: this tree's merge base with ``main`` (a branch name, or a commit: a checkout
+    whose own branch named main is behind the one this tree was made from)."""
+    done = subprocess.run(["git", "merge-base", "HEAD", main], capture_output=True, text=True, check=True, cwd=ROOT)
     return done.stdout.strip()
 
 
@@ -528,9 +715,9 @@ def main_tree(src: Path, base: str) -> None:
     marker.write_text(base, encoding="utf-8")
 
 
-def run_side(src: Path | None, repeats: int) -> dict[str, Any]:
+def run_side(src: Path | None, repeats: int, case: str = "agent") -> dict[str, Any]:
     """One side measured in a process of its own, with the machine's load while it ran."""
-    command = [sys.executable, str(Path(__file__).resolve()), "side", "--repeats", str(repeats)]
+    command = [sys.executable, str(Path(__file__).resolve()), "side", "--repeats", str(repeats), "--case", case]
     if src is not None:
         command += ["--src", str(src)]
     load = _load()
@@ -543,6 +730,27 @@ def run_side(src: Path | None, repeats: int) -> dict[str, Any]:
     figures["load %"] = load.percent()
     figures["seconds"] = _now() - started
     return figures
+
+
+def step_verdicts(main: dict[str, float], branch: dict[str, float]) -> list[tuple[str, str, bool | None]]:
+    """The step's case's gates (0.19.0's Global Constraints): strict data mode off, each request within 5% of main's
+    (the result's with the gate open written); on, the history cold within 1.1 times main's, kept written; the step on
+    the 1.1 MB result under 50 ms."""
+    rows: list[tuple[str, str, bool | None]] = []
+    for name, ceiling in (
+        ("history cold, strict off", OFF_CEILING),
+        ("history kept, strict off", OFF_CEILING),
+        ("result", OFF_CEILING),
+        ("result kept", OFF_CEILING),
+        ("history cold, strict on", ON_CEILING),
+        ("history kept, strict on", None),
+        ("result, gate open", None),
+        ("result kept, gate open", None),
+    ):
+        ratio = branch[name] / main[name]
+        rows.append((name, f"{ratio:.3f} times main", None if ceiling is None else ratio <= ceiling))
+    rows.append(("step", f"{branch['step']:.1f} ms", branch["step"] < STEP_CEILING_MS))
+    return rows
 
 
 def verdicts(main: dict[str, float], branch: dict[str, float]) -> list[tuple[str, str, bool | None]]:
@@ -585,18 +793,22 @@ def main() -> int:
     one = sub.add_parser("side", help="one side's figures, as JSON (started by the runs)")
     one.add_argument("--src", type=Path, help="a src folder whose latet is measured in place of this tree's")
     one.add_argument("--repeats", type=int, default=7)
+    one.add_argument("--case", choices=("agent", "step"), default="agent")
     parser.add_argument("--main-src", type=Path, default=ROOT / ".superpowers" / "tmp" / "main-src" / "src")
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--repeats", type=int, default=7)
+    parser.add_argument("--repeats", type=int, help="timings in each process (default: 7, the step's case 3)")
+    parser.add_argument("--case", choices=("agent", "step"), default="agent", help="the answer's restore, or the step")
+    parser.add_argument("--main", default="main", help="main's branch or commit, whose merge base is measured")
     args = parser.parse_args()
     if args.command == "side":
         if args.src is not None:
             sys.path.insert(0, str(args.src.resolve()))
-        print(json.dumps(side(args.repeats)))
+        print(json.dumps(step_side(args.repeats) if args.case == "step" else side(args.repeats)))
         return 0
 
     main_src = args.main_src.resolve()
-    base = merge_base()
+    base = merge_base(args.main)
+    repeats = args.repeats or (3 if args.case == "step" else 7)
     main_tree(main_src, base)
     print(f"main: the merge base {base}, from {main_src}", flush=True)
     if not (main_src / "latet" / "__init__.py").is_file():
@@ -605,7 +817,7 @@ def main() -> int:
     for n in range(args.runs):
         order = ("branch", "main") if n % 2 else ("main", "branch")
         for name in order:
-            figures = run_side(main_src if name == "main" else None, args.repeats)
+            figures = run_side(main_src if name == "main" else None, repeats, args.case)
             expected = main_src / "latet" if name == "main" else ROOT / "src" / "latet"
             if Path(figures["latet"]).resolve() != expected.resolve():
                 raise SystemExit(f"the side {name} imported {figures['latet']}, not {expected}")
@@ -624,7 +836,7 @@ def main() -> int:
         each = " / ".join(f"{r[k]:.2f}" for r in runs["branch"])
         print(f"| {k} | {main_value} | {medians['branch'][k]:.2f} | {each} |")
     print("\n| gate | figure | holds |\n| --- | --- | --- |")
-    rows = verdicts(medians["main"], medians["branch"])
+    rows = (step_verdicts if args.case == "step" else verdicts)(medians["main"], medians["branch"])
     for gate, figure, holds in rows:
         print(f"| {gate} | {figure} | {'written' if holds is None else 'yes' if holds else 'NO'} |")
     return 0 if all(holds is not False for _, _, holds in rows) else 1

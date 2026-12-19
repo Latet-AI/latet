@@ -91,7 +91,7 @@ def test_model_output_cache_screens_both_arguments(kind: str) -> None:
         ),
         "initial real cache miss": engine.conversations.recall(key) is None,
     }
-    engine.remember_model_output(masked, restored)
+    engine.remember_model_output(masked, restored, [])
     checks["real cache admission"] = engine.conversations.recall(key) == (masked if kind == "ordinary" else None)
     assert all(checks.values()), checks
 

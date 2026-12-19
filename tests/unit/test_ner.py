@@ -351,10 +351,12 @@ def test_the_names_forgotten_at_start_are_forgotten_in_one_go(tmp_path, monkeypa
         kept = vault.intern("PERSON", EntityClass.NER, "Giulia Bianchi")
         monkeypatch.setattr(ner, "rejected_now", lambda etype, original: original.startswith("Rejected"))
         asked: list[list[str]] = []
-        monkeypatch.setattr(rt.store, "forget_entities", lambda ids: asked.append(sorted(ids)))
+        copied: list[list[str]] = []
+        monkeypatch.setattr(rt.store, "forget_entities", lambda ids, copies=True: asked.append(sorted(ids)))
         monkeypatch.setattr(rt.store, "forget_entity", lambda entity_id: asked.append([entity_id]))
+        monkeypatch.setattr(rt.store, "forget_in_copies", lambda ids: copied.append(sorted(ids)))
         assert rt.forget_rejected_names() == 5
-        assert asked == [sorted(e.id for e in names)] and vault.get(kept.id) is not None
+        assert asked == copied == [sorted(e.id for e in names)] and vault.get(kept.id) is not None
     finally:
         rt.close()
 

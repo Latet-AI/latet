@@ -87,9 +87,9 @@ def test_real_websocket_releases_pending_json_or_finalizes_it_on_the_engine(monk
         ctx = original_context(session, *rest)
         remember = ctx.remember
 
-        def completed(masked, restored):
+        def completed(masked, restored, ids, places):
             remembered.append((masked, restored))
-            remember(masked, restored)
+            remember(masked, restored, ids, places)
 
         ctx.remember = completed
         return ctx

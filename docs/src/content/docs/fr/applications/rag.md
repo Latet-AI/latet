@@ -169,6 +169,11 @@ personne ([une entrée du même texte](../#la-réponse-dun-modèle)).
   prompt contient beaucoup de longs documents peut revenir `not-checked`, sans qu'aucune de ses
   valeurs factices soit restaurée depuis une autre présentation. Si c'est le cas, cherchez moins de
   morceaux, ou des morceaux plus courts.
+- **Une conversation qui continue.** Gardez pour le tour suivant la question masquée et la réponse
+  du modèle telle qu'il l'a écrite, et ne restaurez que ce qu'une personne lit : l'API pour les
+  applications ne marque rien de ce qu'elle rend, si bien qu'une réponse restaurée envoyée de nouveau
+  au modèle est masquée comme un texte nouveau
+  ([masqué deux fois, restauré deux fois](../#masqué-deux-fois-restauré-deux-fois)).
 - **Indexez à partir des originaux.** Pour indexer à nouveau un document, masquez son original : les
   mêmes valeurs reçoivent les mêmes valeurs factices. Masquer une copie déjà masquée donne des valeurs
   factices de valeurs factices, qu'une seule restauration ne ramène que d'un pas.

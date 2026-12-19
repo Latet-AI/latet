@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import type { On, ProcessRunResult, Settings } from 'claude-code'
+import type { On, ProcessRunResult, Settings, TurnStepChunk } from 'claude-code'
 
 // Frozen task-6-helper-protocol-freeze.md. These mock only the process/host resource boundary;
 // they do not prove installed wire, descriptor ACLs, native-loader isolation or process cleanup.
@@ -117,7 +117,7 @@ function remote(on: On, options: Options = {}) {
     calls.push(input)
     let response: unknown
     switch (input.op) {
-      case 'ping': response = { ok: true, version: '0.18.2' }; break
+      case 'ping': response = { ok: true, version: '0.19.0' }; break
       case 'route-check': response = options.verdict === undefined ? { ok: true } : options.verdict; break
       case 'scope': response = { ok: true }; break
       case 'instructions': response = { findings: [] }; break
@@ -513,6 +513,54 @@ for (const [code, words] of [
   })
 }
 
+// 0.19.0: the server answers each number of a tool call's input, the value's plain text or null, one for each sent.
+function numbersAnswered(numbers: unknown) {
+  return (input: Input, valid: ProcessRunResult) =>
+    input.op === 'rehydrate' && input.body.model === true
+      ? success({ items: input.body.items.map((text: string) => text.replaceAll('FAKE-999', 'SECRET-123')), restored: 1, numbers })
+      : valid
+}
+
+test('a tool call whose numbers the server answers one for each runs, its numbers as the model wrote them', async ($, on) => {
+  const answered = numbersAnswered(['4500', null])
+  const seen = remote(on, {
+    result: (input, valid) => (input.op === 'ping' ? success({ ok: true, version: '0.18.1' }) : answered(input, valid)),
+  })
+  await start($)
+  const tool = await $.tool.call({ tool: 'Bash', command: 'pay FAKE-999', amount: 2145.1, port: 8080 } as never)
+  expect(tool.deny).toBeUndefined()
+  expect(seen.calls.find((input) => input.op === 'rehydrate')?.body.numbers).toEqual(['2145.1', '8080'])
+  // A server before 0.19.0 is not told the calls put numbers back: what it answers is not written.
+  expect('numbers_back' in (seen.calls.find((input) => input.op === 'rehydrate')?.body ?? {})).toBe(false)
+  expect(seen.tools[0]).toMatchObject({ command: 'pay SECRET-123', amount: 2145.1, port: 8080 })
+  noDiagnostics(seen)
+})
+
+test('a tool call whose numbers a server of 0.19.0 puts back gets them, the server told so', async ($, on) => {
+  const answered = numbersAnswered(['4500', null])
+  const seen = remote(on, {
+    result: (input, valid) => (input.op === 'ping' ? success({ ok: true, version: '0.19.0' }) : answered(input, valid)),
+  })
+  await start($)
+  const tool = await $.tool.call({ tool: 'Bash', command: 'pay FAKE-999', amount: 2145.1, port: 8080 } as never)
+  expect(tool.deny).toBeUndefined()
+  expect(seen.calls.find((input) => input.op === 'rehydrate')?.body.numbers_back).toBe(true)
+  expect(seen.tools[0]).toMatchObject({ command: 'pay SECRET-123', amount: 4500, port: 8080 })
+  noDiagnostics(seen)
+})
+
+for (const numbers of [['4500'], ['4500', null, null], ['4.5e3', null], [4500, null], ['04500', null], '4500', null]) {
+  test(`a tool call whose numbers the server answers as ${JSON.stringify(numbers)} is withheld`, async ($, on) => {
+    const seen = remote(on, { result: numbersAnswered(numbers) })
+    await start($)
+    const tool = await $.tool.call({ tool: 'Bash', command: 'pay FAKE-999', amount: 2145.1, port: 8080 } as never)
+    expect(tool.deny).toBeTruthy()
+    expect(seen.tools).toEqual([])
+    expect(JSON.stringify(tool.deny)).not.toContain('4500')
+    noDiagnostics(seen, tool.deny)
+  })
+}
+
 test('a tool description the server cannot mask is withheld (R17)', async ($, on) => {
   let failing = false
   const seen = remote(on, { result: (input, valid) => failing && input.op === 'mask'
@@ -540,6 +588,46 @@ test('on Linux and macOS a connected session says Claude Code needs a Windows te
   expect(prompt.drop).not.toContain('latet agents apply claude')
   expect(seen.launches).toEqual([])
   noDiagnostics(seen, prompt.drop)
+})
+
+// A stop's words are the turn's text (side fix S1): what a step streams is what Claude Code shows, records and prints
+// in a `claude -p` run; its result's answer only the hooks above read.
+async function streamedTurn($: Engine) {
+  const chunks: TurnStepChunk[] = []
+  const stream = $.turn.step({ turnId: 'task6-turn', index: 0, model: 'claude-test', messageCount: 1 })
+  let step = await stream.next()
+  while (!step.done) {
+    chunks.push(step.value)
+    step = await stream.next()
+  }
+  return { chunks, answer: step.value.answer }
+}
+
+test('a stop for a server that failed is the turns text', async ($, on) => {
+  let messagesFail = false
+  const seen = remote(on, { messagesFail: () => messagesFail })
+  await start($)
+  messagesFail = true
+  const words = 'Latet did not send this request: Latet could not use its server for Claude Code, so requests are withheld: ' +
+    '`latet doctor` says why.'
+  expect(await streamedTurn($)).toEqual({ chunks: [{ kind: 'text', index: 0, text: words }], answer: words })
+  expect(seen.providerCalls()).toBe(0)
+})
+
+test('a stop for a server that refused this computer is the turns text, with its cause', async ($, on) => {
+  let failing = false
+  const seen = remote(on, {
+    result: (input, valid) => failing && input.op === 'verify'
+      ? { ...valid, exitCode: 2, stdout: JSON.stringify({ v: 1, ok: false, code: 'refused' }) } : valid,
+  })
+  await start($)
+  failing = true
+  const { chunks, answer } = await streamedTurn($)
+  expect(answer).toContain('Latet did not send this request: ')
+  expect(answer).toContain('no longer accepts this computer')
+  expect(chunks).toEqual([{ kind: 'text', index: 0, text: answer }])
+  expect(seen.providerCalls()).toBe(0)
+  noDiagnostics(seen, answer)
 })
 
 test("a failure outside the helper says its own cause, never an earlier refusal's (Minor 9)", async ($, on) => {

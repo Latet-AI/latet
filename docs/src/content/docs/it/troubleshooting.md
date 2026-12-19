@@ -352,15 +352,19 @@ In Claude Code, un messaggio come questo ferma ogni richiesta di una conversazio
 ```text
 Latet stopped this request before it left your machine: this conversation already held values in
 clear before Latet checked it (PASSWORD (user text), EMAIL (tool result)). It began before Latet
-was on, or was resumed from then, and every request sends that history again. Start a new
-conversation with /clear: from there everything is masked as it comes in. Nothing was sent.
+was on, or was resumed from then or with another base URL, and every request sends that history
+again. Start a new conversation with /clear: from there everything is masked as it comes in.
+Nothing was sent.
 ```
 
 La conversazione è iniziata prima che Latet fosse attivo, o ne hai ripresa una di allora
 (`claude --resume`): i suoi primi messaggi, il tuo CLAUDE.md e l'output dei suoi strumenti sono
 entrati nella cronologia in chiaro. Claude Code invia l'intera cronologia con ogni richiesta, quindi
 ognuna porta di nuovo quei valori, e Latet non può sapere che erano già usciti. Nella dashboard
-queste richieste hanno la segnalazione *Dalla cronologia*.
+queste richieste hanno la segnalazione *Dalla cronologia*. Lo stesso blocco arriva quando riprendi
+una conversazione con un altro URL di base, per esempio passando da un modello locale a un provider
+cloud: la sua cronologia contiene valori in chiaro che ha ricevuto solo il primo provider, e il nuovo
+li riceverebbe in chiaro.
 
 Inizia una nuova conversazione con `/clear`, o una nuova sessione, con Latet attivo. Da lì in poi
 tutto viene mascherato man mano che arriva.

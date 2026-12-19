@@ -91,6 +91,13 @@ def _sound() -> Entity:
     return Entity(entity_id, "PASSWORD", EntityClass.SECRET, "hunter2-Lavender", "pw_a1b2c3", 0, time.time(), None)
 
 
+def _integer_kept_before() -> Entity:
+    """A value of strict data mode with the fake Latet 0.18.1 drew for it with ``ROOT_KEY``, `2000`: a number people
+    write by themselves, which a new fake never is since (``test_number_fakes``)."""
+    entity_id = Vault(ROOT_KEY).entity_id("DATA", "2649")
+    return Entity(entity_id, "DATA", EntityClass.STRUCT, "2649", "2000", 0, time.time(), "strict")
+
+
 class VaultStoreContract:
     """``stores``: two stores over the same vault, with the same root key; ``stranger``: one over it with another."""
 
@@ -182,6 +189,24 @@ class VaultStoreContract:
         assert b.load_entity(old.id) == new and b.load_entity(sound.id) == sound
         again = Vault(ROOT_KEY, b.load_entities(), on_replace=b.replace_fake)  # loaded again: nothing to draw
         assert again.by_original("emily") == new and again.by_original(sound.original) == sound
+
+    def test_a_common_number_kept_before_as_a_fake_stays_its_fake(self, stores):
+        """A plain integer's new fake is never a number people write by themselves (design section 6), for new entries
+        only: one kept before with `2000` keeps it, loaded by another process and in a vault made before it was kept
+        (which draws a fake of its own and is answered with the one kept first), and the store keeps it as written."""
+        a, b = stores
+        made_before = Vault(ROOT_KEY, b.load_entities(), on_insert=b.save_entity)
+        old = _integer_kept_before()
+        assert a.save_entity(old) is None
+        loaded = Vault(ROOT_KEY, b.load_entities(), on_insert=b.save_entity, on_replace=b.replace_fake)
+        found = loaded.by_original("2649")
+        assert found is not None and (found.id, found.surrogate) == (old.id, "2000")
+        assert loaded.by_surrogate("2000") == found
+        theirs = made_before.intern("DATA", EntityClass.STRUCT, "2649", rule="strict:data")
+        assert (theirs.id, theirs.surrogate) == (old.id, "2000")
+        for store in (a, b):
+            kept = store.load_entity(old.id)
+            assert kept is not None and (kept.surrogate, kept.counter) == ("2000", 0)
 
     def test_a_new_fake_another_process_kept_first_is_the_one_used(self, stores, monkeypatch):
         """Two processes load the same old entry: the second, which would draw another fake (an older generator, say),
@@ -399,6 +424,47 @@ class ConversationsContract:
         a.remember(b"R" * 32, "You said: mail Rachel.Huang@fourthcoffee.example")
         assert _soon(lambda: b.recall(b"R" * 32)) == "You said: mail Rachel.Huang@fourthcoffee.example"
         assert b.recall(b"S" * 32) is None
+
+    def test_the_ids_restored_in_what_the_model_wrote_are_recalled_beside_it(self, pair):
+        a, b = pair
+        a.remember(b"R" * 32, "You said: mail Rachel.Huang@fourthcoffee.example")
+        a.remember_ids(b"R" * 32, ("e1", "e2"))
+        assert _soon(lambda: b.recall_ids(b"R" * 32) or None) == ("e1", "e2")
+        assert b.recall(b"R" * 32) == "You said: mail Rachel.Huang@fourthcoffee.example"
+        assert b.recall_ids(b"S" * 32) == ()
+
+    def test_known_lines_are_recalled_in_the_order_asked(self, pair):
+        a, b = pair
+        a.remember_lines([(b"L" * 32, ("e1",)), (b"M" * 32, ("e2", "e3"))])
+        asked = [b"M" * 32, b"N" * 32, b"L" * 32]
+        assert _soon(lambda: found if (found := b.recall_lines(asked))[2] is not None else None) == [
+            ("e2", "e3"),
+            None,
+            ("e1",),
+        ]
+        assert b.recall_lines([]) == []
+
+    def test_a_forget_drops_the_records_and_the_lines_that_named_the_entry(self, pair):
+        """After a Forget nothing is kept of the value (the owner's decision 10.3): a record and a known line that
+        named the entry go whole, with the others they named; what never named it stays."""
+        a, b = pair
+        a.remember(b"R" * 32, "You said: mail Rachel.Huang@fourthcoffee.example")
+        a.remember_ids(b"R" * 32, ("e1", "e2"))
+        a.remember(b"S" * 32, "You said: call Emily")
+        a.remember_ids(b"S" * 32, ("e3",))
+        a.remember_lines([(b"L" * 32, ("e2", "e1")), (b"M" * 32, ("e3",))])
+        assert _soon(lambda: b.recall_lines([b"M" * 32])[0]) == ("e3",)
+        b.forgotten(["e1"])
+        assert _soon(lambda: (b.recall(b"R" * 32) is None and a.recall_lines([b"L" * 32]) == [None]) or None)
+        assert a.recall_ids(b"R" * 32) == () and a.recall(b"S" * 32) == "You said: call Emily"
+        assert a.recall_ids(b"S" * 32) == ("e3",) and a.recall_lines([b"M" * 32]) == [("e3",)]
+
+    def test_what_the_verifier_keeps_is_its_own(self, pair):
+        """That the model wrote a text (``Verifier.wrote``) is kept apart from the records of its texts, as it was."""
+        a, b = pair
+        a.remember_written(b"W" * 32)
+        assert _soon(lambda: b.recall_written(b"W" * 32) or None)
+        assert not b.recall_written(b"X" * 32) and b.recall_ids(b"W" * 32) == ()
 
     def test_a_response_names_its_conversation(self, pair):
         a, b = pair

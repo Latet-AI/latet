@@ -20,6 +20,7 @@ import pytest
 from latet.api.rest import _stats_of, restore_detail
 from latet.bridge.api import Bridge
 from latet.config import Config, IdentityConfig
+from latet.engine import json_numbers
 from latet.engine.build import build
 from latet.engine.guard import Place
 from latet.engine.types import EntityClass
@@ -206,10 +207,11 @@ async def test_shared_first_name_is_reported(tmp_path, protocol, stream):
     assert _siem_checked(event) == event
 
 
-async def test_a_data_number_as_a_json_number_in_a_tool_calls_arguments_reaches_the_exchange(tmp_path):
-    """Ruling P2-20 end to end (10a's minor M1): in a tool call's arguments only strings are restored; a `DATA` number
-    of the request written there as a JSON number is left as written and reported (`ambiguous`), at its place in the
-    arguments as written."""
+async def test_a_data_number_as_a_json_number_in_a_tool_calls_arguments_reaches_the_exchange(tmp_path, monkeypatch):
+    """Ruling P2-20 end to end (10a's minor M1), with the switch off (``NUMBERS_PUT_BACK``, as 0.18.0; the next test
+    has it on): in a tool call's arguments only strings are restored; a `DATA` number of the request written there as a
+    JSON number is left as written and reported (`ambiguous`), at its place in the arguments as written."""
+    monkeypatch.setattr(json_numbers, "NUMBERS_PUT_BACK", False)
     args = json.dumps({"amount": float(AMOUNT_FAKE)})
     done = await _exchange(
         tmp_path, _answer("chat", True, "ok", args), body=_invoice(cast(Any, None), True), stream=True, profile="max"
@@ -221,6 +223,33 @@ async def test_a_data_number_as_a_json_number_in_a_tool_calls_arguments_reaches_
     assert (place["type"], place["class"], place["reason"]) == ("DATA", "STRUCT", "ambiguous")
     assert call["args"][place["masked_start"] : place["masked_end"]] == AMOUNT_FAKE
     assert done.events[0]["leftovers"] == {"ambiguous": 1}
+
+
+@pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
+async def test_a_data_number_put_back_as_a_json_number_reaches_the_exchange_restored(tmp_path, monkeypatch, stream):
+    """0.19.0's Task 11 (design section 6), its switch on: the same JSON number comes back as its value, written with
+    the model's decimals; the exchange counts it restored and reports nothing, its record restores the arguments to
+    what the client got, and the value is marked as given back before the answer went out. A number that stays (a
+    sign the fake does not have) reaches the exchange as before, `ambiguous` at its place in the arguments as written."""
+    monkeypatch.setattr(json_numbers, "NUMBERS_PUT_BACK", True)
+    args = json.dumps({"amount": float(AMOUNT_FAKE), "back": -float(AMOUNT_FAKE)})
+    done = await _exchange(
+        tmp_path, _answer("chat", stream, "ok", args), body=_invoice(cast(Any, None), stream), stream=stream,
+        profile="max",
+    )  # fmt: skip
+    got = _client_got("chat", stream, done.wire)[1]
+    assert got == {"amount": float(AMOUNT), "back": -float(AMOUNT_FAKE)}
+    assert done.row["leftovers"] == {"ambiguous": 1} and done.row["restored"] == 1
+    [call] = done.detail["response"]["tool_calls"]
+    [place] = call["leftovers"]
+    assert (place["type"], place["class"], place["reason"]) == ("DATA", "STRUCT", "ambiguous")
+    assert call["args"][place["masked_start"] : place["masked_end"]] == AMOUNT_FAKE  # the one after the `-`
+    [shown] = restore_detail(json.loads(json.dumps(done.detail)), done.vault)["response"]["tool_calls"]
+    assert json.loads(shown["args_restored"]) == got
+    [span] = shown["spans"]
+    assert shown["args_restored"][span["start"] : span["end"]] == AMOUNT  # `9974.76`: the model's two decimals
+    amount = done.vault.by_original(AMOUNT)
+    assert amount is not None and done.vault.is_marked(amount.id)
 
 
 async def test_the_places_are_offsets_in_the_text_as_written_mapped_onto_the_text_restored_after_a_forget(tmp_path):

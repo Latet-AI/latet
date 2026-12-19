@@ -1,10 +1,11 @@
 """Egress verification: no sensitive value may leave in clear, whatever masked it (or failed to).
 
 Used as the only enforcement on requests Latet must not modify (Claude Code, masked by its plugin)
-and as a final check after rewriting. Blocks already sent earlier in the same session are reported
-but never block: they were exposed already and blocking them would wedge the conversation. A block
-counts as sent only once a request carrying it is allowed out; one the gateway rewrote, once it has
-reached its provider (``left``).
+and as a final check after rewriting. Blocks already sent earlier in the same session, to the same
+provider, are reported but never block: they were exposed already and blocking them would wedge the
+conversation. A block counts as sent only once a request carrying it is allowed out; one the gateway
+rewrote, once it has reached its provider (``left``). The record names the provider (``upstream``):
+another one never had the block.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import hashlib
 import hmac
 import json
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -37,7 +38,6 @@ _CLEAN_BYTES = 320
 # What the model wrote, as this process knows it at once: the texts of this many, the most recently written kept. One
 # entry takes less than one of the texts found clean (a key of 32 bytes, True, the memory's links).
 WRITTEN_HERE = 50_000
-_WRITTEN = "w"  # what a store shared by processes keeps for a text the model wrote: that it wrote it
 # A text the model wrote, found in this process's memory, has its record in the store shared by processes written again
 # (its time to live counted again, or the record made again if it went) at most this often, in seconds.
 WRITTEN_KEPT_EVERY = 60.0
@@ -171,16 +171,25 @@ class Verifier:
     def _key(self, text: str) -> bytes:
         return hmac.new(self.masker.vault.cache_key, b"V\x00" + text.encode(), hashlib.sha256).digest()
 
-    def sent(self, session_key: str, text: str) -> bool:
-        """Whether a request that carried ``text`` left in the conversation ``session_key``: this check let it out, or
-        the gateway saw it reach its provider (``left``), here or in another process."""
-        return self.given.checked(session_key, self._key(text))
+    def _sent_key(self, upstream: str, key: bytes) -> bytes:
+        """Where the record of what left keeps a text (its ``_key``) sent to ``upstream``: the provider by its name (the
+        gateway's route and its host, ``plugin:<host>``), never a credential or an address's path. A record of 0.18,
+        kept by the text alone, is none of these: read as no record."""
+        named = upstream.encode()
+        message = b"S\x00" + len(named).to_bytes(4, "big") + named + key
+        return hmac.new(self.masker.vault.cache_key, message, hashlib.sha256).digest()
 
-    def left(self, session_key: str, texts: Iterable[str]) -> None:
-        """A request carrying ``texts`` left in the conversation ``session_key``: the gateway rewrote it and its
-        provider answered (no check stands between them to record it). Sent again there, each leaves as it left
-        (``sent``)."""
-        self.given.keep_checked(session_key, [self._key(text) for text in texts if text])
+    def sent(self, session_key: str, text: str, upstream: str) -> bool:
+        """Whether a request that carried ``text`` left to ``upstream`` in the conversation ``session_key``: this check
+        let it out, or the gateway saw it reach its provider (``left``), here or in another process. Another provider
+        never had it."""
+        return self.given.checked(session_key, self._sent_key(upstream, self._key(text)))
+
+    def left(self, session_key: str, texts: Iterable[str], upstream: str) -> None:
+        """A request carrying ``texts`` left to ``upstream`` in the conversation ``session_key``: the gateway rewrote
+        it and its provider answered (no check stands between them to record it). Sent again there, to the same
+        provider, each leaves as it left (``sent``)."""
+        self.given.keep_checked(session_key, [self._sent_key(upstream, self._key(text)) for text in texts if text])
 
     def _written_key(self, session_key: str, text: str, source: str = "") -> bytes:
         named = session_key.encode()
@@ -200,16 +209,16 @@ class Verifier:
             key = self._written_key(session_key, text, "r" if reported else "o")
             self._written.put(key, now)
             if self.shared is not None:
-                self.shared.remember(key, _WRITTEN)
+                self.shared.remember_written(key)
 
     def _written_at(self, key: bytes) -> bool:
         told, now = self._written.get(key), self.clock()
         if told is not None:
             if self.shared is not None and now - told >= WRITTEN_KEPT_EVERY:
-                self.shared.remember(key, _WRITTEN)
+                self.shared.remember_written(key)
                 self._written.put(key, now)
             return True
-        if self.shared is None or self.shared.recall(key) != _WRITTEN:
+        if self.shared is None or not self.shared.recall_written(key):
             return False
         self._written.put(key, now)
         return True
@@ -237,10 +246,12 @@ class Verifier:
         review: ReviewPolicy | None = None,
         slot: int = -1,
         authority: set[str] | None = None,
+        fakes_written: Collection[str] = (),
     ) -> list[Leak]:
         """The leaks among ``spans`` found in ``text``. What leaves in clear by the person's choice or by Latet's own
         hand is none: a type your policy lets through (``allow``), whatever path its request takes; a word inside a fake
-        (a drawn name may hold one of your terms, or your user name)."""
+        (a drawn name may hold one of your terms, or your user name); a card's or a phone's fake the last step of
+        masking wrote as its digits (``fakes_written``: as it is written, wherever the request holds it)."""
         spans = list(spans)
         details = review.details(text, spans) if review is not None else [None] * len(spans)
         through = review.let_through(details) if review is not None else [False] * len(spans)
@@ -252,6 +263,8 @@ class Verifier:
                 if authority is not None:
                     authority.add("configured policy")
                 continue
+            if fakes_written and text[span.start : span.end] in fakes_written:
+                continue  # a fake's digits the last step wrote (a JSON number holds no fake's blanks)
             # As written, or as it reads where written in escapes; a term your company locks is never let through.
             if masker.fake_or_let_through(text, span):
                 if authority is not None and any(
@@ -287,6 +300,8 @@ class Verifier:
         new_members: Iterable[str] = (),
         new_member_fields: Iterable[str] = (),
         deadline: float | None = None,
+        upstream: str = "",
+        fakes_written: Collection[str] = (),
     ) -> VerifyResult:
         """``slots`` are (text, kind, from_model) of the request about to leave. ``review`` is given for
         Claude Code's auto mode reviewer: the identity details it allows are reported, never block.
@@ -294,10 +309,15 @@ class Verifier:
 
         ``record``: a request this check lets out counts as sent here. Not for one the gateway rewrote, which records
         what it carried once its provider has answered (``left``): one that never left must not leave again as it was
-        kept (``Mediator._leaves_as_it_left``).
+        kept (``Mediator._leaves_as_it_left``). ``upstream``: the provider the request goes to (``sent``'s): what it
+        records names it, and only what left to it counts as sent before.
 
         What leaves in clear by your choice or by Latet's own hand stops nothing, on either path (``_leaks``): a type
-        your policy lets through, a word inside a fake.
+        your policy lets through, a word inside a fake; the digits of cards' and phones' fakes (``fakes_written``,
+        each a fake of the vault no value claims), wherever the request holds them: a card's fake in a JSON number has
+        no blanks to be found by as a fake. The gateway gives those the last step of masking wrote in its clients'
+        texts (``rewritten``); the Claude Code plugin's check, every fake of the vault's its turn holds as digits
+        (``mediate.fakes_in``).
 
         ``rewritten``: the texts of a request the gateway masked itself. The model's own texts are not read at all
         there: the gateway masks each again before it leaves, every value the detectors find in it, or sends back the
@@ -344,6 +364,8 @@ class Verifier:
                 written=written,
                 record_count=record_count,
                 fields_from=fields_from,
+                upstream=upstream,
+                fakes_written=fakes_written,
             )
         result.texts = len(slots)
         return result
@@ -378,9 +400,12 @@ class Verifier:
         written: Callable[[str], bool | str | None] | None,
         record_count: int,
         fields_from: int,
+        upstream: str,
+        fakes_written: Collection[str] = (),
     ) -> VerifyResult:
         """``verify``'s check of ``slots``, the values they may hold in memory: those from ``fields_from`` to
-        ``record_count`` new members' values as their fields (``new_member_fields``)."""
+        ``record_count`` new members' values as their fields (``new_member_fields``); sent before, or recorded so, to
+        ``upstream``."""
         result = VerifyResult()
         masker = scope.masker if scope is not None else self.masker
         scope_key = scope.key if scope is not None else ""
@@ -397,9 +422,10 @@ class Verifier:
             if not text or (rewritten and from_model):
                 continue
             key = self._key(text)
-            new = slot >= record_count or not self.given.checked(session_key, key)
+            sent = self._sent_key(upstream, key) if slot < record_count else b""
+            new = slot >= record_count or not self.given.checked(session_key, sent)
             if new and slot < record_count:
-                unsent.append(key)
+                unsent.append(sent)
                 if kind == SlotKind.TOOL_RESULT and text.startswith((WITHHELD_DUMP, WITHHELD_UNREAD)):
                     result.withheld += 1
             if scope is not None and not scope.enabled:
@@ -424,7 +450,10 @@ class Verifier:
                 # member's value as its field is read by it as the value itself (``new_members``).
                 skip = ("ner",) if field or reads is kind else ()
                 spans = masker.detect(text, DetectContext(reads), skip=skip)
-            found = [(leak, text) for leak in self._leaks(masker, text, spans, kind, new, review, slot, authority)]
+            found = [
+                (leak, text)
+                for leak in self._leaks(masker, text, spans, kind, new, review, slot, authority, fakes_written)
+            ]
             if field and clean_at is None and (pair := _field(text)) is not None:
                 # Its value by its field, as masking reads a JSON document's: a field rule names it by its key or its
                 # path (``items[].sku``, which no text of a JSON object shows the fields detector).

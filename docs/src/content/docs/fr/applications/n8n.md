@@ -89,7 +89,12 @@ Un workflow qui répond aux messages du support avec un modèle :
    d'abord par une personne.
 
 Le modèle ne voit que des valeurs factices, les mêmes d'un message à l'autre d'un même client, et le
-client lit les vraies valeurs. Ne donnez pas l'opération Unmask comme outil à un agent IA : elle
+client lit les vraies valeurs. Là où le modèle tient une conversation (un AI Agent avec mémoire), sa
+mémoire devrait contenir le message masqué et la réponse telle que le modèle l'a écrite, jamais la
+sortie d'Unmask : l'API pour les applications ne marque pas les valeurs qu'elle rend, si bien qu'une
+réponse restaurée puis masquée de nouveau peut laisser sortir en clair une valeur du mode données
+strict ([masqué deux fois, restauré deux fois](../#masqué-deux-fois-restauré-deux-fois)). Ne donnez
+pas l'opération Unmask comme outil à un agent IA : elle
 remettrait au modèle les valeurs mêmes que le masquage lui cache, et un agent ne lit que la première
 sortie d'un nœud, si bien que les éléments de Needs Review ne lui parviendraient jamais.
 

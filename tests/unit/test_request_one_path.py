@@ -43,6 +43,10 @@ else:
         "check_claude_route(data) if self.on_server is None else check_claude_route(data, request.scope.get('latet.space'), server_origin=self.on_server.url)",
         """if self.on_server is not None:
     return []""",
+        # As the bridge is built (0.19.0): what its ping says of the process's start (a computer's conversations live
+        # in its memory, a server's in Valkey), and the provider a server's records name, its own address.
+        "{'started': secrets.token_hex(16)} if on_server is None else {}",
+        "server_upstream(on_server.url) if on_server is not None else ''",
     ],
 }
 
@@ -272,6 +276,9 @@ def test_the_launch_authoritys_construction_choices_are_allowed_and_a_per_reques
         ("gateway/app.py", "[Middleware(LocalLaunchDispatch)] if on_server is None else []"),
         ("bridge/api.py", "self.launch_keys = launch_keys if on_server is None else None"),
         ("bridge/api.py", "self._session_of = self._computer_session if on_server is None else self._server_session"),
+        # 0.19.0: what the bridge's ping says of the process's start, and the provider a server's records name.
+        ("bridge/api.py", "self._started = {'started': secrets.token_hex(16)} if on_server is None else {}"),
+        ("bridge/api.py", "self._upstream = server_upstream(on_server.url) if on_server is not None else ''"),
     ]:
         assert machine_branches(built, path) == [], built
     launch_keys_checked = (
@@ -283,6 +290,8 @@ def test_the_launch_authoritys_construction_choices_are_allowed_and_a_per_reques
         "def _session(self, data):\n    if self.on_server is None:\n        self.engine.attach(data)\n",
         "def owner(self, keys):\n    return keys if self.on_server is None else None\n",
         "def _session(self, data):\n    pick = self._computer_session if self.on_server is None else self._server_session\n",
+        "def ping(self):\n    return {'started': secrets.token_hex(16)} if self.on_server is None else {}\n",
+        "def _provider(self, data):\n    return server_upstream(self.on_server.url) if self.on_server is not None else ''\n",
     ]:
         assert machine_branches(per_request, "bridge/api.py"), per_request
     assert machine_branches("[Middleware(LocalLaunchIngress)] if on_server is None else []", "gateway/app.py")
