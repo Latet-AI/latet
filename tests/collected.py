@@ -15,15 +15,22 @@ import contextlib
 import gc
 from collections.abc import Iterator
 
+_entered = 0  # how deep: each timed test is entered (``pytest_runtest_call``), some again around their timing
+
 
 @contextlib.contextmanager
 def as_a_server_is() -> Iterator[None]:
     """While it is entered, what the process held when it was entered is in no collection, and the garbage among it is
     collected first. What is made inside it is collected as ever: a collection that the timed work brings about still
-    comes in its time, and so does any work that holds the event loop."""
+    comes in its time, and so does any work that holds the event loop. Entered again inside, it sets aside what was
+    made since as well; what is set aside comes back when the outermost is left."""
+    global _entered
     gc.collect()
     gc.freeze()
+    _entered += 1
     try:
         yield
     finally:
-        gc.unfreeze()
+        _entered -= 1
+        if not _entered:
+            gc.unfreeze()

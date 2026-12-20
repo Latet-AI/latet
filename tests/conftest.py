@@ -1,5 +1,6 @@
 import atexit
 import base64
+import contextlib
 import errno
 import os
 import shutil
@@ -16,6 +17,8 @@ from latet.engine.detectors.structural import AssignmentDetector, CredentialDete
 from latet.engine.detectors.terms import IdentityDetector, LocalIdentity, Term, TermsDetector
 from latet.engine.masker import Masker
 from latet.engine.vault import Vault
+
+from .collected import as_a_server_is
 
 ROOT_KEY = b"\x07" * 32
 
@@ -132,9 +135,16 @@ def _no_events_left_by_a_tool_gone() -> None:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item):
-    """Each test, then whatever a failing property test's explanation left on (``_no_events_left_by_a_tool_gone``)."""
+    """Each test, then whatever a failing property test's explanation left on (``_no_events_left_by_a_tool_gone``).
+
+    A test bound on time runs with what the run held before it set aside (``as_a_server_is``): a full collection visits
+    every object the process holds, those of every test before, and on GitHub's Linux runner with Python 3.12 one that
+    came in a timed part held it for about a second. 0.19.0's merge failed three tests so, one at a time, on three runs:
+    a line of commas split in 0.03 s here took 0.73 s against 0.5."""
+    timed = item.get_closest_marker("timing") is not None
     try:
-        return (yield)
+        with as_a_server_is() if timed else contextlib.nullcontext():
+            return (yield)
     finally:
         _no_events_left_by_a_tool_gone()
 
