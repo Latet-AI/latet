@@ -640,6 +640,7 @@ async def test_what_one_dashboard_reads_at_once_delays_another_identitys_batch_b
     assert done.index("Daniel's") <= 2, done  # after the read that held the thread and one between its steps at most
 
 
+@pytest.mark.timing  # its batch waits under 0.1 s: 0.19.0's merge saw 0.159 on Python 3.14
 async def test_with_a_full_queue_another_identitys_batch_is_stored_without_waiting_behind_the_reaper(
     db, queues, buses, monkeypatch
 ):

@@ -18,8 +18,6 @@ from latet.engine.detectors.terms import IdentityDetector, LocalIdentity, Term, 
 from latet.engine.masker import Masker
 from latet.engine.vault import Vault
 
-from .collected import as_a_server_is
-
 ROOT_KEY = b"\x07" * 32
 
 # The import-time baseline protects collection and module-scoped fixtures too. A fresh directory directly under
@@ -141,6 +139,9 @@ def pytest_runtest_call(item):
     every object the process holds, those of every test before, and on GitHub's Linux runner with Python 3.12 one that
     came in a timed part held it for about a second. 0.19.0's merge failed three tests so, one at a time, on three runs:
     a line of commas split in 0.03 s here took 0.73 s against 0.5."""
+    # Imported here: test_home_isolation runs this file alone, outside its package, and reads what it refuses.
+    from .collected import as_a_server_is
+
     timed = item.get_closest_marker("timing") is not None
     try:
         with as_a_server_is() if timed else contextlib.nullcontext():
