@@ -143,18 +143,19 @@ def test_the_overlaps_the_word_index_looks_for_cost_a_fifth_of_its_terms_at_most
     detector = TermsDetector(words)
     list(detector.detect(text[:2_000], DetectContext()))
 
-    def fastest() -> float:
-        took = []
-        for _ in range(3):  # the fastest of three: a runner's noise slows one run, never the matcher
-            t0 = time.perf_counter()
-            list(detector.detect(text, DetectContext()))
-            took.append(time.perf_counter() - t0)
-        return min(took)
+    share, overlapping = terms_module._WORD_OVERLAP_SHARE, terms_module._WordIndex._overlapping
 
-    with_overlaps = fastest()
-    monkeypatch.setattr(terms_module, "_WORD_OVERLAP_SHARE", 1 << 62)  # no share: 0.9.8's terms alone
-    monkeypatch.setattr(terms_module._WordIndex, "_overlapping", lambda *_: [])
-    alone = fastest()
+    def took(with_overlaps: bool) -> float:
+        # no share and no overlaps: 0.9.8's terms alone
+        monkeypatch.setattr(terms_module, "_WORD_OVERLAP_SHARE", share if with_overlaps else 1 << 62)
+        monkeypatch.setattr(terms_module._WordIndex, "_overlapping", overlapping if with_overlaps else lambda *_: [])
+        t0 = time.perf_counter()
+        list(detector.detect(text, DetectContext()))
+        return time.perf_counter() - t0
+
+    # The fastest of three of each, taken in turn: a runner slowed for a while slows both, never the overlaps alone (on
+    # 0.19.1's public CI the three with them came first and took 355 ms at best, then 183 ms the three without).
+    with_overlaps, alone = (min(runs) for runs in zip(*((took(True), took(False)) for _ in range(3)), strict=True))
     print(f"\n{case}: {with_overlaps * 1000:.0f} ms, 0.9.8's terms alone {alone * 1000:.0f} ms")
     assert with_overlaps < 1.5 * alone + 0.05  # a fifth more, and the noise of a runner
 

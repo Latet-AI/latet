@@ -27,6 +27,7 @@ before (``chosen``), else the one marked first."""
 from __future__ import annotations
 
 import re
+import threading
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -436,68 +437,144 @@ _JOINT = "\x00"  # between two fakes in ``Fakes._joined``: no fake and no place 
 Fake = tuple[str, str, EntityClass]  # a fake (or how a fake written in escapes reads), its type and class
 
 
+class _FakesLog:
+    """The fakes of a conversation, as ``Fakes`` reads them, appended to and never changed in place: each fake once
+    (``_fakes``, each one's index in ``_index``), each of its forms (composed and decomposed apart) a piece of the text
+    the places' texts are looked for in at once (``_chunks``, joined by ``_JOINT``), with where it begins there
+    (``_begins``) and its fake's index (``_of``). A view of it (``Fakes``) reads what it holds below its length, which
+    nothing appended after changes; it is appended to by its newest view alone, one thread at a time (``_lock``). The
+    joined text of the fakes below a length and its UTF-8, the last made (``_joined``)."""
+
+    __slots__ = ("_begins", "_chunks", "_fakes", "_index", "_joined", "_lock", "_of")
+
+    def __init__(self) -> None:
+        self._fakes: list[Fake] = []
+        self._index: dict[Fake, int] = {}
+        self._begins: list[int] = []
+        self._of: list[int] = []
+        self._chunks: list[str] = []
+        self._joined: tuple[int, str, bytes, int] | None = None
+        self._lock = threading.Lock()
+
+    def _add(self, fakes: Iterable[Fake]) -> None:
+        """``fakes`` appended, each not held yet (a fake's text empty, or holding ``_JOINT``, never): under ``_lock``,
+        or before any view of it is made. Each fake's index set, then its forms, then the fake itself, so that a view
+        made before reads none of it."""
+        begins = self._begins[-1] + len(self._chunks[-1]) + len(_JOINT) if self._chunks else 0
+        for fake in fakes:
+            if not fake[0] or _JOINT in fake[0] or fake in self._index:
+                continue
+            at = len(self._fakes)
+            self._index[fake] = at
+            for form in forms(fake[0]):
+                self._begins.append(begins)
+                self._of.append(at)
+                self._chunks.append(form)
+                begins += len(form) + len(_JOINT)
+            self._fakes.append(fake)
+
+    def _below(self, length: int) -> _FakesLog:
+        """A log of its own holding what this one holds below ``length``: what a view that is not the newest grows
+        from, as each copy grew before 0.19.1."""
+        out = _FakesLog()
+        parts = bisect_left(self._of, length)
+        out._fakes = self._fakes[:length]
+        out._index = {fake: at for at, fake in enumerate(out._fakes)}
+        out._begins, out._of, out._chunks = self._begins[:parts], self._of[:parts], self._chunks[:parts]
+        return out
+
+
 class Fakes:
     """The fakes of a conversation (``Fake``: each as ``known._Part`` reads it, and how one written in escapes reads),
     ``whole`` those found only where they stand as whole words (``vault.short_fake``'s), which ``within`` reads as
     ``Masker.surrogates_in`` reads the vault's: but first those that may hold a place at all, those whose text holds
     the place's, so that a conversation of twenty thousand values is read for none of them in a text where none holds
-    one (read for every fake of it, a megabyte full of numbers cost seconds). Immutable: ``plus`` answers one with
-    more."""
+    one (read for every fake of it, a megabyte full of numbers cost seconds).
 
-    __slots__ = ("_begins", "_data", "_fakes", "_joined", "_known", "_of", "bytes", "whole")
+    A view of its conversation's fakes (``_FakesLog``): those its log holds below its length, read so whatever is added
+    after. Immutable: ``plus`` answers one with more, appended to the same log where this view is its newest (0.19.1's
+    Task 1: a copy of the whole conversation at each new value cost a quadratic time over a long history), else to a
+    copy. The text its fakes are looked for in is joined at its first reading (most views are never read), and kept
+    with the log by its length."""
+
+    __slots__ = ("_length", "_log", "_text", "whole")
 
     def __init__(self, fakes: Iterable[Fake] = (), whole: Iterable[str] = ()) -> None:
-        self._fakes: list[Fake] = []
-        self._known: set[Fake] = set()
-        self._begins: list[int] = []  # where each fake's text begins in ``_joined`` (composed and decomposed apart)
-        self._of: list[int] = []  # and its fake's index
-        self._joined = ""
+        log = _FakesLog()
+        log._add(fakes)
+        self._log = log
+        self._length = len(log._fakes)
+        self._text: tuple[str, bytes, int] | None = None
         self.whole = frozenset(whole)
-        self._add(fakes)
 
-    def _add(self, fakes: Iterable[Fake]) -> None:
-        pieces = [self._joined] if self._joined else []
-        begins = len(self._joined) + len(_JOINT) if self._joined else 0
-        for fake in fakes:
-            if not fake[0] or _JOINT in fake[0] or fake in self._known:
-                continue
-            self._known.add(fake)
-            self._fakes.append(fake)
-            for form in forms(fake[0]):
-                self._begins.append(begins)
-                self._of.append(len(self._fakes) - 1)
-                pieces.append(form)
-                begins += len(form) + len(_JOINT)
-        # Each fake, composed and decomposed too, in one text, which the places' texts are looked for in at once.
-        self._joined = _JOINT.join(pieces)
-        self._data = self._joined.encode("utf-8", "surrogatepass")
-        self.bytes = 3 * len(self._joined) + len(self._fakes) * _VALUE_BYTES
+    @classmethod
+    def _view(cls, log: _FakesLog, length: int, whole: frozenset[str]) -> Fakes:
+        out = cls.__new__(cls)
+        out._log, out._length, out._text, out.whole = log, length, None, whole
+        return out
+
+    @property
+    def _fakes(self) -> list[Fake]:
+        """Its fakes, in their order (a copy)."""
+        return self._log._fakes[: self._length]
+
+    @property
+    def bytes(self) -> int:
+        """What it takes, roughly: the joined text of its fakes (in a string and its UTF-8), and each fake."""
+        log = self._log
+        parts = bisect_left(log._of, self._length)
+        joined = log._begins[parts - 1] + len(log._chunks[parts - 1]) if parts else 0
+        return 3 * joined + self._length * _VALUE_BYTES
+
+    def _joined(self) -> tuple[str, bytes, int]:
+        """The text its fakes' forms are looked for in, each fake composed and decomposed too, ``_JOINT`` between two;
+        its UTF-8; and how many forms it holds. Joined at the first reading of a view, kept with the log (the last
+        joined: a view of the same length reads it too) and with the view."""
+        text = self._text
+        if text is None:
+            log, length = self._log, self._length
+            kept = log._joined
+            if kept is not None and kept[0] == length:
+                text = kept[1:]
+            else:
+                parts = bisect_left(log._of, length)
+                joined = _JOINT.join(log._chunks[:parts])
+                text = (joined, joined.encode("utf-8", "surrogatepass"), parts)
+                log._joined = (length, *text)
+            self._text = text
+        return text
 
     def plus(self, fakes: Iterable[Fake], whole: Iterable[str] = ()) -> Fakes:
-        """These fakes and ``fakes``."""
-        more = [fake for fake in dict.fromkeys(fakes) if fake not in self._known]
-        whole = self.whole | set(whole)
-        if not more and whole == self.whole:
+        """These fakes and ``fakes``: appended to their log where this view is its newest, else to a copy of what it
+        holds below this view's length (another view of it grew meanwhile, another request of the conversation's)."""
+        log, length = self._log, self._length
+        index = log._index
+        more = [fake for fake in dict.fromkeys(fakes) if index.get(fake, length) >= length]
+        added = set(whole)
+        whole = self.whole if added <= self.whole else self.whole | added
+        if not more and whole is self.whole:
             return self
-        out = Fakes.__new__(Fakes)
-        out._fakes, out._known = list(self._fakes), set(self._known)
-        out._begins, out._of, out._joined, out.whole = list(self._begins), list(self._of), self._joined, whole
-        out._add(more)
-        return out
+        with log._lock:
+            if len(log._fakes) != length:
+                log = log._below(length)
+            log._add(more)
+            return Fakes._view(log, len(log._fakes), whole)
 
     def holding(self, readings: Collection[str]) -> dict[str, list[int]]:
         """The fakes whose text holds each of ``readings`` (as written, composed or decomposed), by their index: one
         reading of the fakes for all of them."""
         wanted = [Term(reading, "PLACE", case_sensitive=True, whole_word=False) for reading in readings if reading]
-        if not wanted or not self._fakes:
+        if not wanted or not self._length:
             return {}
         out: dict[str, list[int]] = {}
+        joined, data, parts = self._joined()
+        begins, of = self._log._begins, self._log._of
         # Each place's text composed and decomposed too (``_TermSet``'s), named as it was given. RE2's ordinary memory,
         # for this reading alone: in proportion to the places' texts, the fakes of 19,500 values were read in 31 ms
         # for 600 places, 3 ms so.
         matcher = _TermSet(wanted, parted=True, every=True)
-        for start, _, term in matcher.finditer(self._joined, self._data):
-            index = self._of[bisect_right(self._begins, start) - 1]
+        for start, _, term in matcher.finditer(joined, data):
+            index = of[bisect_right(begins, start, 0, parts) - 1]
             held = out.setdefault(term[0], [])
             if not held or held[-1] != index:
                 held.append(index)
@@ -534,16 +611,17 @@ class Fakes:
         restore puts it back there), but where its reading is a value the vault knows (``value_wins``: the value
         wins). ``held``: what ``holding`` answers for the places' readings, when it was asked already
         (``holding_each``)."""
+        every = self._log._fakes  # read below this view's length alone: ``holding``'s indexes are
         chosen: dict[int, None] = {}
         near: list[tuple[int, int, int]] = []  # each place a fake may hold, and how far the longest of them reaches
         found = self.holding({reading for _, _, reading in places}) if held is None else held
         for start, end, reading in places:
             if found.get(reading):
                 chosen.update(dict.fromkeys(found[reading]))
-                near.append((start, end, max(len(self._fakes[at][0]) for at in found[reading])))
+                near.append((start, end, max(len(every[at][0]) for at in found[reading])))
         if not near:
             return Within(())
-        fakes = [self._fakes[at] for at in chosen]
+        fakes = [every[at] for at in chosen]
         # ``KnownValuesDetector`` reads fakes as ``known._Part``'s echo detectors do: a short one inside a word apart.
         echo = KnownValuesDetector(fakes, rule="echo", whole=self.whole)
         shorts = [fake for fake in fakes if fake[0] in self.whole]

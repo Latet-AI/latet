@@ -49,6 +49,10 @@ _SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
 PRAGMA secure_delete=ON;
+-- The store's one connection keeps up to 32 MiB of the file's pages (KiB where negative; SQLite's own is 2 MB), read in
+-- as they are needed and held until it closes: an answer's marks written beside 100,000 each land on a leaf of their
+-- own of the marks' key, read through it (0.19.1's Task 7).
+PRAGMA cache_size=-32768;
 CREATE TABLE IF NOT EXISTS entities (
     id TEXT PRIMARY KEY,
     etype TEXT NOT NULL,

@@ -457,3 +457,17 @@ def test_a_vault_with_no_store_of_marks_holds_them_in_memory(kept):
     _, _, code, _ = kept
     vault = Vault(ROOT_KEY, [code])
     assert vault.mark([code.id]) == [code.id] and vault.is_marked(code.id) and vault.marks_count == 1
+
+
+def test_the_store_asks_for_a_32_mib_page_cache(kept, tmp_path):
+    """The vault's connection keeps up to 32 MiB of the file's pages (``PRAGMA cache_size``, in KiB where it is
+    negative), not SQLite's 2 MB: an answer's marks written beside 100,000 each land on a leaf of their own of the
+    marks' key, read through that cache (0.19.1's Task 7). Asked as the store opens its vault, a new one or one kept."""
+    store, _, _, _ = kept
+    assert store._db.execute("PRAGMA cache_size").fetchone()[0] == -32768
+    store.close()
+    again = Store(tmp_path / "latet.db", ROOT_KEY)
+    try:
+        assert again._db.execute("PRAGMA cache_size").fetchone()[0] == -32768
+    finally:
+        again.close()

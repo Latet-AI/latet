@@ -16,6 +16,69 @@ Cosa arriva dopo è nella [roadmap](../roadmap/): un rifiuto esplicito dalla mod
 strumenti MCP mascherati prima che Claude Code li legga, un installer firmato per Windows, i tuoi
 modelli dei nomi, altri agenti, e la documentazione in altre lingue.
 
+## 0.19.1 (2026-12-21)
+
+Latet 0.19.1 rende più veloce la lettura aggiunta dalla 0.19.0, con cui Latet cerca in ogni
+richiesta i valori che ha restituito. Escono gli stessi byte della 0.19.0: ogni richiesta viene
+mascherata, e ogni risposta ripristinata, esattamente come prima. Le tabelle di un server restano
+uguali ([Gestione del server](../concepts/server-operations/#aggiornare-e-aggiungere-istanze)).
+
+- **Cosa è più veloce.** Misurato su un solo computer rispetto alla 0.19.0, accanto a 100.000 valori
+  restituiti, come mediana di tre esecuzioni. Con la modalità dati rigorosa attiva, l'ultimo passo
+  del mascheramento legge il risultato di uno strumento di 1,1 MB con 24.000 numeri in 37,5 ms, dove
+  la 0.19.0 impiegava 45,8; una cronologia di 1.400 chiamate richiede dal 6 al 9% di tempo in meno
+  per essere mascherata la prima volta (10,0 s contro 11,0), e dal 9 al 13% in meno quando viene
+  inviata di nuovo con due turni in più (1,37 s contro 1,57). Marcare i 200 valori di una risposta
+  su un computer, in una cassaforte che ne ha già marcati 100.000, richiede 5,4 ms, dove ne
+  richiedeva 6,6. Con la modalità dati rigorosa spenta, il risultato di 1,1 MB (inviato una volta o
+  di nuovo, in una conversazione a cui non è stato mostrato alcun valore che la modalità dati
+  rigorosa maschera) e una risposta in streaming richiedono circa il 2% di tempo in meno che con la
+  0.19.0, e la cronologia inviata di nuovo più o meno lo stesso tempo.
+- **Cosa è più lento rispetto alla 0.19.0.** Su un server, scrivere in PostgreSQL le marcature dei
+  200 valori di una risposta richiede circa 33 ms, dove la 0.19.0 ne richiedeva 30 sullo stesso
+  computer: il codice di Latet per quella scrittura è lo stesso della 0.19.0, non se ne è trovata la
+  causa, e resta sotto i 50 ms che Latet le concede. Su un server, una volta che a una conversazione
+  è stato mostrato un valore che la modalità dati rigorosa maschera, Latet ora riscrive in Valkey
+  questa informazione a ogni testo che mostra alla conversazione voci nuove per lei, così che ogni
+  istanza lo sappia ancora se nel frattempo Valkey ha perso la conversazione. Per una conversazione
+  che tiene 8.000 voci in Valkey, il massimo che Valkey conserva di una conversazione, questo costa
+  circa 0,7 ms in più per ciascuno di quei testi rispetto alla 0.19.0. Infine due misure risultano
+  dall'1 al 4% più lente che con la 0.19.0, entro il rumore di questo computer: con la modalità dati
+  rigorosa spenta, una cronologia di 1.400 chiamate mascherata la prima volta, e un risultato di
+  1,1 MB inviato di nuovo dopo che alla conversazione è stato mostrato un valore che la modalità
+  dati rigorosa maschera.
+- **Cosa resta più lento rispetto alla 0.18.2,** che non cerca i valori restituiti. Con la modalità
+  dati rigorosa spenta, in una conversazione a cui non è stato mostrato alcun valore che la modalità
+  dati rigorosa maschera, una richiesta impiega da 1,05 a 1,20 volte il tempo della 0.18.2, dove
+  Latet punta a 1,05 al massimo: la cronologia di 1.400 chiamate 1,06 volte la prima volta e 1,14
+  volte quando viene inviata di nuovo, il risultato di 1,1 MB poco più di 1,05 volte, e 1,20 volte
+  quando viene inviato di nuovo. Una risposta in streaming attraverso il gateway impiega 1,10 volte
+  il tempo, dove Latet punta a 1,05. Con la modalità dati rigorosa attiva, la cronologia impiega
+  1,125 volte il tempo la prima volta, dove Latet punta a 1,1. In Claude Code, il plugin ripristina
+  una risposta nel tempo che impiegava con la 0.18.2.
+- **Più memoria su un computer.** Il database SQLite della cassaforte ora tiene in memoria fino a
+  32 MiB delle sue pagine, dove teneva i circa 2 MB predefiniti di SQLite, così che marcare i valori
+  di una risposta trovi in memoria le pagine che scrive. Un daemon tiene una sola connessione alla
+  sua cassaforte, quindi può occupare fino a 32 MiB di memoria in più. Un daemon tiene inoltre un
+  registro di 60.000 testi al massimo in cui l'ultimo passo del mascheramento non ha scritto alcun
+  valore fittizio, con i valori marcati che vi ha trovato, così che un testo del genere non debba
+  essere riletto per intero una volta che alla sua conversazione sono stati mostrati altri valori:
+  secondo la stima di Latet stesso, questo registro occupa fino a circa 46 MB, più 120 byte per ogni
+  valore marcato trovato. Le casseforti di un server sono in PostgreSQL e non cambiano. Le letture
+  di 100.000 valori marcati occupano sempre circa 18 MB.
+- **Ciò che Latet legge in anticipo occupa al massimo 64 MiB.** Su un computer, mentre il modello
+  risponde, Latet legge i testi che la richiesta successiva della conversazione invierà di nuovo.
+  Quelli in attesa di essere letti così ora occupano al massimo 64 MiB di memoria: oltre, i più
+  vecchi vengono letti quando arrivano le loro richieste. Un testo di più di 1 MiB viene sempre
+  letto quando arriva la sua richiesta, perché, letto in anticipo, farebbe aspettare il
+  mascheramento delle altre richieste. In entrambi i casi la richiesta esce con gli stessi byte.
+- **Un testo scritto apposta per molti valori marcati non blocca più il mascheramento per secondi.**
+  Dove una cassaforte ha marcato molti valori del tipo [il
+  resto](../concepts/production-data/#quando-un-valore-viene-restituito) (parole, date, codici
+  brevi) che iniziano con la stessa parola, un testo di 2 MB scritto apposta per quei valori teneva
+  occupato il mascheramento di Latet da 2,6 a 23 s con la 0.19.0, e le altre richieste aspettavano
+  in coda. Ora un testo così richiede meno di un secondo.
+
 ## 0.19.0 (2026-12-19)
 
 Latet 0.19.0 dà a uno strumento il numero reale dove il modello ha scritto un valore fittizio come

@@ -2490,6 +2490,29 @@ def test_a_purge_scans_valkeys_keys_once_and_asks_nothing_of_the_database(server
     assert server._purge(person.id) and scans == [person.id]  # marked done: never again
 
 
+def test_a_purge_another_instance_ended_between_the_look_and_the_lock_is_not_made_again(server, monkeypatch):
+    """The purge is made once: an instance that found no mark of it done, then took the lock another instance let go
+    once it had purged and marked it done, purges nothing (on 0.19.1's public CI two instances purged one identity)."""
+    person, _ = server.identities.add_person("Emily Carter")
+    scans = []
+    real_purge, real_lock = server.bus.purge_families, server.bus.lock
+    monkeypatch.setattr(
+        server.bus, "purge_families", lambda owner, families: scans.append(owner) or real_purge(owner, families)
+    )
+
+    @contextlib.contextmanager
+    def late(name, seconds):
+        # the other instance's whole purge, after this one looked for the mark and before it takes the lock
+        monkeypatch.setattr(server.bus, "lock", real_lock)
+        assert server._purge(person.id) and scans == [person.id]
+        with real_lock(name, seconds) as mine:
+            yield mine
+
+    monkeypatch.setattr(server.bus, "lock", late)
+    assert server._purge(person.id)
+    assert scans == [person.id]
+
+
 def test_a_build_that_fails_with_a_lookup_error_of_its_own_is_no_identity_gone(server, client, monkeypatch):
     """C-16: a KeyError or an IndexError of a build that failed is a fault (503: the computer keeps its token), never an
     identity gone or disabled (401)."""

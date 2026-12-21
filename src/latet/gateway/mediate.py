@@ -13,6 +13,7 @@ import hmac
 import json
 import logging
 import re
+import sys
 import threading
 import time
 from collections import deque
@@ -25,7 +26,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 from urllib.parse import urlsplit
 
-from latet.engine import document, step, wellformed
+from latet.engine import document, pipeline, step, wellformed
 from latet.engine.detectors.fields import shown_rule
 from latet.engine.loose import DATA_NUMBER_DIGITS
 from latet.engine.marks import DIGITS_SHORTEST, MarkKind, Marks, may_hold_digits
@@ -34,11 +35,13 @@ from latet.engine.modules import origin
 from latet.engine.pipeline import (
     LRU,
     Engine,
+    ReadBefore,
     RequestScope,
     Scope,
     Session,
     ShowsAhead,
     SlotResult,
+    StepRead,
     WeighedLRU,
     classes_shown,
     dump_notice,
@@ -174,12 +177,52 @@ _CHECK_BYTES = 320
 # What one reading of the last step of masking kept takes (``Mediator._stepped``), roughly: its key, the marks' count
 # and the memory's links; and each place it wrote a fake in.
 _STEPPED_BYTES, _STEPPED_PLACE_BYTES = 320, 120
+# How many readings of the last step that wrote nothing are kept by their key without the conversation's name
+# (``Mediator._read_before``), at most: as many as ``_stepped`` and ``_stepped_values`` keep together.
+_READ_BEFORE = 60_000
+# How many of the conversations' parts of K that come before a text's own are kept (``Mediator._kept_parts``), at most,
+# and what one takes, roughly: its keyed hash (measured: 830 bytes), what it was made at, its key, the memory's links.
+_KEPT_PARTS, _KEPT_PART_BYTES = 1_024, 1_536
 
 
 def _framed(*parts: str) -> str:
     """``parts`` as one string from which each is read back alone (each after its length): what a keyed hash of several
-    strings is made of, so that no two lists of them give one string."""
+    strings is made of, so that no two lists of them give one string. A list's framing is its parts' framings joined:
+    ``_values_read`` frames each value's parts as it reads it, and the key it makes is this one's; ``_kept_key`` feeds
+    a kept text's after the parts framed before it (``Mediator._kept_part``)."""
     return "".join(f"{len(part)}:{part}" for part in parts)
+
+
+def _named(keyed: hmac.HMAC, counted: pipeline._Counted | None) -> tuple[bytes, bytes | None]:
+    """The key of a reading of the last step (``Mediator._step``, ``Mediator._step_values``): ``keyed``, the keyed hash
+    of all that decides it but the conversation, fed the conversation's name last (`-1` where it reads none of its
+    entries: ``Engine.step_conversation``), the text hashed once for both; and, where it reads them (``counted``), the
+    key without the name, by which ``Mediator._read_before`` keeps a reading that wrote nothing (None else, and where
+    ``pipeline.READ_WHOLE``)."""
+    unnamed = keyed.digest() if counted is not None and not pipeline.READ_WHOLE else None
+    keyed.update(_framed(counted.name if counted is not None else "-1").encode())
+    return keyed.digest(), unnamed
+
+
+# What a conversation's parts of K before a text's own are made at (``Mediator._kept_at``): the length of its log, the
+# epoch of its ids, the marks' count, the rules' version, the key of its project's rules, whether it was shown a strict
+# value, and the vault's version.
+_KeptAt = tuple[int, int, int, int, str, bool, int]
+
+
+@dataclass(frozen=True, slots=True)
+class _KeptPart:
+    """The parts of a conversation's K (``Mediator._kept_key``) that come before a text's own, framed and fed to a keyed
+    hash (``hashed``: copied for each text, never fed itself), with what they were made at (``at``, ``_KeptAt``) and
+    the ids typed before the text, held by their object and compared by it (``typed``: held, no other object takes its
+    identity, as one may take a bare ``id()`` once the first is gone)."""
+
+    at: _KeptAt
+    typed: frozenset[str]
+    hashed: hmac.HMAC
+
+    def weight(self) -> int:
+        return _KEPT_PART_BYTES
 
 
 # The kinds a model's call's number is let through the final check as, where it is one's fake written as its digits
@@ -277,7 +320,9 @@ def _may_be_read(kinds: frozenset[MarkKind], text: str, marks: Marks | None = No
     its value, each number as Python writes its value (``map_json_values``), or its plain value (``plain_number``): a
     string's or a key's value holds no digit its text does not write but by an escape (a `\\u0661` holds a `\\`), nor
     a number's more digits than its token writes but by an exponent (`3.3891402E9` is 3389140200: 10 digits in 8
-    written), which has it read whatever it holds."""
+    written), which has it read whatever it holds.
+
+    ``_values_read`` reads it in place, with no ``marks`` and no ``document``: a change here is made there too."""
     if not kinds:
         return False
     if kinds <= _DIGITS_ALONE:
@@ -318,7 +363,8 @@ def _digits(text: str) -> int:
 
 def _written_whole(result: SlotResult) -> bool:
     """Whether ``result`` is one fake Latet wrote whole (a JSON number a rule masked): the last step reads nothing of
-    it (``Engine.given_back`` never reads what Latet wrote)."""
+    it (``Engine.given_back`` never reads what Latet wrote). ``_values_read`` reads it in place: a change here is made
+    there too."""
     if len(result.replacements) != 1:
         return False
     (only,) = result.replacements
@@ -328,6 +374,86 @@ def _written_whole(result: SlotResult) -> bool:
 def _own_places(result: SlotResult) -> str:
     """Where ``result``'s replacements stand, and how long each fake is: what the last step reads past."""
     return ",".join(f"{r.start}:{r.end}:{len(r.replacement)}" for r in result.replacements)
+
+
+# A value of a JSON document as the last step reads it (``Mediator._step_values``): its text, field and whether it is a
+# number's place, and the value as masked.
+_Place = tuple[tuple[str, str | None, bool], SlotResult]
+# The kinds the step reads a value for, by whether it is a number's place and whether a record gave its bytes back
+# (``step.kinds_read``): the vault's, the conversation's, and both as one.
+_ValueKinds = dict[tuple[bool, bool], tuple[frozenset[MarkKind], frozenset[MarkKind], frozenset[MarkKind]]]
+# What the step reads in a value of one of those buckets (``_values_read``): nothing, a phone's or a card's digits alone
+# (where the value may hold them: ``may_hold_digits``), or whatever it holds.
+_READS_NOTHING, _READS_DIGITS, _READS_ALL = 0, 1, 2
+
+
+def _values_read_whole(
+    values: Mapping[tuple[str, str | None, bool], SlotResult], kinds: _ValueKinds, both: bool, digits_only: bool
+) -> tuple[list[_Place], list[int]]:
+    """0.19.0's reading of which of ``values`` the last step reads, value by value (``pipeline.READ_WHOLE``, for tests
+    alone): those it reads, in their order, and of them, by their index, a tool's numbers the one test of both sides
+    reads (``both``), which ``Engine.marked_in`` is asked of. ``digits_only``: a tool's numbers are read for a phone's
+    or a card's digits alone."""
+    places: list[_Place] = []
+    numbers: list[int] = []
+    for place, result in values.items():
+        if not result.text or not _may_be_read(kinds[place[2], result.recalled][2], result.text):
+            continue  # nothing the step reads can be in it (``_may_be_read``)
+        if both and place[2]:
+            if _written_whole(result):
+                continue  # a rule's fake, written whole: the step never reads what Latet wrote
+            if digits_only and _digits(result.text) < DIGITS_SHORTEST:
+                continue  # no phone's or card's digits in it
+            numbers.append(len(places))
+        places.append((place, result))
+    return places, numbers
+
+
+def _values_read(
+    values: Mapping[tuple[str, str | None, bool], SlotResult], kinds: _ValueKinds, both: bool, digits_only: bool
+) -> tuple[list[_Place], list[int], list[str]]:
+    """``_values_read_whole``'s values and numbers, in one pass that also frames each value's parts of the key of what
+    the step read (its field and flags, its replacements' places, its text: ``_framed``'s, so that the key is 0.19.0's
+    to the byte). What the step reads in a value is decided once for each bucket of ``kinds`` rather than value by
+    value, ``_may_be_read`` and ``_written_whole`` are read in place, and each field's part is made once."""
+
+    def what(every: frozenset[MarkKind]) -> int:
+        return _READS_NOTHING if not every else _READS_DIGITS if every <= _DIGITS_ALONE else _READS_ALL
+
+    # By whether a value is a number's place, then whether a record gave its bytes back.
+    reads = tuple(tuple(what(kinds[number, recalled][2]) for recalled in (False, True)) for number in (False, True))
+    tags: dict[tuple[str | None, bool, bool], str] = {}
+    places: list[_Place] = []
+    numbers: list[int] = []
+    framed: list[str] = []
+    for item in values.items():
+        (_, field, number), result = item
+        text = result.text
+        if not text:
+            continue
+        recalled = result.recalled
+        read = reads[number][recalled]
+        if read != _READS_ALL and (read == _READS_NOTHING or not may_hold_digits(text)):
+            continue  # nothing the step reads can be in it (``_may_be_read``)
+        written = result.replacements
+        if both and number:
+            if len(written) == 1 and written[0].start == 0 and len(written[0].replacement) == len(text):
+                continue  # a rule's fake, written whole: the step never reads what Latet wrote (``_written_whole``)
+            if digits_only and _digits(text) < DIGITS_SHORTEST:
+                continue  # no phone's or card's digits in it
+            numbers.append(len(places))
+        places.append(item)
+        tag = tags.get((field, number, recalled))
+        if tag is None:
+            part = f"{field or ''}|{int(number)}{int(recalled)}"
+            tag = tags[field, number, recalled] = f"{len(part)}:{part}"
+        if len(written) == 1:
+            (only,) = written
+            own = f"{only.start}:{only.end}:{len(only.replacement)}"  # as ``_own_places`` writes one
+        else:
+            own = _own_places(result)
+        framed.append(f"{tag}{len(own)}:{own}{len(text)}:{text}")
+    return places, numbers, framed
 
 
 def _known_tag(known: Sequence[tuple[int, int, frozenset[str]]]) -> str:
@@ -343,10 +469,15 @@ _SECRET = frozenset({EntityClass.SECRET})
 # Claude Code gives a plugin's hook. A document it could not read in that time is withheld.
 DOCUMENT_READ_SECONDS = 5.0
 # The time the engine's thread reads a request's texts ahead for at once (``Mediator.read_next``) before it lets
-# what it was given meanwhile go first (another request's masking), and the texts waiting to be read so, at most: past
-# them the oldest are left for their requests to read, as they were before 0.19.0's Task 16C.
+# what it was given meanwhile go first (another request's masking), and the texts waiting to be read so, at most, by
+# their count and by the bytes they keep alive (``_ahead_bytes``): past either the oldest are left for their requests to
+# read, as they were before 0.19.0's Task 16C. A text that takes more than ``NEXT_READ_LARGEST`` bytes as it left
+# (``sys.getsizeof``) is not read ahead: read at once, as each text is, it would hold the thread past its slice, which
+# it lets go between two texts only; its request reads it, as where the reading ahead never ran (0.19.1's Task 9).
 NEXT_READ_SLICE = 0.005
 NEXT_READ_MOST = 20_000
+NEXT_READ_BYTES = 64 * 1024 * 1024
+NEXT_READ_LARGEST = 1024 * 1024
 # A kept text longer than this whose way of reading a JSON parse decides (``Mediator._step_kept``) is asked of what was
 # read of it before it is parsed: keying it costs less than parsing it past about 2 KB (a 9.7 KB document: 30 us
 # against 76; a 1 KB one, 13 against 10; the 1.1 MB result is 16 ms parsed).
@@ -633,6 +764,14 @@ class Ahead:
     typed: frozenset[str]
     numbers_back: bool
     calls: bool
+
+
+def _ahead_bytes(text: Ahead) -> int:
+    """What ``text``, waiting to be read ahead (``Mediator.read_ahead``), keeps alive, roughly: its text as it left and
+    as its client sent it, each weighed as the engine weighs the texts it keeps (``sys.getsizeof``, as
+    ``pipeline._block_weight``), one string once where both are it. Asked on the event loop: no text is read for it."""
+    left = sys.getsizeof(text.left.text)
+    return left if text.original is text.left.text else left + sys.getsizeof(text.original)
 
 
 @dataclass(slots=True)
@@ -1577,6 +1716,19 @@ class Mediator:
         self._stepped_values: WeighedLRU[bytes, tuple[int, tuple[tuple[int, int, int, str], ...]]] = WeighedLRU(
             10_000, lambda kept: _STEPPED_BYTES + _STEPPED_PLACE_BYTES * len(kept[1])
         )
+        # Each reading of the two that read the conversation's entries and wrote nothing, by the same keyed hash but
+        # the conversation's name (``_read_before``): the marks' count and the conversation's count it was read at,
+        # with the ids it found (``ReadBefore``, weighed at what it keeps alive); a text read again once the
+        # conversation was shown more, as a request's texts are when one of them taught the vault a value
+        # (``settle``), stands unread where none of what it was shown since is found in it (``Engine.found_since``;
+        # 0.19.1's Task 6, the survey's R1).
+        self._read_before: WeighedLRU[bytes, ReadBefore] = WeighedLRU(_READ_BEFORE, ReadBefore.weight)
+        # The parts of each conversation's K (``_kept_key``) that come before a text's own, by the conversation and the
+        # way its texts sit there (their kind, flags, path and tool, whether its marked entries are named), each made
+        # once while none of what it was made at moves (``_kept_part``; 0.19.1's Task 4, the survey's K1).
+        self._kept_parts: WeighedLRU[tuple[str, SlotKind, str, str, str, bool], _KeptPart] = WeighedLRU(
+            _KEPT_PARTS, _KeptPart.weight
+        )
         self._outbound_seen: LRU[bytes, bool] = LRU(50_000)  # tool calls said already (history repeats them)
         self.loop: asyncio.AbstractEventLoop | None = None  # the daemon's, for what threads publish
         # The Live Reviewer's batches opened here and waiting (``hold_live``): their texts are here alone, so their
@@ -1607,8 +1759,10 @@ class Mediator:
         # conversation's document for seconds, and an answer waits for its mark alone.
         self.marks_executor = ThreadPoolExecutor(1, thread_name_prefix="latet-marks")
         # The texts of the requests that have left, waiting to be read ahead on the engine's thread (``read_next``),
-        # each with its request's selection; whether a turn of that reading is handed to the thread.
-        self._next: deque[Callable[[], None]] = deque()
+        # each with its request's selection and the bytes it keeps alive (``_ahead_bytes``), and those bytes together;
+        # whether a turn of that reading is handed to the thread.
+        self._next: deque[tuple[int, Callable[[], None]]] = deque()
+        self._next_bytes = 0
         self._next_running = False
         self._next_lock = threading.Lock()
         self.provenance = _AcceptedProvenance(self.executor)
@@ -1673,6 +1827,7 @@ class Mediator:
         self._held_live.clear()
         with self._next_lock:  # nothing more read ahead
             self._next.clear()
+            self._next_bytes = 0
         task = self._refreshing
         if task is not None and not task.done():
             with contextlib.suppress(RuntimeError):  # its loop closed already
@@ -1691,8 +1846,11 @@ class Mediator:
     def checked_bytes(self) -> int:
         """What the memory of texts found fit to leave as they were kept takes, at most, and the final check's of the
         texts it found clean (a server's budget of spaces counts both, beside ``Engine.cached_bytes``): their entries
-        are all of one size."""
-        stepped = self._stepped.weight + self._stepped_values.weight
+        are all of one size. With them, what the last step of masking read of each text and document (and of those it
+        wrote nothing in, by their key without the conversation's name: ``_read_before``), and the parts of K kept for
+        each conversation (``_kept_parts``)."""
+        stepped = self._stepped.weight + self._stepped_values.weight + self._read_before.weight
+        stepped += self._kept_parts.weight
         return len(self._as_it_left) * _CHECK_BYTES + stepped + self.verifier.cached_bytes
 
     @property
@@ -2569,14 +2727,22 @@ class Mediator:
     def read_ahead(self, texts: Sequence[Ahead]) -> None:
         """The texts a request kept as they left (``Prepared.ahead``), read by the last step of masking on the engine's
         thread after what it was given before (``read_next``), each with the request's selection (``request_scope``),
-        while the model answers. Past ``NEXT_READ_MOST`` waiting, the oldest are left for their requests to read. Never
-        for a vault that keeps its values in a store (``Mediator.left``)."""
+        while the model answers. Past ``NEXT_READ_MOST`` waiting, or ``NEXT_READ_BYTES`` (``_ahead_bytes``), the oldest
+        are left for their requests to read; a text of more than ``NEXT_READ_LARGEST`` bytes as it left is never
+        queued, and its request reads it. Neither kind is read in part: nothing is kept of them. Never for a vault that
+        keeps its values in a store (``Mediator.left``)."""
+        waiting = [
+            (_ahead_bytes(text), self._request_work(partial(self._read_next_text, text)))
+            for text in texts
+            if sys.getsizeof(text.left.text) <= NEXT_READ_LARGEST
+        ]
         start = False
         with self._next_lock:
-            self._next.extend(self._request_work(partial(self._read_next_text, text)) for text in texts)
-            while len(self._next) > NEXT_READ_MOST:
-                self._next.popleft()
-            if not self._next_running:
+            self._next.extend(waiting)
+            self._next_bytes += sum(weight for weight, _ in waiting)
+            while len(self._next) > NEXT_READ_MOST or self._next_bytes > NEXT_READ_BYTES:
+                self._next_bytes -= self._next.popleft()[0]
+            if self._next and not self._next_running:
                 self._next_running = start = True
         if start:
             self._hand_next()
@@ -2587,6 +2753,7 @@ class Mediator:
         except RuntimeError:  # the engine's thread has ended (the space closes): nothing more to read
             with self._next_lock:
                 self._next.clear()
+                self._next_bytes = 0
                 self._next_running = False
 
     def read_next(self) -> None:
@@ -2599,7 +2766,8 @@ class Mediator:
                     if not self._next:
                         self._next_running = False
                         return
-                    reading = self._next.popleft()
+                    weight, reading = self._next.popleft()
+                    self._next_bytes -= weight
                 reading()  # one text at least at each turn
                 if time.perf_counter() >= until:
                     break
@@ -3313,7 +3481,9 @@ class Mediator:
         whether the conversation's history is unread (``Session.history_unread``: a tool's result then read for the
         vault's amounts), the ids typed before it, the rules, the known lines of ``original`` (the text as its client
         sent it: ``Engine.known_lines``), the places of Latet's own replacements and the text: whatever changes what
-        the step reads keys it."""
+        the step reads keys it. A text it wrote nothing in, read again once its conversation was shown other marked
+        entries (a request's texts masked again: ``settle``), stands unread where none of them is found in it
+        (``_stands``), as reading it whole would leave it."""
         vault = self.engine.vault
         if not result.text or not session.kept or not vault.marks_on or len(vault.marks) == 0:
             return result
@@ -3333,26 +3503,68 @@ class Mediator:
             if original and not number and not result.recalled
             else ()
         )
+        counted = self.engine.step_counted(session) if of_conversation else None
         where = _framed(
             session.key, kind.value,
             f"{int(from_model)}{int(number)}{int(gated)}{int(result.recalled)}{int(resumed)}{int(numbers_back)}"
             f"{int(unread)}",
             field or "", path or "", tool or "", f"{self.engine.rules_version}|{scope.key if scope else ''}",
-            ",".join(sorted(typed)), str(self.engine.step_conversation(session) if of_conversation else -1),
-            _known_tag(known), _own_places(result), result.text,
+            ",".join(sorted(typed)), _known_tag(known), _own_places(result), result.text,
         )  # fmt: skip
-        key = hmac.new(vault.cache_key, b"S\x00" + where.encode("utf-8", "surrogatepass"), hashlib.sha256).digest()
+        keyed = hmac.new(vault.cache_key, b"S\x00" + where.encode("utf-8", "surrogatepass"), hashlib.sha256)
+        key, unnamed = _named(keyed, counted)
         count = vault.marks_count  # first: a mark made while it is read has it read again
         kept = self._stepped.get(key)
         if kept is not None and kept[0] == count and not kept[1]:
             return result  # read with these marks, and nothing written in it
+        if kept is None and self._stands(unnamed, count, counted, session, (result.text,)):
+            self._stepped.put(key, (count, ()))  # as the reading whole would keep it
+            return result
+        told = StepRead() if unnamed is not None else None
         done = self.engine.given_back(
             result, kind, session, from_model=from_model, tool=tool, path=path, field=field, number=number,
             typed=typed, numbers_back=numbers_back, chosen=kept[1] if kept is not None else None,
-            read=kept is None or kept[0] != count, known=known,
+            read=kept is None or kept[0] != count, known=known, told=told,
         )  # fmt: skip
         self._stepped.put(key, (count, done.chosen))
+        self._read_kept(unnamed, count, counted, told)
         return done
+
+    def _stands(
+        self,
+        unnamed: bytes | None,
+        count: int,
+        counted: pipeline._Counted | None,
+        session: Session,
+        texts: Sequence[str],
+    ) -> bool:
+        """Whether ``texts``, read by the step under ``unnamed`` (``_named``: its key but the conversation's name) at
+        the marks' count of now (``count``) while the conversation held other marked entries, and written in nowhere
+        then (``_read_before``), stand unread with the entries it holds now (``counted``): none of those it was shown
+        since is found in them (``Engine.found_since``), which reads whole for another conversation (its key) or epoch
+        of its ids. Never where the name is the same (a reading kept by it and forgotten since is read whole, as
+        0.19.0 read it), nor where ``pipeline.READ_WHOLE``."""
+        if unnamed is None or counted is None:
+            return False
+        before = self._read_before.get(unnamed)
+        if before is None or before.count != count or before.since.name == counted.name:
+            return False
+        return not self.engine.found_since(session, texts, before)
+
+    def _read_kept(
+        self, unnamed: bytes | None, count: int, counted: pipeline._Counted | None, told: StepRead | None
+    ) -> None:
+        """Keep under ``unnamed`` (``_named``) a reading of the step that read the marks and had no place to write in
+        (``told``), with the marks' count it was keyed by and the conversation's count (``counted``): what
+        ``ReadBefore.of`` keeps of it. Else forget what was kept there: what a later reading of the same text may stand
+        by (``_stands``)."""
+        if unnamed is None or counted is None or told is None:
+            return
+        kept = ReadBefore.of(count, counted, told)
+        if kept is not None:
+            self._read_before.put(unnamed, kept)
+        else:
+            self._read_before.discard(unnamed)
 
     def _kept_key(
         self,
@@ -3378,22 +3590,82 @@ class Mediator:
         places' own reading, which needs the document parsed), and of what decides that it is read value by value
         (``left.exact`` with ``calls`` and what decides ``both``: an exact text not read as a model's call is read so
         where it is a JSON document, which the text decides). Its known lines are none of it: a document read value by
-        value is never read for them."""
+        value is never read for them.
+        The parts before the text's own (the conversation, where the text sits, the rules and its project's, the ids
+        typed before it, the conversation's marked entries) are fed to the keyed hash once for each conversation and way
+        its texts sit while none of what they were made at moves (``_kept_part``), and the text's after them: the bytes
+        hashed are those of 0.19.0's framing of them all. Where ``pipeline.READ_WHOLE`` (for tests alone), every part
+        is made for each text, as 0.19.0 made them."""
         vault = self.engine.vault
         scope = self.engine.scope(session)
         flags = (
             f"{int(from_model)}{int(gated)}{int(self.engine.step_resumed(session))}{int(numbers_back)}"
             f"{int(session.history_unread)}{int(numbers)}{int(calls)}{int(left.exact)}"
         )
-        where = _framed(
-            session.key, kind.value, flags, path or "", tool or "",
-            f"{self.engine.rules_version}|{scope.key if scope else ''}", ",".join(sorted(typed)),
-            str(self.engine.step_conversation(session) if from_model or both else -1), left.text,
-        )  # fmt: skip
-        key = hmac.new(vault.cache_key, b"K\x00" + where.encode("utf-8", "surrogatepass"), hashlib.sha256).digest()
+        named = from_model or both  # the conversation's marked entries are named in it (``Engine.step_conversation``)
+        if pipeline.READ_WHOLE:
+            where = _framed(
+                session.key, kind.value, flags, path or "", tool or "",
+                f"{self.engine.rules_version}|{scope.key if scope else ''}", ",".join(sorted(typed)),
+                str(self.engine.step_conversation(session) if named else -1), left.text,
+            )  # fmt: skip
+            key = hmac.new(vault.cache_key, b"K\x00" + where.encode("utf-8", "surrogatepass"), hashlib.sha256).digest()
+        else:
+            hashed = self._kept_part(session, kind, flags, path or "", tool or "", scope, typed, named)
+            hashed.update(f"{len(left.text)}:".encode())  # the text's own part, framed as ``_framed`` frames it
+            hashed.update(left.text.encode("utf-8", "surrogatepass"))
+            key = hashed.digest()
         count = vault.marks_count  # first: a mark made while it is read has it read again
         kept = self._stepped.get(key)
         return key, count, kept is not None and kept[0] == count
+
+    def _kept_part(
+        self,
+        session: Session,
+        kind: SlotKind,
+        flags: str,
+        path: str,
+        tool: str,
+        scope: Scope | None,
+        typed: frozenset[str],
+        named: bool,
+    ) -> hmac.HMAC:
+        """A keyed hash fed the parts of ``session``'s K that come before a text's own (``_kept_key``), the caller's own
+        to feed the text: a copy of the one kept for the conversation and the way its text sits (``_kept_parts``) where
+        it was made at what holds now (``_kept_at``) and ``typed`` is the object it was made with; else made again, and
+        kept where nothing it is made at moved while it was made. Fed the bytes 0.19.0 framed before the text
+        (``_framed``), the rules' version and the key of its project's rules those it was made at, so that each text's
+        key is 0.19.0's (0.19.1's Task 4, the survey's K1). Each value it is made of is part of where it is kept (the
+        conversation, the text's kind, its flags with the step's gate, its path and tool, whether the conversation's
+        marked entries are named) or follows from what it was made at: those entries are named by its log as long as it
+        was in its epoch, with the marks of their count (``Engine.step_conversation``). The vault's version and whether
+        a strict value was shown are checked too, fail closed. On a Latet server, the marks another instance added are
+        this one's once its vault reads them, which moves their count here (``StoredVault.refresh``)."""
+        where = (session.key, kind, flags, path, tool, named)
+        at = self._kept_at(session, scope)
+        kept = self._kept_parts.get(where)
+        if kept is not None and kept.at == at and kept.typed is typed:
+            return kept.hashed.copy()
+        head = _framed(
+            session.key, kind.value, flags, path, tool, f"{at[3]}|{at[4]}", ",".join(sorted(typed)),
+            str(self.engine.step_conversation(session) if named else -1),
+        )  # fmt: skip
+        hashed = hmac.new(self.engine.vault.cache_key, b"K\x00" + head.encode("utf-8", "surrogatepass"), hashlib.sha256)
+        if self._kept_at(session, scope) == at:  # nothing it is made at moved while it was made: kept
+            self._kept_parts.put(where, _KeptPart(at, typed, hashed))
+            return hashed.copy()
+        return hashed
+
+    def _kept_at(self, session: Session, scope: Scope | None) -> _KeptAt:
+        """What ``session``'s parts of K before a text's own are made at (``_kept_part``), as it is now: the length of
+        its log and the epoch of its ids, read at once (``Session.log_read``), the marks' count, the rules' version, the
+        key of its project's rules (``scope``'s), whether it was shown a strict value, and the vault's version."""
+        epoch, _, size = session.log_read()
+        vault = self.engine.vault
+        return (
+            size, epoch, vault.marks_count, self.engine.rules_version, scope.key if scope is not None else "",
+            session.strict_shown > 0, vault.version,
+        )  # fmt: skip
 
     def _step_kept(
         self,
@@ -3552,6 +3824,10 @@ class Mediator:
         marks, which costs what the document holds, not the count of its values), what it read kept by the document
         (``_stepped_values``) as ``_step`` keeps a text's, by the request's word on numbers too (``numbers_back``), and
         whether the conversation's history is unread (``Session.history_unread``).
+        Which values it reads is decided once for each bucket of them (whether a number's place, whether a record gave
+        its bytes back), in the pass that frames their parts of the key (``_values_read``); where
+        ``pipeline.READ_WHOLE`` (for tests alone), value by value as 0.19.0 did (``_values_read_whole``). A document
+        it wrote nothing in stands unread as ``_step``'s text does once the conversation was shown more (``_stands``).
         Those it writes in, as they are now; none where it writes in none."""
         vault = self.engine.vault
         if not values or not session.kept or not vault.marks_on or len(vault.marks) == 0:
@@ -3561,73 +3837,81 @@ class Mediator:
         gated = self.engine.step_open(session)
         both = not from_model and self.engine.hides_numbers(session, numbers_back)
         unread = session.history_unread
-        read: dict[tuple[bool, bool], tuple[frozenset[MarkKind], frozenset[MarkKind], frozenset[MarkKind]]] = {}
-
-        def kinds(number: bool, recalled: bool) -> tuple[frozenset[MarkKind], frozenset[MarkKind], frozenset[MarkKind]]:
-            # The vault's kinds, the conversation's, and both as one.
-            found = read.get((number, recalled))
-            if found is None:
-                of_vault, of_conversation = step.kinds_read(
+        kinds: _ValueKinds = {}
+        for number in (False, True):
+            for recalled in (False, True):
+                by_vault, by_conversation = step.kinds_read(
                     kind, from_model=from_model, number=number, gated=gated, digits=True, recalled=recalled,
                     both=both, unread=unread,
                 )  # fmt: skip
-                found = read[number, recalled] = (of_vault, of_conversation, of_vault | of_conversation)
-            return found
-
-        places: list[tuple[tuple[str, str | None, bool], SlotResult]] = []  # those the step reads
-        numbers: list[int] = []  # of them, a tool's numbers, those the one test of both sides reads (``both``)
+                kinds[number, recalled] = (by_vault, by_conversation, by_vault | by_conversation)
         digits_only = both and not gated  # a tool's numbers read for a phone's or a card's digits alone
-        for place, result in values.items():
-            if not result.text or not _may_be_read(kinds(place[2], result.recalled)[2], result.text):
-                continue  # nothing the step reads can be in it (``_may_be_read``)
-            if both and place[2]:
-                if _written_whole(result):
-                    continue  # a rule's fake, written whole: the step never reads what Latet wrote
-                if digits_only and _digits(result.text) < DIGITS_SHORTEST:
-                    continue  # no phone's or card's digits in it
-                numbers.append(len(places))
-            places.append((place, result))
+        # Those the step reads; of them, a tool's numbers, those the one test of both sides reads (``both``); and each
+        # one's parts of the key, framed (None: made from ``places`` as 0.19.0 made them).
+        framed: list[str] | None = None
+        if pipeline.READ_WHOLE:
+            places, numbers = _values_read_whole(values, kinds, both, digits_only)
+        else:
+            places, numbers, framed = _values_read(values, kinds, both, digits_only)
         if numbers:
             # A tool's numbers: those that hold a marked value alone (``Engine.marked_in``), as the step would find;
             # most hold none (a price, a count), and each read by the step costs it as much as a string.
-            recalled = {places[i][1].recalled for i in numbers}
-            asked = frozenset().union(*(kinds(True, r)[2] for r in recalled))
+            asked = frozenset().union(*(kinds[True, r][2] for r in {places[i][1].recalled for i in numbers}))
             marked = self.engine.marked_in([places[i][1].text for i in numbers], asked)
             if len(marked) < len(numbers):
                 dropped = {i for at, i in enumerate(numbers) if at not in marked}
                 places = [entry for i, entry in enumerate(places) if i not in dropped]
+                if framed is not None:
+                    framed = [part for i, part in enumerate(framed) if i not in dropped]
         if not places:
             return {}
         scope = self.engine.scope(session)
-        # A client's text is read for the conversation's values only where the one test of both sides reads it.
-        of_conversation = (from_model or both) and any(kinds(place[2], result.recalled)[1] for place, result in places)
-        where = _framed(
+        # A client's text is read for the conversation's values only where the one test of both sides reads it. Where no
+        # bucket of values is read for them (the step's gate shut), no value is asked.
+        of_conversation = (
+            (from_model or both)
+            and any(by_conversation for _, by_conversation, _ in kinds.values())
+            and any(kinds[place[2], result.recalled][1] for place, result in places)
+        )
+        counted = self.engine.step_counted(session) if of_conversation else None
+        head = (
             session.key, kind.value,
             f"{int(from_model)}{int(gated)}{int(self.engine.step_resumed(session))}{int(numbers_back)}{int(unread)}",
             path or "", tool or "",
             f"{self.engine.rules_version}|{scope.key if scope else ''}", ",".join(sorted(typed)),
-            str(self.engine.step_conversation(session) if of_conversation else -1),
-            *(
-                part
-                for (_, field, number), result in places
-                for part in (f"{field or ''}|{int(number)}{int(result.recalled)}", _own_places(result), result.text)
-            ),
         )  # fmt: skip
-        key = hmac.new(vault.cache_key, b"V\x00" + where.encode("utf-8", "surrogatepass"), hashlib.sha256).digest()
+        if framed is None:  # 0.19.0's: each value's parts framed with the rest
+            where = _framed(
+                *head,
+                *(
+                    part
+                    for (_, field, number), result in places
+                    for part in (f"{field or ''}|{int(number)}{int(result.recalled)}", _own_places(result), result.text)
+                ),
+            )
+        else:  # the same string: a list's framing is its parts' framings joined (``_framed``)
+            where = _framed(*head) + "".join(framed)
+        keyed = hmac.new(vault.cache_key, b"V\x00" + where.encode("utf-8", "surrogatepass"), hashlib.sha256)
+        key, unnamed = _named(keyed, counted)
         count = vault.marks_count  # first: a mark made while it is read has it read again
         kept = self._stepped_values.get(key)
         if kept is not None and kept[0] == count and not kept[1]:
             return {}  # read with these marks, and nothing written in it
+        if kept is None and self._stands(unnamed, count, counted, session, [result.text for _, result in places]):
+            self._stepped_values.put(key, (count, ()))  # as the reading whole would keep it
+            return {}
         chosen: dict[int, list[Choice]] = {}
         for index, start, end, entity_id in kept[1] if kept is not None else ():
             chosen.setdefault(index, []).append((start, end, entity_id))
+        told = StepRead() if unnamed is not None else None
         done = self.engine.given_back_many(
             [(result, field, number) for (_, field, number), result in places], kind, session,
             from_model=from_model, tool=tool, path=path, typed=typed, numbers_back=numbers_back,
-            chosen=chosen or None, read=kept is None or kept[0] != count,
+            chosen=chosen or None, read=kept is None or kept[0] != count, told=told,
         )  # fmt: skip
         choices = tuple((index, *choice) for index, result in enumerate(done) for choice in result.chosen)
         self._stepped_values.put(key, (count, choices))
+        self._read_kept(unnamed, count, counted, told)
         return {place: new for (place, old), new in zip(places, done, strict=True) if new is not old}
 
     def typed_before(
@@ -3650,11 +3934,20 @@ class Mediator:
             return [session.typed] * len(slots)
         found = {at: self.engine.typed_in(text, session, numbers_back) for at, text in persons.items()}
         here = frozenset().union(*found.values())
-        running = session.typed - here
+        # One object for the texts up to the next that types an id new to them, and the conversation's own where this
+        # request takes none of its ids out: the parts of K kept for a conversation are checked by the object of the ids
+        # typed before a text (``_kept_part``), and a set made anew for each text would have them made again for each
+        # (0.19.1's Task 4). The same ids either way. The conversation's read once: another thread may replace it
+        # meanwhile (the bridge's, a Latet server's update), and an id it adds from ``here`` would be given to the texts
+        # before the one that types it.
+        known = session.typed
+        running = known if here.isdisjoint(known) else known - here
         out = []
         for at in range(len(slots)):
             out.append(running)
-            running = running | found.get(at, frozenset())
+            typed = found.get(at)
+            if typed is not None and not typed <= running:
+                running = running | typed
         new = here - session.typed
         if new:
             session.typed = session.typed | new  # replaced whole, never changed in place

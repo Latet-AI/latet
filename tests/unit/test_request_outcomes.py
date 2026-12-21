@@ -12,6 +12,7 @@ import gzip
 import inspect
 import json
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -869,11 +870,14 @@ class _Client:
 
 
 async def _until(predicate: Callable[[], bool], seconds: float = 10) -> None:
-    for _ in range(int(seconds / 0.01)):
-        if predicate():
-            return
+    # By the clock, not by a count of naps: on Windows with Python 3.12 the event loop's clock moves in steps of
+    # 15.6 ms, and a nap of 10 ms ends at once while the loop is busy (a thousand of them took 25 ms on 0.19.1's
+    # public CI).
+    deadline = time.monotonic() + seconds
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("not in time")
         await asyncio.sleep(0.01)
-    raise AssertionError("not in time")
 
 
 @pytest.mark.parametrize("on_server", [False, True], ids=["a computer", "a server"])

@@ -321,8 +321,10 @@ class Server:
 
     def _purge(self, identity_id: str) -> bool:
         """On ``removed`` (R-21): every family of keys Valkey keeps for the identity gone, once, by the instance that
-        takes the purge's lock (its change counts, its vault's and its settings', went with its row in PostgreSQL). True
-        when it is done, here or before; False when another instance purges it now (asked again at the next check).
+        takes the purge's lock (its change counts, its vault's and its settings', went with its row in PostgreSQL), and
+        finds no mark of it done there: another instance may have purged it and let the lock go since the look before
+        the lock (on 0.19.1's public CI two instances purged one identity). True when it is done, here or before; False
+        when another instance purges it now (asked again at the next check).
         Whoever has Valkey's password can hold the lock or write the mark that says it is done: what is left then ends
         by its own lifetimes, a week and a day at most."""
         if self.bus.get(f"purged:{identity_id}") is not None:
@@ -330,6 +332,8 @@ class Server:
         with self.bus.lock(f"purge:{identity_id}", PURGE_SECONDS) as mine:
             if not mine:
                 return False
+            if self.bus.get(f"purged:{identity_id}") is not None:
+                return True
             self.bus.purge_families(identity_id, FAMILIES)
             self.bus.set(f"purged:{identity_id}", b"1", PURGED_SECONDS)
         return True

@@ -24,10 +24,11 @@ import pytest
 import redis
 from cryptography.exceptions import InvalidTag
 
-from latet.config import Config, ProjectEntry, TermConfig
+from latet.config import Config, Profile, ProjectEntry, TermConfig
+from latet.engine import pipeline
 from latet.engine.build import build
 from latet.engine.masker import ExtraValue, MaskReport
-from latet.engine.pipeline import Session, personal_values
+from latet.engine.pipeline import Engine, Session, personal_values
 from latet.engine.types import EntityClass, Policy, Replacement, SlotKind
 from latet.engine.vault import Vault
 from latet.gateway.aws import AwsError
@@ -69,6 +70,7 @@ from ..unit.state.contracts import (
     SentBlocksContract,
     SignInsContract,
 )
+from ..unit.test_unmask_checked import _learn
 from .conftest import deliver, valkey_dump
 
 pytestmark = pytest.mark.server
@@ -207,6 +209,131 @@ def test_a_conversation_tells_the_entities_another_instance_showed_it(buses):
     theirs.session("cc:s1")
     theirs.session("cc:s1")
     assert told == [{"e1", "e2"}]  # once, when they are new here
+
+
+def test_a_live_note_still_reads_the_gate_open(buses):
+    """0.19.1's Task 3 (survey R3): ``show`` counts a conversation's strict values no more once it counted one, so the
+    count an instance writes in Valkey (``s``) and keeps in its note stays at its first value. A note made after the
+    count stopped (the conversation's next request, on another instance) reads the gate open, as does an object of the
+    conversation read again; and a value shown there writes the count again as it stands, never more."""
+    a, b = buses
+    config = Config(ner="off", projects=[ProjectEntry(path=OSS, data="normal")])
+    vault = Vault(ROOT_KEY)
+    one, other = _engine(a, vault, config), _engine(b, vault, config)
+    codes = [_learn(one, "DATA", EntityClass.STRUCT, f"AFT-{n:04d}-3438", f"EES-{n:04d}-6009").id for n in range(3)]
+    assert vault.mark(codes) == codes
+    session = one.session("cc:s1")
+    one.attach(session, OSS)
+    assert not one.step_open(session)  # strict data mode off: shut until the conversation is shown a strict value
+    one.show(session, codes[:1])
+    one.show(session, codes[1:2])  # the count stopped at the first
+    assert session.strict_shown == 1 and one.step_open(session)
+    mine, theirs = one.conversations, other.conversations
+    assert isinstance(mine, ValkeyConversations) and isinstance(theirs, ValkeyConversations)
+    name = mine._name("cc:s1")
+    there = other.session("cc:s1")  # the next request, on another instance: its note made now
+    note = theirs._notes.get(name)
+    assert note is not None and note.strict == 1
+    assert there.strict_shown == 1 and other.step_open(there)
+    other.show(there, codes[2:])
+    assert there.strict_shown == 1 and mine._strict(name, a.client.hget(mine._conv(name), "s")) == 1
+    again = _engine(a, vault, config)
+    assert again.session("cc:s1").strict_shown == 1 and again.step_open(again.session("cc:s1"))
+
+
+@pytest.mark.parametrize("value", ["strict", "personal"])
+def test_a_conversation_valkey_lost_mid_request_still_reads_the_gate_open_elsewhere(buses, value):
+    """0.19.1's Task 3, its ruling (option 2): the count of strict values stops at the first showing that holds any,
+    so it no longer grows to have Valkey's ``s`` written again. Valkey loses the conversation between a request's read
+    and its update, and that request shows the conversation a new value: its update writes ``s`` back all the same, as
+    0.19.0's growing count did for a strict value, and for any other value too (fail closed). A fresh instance then
+    reads the gate open."""
+    a, b = buses
+    config = Config(ner="off", projects=[ProjectEntry(path=OSS, data="normal")])
+    vault = Vault(ROOT_KEY)
+    one = _engine(a, vault, config)
+    codes = [_learn(one, "DATA", EntityClass.STRUCT, f"AFT-{n:04d}-3438", f"EES-{n:04d}-6009").id for n in range(2)]
+    assert vault.mark(codes) == codes
+    later = (
+        codes[1] if value == "strict" else _learn(one, "EMAIL", EntityClass.PII, CANARY, "nora.blake@example.org").id
+    )
+    session = one.session("cc:s1")
+    one.attach(session, OSS)
+    one.show(session, codes[:1])
+    session = one.session("cc:s1")  # the next request reads the conversation
+    mine = one.conversations
+    assert isinstance(mine, ValkeyConversations)
+    a.client.delete(mine._conv(mine._name("cc:s1")))  # lost before that request writes
+    one.show(session, [later])
+    assert session.strict_shown == 1  # counted no more (``READ_WHOLE`` off)
+    there = _engine(b, vault, config)
+    seen = there.session("cc:s1")
+    assert seen.strict_shown == 1 and there.step_open(seen)
+
+
+def _two_instances_read(buses, whole: bool, key: str) -> tuple[list[str], list[int]]:
+    """A model's text masked by one instance three times: as the conversation's first, once another instance over the
+    same vault showed the conversation a marked code the text does not hold, and once that instance marked a word the
+    text holds and showed it to the conversation. Each time the text as masked, and how many readings of the last step
+    of masking it took (``Engine.given_back_many``)."""
+    a, b = buses
+    config = Config(profile=Profile.MAX, ner="off", data="strict")
+    vault = Vault(ROOT_KEY)
+
+    def instance(bus) -> Mediator:
+        built = build(config, vault, None, conversations=ValkeyConversations(bus, EMILY, ROOT_KEY))
+        built.engine.scopes = Projects(config, vault)
+        return Mediator(built.engine, built.verifier)
+
+    one, other = instance(a), instance(b)
+    code = _learn(one.engine, "DATA", EntityClass.STRUCT, "AFT-8659-3438", "EES-1878-6009")
+    word = _learn(one.engine, "DATA", EntityClass.STRUCT, "pending", "qorvex")
+    assert vault.mark([code.id]) == [code.id]
+    text, done, readings = "Status pending, 12 rows.", [], []
+    real = Engine.given_back_many
+
+    def counted(self: Engine, *args, **kwargs):
+        readings[-1] += 1
+        return real(self, *args, **kwargs)
+
+    def masked() -> None:
+        session = one.engine.session(key)  # the request's: as Valkey holds the conversation
+        readings.append(0)
+        new = one._mask_new(text, SlotKind.ASSISTANT_TEXT, session, MaskReport(), True, None, None, False, False, ())
+        done.append(new.text)
+
+    def shown(entity_id: str) -> None:
+        there = other.engine.session(key)
+        other.engine.show(there, [entity_id])
+        other.engine.conversations.update(there)
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(pipeline, "READ_WHOLE", whole)
+            patch.setattr(Engine, "given_back_many", counted)
+            masked()
+            shown(code.id)
+            masked()
+            assert vault.mark([word.id]) == [word.id]  # the other instance marks the word: the marks' count moves
+            shown(word.id)
+            masked()
+    finally:
+        one.close()
+        other.close()
+    return done, readings
+
+
+def test_another_instance_adding_marks_reads_whole(buses):
+    """0.19.1's Task 6 (the survey's R1): what the last step read of a model's text and wrote nothing in is kept by its
+    key without the conversation's name, and stands once the conversation is shown more where none of it is in the
+    text. Two instances over one vault: another instance shows the conversation a code the text does not hold, and the
+    text stands, unread; then it marks a word the text holds and shows it to the conversation, and the text is read
+    whole (another count of the marks) and leaves with the word's fake. Each time as a whole read leaves it
+    (``READ_WHOLE``)."""
+    done, readings = _two_instances_read(buses, whole=False, key="cc:kept")
+    assert done == _two_instances_read(buses, whole=True, key="cc:whole")[0]
+    assert done == ["Status pending, 12 rows.", "Status pending, 12 rows.", "Status qorvex, 12 rows."]
+    assert readings == [1, 0, 1]
 
 
 def test_the_entities_forgotten_leave_every_conversation_of_the_identity(buses):

@@ -63,7 +63,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
@@ -1263,6 +1263,8 @@ class ValkeyConversations:
     def update(self, session: Session, shown: Iterable[str] = (), typed: Iterable[str] = ()) -> None:
         key = session.key
         name, now = self._name(key), self._clock()
+        if not isinstance(shown, Collection):
+            shown = tuple(shown)  # read twice below
         with self._lock:
             kept = self._here.get(name)
             if kept is not None and kept.session is not session:
@@ -1294,8 +1296,12 @@ class ValkeyConversations:
             # Later than any this instance read or heard of, and than its past.
             version = max(note.version + 1, note.heard + 1, int(now * 1000))
             # What the last step of masking reads, where the conversation holds more than Valkey did when last read or
-            # written: few fields, written whatever room its entities leave.
-            strict = session.strict_shown if session.strict_shown > note.strict else 0
+            # written: few fields, written whatever room its entities leave. Its count of strict values stops at the
+            # first showing that holds any (``Engine.show``, 0.19.1's Task 3), so it is written again wherever the call
+            # shows the conversation new ids too: Valkey may have lost the conversation since it was read, and 0.19.0's
+            # count, which grew with each strict value shown, wrote it back then (fail closed: at least as often).
+            again = session.strict_shown > 0 and len(shown) > 0
+            strict = session.strict_shown if session.strict_shown > note.strict or again else 0
             unread = session.history_unread and not note.unread
         if not (write_key or write_where or entities or approved or strict or unread or added):
             return

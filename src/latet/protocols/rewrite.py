@@ -134,6 +134,24 @@ def json_strings(raw: str) -> list[tuple[int, int]]:
     return found
 
 
+class _Strings:
+    """Where the strings of the JSON text ``raw`` are (``json_strings``), found when first asked for and kept: a tool
+    call's arguments written as a text are read for them by their restore (``tool_restored``) and by the memory of the
+    model's texts (``RestoreContext._note_document``), once (0.19.1's Task 5, the survey's S2)."""
+
+    __slots__ = ("_found", "raw")
+
+    def __init__(self, raw: str) -> None:
+        self.raw = raw
+        self._found: list[tuple[int, int]] | None = None
+
+    def __call__(self) -> list[tuple[int, int]]:
+        found = self._found
+        if found is None:
+            found = self._found = json_strings(self.raw)
+        return found
+
+
 def in_string(strings: Sequence[tuple[int, int]], at: int) -> bool:
     """Whether the character at ``at`` stands inside one of ``strings`` (``json_strings``), past its opening quote."""
     k = bisect.bisect_right(strings, (at, at + 1)) - 1
@@ -297,6 +315,7 @@ def tool_restored(
     _admit: Callable[[str], None] | None = None,
     tries: Tries | None = None,
     numbers: NumbersBack | None = None,
+    strings: _Strings | None = None,
 ) -> tuple[Restored, list[Restore], frozenset[str]]:
     """A tool call's arguments restored (design revision items 16 and 18): ``text`` as the model wrote it, a JSON
     document (``document``, restored by the JSON restores) or a string of one (by the text restores), with
@@ -315,20 +334,25 @@ def tool_restored(
     the strings of a document that is one whole JSON number of it is put back as its value where ``numbers`` says so
     (``NumbersBack.written``), written as a number in its token's place, else left as written and refused; and a JSON
     number no restore matched that reads as a fake of the conversation by its value (an exponent, a landline that lost
-    its leading 0) is refused too, so that it is reported (``_numbers_read``)."""
+    its leading 0) is refused too, so that it is reported (``_numbers_read``).
+
+    ``strings``: where the strings of ``text`` are (``_Strings``), read once for whoever else reads them (the memory of
+    the model's texts, ``RestoreContext.json_checked``); read here where none is given."""
     by_value = conversation_numbers(text, scope, current) if scope else []
     patterns = frozenset(r.pattern for r in by_value)
     stream = StreamRehydrator([*restores, *by_value] if by_value else restores, _admit=_admit, tries=tries)
     out = stream.feed(text) + stream.flush()
     done = Restored(out, stream.restored, stream.loose_ids, stream.spans, stream.refused, stream.sources, stream.parts)
     matched = stream.matched
+    if strings is None or strings.raw is not text:
+        strings = _Strings(text)
     if document and numbers is not None and json_numbers.NUMBERS_PUT_BACK:
-        done, matched = _numbers_read(text, done, matched, numbers)
+        done, matched = _numbers_read(text, done, matched, numbers, strings())
         return done, matched, patterns
     if not document or not done.sources:
         return done, matched, patterns
-    strings = json_strings(text)
-    bad = {i for i, (start, _) in enumerate(done.sources) if not in_string(strings, start)}
+    found = strings()
+    bad = {i for i, (start, _) in enumerate(done.sources) if not in_string(found, start)}
     if not bad:
         return done, matched, patterns
     return _left_as_written(text, done, matched, bad), [r for i, r in enumerate(matched) if i not in bad], patterns
@@ -349,12 +373,12 @@ def _parses(raw: str) -> bool:
 
 
 def _numbers_read(
-    raw: str, done: Restored, matched: list[Restore], numbers: NumbersBack
+    raw: str, done: Restored, matched: list[Restore], numbers: NumbersBack, strings: Sequence[tuple[int, int]]
 ) -> tuple[Restored, list[Restore]]:
-    """``done``, the restore of the JSON document ``raw``, with each match outside its strings put back as a number or
-    refused (``tool_restored``'s ``numbers``), and a refusal for each number of it no restore matched that reads as a
-    fake of the conversation (``NumbersBack.fake_of``): with the matches that put a value back, in order."""
-    strings = json_strings(raw)
+    """``done``, the restore of the JSON document ``raw``, with each match outside its strings (``strings``:
+    ``json_strings``) put back as a number or refused (``tool_restored``'s ``numbers``), and a refusal for each number
+    of it no restore matched that reads as a fake of the conversation (``NumbersBack.fake_of``): with the matches that
+    put a value back, in order."""
     bad = {i for i, (start, _) in enumerate(done.sources) if not in_string(strings, start)}
     tokens = _number_tokens(raw)
     # A token's digits after its `-`: a match by a number's value (``conversation_numbers``, whose runs begin at a
@@ -807,15 +831,18 @@ class RestoreContext:
             places = tuple(done.spans) if len(done.spans) == len(done.ids) else ()
             self.restored_in[masked] = (done.text, tuple(done.ids), places)
 
-    def _note_document(self, raw: str, done: Restored) -> None:
+    def _note_document(self, raw: str, done: Restored, read: _Strings | None = None) -> None:
         """The ids ``done``, the restore of the JSON text ``raw`` where it is written, put back in each string of it (a
         key or a value), noted by that string as decoded, with where each was put back in the string restored: a leaf's
         ids are those of the replacements inside its own place (P15). Every restore of a document says where it read
         each replacement (``Restored.sources``) and where it wrote it (``Restored.spans``): exact and loose matches and
-        the `DATA` numbers put back by their value alike (``StreamRehydrator``, ``tool_restored``)."""
+        the `DATA` numbers put back by their value alike (``StreamRehydrator``, ``tool_restored``). ``read``: where the
+        strings of ``raw`` are, as its restore read them (``_Strings``)."""
         if not done.ids or len(done.sources) != len(done.ids) or len(done.spans) != len(done.ids):
             return
-        strings, written = json_strings(raw), json_strings(done.text)
+        if read is None or read.raw is not raw:
+            read = _Strings(raw)
+        strings, written = read(), json_strings(done.text)
         starts = [start for start, _ in strings]
         found: dict[int, list[tuple[str, tuple[int, int]]]] = {}
         for (start, _), span, entity_id in zip(done.sources, done.spans, done.ids, strict=True):
@@ -1053,8 +1080,10 @@ class RestoreContext:
         replacement is and the matches left as written, handed to ``checked``. Two keys of an object that would be one
         so (a fake beside the value it stands for) are each left as the model wrote them, as ``restore_leaves`` leaves
         them: the document is then restored string by string and written anew, compactly (an object holds a key once,
-        and an agent would read the last of the two), and no replacement has a place of its own to give."""
+        and an agent would read the last of the two), and no replacement has a place of its own to give. The document is
+        read for its strings once, for its restore and its notes alike (``_Strings``)."""
         admit = self._admission(value)
+        strings = _Strings(value)
         done, _, _ = tool_restored(
             value,
             self.json_restores,
@@ -1064,6 +1093,7 @@ class RestoreContext:
             _admit=admit,
             tries=self.tries(True),
             numbers=self.numbers,
+            strings=strings,
         )
         out, ids = done.text, done.ids
         found = written_anew(value, done)
@@ -1079,7 +1109,8 @@ class RestoreContext:
                 self._admit = previous
             ids = []
             done = Restored(out, [], [], [], [])  # written anew: each leaf's restores counted as it was restored
-        self._note_document(value, done)  # each string by its own (written anew: as each leaf was restored, ``leaf``)
+        # Each string by its own (written anew: as each leaf was restored, ``leaf``).
+        self._note_document(value, done, strings)
         if self.budget is not None:
             result_charge = 3 * _utf8_size(out) + 2 * _quoted_size(out)
             self.budget.check(3 * len(value.encode("utf-8")) + result_charge)

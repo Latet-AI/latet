@@ -17,6 +17,71 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.19.1 (2026-12-21)
+
+Latet 0.19.1 beschleunigt das Lesen, das 0.19.0 hinzugefügt hat und mit dem Latet in jeder Anfrage
+nach den Werten sucht, die es zurückgegeben hat. Es gehen dieselben Bytes hinaus wie mit 0.19.0:
+Jede Anfrage wird genau wie zuvor maskiert und jede Antwort genau wie zuvor wiederhergestellt. Die
+Tabellen eines Servers bleiben gleich
+([Serverbetrieb](../concepts/server-operations/#aktualisieren-und-instanzen-hinzufügen)).
+
+- **Was schneller ist.** Gemessen auf einem einzigen Rechner gegen 0.19.0, neben 100.000
+  zurückgegebenen Werten, im Median von drei Läufen. Mit eingeschaltetem striktem Datenmodus liest
+  der letzte Schritt der Maskierung ein Tool-Ergebnis von 1,1 MB mit 24.000 Zahlen in 37,5 ms,
+  während 0.19.0 45,8 brauchte; ein Verlauf von 1.400 Tool-Aufrufen braucht beim ersten Maskieren
+  6 bis 9 % weniger Zeit (10,0 s gegenüber 11,0) und 9 bis 13 % weniger, wenn er mit zwei weiteren
+  Runden erneut gesendet wird (1,37 s gegenüber 1,57). Die 200 Werte einer Antwort auf einem Rechner
+  zu markieren, in einem Tresor, der bereits 100.000 markiert hat, dauert 5,4 ms statt 6,6. Mit
+  ausgeschaltetem striktem Datenmodus brauchen das Tool-Ergebnis von 1,1 MB (einmal oder erneut
+  gesendet, in einer Unterhaltung, der kein Wert gezeigt wurde, den der strikte Datenmodus maskiert)
+  und eine gestreamte Antwort etwa 2 % weniger Zeit als mit 0.19.0, und der erneut gesendete Verlauf
+  etwa gleich lang.
+- **Was langsamer ist als mit 0.19.0.** Auf einem Server dauert es etwa 33 ms, die Markierungen der
+  200 Werte einer Antwort in PostgreSQL zu schreiben, während 0.19.0 auf demselben Rechner 30
+  brauchte: Der Code von Latet für diesen Schreibvorgang ist derselbe wie in 0.19.0, eine Ursache
+  wurde nicht gefunden, und er bleibt unter den 50 ms, die Latet ihm zugesteht. Sobald auf einem
+  Server einer Unterhaltung ein Wert gezeigt wurde, den der strikte Datenmodus maskiert, schreibt
+  Latet das jetzt bei jedem Text, der der Unterhaltung neue Einträge zeigt, erneut in Valkey, damit
+  jede Instanz es weiterhin weiß, wenn Valkey die Unterhaltung inzwischen verloren hat. Bei einer
+  Unterhaltung, die 8.000 Einträge in Valkey hält (mehr bewahrt Valkey von einer Unterhaltung nicht
+  auf), kostet das etwa 0,7 ms mehr pro Text dieser Art als mit 0.19.0. Und zwei Messwerte liegen
+  1 bis 4 % über denen von 0.19.0, innerhalb des Rauschens dieses Rechners: mit ausgeschaltetem
+  striktem Datenmodus ein Verlauf von 1.400 Tool-Aufrufen beim ersten Maskieren, und ein
+  Tool-Ergebnis von 1,1 MB, erneut gesendet, nachdem der Unterhaltung ein Wert gezeigt wurde, den
+  der strikte Datenmodus maskiert.
+- **Was gegenüber 0.18.2 weiterhin langsamer ist.** 0.18.2 sucht nicht nach den zurückgegebenen
+  Werten. Mit ausgeschaltetem striktem Datenmodus, in einer Unterhaltung, der kein Wert gezeigt
+  wurde, den der strikte Datenmodus maskiert, braucht eine Anfrage das 1,05- bis 1,20-Fache der Zeit
+  von 0.18.2, während Latet höchstens das 1,05-Fache anstrebt: der Verlauf von 1.400 Tool-Aufrufen
+  beim ersten Mal das 1,06-Fache und erneut gesendet das 1,14-Fache, das Tool-Ergebnis von 1,1 MB
+  knapp mehr als das 1,05-Fache und erneut gesendet das 1,20-Fache. Eine über das Gateway gestreamte
+  Antwort braucht das 1,10-Fache, während Latet das 1,05-Fache anstrebt. Mit eingeschaltetem
+  striktem Datenmodus braucht der Verlauf beim ersten Mal das 1,125-Fache, während Latet das
+  1,1-Fache anstrebt. In Claude Code stellt das Plugin eine Antwort in der Zeit wieder her, die es
+  mit 0.18.2 brauchte.
+- **Mehr Speicher auf einem Rechner.** Die SQLite-Datenbank des Tresors hält jetzt bis zu 32 MiB
+  ihrer Seiten im Speicher statt der etwa 2 MB, die SQLite standardmäßig vorsieht, damit das
+  Markieren der Werte einer Antwort die Seiten, die es schreibt, im Speicher findet. Ein Daemon hält
+  eine einzige Verbindung zu seinem Tresor und kann also bis zu 32 MiB mehr Speicher belegen. Ein
+  Daemon hält außerdem für bis zu 60.000 Texte fest, dass der letzte Schritt der Maskierung keinen
+  Ersatzwert in sie geschrieben hat, samt den markierten Werten, die er darin gefunden hat, damit
+  ein solcher Text nicht erneut vollständig gelesen werden muss, sobald seiner Unterhaltung weitere
+  Werte gezeigt wurden: Nach der eigenen Rechnung von Latet belegt das bis zu etwa 46 MB, dazu
+  120 Bytes für jeden gefundenen markierten Wert. Die Tresore eines Servers liegen in PostgreSQL und
+  ändern sich nicht. Die Lesestrukturen von 100.000 markierten Werten belegen weiterhin etwa 18 MB.
+- **Was Latet vorausliest, belegt höchstens 64 MiB.** Auf einem Rechner liest Latet, während das
+  Modell antwortet, die Texte, die die nächste Anfrage der Unterhaltung erneut senden wird. Die
+  Texte, die darauf warten, so gelesen zu werden, belegen jetzt höchstens 64 MiB Speicher: Darüber
+  hinaus werden die ältesten erst gelesen, wenn ihre Anfragen kommen. Ein Text von mehr als 1 MiB
+  wird immer erst gelesen, wenn seine Anfrage kommt, denn vorausgelesen würde er das Maskieren
+  anderer Anfragen aufhalten. In beiden Fällen geht die Anfrage mit denselben Bytes hinaus.
+- **Ein Text, der gezielt auf viele markierte Werte geschrieben ist, hält das Maskieren nicht mehr
+  sekundenlang auf.** Wo ein Tresor viele Werte markiert hat, die zum
+  [Rest](../concepts/production-data/#wenn-ein-wert-zurückgegeben-wurde) zählen (Wörter,
+  Datumsangaben, kurze Codes) und mit demselben Wort beginnen, konnte ein Text von 2 MB, gezielt auf
+  sie geschrieben, das Maskieren von Latet unter 0.19.0 für 2,6 bis 23 s beschäftigen, und andere
+  Anfragen warteten dahinter. Ein solcher Text braucht jetzt weniger als eine Sekunde.
+
 ## 0.19.0 (2026-12-19)
 
 Latet 0.19.0 gibt einem Tool die echte Zahl, wo das Modell einen Ersatzwert als Zahl in einen
