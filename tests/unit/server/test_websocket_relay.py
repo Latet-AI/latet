@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import threading
+import time
 
 import pytest
 from starlette.websockets import WebSocket
@@ -90,11 +91,14 @@ class _Client:
 
 
 async def _until(predicate, seconds: float = 5) -> None:
-    for _ in range(int(seconds / 0.01)):
-        if predicate():
-            return
+    # By the clock, not by a count of naps: on Windows with Python 3.12 the event loop's clock moves in steps of
+    # 15.6 ms, and a nap of 10 ms ends at once while the loop is busy (a thousand of them took 25 ms on 0.19.1's
+    # public CI).
+    deadline = time.monotonic() + seconds
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("not in time")
         await asyncio.sleep(0.01)
-    raise AssertionError("not in time")
 
 
 def _mediator() -> Mediator:
