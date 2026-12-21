@@ -19,6 +19,7 @@ from starlette.testclient import TestClient
 
 from latet.bridge.api import Bridge
 from latet.engine import guard as guard_module
+from latet.engine import pipeline
 from latet.engine.guard import ConversationScope, Place, conversation_leftovers
 from latet.engine.loose import CONVERSATION_DIGITS, DATA_NUMBER_DIGITS, loose_key
 from latet.engine.rehydrate import restore_checked, restores_for
@@ -684,3 +685,34 @@ def test_the_plugins_rehydrate_checks_each_item():
         None,
         [("number", 6)],  # a fake of its request: four digits are enough
     ]
+
+
+def test_show_reads_no_strict_value_once_the_gate_is_open(monkeypatch):
+    """0.19.1's Task 3 (survey R3): a conversation's strict values are counted (``Session.strict_shown``) for the gate
+    of the last step of masking alone, which asks whether there is any (``Engine.step_open``): once one is counted,
+    ``show`` reads no more of them, and 1,000 values shown after it are each kept with the conversation, none read for
+    its kind. The count stays at its first value, the gate open. Read whole (``pipeline.READ_WHOLE``), each is read and
+    counted, as 0.19.0 did."""
+    read: list[str] = []
+    strict = pipeline._strict
+
+    def counted(entity):
+        read.append(entity.id)
+        return strict(entity)
+
+    monkeypatch.setattr(pipeline, "_strict", counted)
+    engine = _mediator().engine
+    codes = [
+        _learn(engine, "DATA", EntityClass.STRUCT, f"AFT-{n:04d}-3438", f"EES-{n:04d}-6009").id for n in range(1001)
+    ]
+    session = engine.session("cc:s1")
+    engine.show(session, codes[:1])
+    assert (session.strict_shown, read) == (1, codes[:1])
+    engine.show(session, codes[1:])
+    assert (session.strict_shown, read) == (1, codes[:1])  # none of the 1,000 read
+    assert session.entity_ids == set(codes)
+    monkeypatch.setattr(pipeline, "READ_WHOLE", True)
+    whole = engine.session("cc:s2")
+    engine.show(whole, codes[:1])
+    engine.show(whole, codes[1:])
+    assert whole.strict_shown == 1001 and sorted(read) == sorted([codes[0], *codes])

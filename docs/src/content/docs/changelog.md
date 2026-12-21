@@ -12,6 +12,60 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.19.1 (2026-12-21)
+
+Latet 0.19.1 speeds up the reading that 0.19.0 added, in which Latet looks in each request for the
+values it gave back. The same bytes leave as in 0.19.0: each request is masked, and each answer
+restored, exactly as before. A server's tables stay the same ([Server
+operations](../concepts/server-operations/#upgrading-and-adding-instances)).
+
+- **What is faster.** Measured on one computer against 0.19.0, beside 100,000 values given back, at
+  the median of three runs. With strict data mode on, the last step of masking reads a tool's result
+  of 1.1 MB with 24,000 numbers in 37.5 ms, where 0.19.0 took 45.8; a history of 1,400 tool calls
+  takes 6 to 9% less time to mask the first time (10.0 s against 11.0), and 9 to 13% less when it is
+  sent again with two more turns (1.37 s against 1.57). Marking the 200 values of an answer on a
+  computer, in a vault that marked 100,000 already, takes 5.4 ms, where it took 6.6. With strict
+  data mode off, the tool's result of 1.1 MB (sent once or again, in a conversation shown no value
+  strict data mode masks) and an answer streamed back take about 2% less time than with 0.19.0, and
+  the history sent again about as long.
+- **What is slower than 0.19.0.** On a server, writing the marks of an answer's 200 values in
+  PostgreSQL takes about 33 ms, where 0.19.0 took 30 on the same computer: Latet's code for that
+  write is the same as in 0.19.0, no cause was found, and it stays under the 50 ms Latet allows for
+  it. On a server, once a conversation was shown a value strict data mode masks, Latet now writes
+  this to Valkey again with each text that shows the conversation entries new to it, so that every
+  instance still knows it where Valkey lost the conversation meanwhile. For a conversation that
+  holds 8,000 entries in Valkey, the most Valkey keeps of one conversation, this costs about 0.7 ms
+  more for each such text than with 0.19.0. And two figures read 1 to 4% slower than with 0.19.0,
+  within this computer's noise: with strict data mode off, a history of 1,400 tool calls masked the
+  first time, and a tool's result of 1.1 MB sent again once the conversation was shown a value
+  strict data mode masks.
+- **What is still slower than 0.18.2,** which does not look for the values given back. With strict
+  data mode off, in a conversation shown no value strict data mode masks, a request takes 1.05 to
+  1.20 times as long as with 0.18.2, where Latet aims at 1.05 at most: the history of 1,400 tool
+  calls 1.06 times the first time and 1.14 times sent again, the tool's result of 1.1 MB just over
+  1.05 times, and 1.20 times sent again. An answer streamed back by the gateway takes 1.10 times as
+  long, where Latet aims at 1.05. With strict data mode on, the history takes 1.125 times as long
+  the first time, where Latet aims at 1.1. In Claude Code, the plugin restores an answer in the time
+  it took with 0.18.2.
+- **More memory on a computer.** The vault's SQLite database now keeps up to 32 MiB of its pages in
+  memory, where it kept SQLite's default of about 2 MB, so that marking an answer's values finds in
+  memory the pages it writes. A daemon holds one connection to its vault, so it may take up to
+  32 MiB more memory. A daemon also keeps a record of up to 60,000 texts in which the last step of
+  masking wrote no fake, with the marked values it found in them, so that such a text need not be
+  read whole again once its conversation was shown more values: by Latet's own weighing this record
+  takes up to about 46 MB, and 120 bytes more for each marked value found. A server's vaults are in
+  PostgreSQL and do not change. The readings of 100,000 marked values still take about 18 MB.
+- **What Latet reads ahead takes 64 MiB at most.** On a computer, while the model answers, Latet
+  reads the texts that the conversation's next request will send again. Those waiting to be read so
+  now take 64 MiB of memory at most: past that, the oldest are read when their requests come. A text
+  of more than 1 MiB is always read when its request comes, since read ahead it would hold up the
+  masking of other requests. Either way the request leaves with the same bytes.
+- **A text written against many marked values no longer holds up masking for seconds.** Where a
+  vault marked many values of [the rest](../concepts/production-data/#once-a-value-is-given-back)
+  (words, dates, short codes) that begin with the same word, a text of 2 MB written to match them
+  kept Latet's masking busy for 2.6 to 23 s with 0.19.0, and other requests waited behind it. Such a
+  text now takes under a second.
+
 ## 0.19.0 (2026-12-19)
 
 Latet 0.19.0 gives a tool the real number where the model wrote a fake as a number in a tool call,

@@ -18,6 +18,71 @@ auto, les outils MCP masqués avant que Claude Code ne les lise, un programme d'
 pour Windows, vos propres modèles de noms, d'autres agents, et la documentation dans d'autres
 langues.
 
+## 0.19.1 (2026-12-21)
+
+Latet 0.19.1 accélère la lecture que la 0.19.0 a ajoutée, par laquelle Latet cherche dans chaque
+requête les valeurs qu'il a rendues. Les mêmes octets sortent qu'avec la 0.19.0 : chaque requête est
+masquée, et chaque réponse restaurée, exactement comme avant. Les tables d'un serveur restent les
+mêmes ([Exploitation du
+serveur](../concepts/server-operations/#mettre-à-jour-et-ajouter-des-instances)).
+
+- **Ce qui est plus rapide.** Mesuré sur une seule machine par rapport à la 0.19.0, à côté de
+  100 000 valeurs rendues, en médiane de trois exécutions. Avec le mode données strict activé, la
+  dernière étape du masquage lit un résultat d'outil de 1,1 Mo avec 24 000 nombres en 37,5 ms, là où
+  la 0.19.0 prenait 45,8 ; un historique de 1 400 appels d'outils met de 6 à 9 % de temps en moins à
+  être masqué la première fois (10,0 s contre 11,0), et de 9 à 13 % de moins quand il est renvoyé
+  avec deux tours de plus (1,37 s contre 1,57). Marquer les 200 valeurs d'une réponse sur une
+  machine, dans un coffre-fort qui en a déjà marqué 100 000, prend 5,4 ms, là où cela en prenait
+  6,6. Avec le mode données strict désactivé, le résultat de 1,1 Mo (envoyé une fois ou renvoyé,
+  dans une conversation à laquelle aucune valeur que le mode données strict masque n'a été montrée)
+  et une réponse en flux prennent environ 2 % de temps en moins qu'avec la 0.19.0, et l'historique
+  renvoyé à peu près autant.
+- **Ce qui est plus lent qu'avec la 0.19.0.** Sur un serveur, écrire dans PostgreSQL les marques des
+  200 valeurs d'une réponse prend environ 33 ms, là où la 0.19.0 en prenait 30 sur la même machine :
+  le code de Latet pour cette écriture est le même que dans la 0.19.0, aucune cause n'a été trouvée,
+  et elle reste sous les 50 ms que Latet lui accorde. Sur un serveur, une fois qu'une valeur que le
+  mode données strict masque a été montrée à une conversation, Latet réécrit désormais ce fait dans
+  Valkey à chaque texte qui montre à la conversation des entrées nouvelles pour elle, afin que
+  chaque instance le sache encore si Valkey a perdu la conversation entre-temps. Pour une
+  conversation qui tient 8 000 entrées dans Valkey, le maximum que Valkey garde d'une conversation,
+  cela coûte environ 0,7 ms de plus par texte de ce genre qu'avec la 0.19.0. Enfin, deux mesures
+  sont de 1 à 4 % plus lentes qu'avec la 0.19.0, dans le bruit de cette machine : avec le mode
+  données strict désactivé, un historique de 1 400 appels d'outils masqué la première fois, et un
+  résultat d'outil de 1,1 Mo renvoyé une fois qu'une valeur que le mode données strict masque a été
+  montrée à la conversation.
+- **Ce qui reste plus lent qu'avec la 0.18.2,** qui ne cherche pas les valeurs rendues. Avec le mode
+  données strict désactivé, dans une conversation à laquelle aucune valeur que le mode données
+  strict masque n'a été montrée, une requête met de 1,05 à 1,20 fois plus de temps qu'avec la
+  0.18.2, là où Latet vise 1,05 au plus : l'historique de 1 400 appels d'outils 1,06 fois la
+  première fois et 1,14 fois renvoyé, le résultat de 1,1 Mo à peine plus de 1,05 fois, et 1,20 fois
+  renvoyé. Une réponse en flux par la passerelle met 1,10 fois plus de temps, là où Latet vise 1,05.
+  Avec le mode données strict activé, l'historique met 1,125 fois plus de temps la première fois, là
+  où Latet vise 1,1. Dans Claude Code, le plugin restaure une réponse dans le temps qu'il lui
+  fallait avec la 0.18.2.
+- **Plus de mémoire sur une machine.** La base SQLite du coffre-fort garde désormais jusqu'à 32 Mio
+  de ses pages en mémoire, là où elle gardait les 2 Mo environ que SQLite garde par défaut, afin que
+  le marquage des valeurs d'une réponse trouve en mémoire les pages qu'il écrit. Un daemon tient une
+  seule connexion à son coffre-fort : il peut donc occuper jusqu'à 32 Mio de mémoire en plus. Un
+  daemon tient en outre un registre d'au plus 60 000 textes dans lesquels la dernière étape du
+  masquage n'a écrit aucune valeur factice, avec les valeurs marquées qu'elle y a trouvées, afin
+  qu'un tel texte n'ait pas à être relu en entier une fois que d'autres valeurs ont été montrées à
+  sa conversation : selon le calcul de Latet lui-même, ce registre occupe jusqu'à 46 Mo environ,
+  plus 120 octets pour chaque valeur marquée trouvée. Les coffres-forts d'un serveur sont dans
+  PostgreSQL et ne changent pas. Les lectures de 100 000 valeurs marquées occupent toujours environ
+  18 Mo.
+- **Ce que Latet lit à l'avance occupe 64 Mio au plus.** Sur une machine, pendant que le modèle
+  répond, Latet lit les textes que la requête suivante de la conversation renverra. Ceux qui
+  attendent d'être lus ainsi occupent désormais 64 Mio de mémoire au plus : au-delà, les plus
+  anciens sont lus quand leurs requêtes arrivent. Un texte de plus de 1 Mio est toujours lu quand sa
+  requête arrive, car, lu à l'avance, il retarderait le masquage des autres requêtes. Dans les deux
+  cas, la requête sort avec les mêmes octets.
+- **Un texte écrit exprès pour de nombreuses valeurs marquées ne retient plus le masquage pendant
+  des secondes.** Là où un coffre-fort a marqué de nombreuses valeurs relevant du
+  [reste](../concepts/production-data/#une-fois-une-valeur-rendue) (mots, dates, codes courts) qui
+  commencent par le même mot, un texte de 2 Mo écrit exprès pour elles occupait le masquage de Latet
+  de 2,6 à 23 s avec la 0.19.0, et les autres requêtes attendaient derrière lui. Un tel texte prend
+  désormais moins d'une seconde.
+
 ## 0.19.0 (2026-12-19)
 
 Latet 0.19.0 donne à un outil le vrai nombre là où le modèle a écrit une valeur factice comme nombre

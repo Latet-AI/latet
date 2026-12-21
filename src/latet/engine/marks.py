@@ -35,8 +35,11 @@ import re
 import time
 import unicodedata
 from bisect import bisect_right
+from collections import deque
 from collections.abc import Callable, Collection, ItemsView, Iterable, Iterator, KeysView
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
+from os.path import commonprefix
 from typing import TYPE_CHECKING, Any, Literal
 
 from latet.engine.detectors.terms import SCALED_PER_BYTE, Room, Term, _Alternation
@@ -102,6 +105,33 @@ _ALNUM = re.compile(r"[^\W_]+")  # a run of letters and digits (``str.isalnum``)
 # looked up at the places of the text where one may begin (``_rest_places``), in the time of the text whatever their
 # count (0.19.0's security review, Minor 7: 4,000 values over 536 KB took 1.06 s one by one).
 REST_ONE_BY_ONE = 128
+# At those places the values that begin with one first word (``_first_atom``) are read as 0.19.0 read them, each of
+# their lengths compared there, until the characters compared there in one text reach what making their reader costs,
+# ``REST_MAKING`` times their summed lengths; then by that reader, made once from those values alone. The measures:
+# making costs up to 630 ns a character of the values (the automaton of one value of 16,384 characters; 520 to 590 for
+# values that share nothing), comparing as little as 0.21 ns a character compared (a slice of 16,384 and its hash), so
+# that the most a making needed was 2,950 times its values' summed lengths (other shapes 7 to 490), rounded up: the
+# reading before has then cost about as much as the making.
+# The reader, at a place where what the values all begin with stands: a trie of what they hold after the word
+# (``_rest_trie``) while their lengths sum to ``REST_TRIE_MOST`` characters at most and the trie is
+# ``REST_TRIE_STEPS`` edges deep at most, a place then costing a lookup and a comparison for each edge; past either, a
+# place whose next lies as far as their longest reaches or farther is still read as 0.19.0 read it (its comparisons
+# cost a character of that gap each, for each of their lengths), and where places crowd an automaton
+# (``_rest_automaton``, Aho-Corasick, made at the first such place) reads each character once at most and keeps only
+# what begins where a value may, a character then costing the values found there and a few steps. What the values
+# all begin with is compared there up to ``REST_HEAD`` characters (the trie's route compares it whole, no longer than
+# ``REST_TRIE_MOST``): compared whole, a value of 16,384 characters that parts from a crafted text near its end cost
+# most of its length at each place, and no place waited for the automaton (the review of fix round 2, H); so bounded,
+# a place costs that many characters at most, and one that matches that much waits for the automaton, which reads past
+# the places that follow while what it read may go on. A text costs 0.19.0's reading of it until then, and past it
+# the making and what each reader costs. Each value's length compared at each place took 23 s for 200 values sharing
+# a first word over a crafted text of 2 MB, 2.6 s for 39 of them nested under 4,096 characters, 9 s for one value of
+# 16,384 characters beginning with a sign over 2 MB of that sign (0.19.0's final review, M7 / N3; the review of its
+# first fix, N2).
+REST_MAKING = 3_000
+REST_TRIE_MOST = 4_096
+REST_TRIE_STEPS = 2
+REST_HEAD = 64
 # The same runs over an ASCII text's bytes, each character as its class: a digit itself, a letter or a line's end a
 # blank, any other a joiner `.`; their pieces split at the joiners (the measures: a third of the time of ``_RUN`` and
 # its pieces over a megabyte of numbers).
@@ -174,7 +204,7 @@ class Wanted:
     a set, those ids alone (a conversation's). The rest (``other``) is looked for among a set's ids alone."""
 
     kinds: frozenset[MarkKind]
-    ids: frozenset[str] | None
+    ids: AbstractSet[str] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1047,7 +1077,7 @@ class Marks:
             and _LINE_END.search(_read(entity_id, record).keys[0]) is not None
         )
 
-    def _the_rest(self, view: str, folded: str, ids: frozenset[str]) -> list[tuple[int, int, str, str]]:
+    def _the_rest(self, view: str, folded: str, ids: AbstractSet[str]) -> list[tuple[int, int, str, str]]:
         """The rest among ``ids``: each as a whole word; one that reads as a number, as a number of its own (no digit
         one separator away: `1 200` holds no `200`). Up to ``REST_ONE_BY_ONE`` values are each looked for over the
         text (``str.find``); more are looked up at the places of the text where one may begin (``_rest_places``), so
@@ -1097,34 +1127,245 @@ def _first_atom(term: str) -> str:
     return found.group() if found is not None else term[0]
 
 
+class _Group:
+    """The terms that begin with one first atom (``_rest_places``) and how its places read them. As 0.19.0 read them,
+    each of their lengths compared there, while ``left`` places remain of what that may cost before their reader is
+    made; then, at a place where what they all begin with stands (``head``), by their trie (``trie``), or, where it
+    would be too long or too deep, on the automaton's route (``reach``, the longest of them): there ``pending``, the
+    place last met, is read once the next is known, as 0.19.0 read it where the next lies as far as that or farther,
+    else by their automaton (``automaton``, made at the first such place), which has read the text up to ``at``. On
+    that route what they all begin with is compared up to ``REST_HEAD`` characters: a place that matches that much
+    waits for the automaton, which reads past the places that follow while what it read may go on, and one that parts
+    sooner has cost that many at most."""
+
+    __slots__ = ("at", "automaton", "counted", "head", "left", "pending", "reach", "sizes", "terms", "trie")
+
+    def __init__(self, terms: list[str]) -> None:
+        self.terms = terms
+        self.sizes = tuple(set(map(len, terms)))
+        # A place compares the summed lengths ``sizes``, no more than the terms' summed lengths: what making their
+        # reader costs is ``REST_MAKING`` places at least, the rest counted once those are read (``counted``).
+        self.left = REST_MAKING
+        self.counted = False
+        self.trie: list[Any] | None = None
+        self.head = ""
+        self.reach = 0
+        self.automaton: tuple[Any, ...] | None = None
+        self.at = 0
+        self.pending = -1
+
+
 def _rest_places(folded: str, terms: Collection[str]) -> list[tuple[int, str]]:
     """Every place of each of ``terms`` in ``folded`` where it may stand alone (``_alone``), in the time of the text:
     there a term begins where a run of letters and digits begins (``_ALNUM``), the whole run its first, or at a
-    character that is neither, its first; at such a place the text is compared with each length of the terms that
-    begin so. Folding keeps whether a character is a letter or a digit (and a word's, ``_word``): every place of a term
-    that stands alone, which looking for it over the text finds (``_rest_found``), is found."""
-    lengths: dict[str, set[int]] = {}
+    character that is neither, its first; such characters are read a run of one of them at once, so that an automaton
+    that read past its places skips them however many. The terms that begin so are read there as 0.19.0 read them
+    until the characters compared reach what making their reader costs (``REST_MAKING``), then by the reader made from
+    them alone (``_Group``): a text whose places have not cost that is read as 0.19.0 read it, a crafted one so as far
+    as that, then one making, and past it a lookup and a comparison an edge at a place of a trie, 0.19.0's reading at
+    a place of the automaton's route that no other of its places follows within its reach, and a few steps a place
+    and a character where they crowd. Folding keeps whether a character is a letter or a digit (and a word's,
+    ``_word``): every place of a term that stands alone, which looking for it over the text finds (``_rest_found``),
+    is found."""
+    readers: dict[str, Any] = {}  # each first atom's terms (a ``list``) until its first place, then its ``_Group``
     for term in terms:
-        lengths.setdefault(_first_atom(term), set()).add(len(term))
+        readers.setdefault(_first_atom(term), []).append(term)
     places: list[tuple[int, str]] = []
+    append = places.append
+    routed: list[_Group] = []  # the groups on the automaton's route, whose last place may be waiting
 
-    def at(start: int, sizes: set[int]) -> None:
-        for size in sizes:
-            term = folded[start : start + size]
+    def read(start: int, atom: str, group: Any) -> int:
+        """Reads the terms that begin with ``atom`` at ``start``, a place of it, and gives the next place to read."""
+        if group.__class__ is list:  # its first place
+            group = readers[atom] = _Group(group)
+        # Round again only where its places have spent what they may. A loop, not a call of itself: that would be a
+        # cycle that only the collector frees, which kept each text's groups and places until it ran (276 collections
+        # in 1,000 readings of a short text, 4 percent of their time).
+        while True:
+            if group.left:  # as 0.19.0 read it
+                group.left -= 1
+                at = start
+                break
+            if group.reach:  # the automaton's route
+                if start < group.at:  # its automaton read past it
+                    return group.at
+                if not folded.startswith(group.head, start):  # what all the terms begin with: most places stop there
+                    return start + 1
+                at, group.pending = group.pending, start
+                if at < 0:
+                    return start + 1
+                if start < at + group.reach:  # what begins at the last place may reach this one: the automaton reads
+                    if group.automaton is None:
+                        group.automaton = _rest_automaton(atom, group.terms)
+                    group.at = _rest_scan(folded, group.automaton, at, append)
+                    if start < group.at:
+                        group.pending = -1
+                        return group.at
+                    return start + 1
+                break  # nothing from the last place reaches this one: it is read as 0.19.0 read it
+            if group.trie is not None:  # its trie, walked: each edge's characters compared at once
+                if not folded.startswith(group.head, start):
+                    return start + 1
+                at, node = start + len(atom), group.trie
+                while True:
+                    term, edges, _ = node
+                    if term is not None:
+                        append((start, term))
+                    edge = edges.get(folded[at : at + 1]) if edges else None
+                    if edge is None or not folded.startswith(edge[0], at):
+                        return start + 1
+                    at += len(edge[0])
+                    node = edge[1]
+            # Its places have compared the summed lengths ``REST_MAKING`` times: how many more may, else its reader.
+            if not group.counted:
+                group.counted = True
+                group.left = -(-REST_MAKING * sum(map(len, group.terms)) // sum(group.sizes)) - REST_MAKING
+            if not group.left:
+                group.head = commonprefix(group.terms)
+                group.trie = _rest_trie(atom, group.terms)
+                if group.trie is None:
+                    group.head = group.head[:REST_HEAD]
+                    group.reach = max(group.sizes)
+                    routed.append(group)
+        for size in group.sizes:
+            term = folded[at : at + size]
             if len(term) == size and term in terms:
-                places.append((start, term))
+                append((at, term))
+        return start + 1
 
-    signs = {atom for atom in lengths if _ALNUM.match(atom) is None}
-    words = {atom: sizes for atom, sizes in lengths.items() if atom not in signs} if signs else lengths
-    if words:
-        get = words.get
-        for run in _ALNUM.finditer(folded):  # each run once, its few steps in C but one lookup (the measures)
-            if (sizes := get(run[0])) is not None:
-                at(run.start(), sizes)
-    if signs:
-        for sign in re.finditer("[" + "".join(map(re.escape, sorted(signs))) + "]", folded):
-            at(sign.start(), lengths[sign.group()])
+    get = readers.get
+    for run in _ALNUM.finditer(folded):  # each run once, its few steps in C but one lookup (the measures)
+        if (group := get(run[0])) is not None:
+            read(run.start(), run[0], group)
+    signs = sorted(atom for atom in readers if _ALNUM.match(atom) is None)
+    if signs:  # a run of one of them at once, each of its places read but those an automaton read past
+        for run in re.finditer("|".join(re.escape(sign) + "+" for sign in signs), folded):
+            at, stop = run.span()
+            atom = folded[at]
+            while at < stop:
+                at = read(at, atom, readers[atom])
+    for group in routed:  # the last place of each, read as 0.19.0 read it
+        if (at := group.pending) >= 0:
+            for size in group.sizes:
+                term = folded[at : at + size]
+                if len(term) == size and term in terms:
+                    append((at, term))
     return places
+
+
+def _rest_trie(atom: str, terms: list[str]) -> list[Any] | None:
+    """The trie of what ``terms`` hold after their first atom ``atom`` (``_rest_places``): a node is the term that ends
+    there (or None), its edges by their first character and how many edges deep it goes below; an edge is the
+    characters it reads and the node it leads to, so that a walk compares an edge at once (``str.startswith``). None
+    where the terms' lengths sum to more than ``REST_TRIE_MOST``, or as soon as the trie grows deeper than
+    ``REST_TRIE_STEPS`` edges (a term splitting an edge deepens what lies below it): a place it is walked from then
+    costs a lookup and a comparison for each of those edges at most, the comparisons reading the longest term at
+    most."""
+    if sum(map(len, terms)) > REST_TRIE_MOST:
+        return None
+    root: list[Any] = [None, {}, 0]
+    for term in terms:
+        node, rest, path = root, term[len(atom) :], [root]
+        while rest:
+            edges = node[1]
+            edge = edges.get(rest[0])
+            if edge is None:
+                node = [None, {}, 0]
+                edges[rest[0]] = [rest, node]
+                path.append(node)
+                break
+            label, below = edge
+            same, most = 1, min(len(label), len(rest))
+            while same < most and label[same] == rest[same]:
+                same += 1
+            if same < len(label):  # they part inside the edge: a node where they do, one edge above what was there
+                below = [None, {label[same]: [label[same:], below]}, below[2] + 1]
+                edge[0], edge[1] = label[:same], below
+            node, rest = below, rest[same:]
+            path.append(node)
+        node[0] = term
+        # How deep each node goes, from the term's up (a split one went deeper already): a few nodes, the trie's depth.
+        for upper, lower in zip(path[-2::-1], path[:0:-1], strict=True):
+            upper[2] = max(upper[2], lower[2] + 1)
+        if root[2] > REST_TRIE_STEPS:
+            return None
+    return root
+
+
+def _rest_automaton(atom: str, terms: list[str]) -> tuple[Any, ...]:
+    """The Aho-Corasick automaton of ``terms``, which begin with ``atom`` (``_rest_places``), keeping only what begins
+    where a term may begin: at a character that is not a letter or a digit, or at one that is, after one that is not
+    (``str.isalnum``, what ``_ALNUM`` reads). A state falls back only to such an end of what it read (``back``), and a
+    character read begins a term only so (``after``, whether a state's last character is a letter or a digit): every
+    term found then begins where its first atom is a whole run or a sign, but for the term that is the atom alone, of
+    letters and digits (``alone``), whose run must end where it does. Made from those terms alone, at the first place
+    of theirs that ``_rest_scan`` reads, in steps of a few for each character of theirs."""
+    edges: list[dict[str, int]] = [{}]
+    ends = [""]  # the term that ends at each state, "" where none does
+    after = [False]
+    for term in terms:
+        state = 0
+        for c in term:
+            then = edges[state].get(c)
+            if then is None:
+                then = edges[state][c] = len(edges)
+                edges.append({})
+                ends.append("")
+                after.append(c.isalnum())
+            state = then
+        ends[state] = term
+    back = [0] * len(edges)  # where a state falls back to: the longest end of what it read that begins where one may
+    told = [0] * len(edges)  # the nearest state that way (the state itself first) where a term ends, else 0
+    queue = deque(edges[0].values())
+    for state in queue:
+        told[state] = state if ends[state] else 0
+    while queue:
+        state = queue.popleft()
+        for c, then in edges[state].items():
+            fall = back[state]
+            while fall and c not in edges[fall]:
+                fall = back[fall]
+            if fall or not (after[state] and c.isalnum()):  # else c alone would begin inside a run: none
+                back[then] = edges[fall].get(c, 0)
+            told[then] = then if ends[then] else told[back[then]]
+            queue.append(then)
+    entry = 0  # the state of the atom read whole
+    for c in atom:
+        entry = edges[entry][c]
+    alone = entry if ends[entry] and _ALNUM.match(atom) is not None else -1
+    return edges, ends, back, told, after, entry, alone, len(atom)
+
+
+def _rest_scan(folded: str, automaton: tuple[Any, ...], start: int, append: Callable[[tuple[int, str]], None]) -> int:
+    """Reads ``folded`` by ``automaton`` (``_rest_automaton``) from ``start``, a place of its first atom, until nothing
+    it holds may have begun at a place it read; appends each term found where it may stand alone, and gives where it
+    stopped: no place of the atom lies before that that it did not read. Each character costs the terms found there
+    and a few steps."""
+    edges, ends, back, told, after, state, alone, at = automaton
+    at += start
+    size = len(folded)
+    while True:
+        seen = told[state]
+        while seen:
+            term = ends[seen]
+            if seen != alone or at == size or not folded[at].isalnum():
+                append((at - len(term), term))
+            seen = told[back[seen]]
+        if at == size:
+            return at
+        c = folded[at]
+        at += 1
+        then = edges[state].get(c)
+        if then is None:
+            inside = after[state] and c.isalnum()  # c alone would begin inside a run
+            state = back[state]
+            while state and (then := edges[state].get(c)) is None:
+                state = back[state]
+            if then is None:
+                then = None if inside else edges[0].get(c)
+                if then is None:
+                    return at  # nothing it holds begins here
+        state = then
 
 
 def _kind(record: bytes) -> MarkKind:

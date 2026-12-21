@@ -11,6 +11,8 @@ import gc
 import importlib.util
 import json
 import random
+import statistics
+import sys
 import threading
 import time
 import types
@@ -27,17 +29,19 @@ from starlette.testclient import TestClient
 
 from latet.bridge.api import Bridge
 from latet.config import ProjectEntry
-from latet.engine import step
+from latet.engine import pipeline, step
 from latet.engine.masker import MaskReport
 from latet.engine.pipeline import Engine
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity
+from latet.gateway import mediate
 from latet.gateway.app import GatewayConfig, create_app
 from latet.gateway.mediate import Mediator
 
+from . import test_given_back_next as next_request
 from .test_call_numbers_answer import _anthropic
 from .test_conversation_loose import GEMINI, OPENAI, PROTOCOLS, _sse, _stream, _whole
-from .test_given_back import CODE, CODE_FAKE, _body, _given, _mediator
+from .test_given_back import CODE, CODE_FAKE, _body, _given, _mediator, _prepare
 from .test_unmask_checked import PHONE, _learn
 
 STEP = ("given_back", "given_back_many", "typed_in")
@@ -760,11 +764,12 @@ def test_a_conversations_scope_reads_its_fakes_numbers_once_for_both_tables(monk
 # --- the ceiling (globals.md) ----------------------------------------------------------------------------------------
 
 STEP_CEILING = 0.050  # the whole step on a tool's result of 1.1 MB and 24,000 numbers, with 100,000 marks
-# 0.19.0 measures the step at 47 to 53 ms, on this computer and on GitHub's Linux runners: over the ceiling by up to
-# a tenth, which the owner accepted on 2026-12-19 with the other speed misses, to be brought down in a later version
-# (``bench_agent_path.py --case step`` measures it). The test keeps a quarter more room: it catches a step that grows,
-# not the noise around the ceiling.
-STEP_ROOM = 1.25
+# The gate on the ceiling is the bench (``bench_agent_path.py --case step``): 0.19.1 measures the step there at 36.8 to
+# 37.5 ms, the median of three runs (0.19.1's Task 10), where 0.19.0 measured 47 to 53 ms. This test guards against a
+# step that grows, on runners slower than the developer's computer too (GitHub's Linux runner read 0.19.0's step 1 to
+# 5 % slower than here, 50.5 to 53.2 ms against 50.1 to 50.9, and the bare ceiling failed its CI there; one reading
+# here took 50.2 ms): the median of three readings, with a tenth more room.
+STEP_ROOM = 1.1
 
 
 def _bench() -> Any:
@@ -777,16 +782,11 @@ def _bench() -> Any:
     return module
 
 
-@pytest.mark.timing
-def test_the_step_on_a_megabyte_stays_under_its_ceiling(monkeypatch):
-    """globals.md's ceiling: the whole step on a tool's result of 1.1 MB and 24,000 numbers under 50 ms on the engine's
-    thread, leaf by leaf, with 100,000 marks, strict data mode on (every kind read: the step's gate open). The
-    benchmark's shapes (``bench_agent_path.py --case step``: codes, amounts, integers and phrases marked; the result's
-    notes holding them as written, regrouped, in capitals and in escapes, a marked amount as a JSON number); the time of
-    the mediator's two readings (``_step``, ``_step_values``) in the masking of the result, best of five, each with what
-    the step kept of an earlier reading dropped (cold, as the benchmark and Task 12b measure it). The conversation is
-    the same: its first reading of a result also reads the fakes the result showed it (``_conversation_reads``, once per
-    conversation), which the task's report gives apart."""
+def _megabyte() -> tuple[Mediator, str]:
+    """The benchmark's step's shapes (``bench_agent_path.py --case step``): a mediator whose vault marks its 100,000
+    values (codes, amounts, integers and phrases), strict data mode on (every kind read: the step's gate open), and its
+    tool result of 1.1 MB and 24,000 numbers (its notes holding them as written, regrouped, in capitals and in escapes,
+    a marked amount as a JSON number)."""
     from latet.config import Config, IdentityConfig, Profile
     from latet.engine.build import build
     from latet.engine.vault import Vault
@@ -806,7 +806,18 @@ def test_the_step_on_a_megabyte_stays_under_its_ceiling(monkeypatch):
     vault = Vault(ROOT_KEY, entities=entities, marked=[e.id for e in entities])
     vault.compile_marks()  # as at a start, off the answer's path
     built = build(Config(profile=Profile.MAX, ner="off", identity=IdentityConfig(enabled=False)), vault)
-    mediator = Mediator(built.engine, built.verifier)
+    return Mediator(built.engine, built.verifier), result
+
+
+@pytest.mark.timing
+def test_the_step_on_a_megabyte_stays_under_its_ceiling(monkeypatch):
+    """globals.md's ceiling: the whole step on a tool's result of 1.1 MB and 24,000 numbers under 50 ms on the engine's
+    thread, leaf by leaf, with 100,000 marks, strict data mode on (every kind read: the step's gate open). The
+    benchmark's shapes (``_megabyte``); the time of the mediator's two readings (``_step``, ``_step_values``) in the
+    masking of the result, the median of three, each with what the step kept of an earlier reading dropped (cold, as
+    the benchmark and Task 12b measure it). The conversation is the same: its first reading of a result also reads the
+    fakes the result showed it (``_conversation_reads``, once per conversation), which the task's report gives apart."""
+    mediator, result = _megabyte()
     spent: list[float] = []
     for name in ("_step", "_step_values"):
         original = getattr(Mediator, name)
@@ -822,7 +833,7 @@ def test_the_step_on_a_megabyte_stays_under_its_ceiling(monkeypatch):
     session = mediator.engine.session("megabyte")
     assert mediator.engine.step_open(session)
     steps: list[float] = []
-    for n in range(6):  # the first masks the result's values anew and reads the conversation's fakes: not counted
+    for n in range(4):  # the first masks the result's values anew and reads the conversation's fakes: not counted
         mediator._stepped.discard_if()
         mediator._stepped_values.discard_if()
         spent.clear()
@@ -832,8 +843,9 @@ def test_the_step_on_a_megabyte_stays_under_its_ceiling(monkeypatch):
         if n:
             steps.append(sum(spent))
     mediator.close()
-    assert min(steps) < STEP_CEILING * STEP_ROOM, (
-        f"the step took {min(steps) * 1000:.1f} ms at best ({len(steps)} readings)"
+    assert statistics.median(steps) < STEP_CEILING * STEP_ROOM, (
+        f"the step took {statistics.median(steps) * 1000:.1f} ms, the median of {len(steps)} readings"
+        f" ({', '.join(f'{s * 1000:.1f}' for s in steps)})"
     )
 
 
@@ -1301,3 +1313,104 @@ def test_a_tools_numbers_too_short_to_read_are_not_asked_and_leave_as_before(mon
     assert "3136976854" in out
     shortest = 10 if gate == "shut" else 4
     assert asked == [text for text in every if "e" in text or len(text) >= shortest] and len(asked) < len(every)
+
+
+# --- the reading ahead bounded in bytes (0.19.1's Task 9) -----------------------------------------------------------
+
+
+def _read_ahead_done(mediator: Mediator) -> None:
+    """The engine's thread done with the texts waiting to be read ahead (``Mediator.read_next``), each turn of it."""
+    while True:
+        mediator.executor.submit(lambda: None).result()
+        with mediator._next_lock:
+            if not mediator._next and not mediator._next_running:
+                return
+
+
+def test_the_reading_ahead_stops_at_its_bytes(monkeypatch):
+    """Past ``NEXT_READ_BYTES`` waiting to be read ahead (each text as it left and as its client sent it, weighed as the
+    engine weighs the texts it keeps, ``sys.getsizeof``, one string once), the oldest are left for their requests to
+    read, as past ``NEXT_READ_MOST``: the newest that fit are read on the engine's thread, and the bytes waiting go
+    back to none as they are; the next request reads the oldest itself and sends the bytes it sends where none of its
+    texts was read ahead. Trimmed by their count, the bytes follow; and none wait once the mediator closes."""
+    read: list[Any] = []
+    threads: list[str] = []
+    real = Mediator._read_next_text
+
+    def noted(self: Mediator, text: Any) -> None:
+        read.append(text)
+        threads.append(threading.current_thread().name)
+        real(self, text)
+
+    monkeypatch.setattr(Mediator, "_read_next_text", noted)
+    mediator = next_request._conversation()
+    first = _prepare(mediator, "chat", next_request.NAMED)
+    ahead = list(first.ahead)
+    weights = [
+        sys.getsizeof(a.left.text) + (0 if a.original is a.left.text else sys.getsizeof(a.original)) for a in ahead
+    ]
+    assert len(ahead) == 3 and any(a.original != a.left.text for a in ahead)  # the result's phone masked: two texts
+    assert mediate.NEXT_READ_BYTES == 64 * 1024 * 1024 and mediate.NEXT_READ_MOST == 20_000
+    monkeypatch.setattr(mediate, "NEXT_READ_BYTES", sum(weights[1:]))  # the newest two, to the byte
+    with mediator._next_lock:
+        mediator._next_running = True  # a turn already handed: nothing runs meanwhile
+    mediator.read_ahead(ahead)
+    assert len(mediator._next) == 2 and mediator._next_bytes == sum(weights[1:])
+    mediator._hand_next()  # the turn, now
+    _read_ahead_done(mediator)
+    assert len(read) == 2 and all(was is text for was, text in zip(read, ahead[1:], strict=True))
+    assert all(name.startswith("latet-engine") for name in threads), threads
+    assert mediator._next_bytes == 0
+    again = _prepare(mediator, "chat", next_request.NAMED_MORE).body
+    alone = next_request._conversation()
+    next_request._left(alone, _prepare(alone, "chat", next_request.NAMED), ahead=False)
+    assert again == _prepare(alone, "chat", next_request.NAMED_MORE).body
+    monkeypatch.setattr(mediate, "NEXT_READ_MOST", 1)
+    with mediator._next_lock:
+        mediator._next_running = True
+    mediator.read_ahead(ahead)
+    assert len(mediator._next) == 1 and mediator._next_bytes == weights[-1]
+    mediator.close()
+    assert not mediator._next and mediator._next_bytes == 0
+
+
+def test_a_text_over_a_megabyte_is_read_at_its_request(monkeypatch):
+    """A text over ``NEXT_READ_LARGEST`` (a megabyte, as it left) is not read ahead: read at once, it would hold the
+    engine's thread past ``NEXT_READ_SLICE``, which ``read_next`` lets go between two texts only. Its request reads
+    it, as where the reading ahead never ran, nothing kept of it before: a tool's result of 1 MB beside a call, the
+    call alone read ahead; the next request reads the result itself and sends the bytes it sends where nothing was read
+    ahead, and where the step reads every text whole (``pipeline.READ_WHOLE``)."""
+    rows = json.loads(next_request.RESULT)["rows"]
+    turns: list[tuple[str, Any]] = [
+        *next_request.TURNS[:2],
+        ("result", json.dumps({"rows": rows, "log": "ok " * 350_000})),
+    ]
+    more: list[tuple[str, Any]] = [*turns, ("said", "Two orders are open."), ("user", "Thanks, go on.")]
+    read: list[SlotKind] = []
+    real = Mediator._step_values
+
+    def spy(self: Mediator, values: Any, kind: SlotKind, *args: Any, **kwargs: Any) -> Any:
+        read.append(kind)
+        return real(self, values, kind, *args, **kwargs)
+
+    monkeypatch.setattr(Mediator, "_step_values", spy)
+    bodies: dict[tuple[bool, bool], bytes] = {}
+    for whole in (False, True):
+        for ahead in (True, False):
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(pipeline, "READ_WHOLE", whole)
+                mediator = next_request._conversation()
+                first = _prepare(mediator, "chat", turns)
+                (result,) = [a for a in first.ahead if a.kind == SlotKind.TOOL_RESULT]
+                assert sys.getsizeof(result.left.text) > 1024 * 1024  # over a megabyte as it left
+                read.clear()
+                stepped = next_request._left(mediator, first, ahead=ahead)
+                assert len(stepped) == (len(first.ahead) - 1 if ahead else 0)  # each but the result read ahead
+                assert read == ([SlotKind.TOOL_INPUT] if ahead else [])
+                assert not mediator._next and mediator._next_bytes == 0
+                read.clear()
+                bodies[whole, ahead] = _prepare(mediator, "chat", more).body
+                assert read.count(SlotKind.TOOL_RESULT) == 1  # read by its request: nothing kept of it ahead
+                mediator.close()
+    assert len(set(bodies.values())) == 1
+    assert mediate.NEXT_READ_LARGEST == 1024 * 1024

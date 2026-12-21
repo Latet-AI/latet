@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import contextlib
+import functools
 import hashlib
 import hmac
 import itertools
@@ -14,6 +15,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
@@ -111,9 +113,32 @@ TRIES_KEPT = 16
 # What a character of a pattern weighs in its trie, roughly: a node of a dict for each, but where patterns share their
 # start (``_tries_weight``). About 110 bytes in a conversation of 1,000 entities (plan 2's Task 10d); rounded up.
 _TRIE_CHAR_BYTES = 128
+# And at most this much of its conversations' `DATA` entities as a tool call's numbers are put back by, with the tables
+# made of them (``Engine.number_scope``, 0.19.1's Task 5), none heavier than this (read again at each use); kept for
+# so many conversations, the least recently used going first: those of the answers on their way, as the tries.
+SPACE_NUMBERS_BYTES = 8 * 1024 * 1024
+SPACE_NUMBERS_LARGEST = 4 * 1024 * 1024
+NUMBER_SCOPES_KEPT = TRIES_KEPT
+# What a conversation's `DATA` entity weighs in its number scope, its tables made or not (``_NumbersShown.weight``): its
+# slot, and its share of the tables (``_NumberTables``: its fake's number with the tuple that holds it, its fake's forms
+# as written and its value's number, each in a set). About 250 bytes measured for 1,000 amounts, 280 for 10,000;
+# rounded up.
+_NUMBER_ENTITY_BYTES = 320
 # Where the engine keeps the restores of every fake of its vault (``Engine.unmask``), beside each conversation's: a
 # conversation's key is a string, so none is this.
 _WHOLE_VAULT: tuple[None, bool] = (None, False)
+# For tests alone: True skips every reading 0.19.1 keeps across requests and every partial reading it adds, and reads
+# whole as 0.19.0 did, so that a test compares the bytes that leave either way. It switches a conversation's reads and
+# its marked entries, of its set of ids (``Engine._conversation_reads``, ``Engine.step_counted``,
+# ``Engine.found_since``), the count of its strict values (``Engine.show``), its number scope and its tables
+# (``Engine.number_scope``, ``Engine.ready_restores``, ``_number_tables``), and the mediator's kept parts of a text's
+# key (``Mediator._kept_key``), its readings kept without the conversation's name (``mediate._named``,
+# ``Mediator._stands``) and its reading of a document's values by buckets (``Mediator._step_values``). It does not
+# switch what keeps nothing across requests and changes only how a text is read, not what leaves: the strings of a
+# call's arguments found once for each answer (``rewrite._Strings``), the readers of the rest (``marks._rest_places``)
+# and the reading ahead's limits (``Mediator.read_next``); nor ``_number_restores``, which both sides run as 0.19.1
+# wrote it.
+READ_WHOLE: bool = False
 
 
 def _field_tag(field: str | None) -> str:
@@ -433,26 +458,165 @@ class _Placed:
         return frozenset(hit.written for _, _, hit in self.places)
 
 
+class _Log:
+    """Keys appended, each once, never changed in place nor taken out (``keys``, each one's index in ``at``), each with
+    a value where it maps them (``values``): what a view of it (``_Below``, ``_ReadOf``) holds below its length, which
+    nothing appended after changes. Appended to by its views' newest alone, one thread at a time (``lock``: two
+    requests of one conversation at once)."""
+
+    __slots__ = ("at", "keys", "lock", "values")
+
+    def __init__(self, keys: list[str], values: list[Any] | None) -> None:
+        self.keys = keys
+        self.values = values
+        self.at = {key: n for n, key in enumerate(keys)}
+        self.lock = threading.Lock()
+
+    def grown(self, length: int, keys: Iterable[str], values: Iterable[Any] = ()) -> tuple[_Log, int]:
+        """What it holds below ``length`` with ``keys`` too (each with its value of ``values`` where it maps them),
+        those it holds there left out: appended to it where ``length`` is all it holds, else to a copy of what it holds
+        below ``length`` (a view of it grew meanwhile). The log, and its length after. Each key's index is set first,
+        its key appended last: a view made before reads none of it."""
+        with self.lock:
+            log = self
+            if length != len(self.keys):
+                log = _Log(self.keys[:length], None if self.values is None else self.values[:length])
+            held, at, mapped = log.keys, log.at, log.values
+            for key, value in zip(keys, values, strict=True) if mapped is not None else ((k, None) for k in keys):
+                if key not in at:
+                    at[key] = len(held)
+                    if mapped is not None:
+                        mapped.append(value)
+                    held.append(key)
+            return log, len(held)
+
+
+class _Below(AbstractSet[str]):
+    """The keys a ``_Log`` holds below a length: a set, as the last step of masking read it (a conversation's entries
+    marked as the rest, the numbers of its fakes), read so whatever is appended after. What a set's operators make of
+    it is a frozenset."""
+
+    __slots__ = ("_length", "_log")
+
+    def __init__(self, log: _Log, length: int) -> None:
+        self._log = log
+        self._length = length
+
+    @staticmethod
+    def of(keys: Iterable[str]) -> _Below:
+        return _Below(*_Log([], None).grown(0, keys))
+
+    def plus(self, keys: Iterable[str]) -> _Below:
+        """These and ``keys``: itself where none is new."""
+        more = [key for key in keys if key not in self]
+        return _Below(*self._log.grown(self._length, more)) if more else self
+
+    def __contains__(self, key: object) -> bool:
+        return self._log.at.get(key, self._length) < self._length  # type: ignore[call-overload]
+
+    def __len__(self) -> int:
+        return self._length
+
+    def __iter__(self) -> Iterator[str]:
+        return itertools.islice(self._log.keys, self._length)
+
+    @classmethod
+    def _from_iterable(cls, it: Iterable[Any]) -> frozenset[Any]:
+        return frozenset(it)
+
+
+class _ReadOf(Mapping[str, Entity]):
+    """The entities a ``_Log`` maps below a length, by id: a conversation's, as the last step of masking read them."""
+
+    __slots__ = ("_length", "_log")
+
+    def __init__(self, log: _Log, length: int) -> None:
+        self._log = log
+        self._length = length
+
+    @staticmethod
+    def of(found: Mapping[str, Entity]) -> _ReadOf:
+        return _ReadOf(*_Log([], []).grown(0, found.keys(), found.values()))
+
+    def plus(self, found: Mapping[str, Entity]) -> _ReadOf:
+        """These and ``found`` (none of them held already): itself where it is empty."""
+        return _ReadOf(*self._log.grown(self._length, found.keys(), found.values())) if found else self
+
+    def __getitem__(self, key: str) -> Entity:
+        at = self._log.at.get(key, self._length)
+        if at >= self._length or self._log.values is None:
+            raise KeyError(key)
+        return self._log.values[at]
+
+    def __contains__(self, key: object) -> bool:
+        return self._log.at.get(key, self._length) < self._length  # type: ignore[call-overload]
+
+    def __len__(self) -> int:
+        return self._length
+
+    def __iter__(self) -> Iterator[str]:
+        return itertools.islice(self._log.keys, self._length)
+
+
+class _Shown(AbstractSet[str]):
+    """A conversation's ids as the last step of masking read them: those whose entities it read (``of``) and those the
+    vault did not answer for (``missing``)."""
+
+    __slots__ = ("_missing", "_of")
+
+    def __init__(self, of: _ReadOf, missing: frozenset[str]) -> None:
+        self._of = of
+        self._missing = missing
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._of or key in self._missing
+
+    def __len__(self) -> int:
+        return len(self._of) + len(self._missing)
+
+    def __iter__(self) -> Iterator[str]:
+        return itertools.chain(self._of, self._missing)
+
+    @classmethod
+    def _from_iterable(cls, it: Iterable[Any]) -> frozenset[Any]:
+        return frozenset(it)
+
+
+# What the last step of masking reads of a conversation (``Engine._conversation_reads``): its ids, its entries marked as
+# the rest, the numbers of its fakes and its fakes.
+_Reads = tuple[AbstractSet[str], AbstractSet[str], AbstractSet[str], step.Fakes]
+
+
 @dataclass(frozen=True, slots=True)
 class _StepReads:
-    """What the last step of masking reads of a conversation (``Engine._conversation_reads``): the ids of its values,
-    the entities read of them (by id), the vault's version and the marks' count they were read at, its entries marked
-    as the rest (words, dates, short codes), the numbers of its fakes (none of which is read as another value's) and
-    its fakes; the vault's ``swaps`` when each entity of ``of`` was found to be the one memory held, read before
-    (None: one was not, or it was not asked)."""
+    """What the last step of masking reads of a conversation (``Engine._conversation_reads``): the epoch of its ids and
+    the length of its log it read (``Session.ids_epoch``, ``Session.entity_log``), the entities read of them (by id)
+    and its ids the vault did not answer for, the vault's version and the marks' count they were read at, its entries
+    marked as the rest (words, dates, short codes), the numbers of its fakes (none of which is read as another value's)
+    and its fakes; the vault's ``swaps`` when each entity of ``of`` was found to be the one memory held, read before
+    (None: one was not, or it was not asked). Each a view of what the conversation's readings appended to (0.19.1's Task
+    1): what was read then, whatever is read after."""
 
-    ids: frozenset[str]
-    of: Mapping[str, Entity]
+    epoch: int
+    size: int
+    of: _ReadOf
+    missing: frozenset[str]
     version: int
     marks_count: int
-    rest: frozenset[str]
-    numbers: frozenset[str]
+    rest: _Below
+    numbers: _Below
     fakes: step.Fakes
     swaps: int | None = None
 
+    @property
+    def ids(self) -> _Shown:
+        """The ids of its values: those of ``of`` and ``missing``."""
+        return _Shown(self.of, self.missing)
+
     def weight(self) -> int:
         """What it takes, roughly: itself, its ids and numbers, and its fakes with their matchers."""
-        return _IDS_BYTES * (2 + len(self.ids) + len(self.of) + len(self.rest) + len(self.numbers)) + self.fakes.bytes
+        held = len(self.of) + len(self.missing)
+        return _IDS_BYTES * (2 + held + len(self.of) + len(self.rest) + len(self.numbers)) + self.fakes.bytes
 
 
 _IDS_BYTES = 96  # an id (or a number) held in a set, roughly: its string and the set's slot
@@ -460,12 +624,14 @@ _IDS_BYTES = 96  # an id (or a number) held in a set, roughly: its string and th
 
 @dataclass(frozen=True, slots=True)
 class _Counted:
-    """A conversation's marked entries (``Engine.step_conversation``): how many, a digest of their ids (``_ids_digest``)
-    and the name made of both (``name``: the same for the same entries, whatever object holds the conversation), with
-    the count of its entries and the epoch of its ids (``Session.ids_epoch``), the marks' count and the rules' version
-    it was counted at, the entries counted (``ids``) and what named the marks' entries then (``Marks.entries``, a
-    number: none of the marks' tables, which it would keep alive unweighed)."""
+    """A conversation's marked entries (``Engine.step_counted``): how many, a digest of their ids (``_ids_digest``) and
+    the name made of both (``name``: the same for the same entries, whatever object holds the conversation), with the
+    conversation's key (``key``: a reading kept with another conversation's count is never this one's,
+    ``Engine.found_since``), the length of its log and the epoch of its ids (``Session.entity_log``,
+    ``Session.ids_epoch``), the marks' count and the rules' version it was counted at, and what named the marks' entries
+    then (``Marks.entries``, a number: none of the marks' tables, which it would keep alive unweighed)."""
 
+    key: str
     size: int
     epoch: int
     count: int
@@ -473,11 +639,27 @@ class _Counted:
     found: int
     digest: int
     name: str
-    ids: frozenset[str]
     entries: int
 
     def weight(self) -> int:
-        return _IDS_BYTES * (1 + len(self.ids))
+        return _IDS_BYTES
+
+
+@dataclass(frozen=True, slots=True)
+class _NumbersShown:
+    """A conversation's `DATA` entities as the `DATA` numbers of a tool call are put back by (``Engine.number_scope``),
+    with the tables made of them once asked for (``_NumberScope.tables``), whether one of them is a number
+    (``vault.data_number``), and what they were read at (``made_at``): the epoch of its ids and the length of its log
+    (``Session.ids_epoch``, ``Session.entity_log``), the vault's version, the marks' count, the rules' version and the
+    vault's ``swaps`` (an entity memory held replaced or let go of)."""
+
+    made_at: tuple[int, int, int, int, int, int]
+    scope: _NumberScope
+    numbered: bool
+
+    def weight(self) -> int:
+        """What it takes, roughly: its entities' slots and their share of the tables, made or not."""
+        return sys.getsizeof(self.scope) + _NUMBER_ENTITY_BYTES * len(self.scope)
 
 
 def _ids_digest(ids: Iterable[str]) -> int:
@@ -519,9 +701,10 @@ class Session:
 
     key: str
     entity_ids: set[str] = field(default_factory=set)
-    # Moved whenever entries leave ``entity_ids`` (``drop``), and drawn anew for each object (``_ids_epochs``): within
-    # an epoch its entries only grow, so that their count names them (``Engine.step_conversation``). Never kept.
-    ids_epoch: int = field(default_factory=lambda: next(_ids_epochs))
+    # Moved whenever entries leave ``entity_ids`` (``drop``), and drawn anew for each object (``_ids_epochs``, never
+    # given: its log, built where the object is made, is the object's own): within an epoch its entries only grow, so
+    # that their count names them (``Engine.step_conversation``). Never kept.
+    ids_epoch: int = field(default_factory=lambda: next(_ids_epochs), init=False)
     project_id: str | None = None  # the project of its working directory, once known
     cwd: str | None = None
     approved: set[str] = field(default_factory=set)  # keyed hashes of the texts you approved in it (Live Reviewer)
@@ -558,9 +741,10 @@ class Session:
     domains_unread: frozenset[str] = frozenset()
     # How many strict values it was shown (marked as given back by their kind: a code, a phrase, an amount, an integer,
     # the rest; ``GATED_KINDS``), counted where ``Engine.show`` adds them, one the vault's store did not answer for
-    # counted too; on a Latet server kept with the conversation, at least as many as one instance counted
-    # (``ValkeyConversations``). What opens the last step of masking in a project that masks no structure
-    # (``Engine.step_open``).
+    # counted too, and only until the first showing that holds any (0.19.1's Task 3: read only as more than none); on a
+    # Latet server kept with the conversation, where Valkey holds the count an instance wrote last (a plain field write,
+    # never 0) and each instance keeps the larger of its own and Valkey's (``ValkeyConversations._merge``).
+    # What opens the last step of masking in a project that masks no structure (``Engine.step_open``).
     strict_shown: int = 0
     # Whether its history holds texts Latet has not read as they were written (design section 4): a request that
     # continues a response Latet cannot name, or that carries a tool's result whose call it does not; a resumed session
@@ -569,15 +753,48 @@ class Session:
     # The ids of the values the person typed in clear in it (the last step of masking leaves them: 0.19.0's Task 7).
     # Replaced whole, never changed in place; kept with the conversation.
     typed: frozenset[str] = frozenset()
+    # The ids of ``entity_ids`` in the order each was first added (``add``), built from them where the object is made,
+    # made again where entries leave (``drop``): within an epoch it only grows, so that a reading of the conversation
+    # names what it read by its length, and the next reads what was added since alone (``Engine._conversation_reads``,
+    # ``Engine.step_conversation``; 0.19.1's Task 1). Read with its epoch at once (``log_read``); never kept.
+    entity_log: list[str] = field(init=False, repr=False, compare=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self.entity_log = list(self.entity_ids)
 
     def add(self, ids: Iterable[str]) -> None:
-        self.entity_ids.update(ids)
+        """``ids`` to what it was shown, those new to it appended to its log, under its lock (another request of the
+        conversation may be reading it, or adding)."""
+        with self._lock:
+            held, log = self.entity_ids, self.entity_log
+            for entity_id in ids:
+                if entity_id not in held:
+                    held.add(entity_id)
+                    log.append(entity_id)
 
     def drop(self, ids: Iterable[str]) -> None:
         """``ids`` out of what it was shown (a Forget, ``ValkeyConversations.forgotten``), its ids' epoch moved: the one
-        way entries leave ``entity_ids``."""
-        self.entity_ids.difference_update(ids)
-        self.ids_epoch = next(_ids_epochs)
+        way entries leave ``entity_ids``. Its log made anew of those left, where one left: a view of the log before
+        reads it as it was, and the epoch tells it is not the conversation's any more."""
+        with self._lock:
+            held = self.entity_ids
+            before = len(held)
+            held.difference_update(ids)
+            if len(held) != before:
+                self.entity_log = [entity_id for entity_id in self.entity_log if entity_id in held]
+            self.ids_epoch = next(_ids_epochs)
+
+    def log_read(self) -> tuple[int, list[str], int]:
+        """Its ids' epoch, its log and the log's length, read at once: what it held is ``log[:length]``, which nothing
+        changes after (an add appends, a drop makes another log). A log that does not hold as many ids as
+        ``entity_ids`` (a set changed in place, by a test, never through ``add`` and ``drop``) is made again of them,
+        its epoch moved: read whole, never as it was."""
+        with self._lock:
+            if len(self.entity_log) != len(self.entity_ids):
+                self.entity_log = list(self.entity_ids)
+                self.ids_epoch = next(_ids_epochs)
+            return self.ids_epoch, self.entity_log, len(self.entity_log)
 
     def leftovers_unchecked(self) -> bool:
         """Whether its answers' blocks are `not-checked` whatever the guard finds in them: its last judgment could not
@@ -811,6 +1028,61 @@ class SlotResult:
     chosen: tuple[Choice, ...] = ()
 
 
+@dataclass(slots=True)
+class StepRead:
+    """What one call of the last step of masking (``Engine.given_back_many``) read, told to its caller
+    (``Engine.found_since``): whether it read the marks (``read``: not only the places a reading before wrote in), and
+    at which marks' count (``count``, read before the marks); whether a place of its texts was one it may write in, or
+    it was given what a reading before wrote in (``placed``: a place of an entry it reads there, past the entries it
+    reads for the conversation alone that the conversation was not shown and the ids typed, before it read past
+    Latet's own replacements and the conversation's fakes); the ids of the marked entries it found in its texts where
+    it had no such place (``found``, each once); and whether it read the rest of the conversation's entries (``rest``).
+    Where it returned before reading the marks: placed, never told more."""
+
+    read: bool = True
+    placed: bool = True
+    count: int = -1
+    found: tuple[str, ...] = ()
+    rest: bool = True
+
+
+# What one reading kept by its key without the conversation's name takes at most (``ReadBefore``, in
+# ``Mediator._read_before``), its key and the memory's links with it: its record and the conversation's count it holds
+# (``_Counted``: a conversation's log grows between its texts, each counted anew) with that count's name and numbers,
+# measured with tracemalloc (CPython 3.13, 64-bit) at 620 bytes where the conversation's epoch, the rules' version and
+# the marks' name are those other readings hold, at 716 where every number is its own past the small ones; and each id
+# it found, its string and its slot in the tuple of them (the first with the tuple: 109 bytes).
+_READ_BEFORE_BYTES, _READ_BEFORE_ID_BYTES = 768, 120
+
+
+@dataclass(frozen=True, slots=True)
+class ReadBefore:
+    """A reading of the last step of masking that read the marks and had no place to write in (``StepRead``), as the
+    mediator keeps it by its key without the conversation's name (``Mediator._read_before``) for ``Engine.found_since``:
+    the marks' count it was keyed and read at (``count``), the conversation's count then (``since``, which carries the
+    conversation's key: a reading of another conversation never stands for this one), the ids of the marked entries it
+    found (``found``: the empty tuple shared by all that found none), and whether it read the rest of the
+    conversation's entries (``rest``). Nothing else of the reading is kept."""
+
+    count: int
+    since: _Counted
+    found: tuple[str, ...]
+    rest: bool
+
+    @staticmethod
+    def of(count: int, since: _Counted, told: StepRead) -> ReadBefore | None:
+        """What is kept of a reading keyed at the marks' count ``count`` while the conversation was counted ``since``,
+        as it told (``told``); None where it did not read the marks, had a place to write in, or read them at another
+        count: such a reading is never kept."""
+        if not told.read or told.placed or told.count != count:
+            return None
+        return ReadBefore(count, since, told.found, told.rest)
+
+    def weight(self) -> int:
+        """What it keeps alive, at most (``_READ_BEFORE_BYTES``): the bytes ``Mediator._read_before`` weighs it at."""
+        return _READ_BEFORE_BYTES + _READ_BEFORE_ID_BYTES * len(self.found)
+
+
 class Engine:
     def __init__(
         self, vault: Vault, masker: Masker, cache_size: int = 50_000, conversations: Conversations | None = None
@@ -864,6 +1136,10 @@ class Engine:
         # is prepared (``ready_restores``), read by its answer's restore (``tries``) for the very list they were made of
         # alone. Weighed, few, and in an identity's space on a server bounded by that too (``bound``).
         self._tries: WeighedLRU[tuple[str | None, bool], Tries] = WeighedLRU(TRIES_KEPT, _tries_weight)
+        # Each conversation's `DATA` entities as a tool call's numbers are put back by, with their tables
+        # (``number_scope``, ``_NumbersShown``): made where its request is prepared (``ready_restores``), read by its
+        # answer's calls. Weighed, few, and in an identity's space on a server bounded by that too (``bound``).
+        self._number_scopes: WeighedLRU[str, _NumbersShown] = WeighedLRU(NUMBER_SCOPES_KEPT, _NumbersShown.weight)
         self._judging = threading.Lock()  # one judgment at a time: a later one never lands before an earlier one
         self._unread_lock = threading.Lock()  # a conversation's ``domains_unread`` read and replaced at once (``show``)
         # The epochs of every conversation's verdicts (``Session.loose_epoch``): one counter for the engine, whose
@@ -894,24 +1170,27 @@ class Engine:
         back), and at most ``SPACE_RESTORES_BYTES`` of the conversations' restores, none over ``SPACE_RESTORE_LARGEST``
         (made again, whole, at each use), at most ``SPACE_LOOSE_BYTES`` of the records of conversations' loose fakes
         (``_loose_of``), at most ``SPACE_GUARD_BYTES`` of the conversations' entities as their guard reads them, none
-        over ``SPACE_GUARD_LARGEST`` (``guard_scope``), and at most ``SPACE_TRIES_BYTES`` of the tries of their
-        restores, none over ``SPACE_TRIES_LARGEST`` (``ready_restores``): an identity's space on a Latet server, one of
-        many in its process's memory."""
+        over ``SPACE_GUARD_LARGEST`` (``guard_scope``), at most ``SPACE_TRIES_BYTES`` of the tries of their
+        restores, none over ``SPACE_TRIES_LARGEST`` (``ready_restores``), and at most ``SPACE_NUMBERS_BYTES`` of their
+        number scopes with their tables, none over ``SPACE_NUMBERS_LARGEST`` (``number_scope``): an identity's space on
+        a Latet server, one of many in its process's memory."""
         self._frozen.bound(budget, largest)
         self._restores.bound(SPACE_RESTORES_BYTES, SPACE_RESTORE_LARGEST)
         self._loose_of.bound(SPACE_LOOSE_BYTES, None)
         self._guard_scopes.bound(SPACE_GUARD_BYTES, SPACE_GUARD_LARGEST)
         self._tries.bound(SPACE_TRIES_BYTES, SPACE_TRIES_LARGEST)
+        self._number_scopes.bound(SPACE_NUMBERS_BYTES, SPACE_NUMBERS_LARGEST)
         self._step_reads.bound(SPACE_STEP_BYTES, SPACE_STEP_LARGEST)
         self._typed_reads.bound(SPACE_STEP_BYTES, None)
 
     @property
     def cached_bytes(self) -> int:
-        """What the masked blocks, the restores, the records of loose fakes, the guard's entities, the restores' tries
-        and what the last step of masking read kept take, roughly (a server's budget of spaces counts it)."""
+        """What the masked blocks, the restores, the records of loose fakes, the guard's entities, the restores' tries,
+        the number scopes with their tables and what the last step of masking read kept take, roughly (a server's
+        budget of spaces counts it)."""
         held = self._frozen.weight + self._restores.weight + self._loose_of.weight + self._guard_scopes.weight
         stepped = self._step_reads.weight + self._typed_reads.weight + self._step_conversations.weight
-        return held + self._tries.weight + stepped
+        return held + self._tries.weight + self._number_scopes.weight + stepped
 
     def session(self, key: str) -> Session:
         return self.conversations.session(key)
@@ -977,7 +1256,16 @@ class Engine:
         if new:
             # The strict values among them (``Session.strict_shown``), each counted once, as it is new to the
             # conversation; one whose entry the store did not answer for counts as one: the step reads more, never less.
-            strict = sum(1 for i in new if i in unread or ((e := read.get(i)) is not None and _strict(e)))
+            # Counted until a showing holds one, so that none is read past it (0.19.1's Task 3; read whole
+            # (``READ_WHOLE``), each is, as 0.19.0 did): what it decides asks only whether the count is above zero
+            # (``_step_scope``, ``Mediator._kept_at``). On a server Valkey does not keep the larger count: it holds the
+            # count an instance wrote last, by a plain field write (``ValkeyConversations.update``), and each instance
+            # keeps the larger of its own and Valkey's (``ValkeyConversations._merge``). That is still safe, since an
+            # instance writes the count only when it is above zero and nothing writes 0, so a conversation that was
+            # shown a strict value never reads as shown none.
+            strict = 0
+            if READ_WHOLE or session.strict_shown <= 0:
+                strict = sum(1 for i in new if i in unread or ((e := read.get(i)) is not None and _strict(e)))
             session.add(new)
             if strict:
                 session.strict_shown += strict
@@ -1009,26 +1297,67 @@ class Engine:
         read again once it is (Task 10's re-review). Named by their ids, not their count: a conversation that lost
         entries (let go from memory, a record Valkey lost, a Forget that took them out) and was shown others as many
         never meets what was read of it before (0.19.0's security review, carried 264). Counted again once the
-        conversation holds more entries, its ids' epoch moved (``Session.ids_epoch``), or the marks or the rules did."""
-        epoch = session.ids_epoch  # first: an epoch read before entries left is never kept with what is left
-        size, count, rules = len(session.entity_ids), self.vault.marks_count, self.rules_version
-        kept = self._step_conversations.get(session.key)
+        conversation holds more entries, its ids' epoch moved (``Session.ids_epoch``), or the marks or the rules did
+        (``step_counted``)."""
+        return self.step_counted(session).name
+
+    def step_counted(self, session: Session) -> _Counted:
+        """``session``'s marked entries as ``step_conversation`` names them, with what they were counted at
+        (``_Counted``): its key, the length of its log and the epoch of its ids, the marks' count and the rules'
+        version. Kept for each conversation, counted again once one of those moved."""
+        epoch, log, size = session.log_read()  # at once: an epoch read before entries left is never kept with the rest
+        count, rules = self.vault.marks_count, self.rules_version
+        kept = self._step_conversations.get(session.key) if not READ_WHOLE else None
         if kept is not None and (kept.size, kept.epoch, kept.count, kept.rules) == (size, epoch, count, rules):
-            return kept.name
+            return kept
         marks = self.vault.marks
-        ids = frozenset(session.entity_ids)  # a copy at once
-        # Where the marks hold the entries they held at the last count, and the conversation all it held then: those it
-        # was shown since alone, each a lookup among a hundred thousand marks (0.19.0's Task 16C).
-        if kept is not None and kept.entries == marks.entries and kept.ids <= ids:
-            held = marks.held_in(ids - kept.ids)
+        # Where the marks hold the entries they held at the last count, and the conversation all it held then (its
+        # epoch the same: its log only grew), those it was shown since alone, each a lookup among a hundred thousand
+        # marks (0.19.0's Task 16C), read of its log past the length counted then (0.19.1's Task 1: no copy of it).
+        if kept is not None and kept.entries == marks.entries and kept.epoch == epoch and kept.size <= size:
+            held = marks.held_in(log[kept.size : size])
             found, digest = kept.found + len(held), kept.digest ^ _ids_digest(held)
         else:
-            held = marks.held_in(ids)
+            held = marks.held_in(frozenset(session.entity_ids) if READ_WHOLE else itertools.islice(log, size))
             found, digest = len(held), _ids_digest(held)
         name = f"{found}:{digest:032x}"
-        counted = _Counted(len(ids), epoch, count, rules, found, digest, name, ids, marks.entries)
+        counted = _Counted(session.key, size, epoch, count, rules, found, digest, name, marks.entries)
         self._step_conversations.put(session.key, counted)
-        return counted.name
+        return counted
+
+    def found_since(self, session: Session, texts: Sequence[str], before: ReadBefore) -> bool:
+        """Whether ``texts``, which a reading of the last step of masking wrote nothing in (``before``: read at the
+        marks' count ``before.count``, while ``session`` held the marked entries ``before.since`` counts; kept only
+        where it read the marks and had no place to write in, ``ReadBefore.of``), are to be read whole now that it
+        holds others (0.19.1's Task 6, the survey's R1). They are not where the marks' count is that reading's,
+        ``session`` is the conversation ``before.since`` counted (its key: a reading kept by another conversation is
+        never this one's), in the same epoch of its ids, its log only grown since (``step_counted``), no entry the
+        reading found is the conversation's now (shown since, it would be read for the conversation's alone), and none
+        of the rest of the conversation's entries is found in ``texts`` (``Marks.find`` of those alone, each everywhere
+        it stands, as the reading finds the rest: one found may be one it was shown since). Read whole then, the texts
+        give the hits that reading found, none of them the conversation's then or now, and so no place to write in:
+        they are left as that reading left them. Always True where ``READ_WHOLE``."""
+        if READ_WHOLE:
+            return True
+        since = before.since
+        now = self.step_counted(session)
+        if since.key != session.key or since.size > now.size:
+            return True
+        if (since.epoch, since.count, since.rules, since.entries) != (now.epoch, now.count, now.rules, now.entries):
+            return True
+        if before.count != now.count:
+            return True
+        held = session.entity_ids
+        if any(entity_id in held for entity_id in before.found):
+            return True
+        if before.rest:
+            count, marks = self.vault.marks_count, self.vault.marks
+            if count != before.count:
+                return True
+            rest = self._conversation_reads(session, marks, count)[1]
+            if rest and marks.find(_JOINT.join(texts), Wanted(_REST, rest)):
+                return True
+        return False
 
     @contextlib.contextmanager
     def resuming(self, session: Session, history: bool) -> Iterator[None]:
@@ -1186,6 +1515,7 @@ class Engine:
         chosen: Sequence[Choice] | None = None,
         read: bool = True,
         known: Sequence[tuple[int, int, frozenset[str]]] = (),
+        told: StepRead | None = None,
     ) -> SlotResult:
         """The last step of masking (design section 4): ``result``, a text as masked (``mask_text``), with the fakes of
         the vault's marked values (``Vault.marks``: given back to an agent) written where it holds them in clear, read
@@ -1205,11 +1535,12 @@ class Engine:
         12). ``known``: the known lines of the original text (``known_lines``, in its places), each read for the rest
         of its own entries too (words and dates; its numbers stay), wherever the text sits and whatever conversation
         holds them, where the gate is open (but in a JSON number's place, or a model's text a record gave back). An
-        empty addition returns ``result`` itself. The vault's marks as memory holds them (``step_open``)."""
+        empty addition returns ``result`` itself. The vault's marks as memory holds them (``step_open``). ``told``:
+        told what the reading found (``StepRead``)."""
         return self.given_back_many(
             [(result, field, number)], kind, session, from_model=from_model, tool=tool, path=path, typed=typed,
             numbers_back=numbers_back, chosen={0: chosen} if chosen else None, read=read,
-            known={0: known} if known else None,
+            known={0: known} if known else None, told=told,
         )[0]  # fmt: skip
 
     def marked_in(self, texts: Sequence[str], kinds: frozenset[MarkKind]) -> set[int]:
@@ -1238,11 +1569,13 @@ class Engine:
         chosen: Mapping[int, Sequence[Choice]] | None = None,
         read: bool = True,
         known: Mapping[int, Sequence[tuple[int, int, frozenset[str]]]] | None = None,
+        told: StepRead | None = None,
     ) -> list[SlotResult]:
         """``given_back`` on each of ``texts`` (a text as masked, its field, whether it is a JSON number's place), all
         of one slot (a JSON document's values and keys): the marks read once for all of them, joined each on a line of
         its own (``_JOINT``), a reading of the marks costing what the texts hold, not their count. ``chosen``: of each
-        text by its index, what it was read with before; ``known``: its known lines. Each text as ``given_back``
+        text by its index, what it was read with before; ``known``: its known lines; ``told``: told what the reading
+        found (``StepRead``, of which ``ReadBefore`` keeps what ``found_since`` reads). Each text as ``given_back``
         returns it, in the same order."""
         out = [result for result, _, _ in texts]
         where = self._step_scope(session) if any(result.text for result in out) else None
@@ -1290,7 +1623,7 @@ class Engine:
         # The count first, then the marks it names (``Vault.marks_count``): the conversation's reads are kept by it.
         count, marks = self.vault.marks_count, self.vault.marks
         hits: list[Hit] = []
-        reads: tuple[frozenset[str], frozenset[str], frozenset[str], step.Fakes] | None = None
+        reads: _Reads | None = None
         if read:
             joined = parts[0] if len(parts) == 1 else "".join(parts)
             asked = frozenset().union(*(v | c for v, c in kinds)) - {"other"}
@@ -1340,6 +1673,8 @@ class Engine:
             }
             others = self._fake_numbers(ids, session)
         placed: list[tuple[int, _Placed]] = []
+        if told is not None:  # given what a reading before wrote in: as a place
+            told.placed = chosen is not None and any(chosen.values())
         for index in sorted(found):
             result, field, number = texts[index]
             of_vault, of_conversation = kinds[index]
@@ -1353,10 +1688,14 @@ class Engine:
                 result,
                 [hit for hit in found[index] if hit.kind in wanted or step.in_known_line(hit, places, numbers=both)],
                 of_vault, reads, masker, from_model=from_model, field=field, number=number, typed=typed,
-                before=(chosen or {}).get(index) or (), known=places, both=both,
+                before=(chosen or {}).get(index) or (), known=places, both=both, told=told,
             )  # fmt: skip
             if done is not None:
                 placed.append((index, done))
+        if told is not None:
+            told.read, told.count, told.rest = read, count, any("other" in c for _, c in kinds)
+            if not told.placed:
+                told.found = tuple(dict.fromkeys(hit.entity_id for hits in found.values() for hit in hits))
         if not placed or reads is None:
             return out
         # The fakes of the conversation that may hold a place, read once for every text (``Fakes.holding_each``): what
@@ -1384,7 +1723,7 @@ class Engine:
         result: SlotResult,
         hits: list[Hit],
         of_vault: frozenset[str],
-        reads: tuple[frozenset[str], frozenset[str], frozenset[str], step.Fakes],
+        reads: _Reads,
         masker: Masker,
         *,
         from_model: bool,
@@ -1394,6 +1733,7 @@ class Engine:
         before: Sequence[Choice],
         known: Sequence[tuple[int, int, frozenset[str]]],
         both: bool,
+        told: StepRead | None = None,
     ) -> _Placed | None:
         """The places of ``result`` where the step may write the fake of one of its ``hits`` (``given_back``), read
         past all but a fake of the conversation that may hold one (``_step_rest`` reads past those); None where it
@@ -1401,7 +1741,8 @@ class Engine:
         known line's: ``known``, where it stands in ``result``); ``reads``: the conversation's
         (``_conversation_reads``); ``before``: what it was read with before. In what a person or a tool wrote, a number
         or a code of digits alone (``step.by_both_sides``) is a place only where its request's calls put numbers back
-        (``both``: ``hides_numbers``), decided by its fake (``_step_rest``): else it stays."""
+        (``both``: ``hides_numbers``), decided by its fake (``_step_rest``): else it stays. ``told``: placed where a
+        place keeps an entry, before Latet's own replacements and the conversation's fakes are read past."""
         text = result.text
         marks = self.vault.marks
         chosen = {(start, end): entity_id for start, end, entity_id in before}
@@ -1447,6 +1788,8 @@ class Engine:
             candidates[start, end] = kept
         places = [(start, end, step.chosen_entry(kept, chosen)) for (start, end), kept in candidates.items()]
         if places:
+            if told is not None:
+                told.placed = True
             places = self._read_past(result, places, fake_numbers, masker, field)
         return _Placed(places, candidates, readings, chosen, tested) if places else None
 
@@ -1552,7 +1895,7 @@ class Engine:
         self,
         result: SlotResult,
         places: list[tuple[int, int, Hit]],
-        fake_numbers: frozenset[str],
+        fake_numbers: AbstractSet[str],
         masker: Masker,
         field: str | None,
     ) -> list[tuple[int, int, Hit]]:
@@ -1568,7 +1911,7 @@ class Engine:
             if own.meets(start, end) or clear.meets(start, end):
                 continue
             numbers = step.number_values(hit.written) if hit.kind in step.NUMBERS and fake_numbers else set()
-            if not numbers.isdisjoint(fake_numbers):
+            if any(number in fake_numbers for number in numbers):
                 continue  # the number of a fake of the conversation (`2145.10` for `2145.1`): that fake's
             left.append((start, end, hit))
         return left
@@ -1665,9 +2008,7 @@ class Engine:
         self.show(session, [r.entity_id for r in added if r.entity_id])
         return SlotResult("".join(pieces), replacements, result.cached, result.recalled, tuple(chosen))
 
-    def _conversation_reads(
-        self, session: Session, marks: Marks, count: int
-    ) -> tuple[frozenset[str], frozenset[str], frozenset[str], step.Fakes]:
+    def _conversation_reads(self, session: Session, marks: Marks, count: int) -> _Reads:
         """What the last step reads of ``session`` (``_step_reads``): its entities, those marked as the rest, the
         numbers of its fakes (``step.number_values``) and its fakes (``step.Fakes``). Read for the entities it was shown
         since it was last read, where each entity read then is still the one memory holds (an entity is never changed
@@ -1677,37 +2018,52 @@ class Engine:
         Where each entity read then was found to be the one memory held, and the vault has replaced or let go of none
         since (``Vault.swaps``, read first: it moves once the entity left), each still is, unread (0.19.0's Task 16C:
         a conversation's reads went over all its entities at each new value). Kept by ``count``, the marks' count read
-        before ``marks`` (``Vault.marks_count``): read after them, it could name marks newer than those read."""
-        ids = frozenset(session.entity_ids)  # a copy taken at once: another thread may be adding to the set
+        before ``marks`` (``Vault.marks_count``): read after them, it could name marks newer than those read.
+
+        The entities shown since are those of its log past the length read then, its ids' epoch the same (0.19.1's Task
+        1: within an epoch the log only grows); what was read is appended to (``_ReadOf``, ``_Below``, ``step.Fakes``),
+        each reading a view of it below its length, never a copy of the whole conversation. Another epoch (a Forget
+        took entries out) is read whole."""
+        epoch, log, size = session.log_read()  # at once: another thread may be adding to it
         swaps = self.vault.swaps
         version = self.vault.version
-        kept = self._step_reads.get(session.key)
-        if kept is not None and kept.version == version and kept.ids == ids and kept.marks_count == count:
-            return ids, kept.rest, kept.numbers, kept.fakes
+        kept = self._step_reads.get(session.key) if not READ_WHOLE else None
+        if kept is not None and (kept.epoch != epoch or kept.size > size):
+            kept = None  # entries left it since (a Forget), or another request of it read further meanwhile: whole
+        if kept is not None and kept.size == size and kept.version == version and kept.marks_count == count:
+            return kept.ids, kept.rest, kept.numbers, kept.fakes
         since: _StepReads | None = None
         held = False  # each entity of ``since.of`` found the one memory holds, with ``swaps`` read before
-        if kept is not None and kept.ids <= ids:
+        if kept is not None:
             if kept.swaps is not None and kept.swaps == swaps:
                 since, held = kept, True
             elif kept.version == version:
                 since = kept
             elif all(self.vault.in_memory(i) is e for i, e in kept.of.items()):
                 since, held = kept, True
-        new = ids - since.ids | (since.ids - since.of.keys()) if since is not None else ids
+        if READ_WHOLE:
+            new: Collection[str] = frozenset(session.entity_ids)  # 0.19.0's whole read, of the set of ids
+        elif since is not None:
+            new = [*log[since.size : size], *since.missing]
+        else:
+            new = log[:size]
         found = self.vault.get_many(new)
+        missing = frozenset(i for i in new if i not in found)
         if since is not None and not found and since.marks_count == count:
             # Nothing more to read, of the same marks: what it read then, as reading it again would make it (a version
             # moved by another conversation's values), the tables not copied.
             read = _StepReads(
-                ids, since.of, version, count, since.rest, since.numbers, since.fakes, swaps if held else None
-            )
+                epoch, size, since.of, missing, version, count, since.rest, since.numbers, since.fakes,
+                swaps if held else None,
+            )  # fmt: skip
             self._step_reads.put(session.key, read)
-            return ids, read.rest, read.numbers, read.fakes
+            return read.ids, read.rest, read.numbers, read.fakes
         if since is not None and since.marks_count == count:
-            rest = since.rest | {i for i in found if (mark := marks.get(i)) is not None and mark.kind == "other"}
+            rest = since.rest.plus(i for i in found if (mark := marks.get(i)) is not None and mark.kind == "other")
         else:
-            rest = frozenset(i for i in ids if (mark := marks.get(i)) is not None and mark.kind == "other")
-        numbers: set[str] = set(since.numbers) if since is not None else set()
+            every = new if since is None else itertools.islice(log, size)
+            rest = _Below.of(i for i in every if (mark := marks.get(i)) is not None and mark.kind == "other")
+        numbers: list[str] = []
         values: list[step.Fake] = []
         whole: list[str] = []
         for entity in found.values():
@@ -1719,23 +2075,27 @@ class Engine:
             if short_fake(entity):
                 whole += [entity.surrogate] if reading is None else [entity.surrogate, reading]
             if entity.eclass == EntityClass.STRUCT and (fake := as_read(entity)[0]):
-                numbers |= step.number_values(fake)  # none where it holds no digit, or a letter (a code's fake)
-        fakes = since.fakes.plus(values, whole) if since is not None else step.Fakes(values, whole)
-        of = {**since.of, **found} if since is not None else found
+                numbers += step.number_values(fake)  # none where it holds no digit, or a letter (a code's fake)
+        if since is not None:
+            fakes, of, figures = since.fakes.plus(values, whole), since.of.plus(found), since.numbers.plus(numbers)
+        else:
+            fakes, of, figures = step.Fakes(values, whole), _ReadOf.of(found), _Below.of(numbers)
         held = (since is None or held) and all(self.vault.in_memory(i) is e for i, e in found.items())
-        read = _StepReads(ids, of, version, count, frozenset(rest), frozenset(numbers), fakes, swaps if held else None)
+        read = _StepReads(epoch, size, of, missing, version, count, rest, figures, fakes, swaps if held else None)
         self._step_reads.put(session.key, read)
-        return ids, read.rest, read.numbers, fakes
+        return read.ids, read.rest, read.numbers, fakes
 
     def forgotten(self, entity_ids: Collection[str]) -> None:
         """What the last step read of the conversations and the person's texts that held one of ``entity_ids`` dropped
-        (``_step_reads``, which holds their entities; ``_typed_reads``), read again at their next step: nothing is kept
-        after a Forget. And the ids remembered as forgotten lately (``forgotten_lately``), first: an answer in flight
-        at the Forget keeps no record of the model's text that names one (``remember_model_output``)."""
+        (``_step_reads``, which holds their entities; ``_typed_reads``), read again at their next step, and the number
+        scopes that held one (``_number_scopes``), read again at their next use: nothing is kept after a Forget. And the
+        ids remembered as forgotten lately (``forgotten_lately``), first: an answer in flight at the Forget keeps no
+        record of the model's text that names one (``remember_model_output``)."""
         gone = set(entity_ids)
         self.forgotten_lately.add(gone)
         self._step_reads.discard_if(lambda read: not gone.isdisjoint(read.of))
         self._typed_reads.discard_if(lambda kept: not (gone.isdisjoint(kept[1]) and gone.isdisjoint(kept[2])))
+        self._number_scopes.discard_if(lambda kept: any(entity.id in gone for entity in kept.scope))
 
     def typed_in(self, text: str, session: Session, numbers_back: bool = False) -> frozenset[str]:
         """The ids of the marked amounts, and of the conversation's marked integers, ``text`` holds in clear: a
@@ -2139,7 +2499,13 @@ class Engine:
         kept as ``restores`` makes and keeps them, its values renewed by nothing here (its request holds them:
         ``hold``). A change before its answer (a value shown to it or kept in the vault, a verdict moved) has
         ``restores`` make its lists again there, as before; the tries made here are read for the lists made here alone,
-        and those made since have theirs made with the restore that reads them. Tries are kept for a list kept alone."""
+        and those made since have theirs made with the restore that reads them. Tries are kept for a list kept alone.
+
+        And the conversation's number scope with its tables (``number_scope``, ``_number_tables``; 0.19.1's Task 5),
+        where one of its `DATA` entities is a number: its answer's tool calls find them made while nothing they are kept
+        by moved. Made only for a scope kept (``_number_scopes``), as tries are for a list kept: one not kept (an id the
+        vault does not find, heavier than a space keeps) is read again by each call, which makes its tables as 0.19.0
+        did. A making that fails fails no request: they are made where a call asks, as before; its type logged."""
         count, version, epoch = len(session.entity_ids), self.vault.version, session.loose_epoch
         like: Tries | None = self._tries.get((session.key, not modes[0])) if modes else None  # the other mode's
         for json_mode in modes:
@@ -2152,6 +2518,15 @@ class Engine:
                 tries = Tries.of(made, like)  # the other mode's loose trie, where its loose restores are these
                 self._tries.put((session.key, json_mode), tries)
             like = tries
+        if READ_WHOLE:
+            return  # 0.19.0's: made by each call that asks
+        try:
+            scope, numbered = self._numbers_shown(session)
+            shown = self._number_scopes.get(session.key)
+            if numbered and shown is not None and shown.scope is scope:
+                _number_tables(scope)  # kept: its answer's calls read them; one not kept is read again there, as tries
+        except Exception as error:
+            log.error("a conversation's number tables could not be made: %s", type(error).__name__)
 
     def tries(self, session: Session, json_mode: bool, restores: Sequence[Restore]) -> Tries | None:
         """The tries made ahead of ``restores`` (``ready_restores``), ``session``'s list in that mode, where they were
@@ -2166,7 +2541,22 @@ class Engine:
         first time in the request the answer is to) holds one whose fake is a number (``vault.data_number``); none
         else, there being no number to put back. Once ``json_numbers.NUMBERS_PUT_BACK`` is on, where any of them is
         such a number, whatever the request (design section 6, rule 8: of every value the conversation was shown, the
-        turn after the one that showed it too). From memory, as ``restores``: on the event loop too."""
+        turn after the one that showed it too). From memory, as ``restores``: on the event loop too.
+
+        The conversation's `DATA` entities are those kept for it (``_numbers_shown``), one scope whose tables are made
+        once (``_number_tables``), while nothing they are kept by moved; read whole (``READ_WHOLE``), read for each call
+        as 0.19.0 read them."""
+        if READ_WHOLE:
+            return self._number_scope_whole(session, current)
+        if json_numbers.NUMBERS_PUT_BACK:
+            shown, numbered = self._numbers_shown(session)
+            return shown if numbered else ()
+        if not any((e := self.vault.get(i)) is not None and data_number(e) is not None for i in tuple(current)):
+            return ()
+        return self._numbers_shown(session)[0]
+
+    def _number_scope_whole(self, session: Session, current: Collection[str]) -> tuple[Entity, ...]:
+        """``number_scope`` as 0.19.0 read it: the conversation's entities, each asked of the vault."""
         if json_numbers.NUMBERS_PUT_BACK:
             shown = tuple(
                 e for i in tuple(session.entity_ids) if (e := self.vault.get(i)) is not None and e.etype == "DATA"
@@ -2175,6 +2565,29 @@ class Engine:
         if not any((e := self.vault.get(i)) is not None and data_number(e) is not None for i in tuple(current)):
             return ()
         return tuple(e for i in tuple(session.entity_ids) if (e := self.vault.get(i)) is not None and e.etype == "DATA")
+
+    def _numbers_shown(self, session: Session) -> tuple[_NumberScope, bool]:
+        """``session``'s `DATA` entities, in the order 0.19.0 read them (its set of ids'), as one scope whose tables are
+        made once (``_NumberScope``), and whether one of them is a number (``vault.data_number``): those kept for it
+        (``_number_scopes``) while the epoch of its ids, the length of its log, the vault's version, the marks' count,
+        the rules' version and the vault's ``swaps`` are those they were read at (each read before them: one that moves
+        while they are read is never kept with them), else read now. Kept only where they were read of exactly the ids
+        its log held then, each found: an entity out of memory may join it without the version moving (a stored
+        vault's lookup), and is read again."""
+        vault = self.vault
+        version, count, rules, swaps = vault.version, vault.marks_count, self.rules_version, vault.swaps
+        epoch, _, size = session.log_read()  # at once: another thread may be adding to it
+        made_at = (epoch, size, version, count, rules, swaps)
+        kept = self._number_scopes.get(session.key)
+        if kept is not None and kept.made_at == made_at:
+            return kept.scope, kept.numbered
+        ids = tuple(session.entity_ids)  # a copy taken at once, while the engine thread may be adding to the set
+        found = [vault.get(i) for i in ids]
+        scope = _NumberScope(e for e in found if e is not None and e.etype == "DATA")
+        numbered = any(data_number(e) is not None for e in scope)
+        if len(ids) == size and all(e is not None for e in found):
+            self._number_scopes.put(session.key, _NumbersShown(made_at, scope, numbered))
+        return scope, numbered
 
     def guard_scope(self, session: Session) -> ConversationScope:
         """The entities ``session`` was shown as the guard of its answers reads them (``guard.conversation_leftovers``,
@@ -2522,7 +2935,7 @@ class Engine:
             if claim.fakes or key in codes
         ]
         parts = restores_for([e for e in scope if e.etype == "PERSON"], parts=True, whole_vault=True)
-        numbers = _number_restores(text, scope, shown or "", shown_fakes)
+        numbers = _number_restores(text, _number_tables(scope), shown or "", shown_fakes)
 
         def admit(run: str) -> bool:
             """A loose run as written is restored unless it holds a value the vault knows, of any kind, or is a fake
@@ -2767,37 +3180,82 @@ def _clear_numbers(shown: str, fakes: Sequence[tuple[int, int]]) -> set[str]:
     return found
 
 
-def _number_restores(
-    text: str, scope: Sequence[Entity], shown: str = "", shown_fakes: Sequence[tuple[int, int]] = ()
-) -> list[Restore]:
-    """The restores of the `DATA` numbers of ``scope`` (``vault.data_number``) that ``text`` writes with other
-    separators or grouping (plan 2's Task 6, design revision item 7): each run of it that is one number
-    (``loose.number_runs``, one reading) of ``loose.DATA_NUMBER_DIGITS`` digits or more, the number of such a fake
-    (``loose.number_value``: `9,974.760` is `9974.76`), as an exact pattern of that run, which puts back the fake's
-    value in the run's layout (``loose.number_like``: `4,500.00` for `9,974.76`); refused (left as written, reported
-    `ambiguous`) where two fakes of the scope have that number, a value of the scope is it, or ``shown`` holds it in
-    clear, outside its fakes (``shown_fakes``, their places): a prose amount the model may write again
-    (``_clear_numbers``). A run that is a fake of the scope as written is the exact restore's: none is made for it (its
-    number may be another fake's too)."""
+@dataclass(frozen=True, slots=True)
+class _NumberTables:
+    """What ``_number_restores`` reads the `DATA` numbers of a scope by (``_made_tables``): the entities of each number
+    a fake of the scope is (``vault.data_number``, by ``loose.number_value``: `9974.76` for `9,974.760`), in the scope's
+    order (``fakes``); every fake of the scope as written and as it reads (``written``); the number of each `DATA` value
+    of the scope (``values``). Never printed: it holds the conversation's entities."""
+
+    fakes: Mapping[str, tuple[Entity, ...]] = field(repr=False)
+    written: frozenset[str] = field(repr=False)
+    values: frozenset[str] = field(repr=False)
+
+
+def _made_tables(scope: Sequence[Entity]) -> _NumberTables:
+    """``_NumberTables`` of ``scope``, made now: as 0.19.0 made them for each call (``_number_restores``), none past
+    ``fakes`` where no fake of the scope is a number."""
     fakes: dict[str, list[Entity]] = {}
     for entity in scope:
         if (key := data_number(entity)) is not None:
             fakes.setdefault(number_value(key), []).append(entity)
     if not fakes:
+        return _NumberTables({}, frozenset(), frozenset())
+    written = frozenset(form for entity in scope for form in (entity.surrogate, as_read(entity)[0]))
+    values = frozenset(number_value(key) for e in scope if e.etype == "DATA" and (key := number_key(as_read(e)[1])))
+    return _NumberTables({number: tuple(claimed) for number, claimed in fakes.items()}, written, values)
+
+
+class _NumberScope(tuple[Entity, ...]):
+    """A conversation's `DATA` entities as ``Engine.number_scope`` gives them (``Engine._numbers_shown``), and the
+    tables ``_number_restores`` reads their numbers by (``tables``), made once, where its request is prepared
+    (``Engine.ready_restores``) or by the first call that asks: an entity is never changed in place, so the tables of a
+    scope are those it makes at any time. The scope travels with each answer's context (``RestoreContext.number_scope``,
+    the plugin's bridge, the recorder's snapshot), its tables with it. Never printed: it holds the conversation's
+    entities."""
+
+    @functools.cached_property
+    def tables(self) -> _NumberTables:
+        return _made_tables(self)
+
+
+def _number_tables(scope: Sequence[Entity]) -> _NumberTables:
+    """The tables ``_number_restores`` reads the `DATA` numbers of ``scope`` by: those of a conversation's number scope
+    (``_NumberScope.tables``), made once for it; any other scope's made now (an unmask's, of the fakes its text holds).
+    Read whole (``READ_WHOLE``), made now for every scope, as 0.19.0 made them for each call."""
+    if isinstance(scope, _NumberScope) and not READ_WHOLE:
+        return scope.tables
+    return _made_tables(scope)
+
+
+def _number_restores(
+    text: str, tables: _NumberTables, shown: str = "", shown_fakes: Sequence[tuple[int, int]] = ()
+) -> list[Restore]:
+    """The restores of the `DATA` numbers of a scope (``vault.data_number``; ``tables``, made of it: ``_number_tables``)
+    that ``text`` writes with other separators or grouping (plan 2's Task 6, design revision item 7): each run of it
+    that is one number (``loose.number_runs``, one reading) of ``loose.DATA_NUMBER_DIGITS`` digits or more, the number
+    of such a fake (``loose.number_value``: `9,974.760` is `9974.76`), as an exact pattern of that run, which puts back
+    the fake's value in the run's layout (``loose.number_like``: `4,500.00` for `9,974.76`); refused (left as written,
+    reported `ambiguous`) where two fakes of the scope have that number, a value of the scope is it, or ``shown`` holds
+    it in clear, outside its fakes (``shown_fakes``, their places): a prose amount the model may write again
+    (``_clear_numbers``). A run that is a fake of the scope as written is the exact restore's: none is made for it (its
+    number may be another fake's too). Reads ``text`` and ``shown`` alone: the scope is read once, for its tables."""
+    fakes = tables.fakes
+    if not fakes:
         return []
-    written = {form for entity in scope for form in (entity.surrogate, as_read(entity)[0])}
-    values = {number_value(key) for e in scope if e.etype == "DATA" and (key := number_key(as_read(e)[1]))}
-    values |= _clear_numbers(shown, shown_fakes) if shown else set()
+    written, values = tables.written, tables.values
+    clear = _clear_numbers(shown, shown_fakes) if shown else frozenset()
     found: dict[str, Restore] = {}
     for start, end, readings in number_runs(text):
         run = text[start:end]
         if len(readings) != 1 or run in written or run in found:
             continue
-        claimed = fakes.get(number_value(readings[0]))
+        number = number_value(readings[0])
+        claimed = fakes.get(number)
         if claimed is None or sum(c.isdecimal() for c in run) < DATA_NUMBER_DIGITS:
             continue
         entity = claimed[0]
-        refused = len(claimed) > 1 or number_value(readings[0]) in values
+        refused = len(claimed) > 1 or number in values or number in clear
         found[run] = Restore(run, data_number_like(run, entity), entity.id, True, refused=refused)
     return list(found.values())
 
@@ -2805,12 +3263,13 @@ def _number_restores(
 def conversation_numbers(text: str, scope: Sequence[Entity], current: Container[str]) -> list[Restore]:
     """The restores of the `DATA` numbers a tool call's arguments ``text`` writes with other separators or grouping, in
     a conversation (design revision item 16): ``_number_restores``' with ``scope`` the conversation's `DATA` entities
-    (``Engine.number_scope``), each put back where its fake is in ``current`` (masked for the first time in the request
-    the answer is to), and refused where it is refused (two fakes or a value of the conversation have that number), left
-    as written and kept for the report. Never in prose, where such a number is reported, not restored. Once
-    ``json_numbers.NUMBERS_PUT_BACK`` is on, each is put back whatever ``current`` holds (design section 6, rule 8:
-    a `DATA` number by its value, of every value the conversation was shown)."""
-    found = _number_restores(text, scope)
+    (``Engine.number_scope``, whose tables are made once: ``_number_tables``), each put back where its fake is in
+    ``current`` (masked for the first time in the request the answer is to), and refused where it is refused (two fakes
+    or a value of the conversation have that number), left as written and kept for the report. Never in prose, where
+    such a number is reported, not restored. Once ``json_numbers.NUMBERS_PUT_BACK`` is on, each is put back whatever
+    ``current`` holds (design section 6, rule 8: a `DATA` number by its value, of every value the conversation was
+    shown)."""
+    found = _number_restores(text, _number_tables(scope))
     if json_numbers.NUMBERS_PUT_BACK:
         return found
     return [r for r in found if r.refused or r.entity_id in current]
