@@ -17,6 +17,117 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.19.2 (2026-12-22)
+
+Latet 0.19.2 bringt Korrekturen, die während der Arbeit an 0.19.0 und 0.19.1 zurückgestellt wurden.
+Im strikten Datenmodus hält eine Zahl mit Tausenden von Nachkommastellen in dem, was ein Agent
+liest, Latet nicht mehr sekundenlang auf. Eine Änderung Ihrer Feldregeln oder Richtlinien, die den
+Schutz durch die `latet.yaml` eines Repositorys verringerte, indem sie Ihre Regeln in einem
+Repository verschob, dessen `latet.yaml` ihren Typ auf `redact` setzt, oder eine Regel der Datei für
+Geheimnisse oder Adressen außer Kraft setzte, galt ohne Rückfrage: Jetzt wartet sie auf Ihre
+Freigabe. Eine Änderung Ihrer Feldregeln durch einen Befehl, wie ein Agent sie macht, wird jetzt in
+jedem Repository abgewogen, das Latet sich merkt, nicht nur in denen, die eine Unterhaltung seit dem
+Start des Daemons erreicht hat. Feldregeln über einer langen Liste einzufügen oder die Liste zu
+sortieren, wartet nicht mehr auf Freigabe, wenn dadurch kein Feld weniger maskiert wird; eine
+Änderung, die viele Regeln an vielen anderen vorbeischiebt, wartet weiterhin darauf, ohne verglichen
+zu werden. Auf einem Server wird jede Markierung eines zurückgegebenen Werts jetzt einmal statt
+zweimal geschrieben; die Tabellen bleiben gleich, und die Instanzen werden nacheinander ersetzt
+([Serverbetrieb](../concepts/server-operations/#aktualisieren-und-instanzen-hinzufügen)).
+
+- **Eine Zahl mit Tausenden von Nachkommastellen hält Latet nicht mehr auf.** Im strikten Datenmodus
+  hielt eine Zahl mit Tausenden von Nachkommastellen in dem, was ein Agent liest, etwa in einer
+  Seite, einer Datei oder der Antwort eines Tools, Latet sekundenlang auf und belegte Hunderte MB,
+  während Latet sich darauf vorbereitete, die Antworten der Unterhaltung auf übrig gebliebene
+  Ersatzwerte zu prüfen. Eine Zahl mit 16.000 Nachkommastellen brauchte 7,1 s und 500 MB, jetzt sind
+  es etwa 20 ms und weniger als 1 MB. Mit einer Zahl mit 3.000 Nachkommastellen in der Unterhaltung
+  dauerte die Prüfung eines Teils einer Antwort voller Zahlen bis zu 25-mal so lange, jetzt etwa so
+  lange wie ohne sie; eine geprüfte Wiederherstellung der API für Anwendungen mit dieser Zahl im
+  `shown` der Wiederherstellung brauchte 230 ms, jetzt etwa 8 ms. Die Antworten werden wie bisher
+  geprüft, und es werden dieselben Stellen gemeldet. Dadurch ist kein Wert im Klartext
+  hinausgegangen: Es ändern sich nur die Zeit und der Speicher.
+- **Eine Änderung, die Ihre Feldregeln in einem Repository verschiebt, dessen `latet.yaml` ihren Typ
+  auf `redact` setzt, wartet auf Freigabe.** In einem Repository, dessen `latet.yaml` einen Typ auf
+  `redact` setzt und eine eigene Feldregel hat, folgt ein Feld der strengeren von Ihrer Regel und
+  der Regel der Datei, bei gleicher Strenge Ihrer. Eine Änderung, die eine Ihrer Regeln dieses Typs
+  unter eine andere Ihrer Regeln mit einer weniger strengen Richtlinie verschob, etwa `*` über Ihre
+  Regel `iban` vom Typ `IBAN`, wo die Datei `IBAN` auf `redact` setzt und eine eigene Regel `iban`
+  hat, machte in diesem Repository aus `[REDACTED:IBAN]` einen Ersatzwert und galt ohne Rückfrage:
+  Ihre Regeln wurden als eine einzige Liste mit denen der Datei verglichen, deren Regel mit
+  demselben Namen Ihre verdeckte. Jetzt werden Ihre Regeln getrennt von denen der Datei verglichen,
+  und eine solche Änderung wartet auf Ihre Freigabe, mit dem Grund `field rules: changed or removed`
+  für dieses Projekt. Dadurch ist kein Wert im Klartext hinausgegangen: Der Wert blieb maskiert, als
+  Ersatzwert statt `[REDACTED:IBAN]`. Wo eine Regel der Datei das Feld gleich streng hält, wartet
+  die Änderung trotzdem auf Freigabe, obwohl sie dort nichts verringert. Auch die eigenen Regeln
+  der Datei werden getrennt von Ihren verglichen: Wo Ihre Einstellungen für dieses Projekt `IBAN`
+  auf `allow` setzen, was die Regel `iban` vom Typ `IBAN` der Datei beiseitelegt, sodass ihre Regel
+  `*` gilt, die Werte zu Geheimnissen macht, machte eine Änderung, die `IBAN` nicht mehr auf `allow`
+  setzte, aus dem Wert einen einfachen Ersatzwert statt eines Geheimnisses und galt ohne Rückfrage,
+  wo Sie eine eigene Regel `*` hatten. Jetzt wartet auch sie auf Freigabe.
+- **Feldregeln über einer langen Liste einzufügen oder die Liste zu sortieren, wartet nicht mehr auf
+  Freigabe, wenn dadurch kein Feld weniger maskiert wird.** Seit 0.19.0 wird eine Änderung, die
+  Feldregeln in eine neue Reihenfolge bringt, Paar für Paar verglichen: jede Regel, die über einer
+  anderen steht, die dasselbe Feld benennen kann. Bis 0.19.1 zählte jede Regel, die über eine andere
+  kam, als Paar, ob die beiden dasselbe Feld benennen konnten oder nicht, und bei mehr als 20.000
+  Paaren wartete die Änderung auf Ihre Freigabe, ohne verglichen zu werden: 41 Regeln über einer
+  Liste von 500 oder 11 über einer Liste von 2.000 einzufügen, 500 Regeln nach Namen zu sortieren
+  oder eine Liste von mehr als 200 maskierenden Regeln umzudrehen, wartete mit dem Grund
+  `field rules: changed or removed` auf Freigabe, obwohl kein Feld weniger maskiert wurde. Jetzt
+  zählen nur die Regeln, die dasselbe Feld benennen können, und eine solche Änderung gilt sofort,
+  auch eine umgedrehte Liste von bis zu etwa 450 Regeln. Eine darüber eingefügte Regel, die ein Feld
+  weniger maskiert, etwa `*` mit `mask: false`, wartet weiterhin auf Freigabe. Eine Änderung, die
+  viele Regeln an vielen anderen vorbeischiebt, etwa eine Liste von 2.000 maskierenden Regeln, nach
+  Namen sortiert, oder von etwa 450 oder mehr, umgedreht, wartet weiterhin auf Freigabe, ohne
+  verglichen zu werden. Eine umgedrehte Liste von Regeln, die Werte im Klartext lassen
+  (`mask: false`), gilt wie bisher bis zu etwa 6.300 Regeln; eine längere wartet jetzt sofort auf
+  Freigabe, wo sie nach bis zu mehr als einer Sekunde Vergleich galt (1,2 s für 60.000 Regeln, jetzt
+  etwa 25 ms).
+- **Ein Server schreibt die Markierung jedes zurückgegebenen Werts nur einmal.** Auf einem Server
+  dauert es etwa 25 ms, die Markierungen von 200 neuen zurückgegebenen Werten einer Antwort in
+  PostgreSQL zu schreiben, etwa 6 ms weniger als vorher auf demselben Rechner (31 ms): Jede
+  Markierung wurde geschrieben und dann noch einmal mit der Zahl, nach der die anderen Instanzen sie
+  lesen; jetzt wird sie einmal geschrieben, mit dieser Zahl. Die anderen Instanzen lesen die
+  Markierungen wie bisher.
+- **Eine Änderung Ihrer Feldregeln oder Richtlinien, die eine Regel eines Repositorys für
+  Geheimnisse oder Adressen außer Kraft setzt, wartet auf Freigabe.** In einem Repository, dessen
+  `latet.yaml` eigene Feldregeln hat, folgt ein Feld der strengeren von Ihrer Regel und der Regel
+  der Datei, bei gleicher Strenge Ihrer. Eine Ihrer Regeln, gleich streng oder strenger, nahm der
+  Regel der Datei das Feld ab, und die Änderung galt ohne Rückfrage, auch wo die Regel der Datei
+  Werte zu Geheimnissen macht und Ihre nicht, oder vom Typ `EMAIL` ist und Ihre von einem anderen
+  Typ. Wo die Datei `customer.*` den Typ `EMAIL` gibt und Sie `*notes` vom Typ `CUSTOMER`
+  hinzufügen, beide maskiert, folgte das Feld `customer.notes` Ihrer Regel: Sein Wert blieb
+  maskiert, als Ersatzwert eines anderen Typs, aber die Domain einer Adresse darin, die eine Regel
+  vom Typ `EMAIL` auch überall sonst maskiert, wo sie vorkommt, blieb im Profil `secrets`, das
+  selbst keine Adressen findet, im übrigen Text im Klartext. Ebenso bei einer Ihrer Regeln, die
+  `*.email` im Klartext ließ und zu einem Geheimnis gemacht wurde, sodass sie die Regel `email` vom
+  Typ `EMAIL` der Datei übertraf, und bei einer Ihrer Richtlinien, die strenger gesetzt wurde,
+  sodass eine Regel der Datei eine Ihrer Regeln übertraf, die Werte zu Geheimnissen macht. Eine
+  solche Änderung wartet jetzt auf Ihre Freigabe, mit dem Grund `field rules: changed or removed`
+  für dieses Projekt. Wo Latet nicht erkennen kann, ob die beiden Regeln für dasselbe Feld gelten,
+  etwa bei zwei Namen mit Stern, wartet die Änderung trotzdem auf Freigabe, ebenso eine, die sehr
+  viele Ihrer Regeln an solchen Regeln der Datei vorbeischiebt.
+- **Eine Änderung Ihrer Feldregeln durch einen Befehl wird in jedem Repository abgewogen, das Latet
+  sich merkt.** Eine Änderung allein Ihrer Feldregeln, mit `latet config` oder `latet reload`
+  gemacht, den Befehlen, die ein Agent nutzt, wurde nur in den Repositorys abgewogen, die eine
+  Unterhaltung seit dem Start des Daemons erreicht hatte, nicht in den anderen Repositorys mit einer
+  eigenen `latet.yaml`, die Latet sich merkt. Wo sie den Schutz nur in einem davon verringerte, galt
+  sie ohne Rückfrage, und dieses Repository folgte ihr, sobald eine Unterhaltung es erreichte. So
+  war es bei einer Änderung, die Ihre Feldregeln in einem Repository verschiebt, dessen `latet.yaml`
+  ihren Typ auf `redact` setzt, oder die eine Regel eines Repositorys für Geheimnisse oder Adressen
+  außer Kraft setzt (beide oben), und seit 0.19.0 bei einer Ihrer Regeln, die ohne Typ gelassen
+  wurde, etwa `acct` vom Typ `IBAN` in einem Repository, dessen `latet.yaml` `IBAN` auf `redact`
+  setzt: Aus `[REDACTED:IBAN]` wurde dort ein Ersatzwert. Eine solche Änderung wird jetzt in jedem
+  Repository abgewogen, das Latet sich merkt, und wartet auf Ihre Freigabe wie beim Speichern im
+  Dashboard; ein Start, der sie in der `config.yaml` findet, wägt sie dort ebenfalls ab. Solange
+  sich eines dieser Repositorys nicht lesen lässt, ändert `latet reload` nichts und sagt das, wie
+  bei einer Änderung Ihrer Richtlinien.
+- **Aktualisieren.** Auf einem Server bleiben die Tabellen gleich: Ersetzen Sie die Instanzen
+  nacheinander. Solange eine Instanz von 0.19.0 oder 0.19.1 noch neben einer dieser Version läuft,
+  können beide denselben zurückgegebenen Wert im selben Moment markieren, und PostgreSQL bricht dann
+  einen der beiden Schreibvorgänge nach etwa einer Sekunde ab (sein `deadlock_timeout`). Bricht es
+  den dieser Version ab, wird die Markierung noch einmal versucht, und die Antwort kommt etwa eine
+  Sekunde später zurück; bricht es den der älteren Instanz ab, lehnt diese Instanz ihre Antwort ab
+  (503). Sobald alle Instanzen diese Version ausführen, kommt das nicht mehr vor.
+
 ## 0.19.1 (2026-12-21)
 
 Latet 0.19.1 beschleunigt das Lesen, das 0.19.0 hinzugefügt hat und mit dem Latet in jeder Anfrage

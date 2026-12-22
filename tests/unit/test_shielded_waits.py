@@ -6,6 +6,7 @@ to the loop's exception handler, logged as an error with its traceback, where 3.
 
 import asyncio
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -99,8 +100,9 @@ async def test_a_dashboard_read_whose_request_went_fails_for_its_readers_and_is_
     turn = dashboard._turn("pool")
     assert turn.locked()  # held until the read ends: it goes on
     release.set()
-    for _ in range(100):
-        if not turn.locked():
+    deadline = time.monotonic() + 5  # by the clock: on Windows with Python 3.12 a nap can end at once
+    while turn.locked():
+        if time.monotonic() > deadline:
             break
         await asyncio.sleep(0.01)
     await _settled()

@@ -21,8 +21,8 @@ from typer.testing import CliRunner
 from latet import projects as projects_module
 from latet.api import rest
 from latet.bridge import api as bridge_module
-from latet.config import Config, IdentityConfig, load_config, save_config
-from latet.projects import MAX_FILE_BYTES, PROJECT_FILE, file_tag, read_project_file
+from latet.config import Config, FieldRule, IdentityConfig, load_config, save_config
+from latet.projects import MAX_FILE_BYTES, PROJECT_FILE, RepositoryScan, file_tag, read_project_file
 from latet.runtime import REVIEWED_FILE, make_runtime
 from latet.state import local as local_module
 from latet.state.local import LocalRepositories, LocalSettings
@@ -41,8 +41,8 @@ def _start(tmp_path):
     return {"data": tmp_path / "data", "config_file": tmp_path / "config.yaml", "root_key": ROOT_KEY}
 
 
-def _approved(tmp_path, roots):
-    config = Config(identity=IdentityConfig(enabled=False))
+def _approved(tmp_path, roots, **settings):
+    config = Config(identity=IdentityConfig(enabled=False), **settings)
     start = _start(tmp_path)
     LocalSettings(start["config_file"], start["data"]).save_reviewed(config)
     LocalRepositories(start["data"]).save([str(root) for root in roots])
@@ -50,8 +50,11 @@ def _approved(tmp_path, roots):
     return config, start
 
 
-def _request(rt, data=None, pid=None, authorized=True):
+def _request(rt, data=None, pid=None, authorized=True, command=False):
     body = json.dumps(data or {}).encode()
+    headers = [(b"x-latet-token", (rt.gateway.bridge_token if authorized else "wrong").encode())]
+    if command:  # as `latet reload` and every `latet config` command send it (``cli/admin``): an agent's command
+        headers += [(b"x-latet-command", b"1"), (b"x-latet-agent", b"claude")]
 
     async def receive():
         return {"type": "http.request", "body": body, "more_body": False}
@@ -62,15 +65,15 @@ def _request(rt, data=None, pid=None, authorized=True):
             "method": "POST",
             "path": "/",
             "query_string": b"",
-            "headers": [(b"x-latet-token", (rt.gateway.bridge_token if authorized else "wrong").encode())],
+            "headers": headers,
             "path_params": {"id": pid} if pid else {},
         },
         receive,
     )
 
 
-async def _reload(rt):
-    response = await rest.Dashboard(rt).reload(_request(rt))
+async def _reload(rt, command=False):
+    response = await rest.Dashboard(rt).reload(_request(rt, command=command))
     return response, json.loads(bytes(response.body))
 
 
@@ -647,6 +650,106 @@ def _unreadable(monkeypatch, root):
         return original(path, most, **kwargs)
 
     monkeypatch.setattr(projects_module, "own_file", unavailable)
+
+
+# A change of your field rules alone, in a repository the daemon remembers and that no conversation reached since its
+# start (the final review's C1): the repository's latet.yaml, your field rules approved, your field rules after.
+_FIELD_CHANGES = {
+    # Task 2's T4: the file redacts IBAN and has its own untyped `iban`; your `*` put above your `iban` (IBAN).
+    "moved-above": (
+        b"policies:\n  IBAN: redact\nfields:\n  - name: iban\n",
+        [FieldRule(name="iban", type="IBAN")],
+        [FieldRule(name="*"), FieldRule(name="iban", type="IBAN")],
+    ),
+    # Task 2b: the file types `customer.*` EMAIL; your `*notes` (CUSTOMER), added, takes `customer.notes` from it.
+    "out-of-use": (
+        b"fields:\n  - name: customer.*\n    type: EMAIL\n",
+        [],
+        [FieldRule(name="*notes", type="CUSTOMER")],
+    ),
+    # 0.19.0's pairs: the file redacts IBAN; your `acct` (IBAN) left with no type.
+    "retyped": (b"policies:\n  IBAN: redact\n", [FieldRule(name="acct", type="IBAN")], [FieldRule(name="acct")]),
+}
+_SHOP_LOWERED = "project shop: field rules: changed or removed"
+
+
+@pytest.mark.parametrize("case", list(_FIELD_CHANGES))
+async def test_a_command_that_changes_your_field_rules_waits_for_a_repository_not_reached_since_the_start(
+    tmp_path, case
+):
+    """C1: your field rules are laid under every repository's own latet.yaml, so a change of them alone, made by an
+    agent's command (`latet config ...`, `latet reload`), is weighed in each repository remembered, not only in those a
+    conversation reached since the start: it waits for approval, as a save in the dashboard does, and nothing of it
+    applies."""
+    raw, before, after = _FIELD_CHANGES[case]
+    root = _repo(tmp_path, "shop", raw)
+    approved, start = _approved(tmp_path, [root], fields=before)
+    rt = make_runtime(**start)
+    try:
+        assert rt.projects is not None and rt.projects.with_active(RepositoryScan()) == ()  # none reached since
+        save_config(approved.model_copy(update={"fields": after}), start["config_file"])
+        response, answer = await _reload(rt, command=True)
+        assert response.status_code == 200 and answer["applied"] is False, answer
+        assert answer["pending"]["source"] == "command" and _SHOP_LOWERED in answer["pending"]["loosened"]
+        assert rt.config.fields == approved.fields
+        [change] = rt.mediator.approvals.pending_changes()
+        assert _SHOP_LOWERED in change["loosened"]
+    finally:
+        rt.close()
+
+
+async def test_a_change_of_your_field_rules_is_refused_while_a_remembered_repository_cannot_be_read(
+    tmp_path, monkeypatch
+):
+    """C1: a change of your field rules alone could lower protection in a repository, as a policy's could: while one
+    remembered cannot be read now, the command's reload applies nothing and opens nothing for you (503)."""
+    raw, before, after = _FIELD_CHANGES["moved-above"]
+    root = _repo(tmp_path, "shop", raw)
+    approved, start = _approved(tmp_path, [root], fields=before)
+    rt = make_runtime(**start)
+    try:
+        save_config(approved.model_copy(update={"fields": after}), start["config_file"])
+        _unreadable(monkeypatch, root)
+        response, answer = await _reload(rt, command=True)
+        assert response.status_code == 503 and answer["reason"] == "repositories_unchecked", answer
+        assert rt.config.fields == approved.fields and rt.mediator.approvals.pending_changes() == []
+    finally:
+        rt.close()
+
+
+def test_a_start_that_finds_your_field_rules_changed_weighs_them_in_the_repositories_remembered(tmp_path):
+    """C1 at the start (``make_runtime``): config.yaml changed while the daemon was off, your field rules alone, is
+    weighed in each repository remembered, read at the start: what you approved runs and the change waits for you."""
+    raw, before, after = _FIELD_CHANGES["moved-above"]
+    root = _repo(tmp_path, "shop", raw)
+    approved, start = _approved(tmp_path, [root], fields=before)
+    save_config(approved.model_copy(update={"fields": after}), start["config_file"])
+    rt = make_runtime(**start)
+    try:
+        assert rt.config.fields == approved.fields
+        [change] = rt.mediator.approvals.pending_changes()
+        assert change["source"] == "start" and _SHOP_LOWERED in change["loosened"]
+    finally:
+        rt.close()
+
+
+def test_a_change_of_your_field_rules_waiting_still_waits_when_an_agent_adds_destinations(tmp_path):
+    """C1 where a change waiting is asked again with the destinations an agent's settings name (``add_destinations``):
+    a change of your field rules that waits for a repository remembered is weighed in it again, and still waits."""
+    raw, before, after = _FIELD_CHANGES["moved-above"]
+    root = _repo(tmp_path, "shop", raw)
+    approved, start = _approved(tmp_path, [root], fields=before)
+    rt = make_runtime(**start)
+    try:
+        candidate = approved.model_copy(update={"fields": after})
+        save_config(candidate, start["config_file"])
+        assert rt.propose(candidate, "dashboard") is not None  # every repository remembered read: it waits
+        assert rt.add_destinations([("https://llm.example.com", "claude")])
+        assert rt.config.fields == approved.fields
+        [change] = rt.mediator.approvals.pending_changes()
+        assert _SHOP_LOWERED in change["loosened"]
+    finally:
+        rt.close()
 
 
 @pytest.mark.parametrize("apply", [False, True], ids=["preview", "apply"])

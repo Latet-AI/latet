@@ -12,10 +12,10 @@ import functools
 import json
 import secrets
 import unicodedata
-from collections.abc import Collection, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from latet.config import (
     POLICY_STRICTNESS,
@@ -224,16 +224,53 @@ def _by_policies(rule: FieldRule, now: FieldRule) -> bool:
     )
 
 
-# The pairs of field rules a change is weighed by at most (``_field_changes``): each rule moved ahead is paired with
-# each it passed. One that moves more rules ahead of more others (a list of 500 turned around: 124,750 pairs) is said as
-# a rule changed without them, which only asks for an approval: pair by pair, a list of 2,000 rules with a star turned
-# around made two million pairs and took about two seconds, and one of 10,000 would make fifty million.
+# The bounds of one weighing of a change of field rules (``_field_changes``), past any of which the change is said as
+# a rule changed, which only asks for an approval. Each counts its own kind of step:
+# - the pairs formed (``FIELD_PAIRS_WEIGHED``), each weighed: a rule that masks with each rule placed before it now,
+#   after it before or new, that may match one field with it. A list of 300 rules with a star turned around would form
+#   44,850; one of 2,000 formed two million and took about two seconds.
+# - the rules scanned for those pairs (``FIELD_SCANS_WEIGHED``), about 150 to 300 ns each: a rule that masks against
+#   each rule placed before it now, after it before or new, whether they pair or not. 41 rules added above 2,000, or
+#   500 put back in order from a random one, scan 82,000 and 60,935 and are weighed; 448 or more masking rules turned
+#   around are said, after 18 to 29 ms.
+# - the places shifted to keep the rules met in the order of the list before (``FIELD_SHIFTS_WEIGHED``,
+#   ``list.insert``), about a nanosecond each: every rule placed before rules it was after shifts them, a rule kept in
+#   clear too, which is shifted and never scanned. Up to 6,325 rules kept in clear turned around are weighed, in about
+#   15 ms; 60,000 took 1.2 s, and are said after about 25 ms.
+# - in a project of layers, the steps taken to pair a layer's secret and EMAIL rules with the rules of the others
+#   that may now take a field from them (``_crossed``, counted apart against ``FIELD_SCANS_WEIGHED``): one for each
+#   rule or end of a name looked at, rule found by the ends of a name and rule a name may take a field from, and
+#   ``_SHARES_UNITS`` for each match of two names, times the weight of the one with a star (one more for each four of
+#   its parts, and for each four characters between two of its stars), about 40 to 200 ns a step. 199 rules with a
+#   star turned around above a file of 50 secret rules with a star and 50 EMAIL rules take 79,202 steps, in about
+#   12 ms (above a file of 128 or more such rules they are said; 201 or more are said at the top). Before them each of
+#   the file's rules is read once, in time linear in the file, which holds at most about 3,330 rules
+#   (``project_file.MAX_YAML_EVENTS``): the worst, 3,330 EMAIL rules `m0*` to `m3329*`, which share a field with every
+#   name of yours, are said after about 40 ms a repository (0.8 s for 20), 12 ms of them to read the names and lay the
+#   rules; 1,000 EMAIL rules of 200 characters with 100 stars each, after about 10 ms (0.74 s when a match of two
+#   names counted one step); 100 rules `*<part>*`, each part of about 100 characters made for ``str.find``'s worst
+#   case, against 240 names of yours of 200 characters, after about 6 ms (130 ms, weighed in full, when the
+#   characters between two stars weighed nothing; 0.19.2's final review).
+# One weighing stays within these bounds, but a change may be weighed many times: the top's rules once, and again once
+# for each folder whose own entry changes and each kind of folder entry whose top settings change (``_projects``), each
+# repository whose entry or top settings change (``_repositories``) or whose file holds a secret or an EMAIL rule
+# where the top's field rules change and the top does not say it (``_crossed``), each layer of a project that shares
+# a name with another (``_fields_lowered``: with your rules and a repository file's, three) and, under an Enterprise
+# floor, each changed folder's scope (``floor.fresh_reasons``). 900 masking rules turned around above 50 folders whose
+# own entries change are said after about 1.9 s (0.65 s in 0.19.1).
 FIELD_PAIRS_WEIGHED = 20_000
+FIELD_SCANS_WEIGHED = 100_000
+FIELD_SHIFTS_WEIGHED = 20_000_000
+# Why a change of field rules waits for approval, at the top or in a project: a rule that masked taken out, put out of
+# use or masking less, or past the bounds above.
+CHANGED_FIELDS = "field rules: changed or removed"
 
 
 def _field_changes(old: list[FieldRule], new: list[FieldRule]) -> list[tuple[FieldRule, FieldRule | None]] | None:
     """Each rule a change of field rules from ``old`` to ``new`` may put in use, for a field, in place of a rule of
-    ``old`` that masks and was in use for it; None where they are more than ``FIELD_PAIRS_WEIGHED``, a change to say.
+    ``old`` that masks and was in use for it; None where they are more than ``FIELD_PAIRS_WEIGHED``, or the rules
+    scanned to find them more than ``FIELD_SCANS_WEIGHED``, or the places shifted to keep the rules met in order more
+    than ``FIELD_SHIFTS_WEIGHED``, a change to say.
 
     The engine applies the first rule whose name matches a field's whole name or its last part (``FieldDetector._rule``:
     after the last dot, without `[]`; `*` for any characters, without case). So the first rule of each name in ``old``
@@ -244,7 +281,7 @@ def _field_changes(old: list[FieldRule], new: list[FieldRule]) -> list[tuple[Fie
     of a name ``old`` placed before it, is in use for none of its fields, where one of that name came first. So a
     change masks every field as much as before where each pair does (``_masks_as_much``), whatever the rules' names;
     one that adds rules after the others, or moves rules that cannot match one field, pairs no others. In time linear
-    in the lists, but for each rule moved ahead paired with each it passed."""
+    in the lists, but for the rules each rule passed: scanned where it masks, and shifted."""
     if old == new:
         return []
     from latet.engine.detectors.fields import _last as last_part
@@ -256,7 +293,7 @@ def _field_changes(old: list[FieldRule], new: list[FieldRule]) -> list[tuple[Fie
     passed: list[int] = []  # the places in ``old`` of the first rules of ``new`` met so far, in order (new ones: last)
     ahead: list[tuple[FieldRule, str]] = []  # those rules, each with its name in lower case
     names: set[str] = set()
-    weighed = 0
+    weighed = scanned = shifted = 0  # the pairs formed, the rules scanned for them, the places ``insert`` shifted
     for rule in new:
         name = rule.name.lower()
         if name in names:  # one of its name comes before it, which matches every field it does
@@ -266,19 +303,26 @@ def _field_changes(old: list[FieldRule], new: list[FieldRule]) -> list[tuple[Fie
         if at is not None and (was := old[at]).mask:
             out.append((was, rule))
             if passed and passed[-1] > at:  # some placed before it now, after it in ``old`` or new
-                moved = ahead[bisect.bisect_right(passed, at) :]
-                weighed += len(moved)
-                if weighed > FIELD_PAIRS_WEIGHED:
+                i = bisect.bisect_right(passed, at)
+                scanned += len(passed) - i
+                if scanned > FIELD_SCANS_WEIGHED:
                     return None
                 star, last = "*" in name, last_part(name)
-                out += [
+                found = [
                     (was, other)
-                    for other, its_name in moved
+                    for other, its_name in ahead[i:]
                     if star or "*" in its_name or its_name == last or last_part(its_name) == name
                 ]
+                weighed += len(found)
+                if weighed > FIELD_PAIRS_WEIGHED:
+                    return None
+                out += found
         where = len(old) if at is None else at
         if passed and where < passed[-1]:
             i = bisect.bisect_right(passed, where)
+            shifted += len(passed) - i  # the places after it
+            if shifted > FIELD_SHIFTS_WEIGHED:
+                return None
             passed.insert(i, where)
             ahead.insert(i, (rule, name))
         else:  # in the order of ``old``
@@ -286,6 +330,455 @@ def _field_changes(old: list[FieldRule], new: list[FieldRule]) -> list[tuple[Fie
             ahead.append((rule, name))
     out += [(rule, None) for name, rule in _first_fields(old).items() if rule.mask and name not in names]
     return out
+
+
+def _fields_lowered(
+    old: list[FieldRule], new: list[FieldRule], before: Mapping[str, Policy], after: Mapping[str, Policy]
+) -> bool:
+    """Whether a change of field rules from ``old`` to ``new`` may put in use, for a field, a rule that masks it less
+    than the one in use before (``_field_changes``, each pair weighed by ``_masks_as_much`` under the policies in force
+    ``before`` and ``after``; past the pairs weighed, said).
+
+    In a project whose rules come from layers (``FieldRule._layer``: yours, a repository file's, which may only add
+    protection) the engine applies the stricter of the first rule that matches a field in each layer, yours when as
+    strict (``FieldDetector._rule``), so each layer's rules are weighed apart too. Weighed as one list alone (as
+    ``effective_config`` lays them: your settings' for the folder, the file's, your global ones), a rule hid every rule
+    of its name after it, of the other layer too: your `iban` (IBAN) moved under `*` went from redacted to masked
+    unsaid in a repository whose file redacts IBAN and holds `iban` (T4). A layer's first rule only raises another's,
+    so where each layer's masks a field as much the field is too, but for a secret or an EMAIL rule put out of use by
+    a rule of another layer as strict by its policy (the engine ranks a rule by its policy first, a secret only next,
+    an EMAIL rule as any other: ``FieldDetector._rank``). A rule of the file that keeps a field as strict as yours
+    did is not looked at: a change said that lowers nothing there, an approval more. A secret or an EMAIL rule of one
+    layer put out of use by a rule of another, as strict by its policy, is weighed last (``_crossed``).
+
+    Weighed apart only where rules of two layers hold one name (without case), on either side. Where none do, a rule
+    is the first of its name in the one list as in its layer (the first rule of a name is told by the name alone: a
+    star in one only pairs it with the names it may match), its layer's others keep their order around it, and a name
+    its layer did not hold the one list did not hold either: so the one list pairs it with every rule its layer does,
+    and only adds rules of other layers. Each rule its layer places before it now, after it before or new, the one
+    list places so too: a layer's weighing forms no more pairs, scans no more rules and shifts no more places than the
+    one list's, and goes past no bound the one list's does not. So a change is weighed once (``FIELD_PAIRS_WEIGHED``,
+    ``FIELD_SCANS_WEIGHED``, ``FIELD_SHIFTS_WEIGHED``), and once more for each layer only where they share a name."""
+
+    def lowers(pairs: list[tuple[FieldRule, FieldRule | None]] | None) -> bool:
+        return pairs is None or any(not _masks_as_much(rule, now, before, after) for rule, now in pairs)
+
+    if lowers(_field_changes(old, new)):
+        return True
+    rules = [(rule, _layer_of(rule)) for rule in (*old, *new)]
+    if not rules or all(layer == rules[0][1] for _, layer in rules):
+        return False
+    held: dict[str, int] = {}  # each name's layer: its first rule's
+    if not all(held.setdefault(rule.name.lower(), layer) == layer for rule, layer in rules) and any(
+        lowers(_field_changes([r for r in old if _layer_of(r) == layer], [r for r in new if _layer_of(r) == layer]))
+        for layer in sorted({layer for _, layer in rules})
+    ):
+        return True
+    return _crossed(rules[: len(old)], rules[len(old) :], before, after)
+
+
+def _holds_its_kind(rule: FieldRule) -> bool:
+    """Whether ``rule`` masks as a secret or as EMAIL, which only a rule of its kind keeps (``_masks_as_much``)."""
+    return rule.mask and (rule.secret or found_type(rule) == "EMAIL")
+
+
+# The characters of the parts between a name's stars that weigh one more unit of a match of it (``_Name.weight``).
+_MIDDLE_CHARS = 4
+
+
+class _Name(NamedTuple):
+    """A field rule's name read once, to be matched against others (``_shares``): in lower case; its last part, as the
+    engine reads a field's (``fields._last``); with a star, the parts around its stars (None without one), what follows
+    its last star, the segment of that after its last dot (None without a dot) and whether a bracket is in it; and the
+    units of ``FIELD_SCANS_WEIGHED`` one match of it costs: one, one more for each four of its parts, which a match may
+    each look for in the other name, and one more for each four characters of the parts between two of its stars, or
+    fewer (``_MIDDLE_CHARS``): ``str.find`` looks for those in a name of up to 200 characters, in time that grows with
+    their length and the other's (a part of 100 characters, made for its worst case, took about 5.5 µs a match where one
+    unit was counted)."""
+
+    text: str
+    last: str
+    parts: tuple[str, ...] | None
+    end: str
+    end_segment: str | None
+    end_brackets: bool
+    weight: int
+
+
+def _read_name(name: str, last_part: Callable[[str], str]) -> _Name:
+    """``name`` read once (``_Name``), ``last_part`` the engine's (``fields._last``)."""
+    text = name.lower()
+    if "*" not in text:
+        return _Name(text, last_part(text), None, "", None, False, 1)
+    parts = tuple(text.split("*"))
+    end = parts[-1]
+    segment = end.rsplit(".", 1)[1] if "." in end else None
+    middle = len(text) - len(parts[0]) - len(end) - (len(parts) - 1)  # what ``_globbed`` looks for with ``str.find``
+    weight = 1 + len(parts) // 4 + (middle + _MIDDLE_CHARS - 1) // _MIDDLE_CHARS
+    return _Name(text, last_part(text), parts, end, segment, "[" in end or "]" in end, weight)
+
+
+def _globbed(pattern: _Name, text: str) -> bool:
+    """Whether a field rule's name, read (``_Name``), matches ``text`` whole, in lower case, as the engine matches a
+    field (``fields._pattern``): `*` for any characters, everything else itself. The parts between its stars are found
+    in order, the first at the start and the last at the end, each as early as it can be."""
+    parts = pattern.parts
+    if parts is None:
+        return pattern.text == text
+    first, end = parts[0], parts[-1]
+    if len(text) < len(first) + len(end) or not text.startswith(first) or not text.endswith(end):
+        return False
+    at, stop = len(first), len(text) - len(end)
+    for part in parts[1:-1]:
+        found = text.find(part, at, stop)
+        if found < 0:
+            return False
+        at = found + len(part)
+    return True
+
+
+def _shares(a: _Name, b: _Name) -> bool:
+    """Whether two field rules' names, read (``_Name``), may match one field, each matching a field by its whole name
+    or by its last part (``FieldDetector._rule``). Neither with a star: one is the other, or its last part, as
+    ``_field_changes`` pairs them. Both with one: always. One with a star: where it matches the field the other names,
+    whole or by its last part; and where the other holds no dot, so that it is the last part of fields of any name
+    (`x.notes`, `x.no[]tes`), where what follows its last star may end such a field: it ends the other, or holds a dot
+    and the other after its last one (with a bracket on either side, always). In the units of ``_Name.weight``: one of
+    each, but one."""
+    if a.text == b.text:
+        return True
+    if (a.parts is None) == (b.parts is None):
+        return a.parts is not None or a.text == b.last or a.last == b.text
+    star, named = (a, b) if a.parts is not None else (b, a)
+    if _globbed(star, named.text) or (named.last != named.text and _globbed(star, named.last)):
+        return True
+    if "." in named.text:  # it names one field, its own name: no last part holds a dot
+        return False
+    if star.end_brackets or "[" in named.text or "]" in named.text:
+        return True
+    return star.end_segment == named.text if star.end_segment is not None else named.text.endswith(star.end)
+
+
+def _glob(pattern: str, text: str) -> bool:
+    """``_globbed`` of a name not read yet: whether a field rule's name ``pattern`` matches ``text`` whole, both in
+    lower case, as the engine matches a field."""
+    from latet.engine.detectors.fields import _last
+
+    return _globbed(_read_name(pattern, _last), text)
+
+
+def _may_share(a: str, b: str) -> bool:
+    """``_shares`` of two names not read yet: whether two field rules' names, in lower case, may match one field."""
+    from latet.engine.detectors.fields import _last
+
+    return _shares(_read_name(a, _last), _read_name(b, _last))
+
+
+# The steps of ``FIELD_SCANS_WEIGHED`` one match of two names costs (``_shares``), times the weight of the one with a
+# star: about 0.5 to 0.8 µs for names such as `*email*` against `customer_email`, up to about 1.6 µs against a name of
+# 200 characters, and up to 5.5 µs for a part of 100 characters made for ``str.find``'s worst case; weighted so, at most
+# about 200 ns a step.
+_SHARES_UNITS = 4
+# The steps of ``FIELD_SCANS_WEIGHED`` a rule that may lose a field costs (``_crossed``'s ``taken``): its rank weighed,
+# and the rules passed looked at, even where none was passed.
+_TAKEN_UNITS = 1
+
+
+class _Held(NamedTuple):
+    """A secret or an EMAIL rule a layer may hold in use for a field (``_crossed``)."""
+
+    layer: int
+    rule: FieldRule
+    floor: tuple[int, bool]  # the least rank of the rule of its layer that masks the field as much
+    name: _Name
+    had: tuple[int, bool]  # its rank before
+    kind: tuple[str, bool]  # its type and whether it is a secret, which alone ``_masks_as_much`` weighs it by
+
+
+def _crossed(
+    old: Sequence[tuple[FieldRule, int]],
+    new: Sequence[tuple[FieldRule, int]],
+    before: Mapping[str, Policy],
+    after: Mapping[str, Policy],
+) -> bool:
+    """Whether a change of a project's field rules from ``old`` to ``new`` (each rule with its layer, every layer
+    weighed apart already: ``_fields_lowered``) may put out of use, for a field, a secret or an EMAIL rule of one layer
+    with a rule of another that the engine ranks as strict, and that masks it less (``_masks_as_much``): the file types
+    `customer.*` EMAIL and you add `*notes` (CUSTOMER), which the engine applies to `customer.notes`, as strict by its
+    policy and yours; a rule of yours that kept `*.email` in clear made a secret, which now outranks the file's `email`
+    (EMAIL). True past ``FIELD_SCANS_WEIGHED`` steps: a change to say.
+
+    Weighed apart, each layer's first rule that matches a field after a change masks it as much as the one before, or
+    the change is said: a secret where it was one, typed EMAIL where it was, of a policy as strict or of its own type
+    (whose policy loosened is said as that policy). The engine applies the strictest of the layers' first rules for a
+    field, the nearest layer's of those as strict, yours first (``FieldDetector._rule``, ``_rank``: by policy, then a
+    secret's). So a rule of another layer that took a field from a layer's rule ranks at least as high as the least
+    that rule's own layer may now put there (its type's policy before or after, the lower, and a secret where it was
+    one), higher where its layer comes after. Ranked so, it masks as much but where it is no secret in place of one,
+    or of another type in place of one typed EMAIL: only a layer's secret and EMAIL rules are paired here, the first
+    of their name before and not after a rule of stars alone (`*`, which matches every field: no other is in use for
+    a field), each with the first rules of their names of the other layers now that may share a field with it
+    (``_shares``) and may take one from it where their layer's rule in use there before did not outrank it: where
+    one is new, or was itself, changed since or of a type whose policy is raised (ranked higher); or where it passed a
+    rule of its layer that was before it, after it now or gone, of a name that may share a field with both, that did
+    not. A rule of the same rank in use for the fields it was took none it did not take before; one after a rule of
+    its layer that matches every field it does (`*`, or `*notes` before `notes`) is in use for none.
+
+    In time linear in the lists, each name read once (``_Name``), but for the steps counted against
+    ``FIELD_SCANS_WEIGHED``, for each rule that may be in use for a field where it was not: the kinds of the secret and
+    EMAIL rules held, weighed against it, once for each kind of rule; the rules of other layers it is matched with
+    (with a star, all; without one, those of its name or last part, and those with a star: all where they cost fewer
+    steps than looking up the ends of its name, else those that end may meet, each found counted); those of its layer
+    with a star before it; each rule it may take a field from (``_TAKEN_UNITS``); and the rules it passed that may
+    share a field with it, once more for each rule it may take a field from. A match of two names counts
+    ``_SHARES_UNITS`` steps, times the weight of the one with a star (``_Name.weight``): about 40 to 200 ns a step."""
+    from latet.engine.detectors.fields import _last as last_part
+
+    if not any(_holds_its_kind(rule) for rule, _ in old):
+        return False
+    places: dict[int, dict[str, tuple[int, FieldRule]]] = {}  # each layer's first rule of each name before, its place
+    ends: dict[int, int] = {}  # the place of each layer's first rule of stars alone, which matches every field
+    for rule, layer in old:
+        firsts = places.setdefault(layer, {})
+        name = rule.name.lower()
+        if name not in firsts:
+            if layer not in ends and not name.strip("*"):
+                ends[layer] = len(firsts)
+            firsts[name] = (len(firsts), rule)
+
+    def least(rule: FieldRule) -> tuple[int, bool]:
+        etype = found_type(rule)
+        return min(_POLICIES[before.get(etype, Policy.MASK)], _POLICIES[after.get(etype, Policy.MASK)]), rule.secret
+
+    def rank(rule: FieldRule, policies: Mapping[str, Policy]) -> tuple[int, bool]:  # ``FieldDetector._rank``
+        return (_POLICIES[policies.get(found_type(rule), Policy.MASK)] if rule.mask else 0), rule.secret
+
+    def over(mark: tuple[int, bool], other: tuple[int, bool], layer: int, its_layer: int) -> bool:
+        """Whether the engine applies a rule of ``layer`` ranked ``mark`` over one of ``its_layer`` ranked ``other``."""
+        return mark >= other if layer < its_layer else mark > other
+
+    # The secret and EMAIL rules of each layer that may be in use for a field before, by their names: with a star, as
+    # named, by their last part where it is not their name; those with a star also by what follows their last star, by
+    # the segment of that after its last dot, and with a bracket in it, what a name without a star may share a field
+    # with (``_shares``).
+    stars: list[_Held] = []
+    named: dict[str, list[_Held]] = {}
+    lasts: dict[str, list[_Held]] = {}
+    by_end: dict[str, list[_Held]] = {}
+    by_segment: dict[str, list[_Held]] = {}
+    bracketed: list[_Held] = []
+    kinds: dict[tuple[str, bool], FieldRule] = {}  # one rule of each of their kinds
+    for layer, firsts in places.items():
+        end = ends.get(layer, len(firsts))
+        for name, (place, rule) in firsts.items():
+            if place <= end and _holds_its_kind(rule):
+                kind = found_type(rule), rule.secret
+                kinds.setdefault(kind, rule)
+                entry = _Held(layer, rule, least(rule), _read_name(name, last_part), rank(rule, before), kind)
+                if entry.name.parts is not None:
+                    stars.append(entry)
+                    by_end.setdefault(entry.name.end, []).append(entry)
+                    if entry.name.end_segment is not None:
+                        by_segment.setdefault(entry.name.end_segment, []).append(entry)
+                    if entry.name.end_brackets:
+                        bracketed.append(entry)
+                else:
+                    named.setdefault(name, []).append(entry)
+                    if entry.name.last != name:
+                        lasts.setdefault(entry.name.last, []).append(entry)
+    every = [*stars, *(entry for entries in named.values() for entry in entries)]
+    stars_weight = sum(entry.name.weight for entry in stars)
+    raised = {
+        t for t in {*before, *after} if _POLICIES[after.get(t, Policy.MASK)] > _POLICIES[before.get(t, Policy.MASK)]
+    }
+    layers: dict[int, list[FieldRule]] = {}
+    for rule, layer in new:
+        layers.setdefault(layer, []).append(rule)
+
+    def stars_for(me: _Name) -> list[_Held]:
+        """The rules with a star that a name without one may share a field with: those that may match it or its last
+        part whole, which then end it; and, where it holds no dot, those whose end test it meets (``_shares``)."""
+        if "." not in me.text and ("[" in me.text or "]" in me.text):
+            return stars
+        found: dict[int, _Held] = {}
+        for text in {me.text, me.last}:
+            for cut in range(len(text) + 1):
+                for entry in by_end.get(text[cut:], ()):
+                    found[id(entry)] = entry
+        if "." not in me.text:
+            for entry in (*by_segment.get(me.text, ()), *bracketed):
+                found[id(entry)] = entry
+        return list(found.values())
+
+    lowered: dict[tuple[str, bool, bool], set[tuple[str, bool]]] = {}  # by the kind of the rule that may lower them
+    # The steps taken: one for each rule or end of a name looked at, and ``_SHARES_UNITS`` for each match of two
+    # names (``_shares``), times the weight of the one with a star (``_Name.weight``).
+    scanned = 0
+    for layer, rules in layers.items():
+        if all(entry.layer == layer for entry in every):
+            continue
+        firsts = places.get(layer, {})
+        order = list(firsts)  # the layer's names before, in order
+        met = [False] * len(order)  # met so far, in the order of ``rules``
+        prefix = 0  # how many of the names before, from the first, are all met so far
+        names: set[str] = set()
+        # The names with a star met so far: one that matches a name whole matches all its fields.
+        ahead: list[_Name] = []
+        ahead_weight = 0
+        # Made at the first need: the names before read, the places of those with a star, those of the others by their
+        # last part, and the rank before of the rule at each.
+        read_at: list[_Name] = []
+        stars_at: list[int] = []
+        ends_at: dict[str, list[int]] = {}
+        ranks_at: list[tuple[int, bool]] = []
+        for rule in rules:
+            name = rule.name.lower()
+            if name in names:  # one of its name comes before it, which matches every field it does
+                continue
+            names.add(name)
+            held, at = None, -1  # the first rule of its name before, and its place
+            if (was := firsts.get(name)) is not None:
+                at, held = was
+                met[at] = True
+                while prefix < len(met) and met[prefix]:
+                    prefix += 1
+            moved = prefix <= at  # a rule before it before is after it now, or gone
+            fresh = (  # new or changed in its layer, or ranked higher
+                held is None
+                or (held is not rule and (held.type, held.mask, held.secret) != (rule.type, rule.mask, rule.secret))
+                or (rule.mask and found_type(rule) in raised)
+            )
+            me = _read_name(name, last_part) if fresh or moved or "*" in name else None
+            # The kinds of the secret and EMAIL rules it masks less than, the only ones it may lower a field from
+            # (``_masks_as_much`` weighs it by its own kind alone).
+            lowering: set[tuple[str, bool]] = set()
+            if fresh or moved:
+                own_kind = found_type(rule), rule.mask, rule.secret
+                if (known := lowered.get(own_kind)) is None:
+                    scanned += len(kinds)
+                    if scanned > FIELD_SCANS_WEIGHED:
+                        return True
+                    known = {kind for kind, sample in kinds.items() if not _masks_as_much(sample, rule, before, after)}
+                    lowered[own_kind] = known
+                lowering = known
+            if me is not None and lowering:
+                star = me.parts is not None
+                if star:  # two with a star match at once
+                    pairs = every
+                    scanned += _SHARES_UNITS * (len(stars) + (len(every) - len(stars)) * me.weight)
+                else:
+                    looked_up = len(me.text) + len(me.last)  # the ends of its name looked up in the index
+                    if _SHARES_UNITS * stars_weight <= looked_up:  # few: matched at once
+                        with_star = stars
+                    else:
+                        scanned += looked_up
+                        if scanned > FIELD_SCANS_WEIGHED:
+                            return True
+                        with_star = stars_for(me)
+                        scanned += len(with_star)  # each found in the index, once
+                    pairs = [
+                        *with_star,
+                        *named.get(name, ()),
+                        *(named.get(me.last, ()) if me.last != name else ()),
+                        *lasts.get(name, ()),
+                    ]
+                    scanned += _SHARES_UNITS * (
+                        sum(entry.name.weight for entry in with_star) + len(pairs) - len(with_star)
+                    )
+                if scanned > FIELD_SCANS_WEIGHED:
+                    return True
+                mark = rank(rule, after)
+                taken = [
+                    entry
+                    for entry in pairs
+                    if entry.kind in lowering
+                    and entry.layer != layer
+                    and (mark >= entry.floor if layer < entry.layer else mark > entry.floor)
+                    and _shares(entry.name, me)
+                ]
+                if taken and not star:
+                    scanned += _SHARES_UNITS * ahead_weight
+                    if scanned > FIELD_SCANS_WEIGHED:
+                        return True
+                    if any(_globbed(ahead_of_it, name) for ahead_of_it in ahead):  # in use for no field
+                        taken = []
+                if taken and held is None:
+                    return True
+                # Each rule it may take a field from is weighed below, the rules it passed apart.
+                scanned += _TAKEN_UNITS * len(taken)
+                if scanned > FIELD_SCANS_WEIGHED:
+                    return True
+                own = rank(held, before) if taken and held is not None else (0, False)
+                passed: list[int] | None = None  # the places of the rules it passed that may share a field with it
+                for entry in taken:
+                    # Where it took a field from the entry's rule, the rule of its layer in use there before did not
+                    # outrank it: its own rule before, or one it passed (before it before, after it now or gone).
+                    if not over(own, entry.had, layer, entry.layer):
+                        return True
+                    if not moved:
+                        continue
+                    if passed is None:
+                        if not ranks_at:
+                            scanned += len(order)
+                            if scanned > FIELD_SCANS_WEIGHED:
+                                return True
+                            for place, before_it in enumerate(order):
+                                read = _read_name(before_it, last_part)
+                                read_at.append(read)
+                                if read.parts is not None:
+                                    stars_at.append(place)
+                                else:
+                                    ends_at.setdefault(read.last, []).append(place)
+                                ranks_at.append(rank(firsts[before_it][1], before))
+                        first_star, last_star = bisect.bisect_left(stars_at, prefix), bisect.bisect_left(stars_at, at)
+                        if star:  # any name may share a field with it; one with a star at once
+                            near: Sequence[int] = range(prefix, at)
+                            plain = len(near) - (last_star - first_star)
+                            scanned += len(near) + _SHARES_UNITS * plain * me.weight
+                        else:  # one with a star, its last part, or one that ends with it
+                            ending, its_last = ends_at.get(name, ()), firsts.get(me.last)
+                            near_stars = stars_at[first_star:last_star]
+                            near = [
+                                *near_stars,
+                                *(place for place in ending if prefix <= place < at),
+                                *((its_last[0],) if its_last is not None and prefix <= its_last[0] < at else ()),
+                            ]
+                            scanned += len(ending) + _SHARES_UNITS * (
+                                sum(read_at[place].weight for place in near_stars) + len(near) - len(near_stars)
+                            )
+                        if scanned > FIELD_SCANS_WEIGHED:
+                            return True
+                        passed = [
+                            place
+                            for place in near
+                            if not met[place]
+                            and ((star and read_at[place].parts is not None) or _shares(read_at[place], me))
+                        ]
+                    if not passed:  # none passed: its own rule before was in use there, weighed above
+                        continue
+                    scanned += len(passed)
+                    unranked = [place for place in passed if not over(ranks_at[place], entry.had, layer, entry.layer)]
+                    scanned += _SHARES_UNITS * (
+                        sum(read_at[place].weight for place in unranked) + len(unranked) * (entry.name.weight - 1)
+                    )
+                    if scanned > FIELD_SCANS_WEIGHED:
+                        return True
+                    if any(_shares(read_at[place], entry.name) for place in unranked):
+                        return True
+            if me is not None and me.parts is not None:
+                if not name.strip("*"):  # it matches every field: no rule of its layer after it is in use
+                    break
+                ahead.append(me)
+                ahead_weight += me.weight
+    return False
+
+
+def _layer_of(rule: FieldRule) -> int:
+    """``rule._layer`` (``projects._of_layer`` sets it), read from the model's own values of its private attributes
+    (pydantic's ``__pydantic_private__``): read through the model, its ``__getattr__``, it took about a microsecond a
+    rule, 26 ms more to weigh a change of 10,000 rules that lowers nothing."""
+    private = rule.__pydantic_private__
+    return private.get("_layer", 0) if private else 0
 
 
 def _held(dumped: dict[str, Any], before: Collection[Hashable]) -> bool:
@@ -541,10 +1034,10 @@ def _masking(old: Config, new: Config) -> list[str]:
     # The first rule that matches a field is the one in use: one that masked, taken out, put out of use or masking less,
     # lowers (of a type let through too: it still masks something, as a term), and so does one placed before it, new or
     # moved ahead, that may match one of its fields and masks less (``_field_changes``, too many of them to weigh one by
-    # one too); one that kept the field's values in clear, taken out, masks them again.
-    pairs = _field_changes(old.fields, new.fields)
-    if pairs is None or any(not _masks_as_much(rule, now, policies_before, policies_after) for rule, now in pairs):
-        out.append("field rules: changed or removed")
+    # one too); one that kept the field's values in clear, taken out, masks them again. In a project, each layer's rules
+    # apart too (``_fields_lowered``).
+    if _fields_lowered(old.fields, new.fields, policies_before, policies_after):
+        out.append(CHANGED_FIELDS)
     old_fields, new_fields = [f.model_dump() for f in old.fields], [f.model_dump() for f in new.fields]
     kept_before = {_item(f) for f in old_fields}
     if any(not f.mask and _item(dumped) not in kept_before for f, dumped in zip(new.fields, new_fields, strict=True)):
@@ -792,8 +1285,9 @@ class _Changed:
         repository's file, your settings for the folder), as ``_masking`` weighs that folder's lists in full: a term
         whose value and type the folder had before (from the top and from every layer that holds them, as
         ``effective_config`` adds them) in no form it matches, a field rule that masks and that none of its layers holds
-        (``_held``), and one of the top's in use in place of another of the top's that masks less there (``pairs``: the
-        layers' rules come first, and a rule of the name of one of theirs is in use for none of its fields).
+        (``_held``), and one of the top's in use in place of another of the top's that masks less there (``pairs``: your
+        settings for the folder lay their rules before the top's, and a rule of the name of one of theirs is in use for
+        none of its fields; a strict layer's rules are weighed apart from yours, as ``_fields_lowered`` says).
         ``strict``: the places in ``layers`` of the ones that may only add protection (a repository file), whose term
         or field rule of a type let through is set aside there, never in force, as one that keeps its values in clear
         (``projects._layer``)."""
@@ -811,18 +1305,13 @@ class _Changed:
             if n := _terms_in_clear(before, terms, through):
                 out.append(f"terms: {n} that leave what they find in clear (policy allow)")
         if self.pairs:
-            names = {
-                f.name.lower()
-                for i, layer in enumerate(layers)
-                for f in layer.fields
-                if i not in strict or (f.mask and found_type(f) not in through)
-            }
+            names = {f.name.lower() for i, layer in enumerate(layers) if i not in strict for f in layer.fields}
             if any(
                 not _masks_as_much(*pairs[0], policies_before, policies_after)
                 and any(rule.name.lower() not in names and now.name.lower() not in names for rule, now in pairs)
                 for pairs in self.pairs.values()
             ):
-                out.append("field rules: changed or removed")
+                out.append(CHANGED_FIELDS)
         rules = [dumped for rule, dumped in self.fields if rule.mask and found_type(rule) in through]
         held = {
             _item(f.model_dump())
@@ -849,7 +1338,9 @@ def lowered_in_project(old: Config, new: Config) -> list[str]:
 
 # The lists a project's own settings only add to: inside a project each holds the global items and the project's (its
 # field rules first), so that what a change of the global ones lowers there, it lowers at the top as much, where it is
-# said. A folder whose entry is the same on both sides is weighed without them (``_context``).
+# said. A folder whose entry is the same on both sides is weighed without them (``_context``). The field rules are the
+# exception: a folder's own rules and policies meet yours there (``_Changed.pairs``, ``_crossed``), so a change of them
+# is weighed in each folder too, and reads the repositories remembered (``weighs_repositories``).
 _ADDED_TO = ("terms", "allow_values", "allow_patterns", "disabled_secret_rules", "phone_regions", "fields")
 
 
@@ -972,8 +1463,10 @@ def _repositories(
     only where your settings for the folder or what the file is laid over changed; and, where the file or your settings
     for the folder let a type through (``folders_let_through``), for the terms and field rules the top changed of such
     a type alone (``_Changed``), and where they set policies or recognizers, for the top's field rules put in use in
-    place of others that may mask less by the policies there (``_Changed.pairs``)."""
-    from latet.projects import effective_config, personal_for
+    place of others that may mask less by the policies there (``_Changed.pairs``); where the file holds a secret or an
+    EMAIL rule, for a rule of the top put in use in its place (``_crossed``), unless the top says its field rules'
+    change already."""
+    from latet.projects import YOURS_LAYER, effective_config, personal_for
 
     said: list[tuple[str, str]] = []
     contexts: tuple[Config, Config] | None = None
@@ -988,12 +1481,26 @@ def _repositories(
             if contexts[0] == contexts[1]:  # the same rules there on both sides, but for the top's lists
                 layers = [repo] if now is None else [repo, now]
                 lets = folders_let_through(layers)
+                reasons = []
                 if lets or (fields_changed and any(layer.policies or layer.recognizers for layer in layers)):
                     changed = changed if changed is not None else _Changed(old, new)
                     if lets & changed.types or changed.pairs:
                         here = policies_in_force(effective_config(contexts[1], repo, now)[0])
                         reasons = changed.in_clear(here, here, layers, strict=(0,))
-                        said += [(name, r) for r in reasons if r not in top]
+                # A secret or an EMAIL rule of the file put out of use by one of your rules (``_crossed``): the file's
+                # rules and your settings for the folder the same on both sides, laid before the top's, as
+                # ``effective_config`` lays them.
+                if fields_changed and CHANGED_FIELDS not in (*reasons, *top) and any(map(_holds_its_kind, repo.fields)):
+                    laid, _ = effective_config(contexts[1], repo, now)
+                    here = policies_in_force(laid)
+                    first = [(rule, _layer_of(rule)) for rule in laid.fields]
+                    top_before, top_after = (
+                        [(r, YOURS_LAYER) for r in old.fields],
+                        [(r, YOURS_LAYER) for r in new.fields],
+                    )
+                    if _crossed([*first, *top_before], [*first, *top_after], here, here):
+                        reasons = [*reasons, CHANGED_FIELDS]
+                said += [(name, r) for r in reasons if r not in top]
                 continue
         old_here, _ = effective_config(old, repo, was)
         new_here, _ = effective_config(new, repo, now)
@@ -1015,11 +1522,13 @@ _NOT_IN_REPOSITORIES = ("request_exceptions",)
 
 def weighs_repositories(old: Config, new: Config) -> bool:
     """Whether a change from ``old`` to ``new`` can lower anything in a repository's own latet.yaml beyond what it
-    lowers at the top (``_repositories``): only where your settings for folders changed, or a setting that protects
-    and that the file is laid over (``_context``, without ``_NOT_PROTECTING``). One that changes neither (a term added,
-    the port, the history and its retention) is weighed the same whatever the repositories hold: none need be read for
-    it, and one that cannot be read now holds it back from nothing."""
-    if old.projects != new.projects:
+    lowers at the top (``_repositories``): only where your settings for folders changed, your field rules, or a setting
+    that protects and that the file is laid over (``_context``, without ``_NOT_PROTECTING``). Your field rules are laid
+    under every repository's file, whose own rules and policies they meet there (``_Changed.pairs``, ``_crossed``): a
+    change of them alone can lower a field there that it lowers nowhere at the top (the final review's C1). One that
+    changes none of these (a term added, the port, the history and its retention) is weighed the same whatever the
+    repositories hold: none need be read for it, and one that cannot be read now holds it back from nothing."""
+    if old.projects != new.projects or old.fields != new.fields:
         return True
     unweighed: dict[str, Any] = dict.fromkeys((*_NOT_PROTECTING, *_NOT_IN_REPOSITORIES))
     return _context(old).model_copy(update=unweighed) != _context(new).model_copy(update=unweighed)

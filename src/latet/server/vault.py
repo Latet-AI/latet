@@ -600,24 +600,34 @@ _COUNT: Final = (
 # --- the marks (``vault_marks``, migration 022; notes/tool-numbers-design.md section 3) ------------------------------
 # The entries asked for that the vault holds, held (FOR KEY SHARE) in the order of ``seq``, as every write of several
 # entries holds them, while their marks are written: a forget of one waits for the mark, or the mark for the forget,
-# which leaves its entry out (P6: no mark of an entry that is gone, and no error of the foreign key). Marked once each,
-# with a count of 0 the transaction's count replaces (``_MARK_COUNT``). Each entry held, and whether it was marked now.
+# which leaves its entry out (P6: no mark of an entry that is gone, and no error of the foreign key). Each entry held,
+# and whether it has no mark yet; nothing written here (``_MARK_COUNT`` writes the new ones). Materialized, so that the
+# entries are held in the order of ``seq`` whatever way the join is planned.
 _MARKS: Final = (
-    "WITH held AS (SELECT id, seq FROM vault_entities WHERE identity_id = %s AND id = ANY(%s)"
-    " ORDER BY seq FOR KEY SHARE),"
-    " added AS (INSERT INTO vault_marks (identity_id, entity_id, counted) SELECT %s, id, 0 FROM held ORDER BY seq"
-    " ON CONFLICT DO NOTHING RETURNING entity_id)"
-    " SELECT h.id, a.entity_id IS NOT NULL FROM held h LEFT JOIN added a ON a.entity_id = h.id ORDER BY h.seq"
+    "WITH held AS MATERIALIZED (SELECT id, seq FROM vault_entities WHERE identity_id = %s AND id = ANY(%s)"
+    " ORDER BY seq FOR KEY SHARE)"
+    " SELECT h.id, m.entity_id IS NULL FROM held h"
+    " LEFT JOIN vault_marks m ON m.identity_id = %s AND m.entity_id = h.id ORDER BY h.seq"
 )
 # The marks' own count (owner ``<id>:marks``, ``marks_owner``), moved last in the mark's transaction, as ``_COUNT``
 # moves the vault's: its row stays locked until the mark commits, so the counts follow the order the marks commit in,
-# and a reader that reads a count has every mark up to it. The same statement stamps the marks it counts with it.
+# and a reader that reads a count has every mark up to it. The same statement writes the new marks with that count,
+# each row once (0.19.2, T6: never written with 0 and stamped after), once the count is moved, as their rows need its
+# value; the entries stay held first and the counter last. Among instances of 0.19.2 or later every mark is written by
+# a transaction that holds the counter's row, so no two marks wait for each other's rows. One another instance marked
+# meanwhile (it found the entry unmarked too, and committed first) is left as it was written: the count moved with no
+# new mark, and a reader reads past it, finding nothing (``_MARKS_SINCE``). Beside an instance of 0.19.0 or 0.19.1,
+# while a server's instances are replaced one at a time, that one writes its mark's row before it moves the count: two
+# marks of one value may each wait for the other (this one for the row, that one for the count), and PostgreSQL ends
+# one of the two. Where it ends this one, ``save_marks`` tries once more: the older one, holding the count it waited
+# for, waits for nothing of this one's and commits, and this one finds its mark there (by its first statement, or as it
+# writes, after the count). Where it ends the older one, this one's mark commits. The count each new mark got; no row
+# when none was new.
 _MARK_COUNT: Final = (
     "WITH c AS (INSERT INTO change_counters (owner, counter) VALUES (%s, 1)"
-    " ON CONFLICT (owner) DO UPDATE SET counter = change_counters.counter + 1 RETURNING counter),"
-    " s AS (UPDATE vault_marks SET counted = (SELECT counter FROM c)"
-    " WHERE identity_id = %s AND entity_id = ANY(%s::text[]))"
-    " SELECT counter FROM c"
+    " ON CONFLICT (owner) DO UPDATE SET counter = change_counters.counter + 1 RETURNING counter)"
+    " INSERT INTO vault_marks (identity_id, entity_id, counted) SELECT %s, f.id, (SELECT counter FROM c)"
+    " FROM unnest(%s::text[]) AS f(id) ON CONFLICT DO NOTHING RETURNING counted"
 )
 # The marks' count, the count of forgets, and the marks counted past a count and up to the first, in one snapshot: every
 # mark when the count of forgets is not the one given (a forget took its entry's mark with it since it was read). In
@@ -1615,32 +1625,47 @@ class PgVaultStore:
     def save_marks(self, entity_ids: Sequence[str]) -> tuple[int, list[str]]:
         """``KeyVaultStore.save_marks``: the entries of ``entity_ids`` the vault holds marked, in one transaction of its
         own (never a call's kept together: a mark is committed before the value it marks goes out), each held while
-        it is marked (``_MARKS``: an entry a forget deleted meanwhile is left out, with no error), the marks' count
-        moved last (``_mark_count``) when one is new; committed, then told to the other instances (``changed``: kind
-        ``marks``, no entry's id, the count). The count it committed (0: none new), and the ids of ``entity_ids``
-        marked, in their order. An API key's store (``forgets_values``) refuses, in words that name no value."""
+        it is marked (``_MARKS``: an entry a forget deleted meanwhile is left out, with no error), and those found
+        unmarked marked with the marks' count, moved last (``_mark_count``); committed, then told to the other instances
+        (``changed``: kind ``marks``, no entry's id, the count). The count it committed (0: none new, also when another
+        instance marked each of them meanwhile), and the ids of ``entity_ids`` marked, in their order. A transaction
+        PostgreSQL ended for a deadlock (beside an instance of 0.19.0 or 0.19.1 marking the same value: ``_MARK_COUNT``)
+        is tried once more, whole; ended again, it raises, as any other error. An API key's store (``forgets_values``)
+        refuses, in words that name no value."""
         if self.forgets_values:
             raise RuntimeError("an API key's vault marks nothing: its applications hold both texts")
         asked = list(dict.fromkeys(entity_ids))
         if not asked:
             return 0, []
-        count = 0
-        with self.db.transaction() as conn:
-            rows = conn.execute(_MARKS, (self.identity, asked, self.identity)).fetchall()
-            added = [str(entity_id) for entity_id, new in rows if new]
-            if added:
-                count = self._mark_count(conn, added)
+        try:
+            count, rows = self._marks_written(asked)
+        except psycopg.errors.DeadlockDetected:  # rolled back: the older instance, no longer waiting, commits its mark
+            count, rows = self._marks_written(asked)
         if count:
             self._changed("marks", None, count)
         held = {str(entity_id) for entity_id, _ in rows}
         return count, [entity_id for entity_id in asked if entity_id in held]
 
+    def _marks_written(self, asked: list[str]) -> tuple[int, list[Any]]:
+        """``save_marks``' transaction: the entries of ``asked`` held, and those found unmarked marked
+        (``_mark_count``). The count it committed (0: none new), and each entry held, with whether it was found
+        unmarked."""
+        count = 0
+        with self.db.transaction() as conn:
+            rows = conn.execute(_MARKS, (self.identity, asked, self.identity)).fetchall()
+            unmarked = [str(entity_id) for entity_id, new in rows if new]
+            if unmarked:
+                count = self._mark_count(conn, unmarked)
+        return count, rows
+
     def _mark_count(self, conn: Connection[Any], entity_ids: list[str]) -> int:
-        """Move the marks' count by one in ``conn``'s transaction, last, and stamp the marks of ``entity_ids`` with the
-        count it reaches (``_MARK_COUNT``): the count the marks are read by and told with."""
-        row = conn.execute(_MARK_COUNT, (marks_owner(self.identity), self.identity, entity_ids)).fetchone()
-        assert row is not None  # RETURNING gives the row it counted
-        return int(row[0])
+        """Move the marks' count by one in ``conn``'s transaction, last, and write the marks of ``entity_ids`` (held,
+        found unmarked) with the count it reaches, each row once (``_MARK_COUNT``): the count the marks are read by and
+        told with. 0 when another instance marked each of them meanwhile: the count moved all the same and no mark has
+        it, so a reader reads past it and finds nothing there; not told, the beat's check catches the spaces up past it
+        (``spaces._Counts``), as past a count whose message was lost."""
+        rows = conn.execute(_MARK_COUNT, (marks_owner(self.identity), self.identity, entity_ids)).fetchall()
+        return int(rows[0][0]) if rows else 0
 
     def marks_since(self, count: int) -> tuple[int, list[str], bool]:
         """``KeyVaultStore.marks_since``: the marks' count, and the entries marked past ``count`` and up to it, in one

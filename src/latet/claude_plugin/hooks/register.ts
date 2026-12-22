@@ -11,7 +11,7 @@ import type { EngineInterface } from 'claude-code'
 
 const DEFAULT_BRIDGE = 'http://127.0.0.1:5283'
 // Kept equal to plugin.json and the Python package by the release check.
-const PLUGIN_VERSION = '0.19.1'
+const PLUGIN_VERSION = '0.19.2'
 const API = '/_latet/engine/v1/'
 // Tools whose arguments leave this machine (web, Anthropic-hosted connectors) or start another
 // model conversation: they keep the surrogates the model wrote.
@@ -592,8 +592,8 @@ async function offerCopy(image: Picture): Promise<string> {
 function atLeast(version: string | null, wanted: number[]): boolean {
   const parts = (version ?? '').split('.').map((part) => Number.parseInt(part, 10))
   for (let i = 0; i < wanted.length; i++) {
-    const have = Number.isFinite(parts[i]) ? parts[i] : -1
-    if (have !== wanted[i]) return have > wanted[i]
+    const have = Number.isFinite(parts[i]) ? parts[i]! : -1
+    if (have !== wanted[i]) return have > wanted[i]!
   }
   return true
 }
@@ -682,7 +682,7 @@ async function ping($): Promise<string | null> {
   return answer.version
 }
 
-async function asked($): Promise<{ version: string; started: string | null } | null> {
+async function asked($: EngineInterface): Promise<{ version: string; started: string | null } | null> {
   if (untrusted) return null
   try {
     let answer: Record<string, unknown>
@@ -711,7 +711,7 @@ async function asked($): Promise<{ version: string; started: string | null } | n
  * each prompt, tool call, row appended, attachment and step of a turn, so that none reaches a daemon that lost the
  * session (one local GET each).
  */
-async function catchUp($, restarted = false): Promise<void> {
+async function catchUp($: EngineInterface, restarted = false): Promise<void> {
   if (untrusted || !routeKnown) return // before the start knows its route nothing is asked (`bridgeCall` refuses)
   if (unchecked) {
     route = await checkRoute($, unchecked)
@@ -728,7 +728,7 @@ async function catchUp($, restarted = false): Promise<void> {
  * daemon never read as they were written (another daemon's, one before a restart, Claude Code's own summary): a daemon
  * of 0.19.0 or later is told so (`unread`), which hides more of what its tools give back.
  */
-async function scopeHistory($): Promise<void> {
+async function scopeHistory($: EngineInterface): Promise<void> {
   const messages = await $.session.messages({ as: 'api' })
   const texts = apiSlots(messages).map((slot) => slot.text)
   const unread = atLeast(daemonVersion, SHOWN_SINCE) ? { unread: true } : {}
@@ -763,9 +763,10 @@ async function restoreForScreen($, text: string, assistant = false): Promise<str
   const hit = rendered.get(key)
   if (hit !== undefined) return hit
   const [out] = await restore($, [text], false, assistant)
+  const shown = out ?? text // a daemon that gives back no text leaves the masked one, safe to show
   if (rendered.size >= RENDER_CACHE_LIMIT) rendered.clear()
-  rendered.set(key, out)
-  return out
+  rendered.set(key, shown)
+  return shown
 }
 
 /**

@@ -490,7 +490,9 @@ def _number(n: int, decimals: int) -> Entity:
 @pytest.mark.parametrize(
     "scope",
     [
-        [MARIO, _number(0, 300)],  # a `DATA` number of many decimals: its rounded and cut forms cost by them
+        # `DATA` numbers of as many decimals as have their rounded and cut forms made (``LONG_NUMBER_DECIMALS``): they
+        # cost by them (one of more decimals costs by its characters alone, ``test_guard_long_numbers``)
+        [MARIO, *(_number(n, 64) for n in range(3))],
         [MARIO, *(_number(n, 30) for n in range(16))],  # `DATA` numbers whose forms are more than one search holds
         [_person(0, "Ettore " + "Zanardi " * 300)],  # past the characters a scope tabled on the loop holds
         [_person(n, f"Ettore Zanardi{n}") for n in range(33)],  # past the entities

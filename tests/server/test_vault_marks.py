@@ -8,6 +8,7 @@ same value learnt again is no marked one. An API key's vault marks nothing. A ma
 request, as a vault that cannot be read refuses it."""
 
 import asyncio
+import contextlib
 import dataclasses
 import threading
 import time
@@ -29,7 +30,7 @@ from latet.server import spaces as spaces_module
 from latet.server.app import create_server_app
 from latet.server.master import root_key
 from latet.server.tokens import route_key
-from latet.server.vault import PgVaultStore
+from latet.server.vault import PgVaultStore, marks_owner
 
 from ..conftest import ROOT_KEY
 from .support import URL, listening, until
@@ -192,7 +193,7 @@ def test_an_entry_let_go_of_while_its_mark_was_written_is_read_back_marked_at_th
 
 def test_two_marks_committed_in_the_other_order_are_both_read(stores, monkeypatch):
     """Design section 8: the marks' counter is moved last and its row stays locked until the mark commits. A mark whose
-    rows were written first and that commits after a later one is counted after it, and read; a mark that waits for the
+    entries were held first and that commits after a later one is counted after it, and read; a mark that waits for the
     count of one not committed yet is not read before it."""
     first, second, reader = stores
     entities = _saved(first, 4)
@@ -207,7 +208,7 @@ def test_two_marks_committed_in_the_other_order_are_both_read(stores, monkeypatc
     monkeypatch.setattr(first, "_mark_count", before_its_count)
     with ThreadPoolExecutor(1) as pool:
         slow = pool.submit(first.save_marks, [entities[0].id])
-        assert inside.wait(10)  # its row written, not counted yet
+        assert inside.wait(10)  # its entry held and found unmarked, its mark not written nor counted yet
         assert second.save_marks([entities[1].id]) == (1, [entities[1].id])  # committed first
         assert reader.marks_since(0)[:2] == (1, [entities[1].id])
         gate.set()
@@ -236,6 +237,132 @@ def test_two_marks_committed_in_the_other_order_are_both_read(stores, monkeypatc
         assert fast.result(10) == (4, [entities[3].id])
     count, ids, whole = reader.marks_since(2)
     assert (count, sorted(ids), whole) == (4, sorted([entities[2].id, entities[3].id]), False)
+
+
+def test_marking_new_values_writes_each_row_once(server, stores, monkeypatch):
+    """0.19.2 (T6): a new mark's row is written once, with the count it is read by: never written with 0 first and
+    stamped after (two versions of the row, and two entries in the index of counts, each). Read inside the mark's own
+    transaction (``pg_stat_xact_user_tables``), as it commits: 200 rows inserted, none updated."""
+    store = stores[0]
+    entities = _emails(200)
+    together = store.together()
+    for entity in entities:
+        assert store.save_entity(entity) is None
+    together.commit()
+    transaction, written = server.db.transaction, []
+
+    @contextlib.contextmanager
+    def watched():
+        with transaction() as conn:
+            yield conn
+            written.append(
+                conn.execute(
+                    "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables WHERE relid = 'vault_marks'::regclass"
+                ).fetchone()
+            )
+
+    monkeypatch.setattr(server.db, "transaction", watched)
+    ids = [entity.id for entity in entities]
+    assert store.save_marks(ids) == (1, ids)
+    assert written == [(200, 0)]
+    assert _rows(server, store.identity) == [(entity_id, 1) for entity_id in sorted(ids)]
+
+
+@pytest.mark.parametrize("more", [False, True], ids=["one", "one-and-another"])
+def test_two_instances_marking_one_fresh_value_end_with_one_mark(server, stores, monkeypatch, more):
+    """0.19.2 (T6): two instances that each hold an entry and find it unmarked, and mark it at once, end with one mark
+    and no deadlock: the first to move the marks' count writes the mark with that count; the other waits for it to
+    commit, moves the count after it and writes no second mark (it says so: 0 when it marked none new). Another entry
+    the second asks beside it is marked with the second's own count. Every mark's count is one a mark committed and
+    told, and the marks' count read covers it."""
+    first, second, reader = stores
+    entities = _saved(first, 2)
+    shared, other = entities[0].id, entities[1].id
+    asked = [(first, [shared]), (second, [shared, other] if more else [shared])]
+    both = threading.Barrier(2, timeout=10)
+
+    def held_by_both(counting):
+        def counted(conn, ids):
+            both.wait()  # each holds the entry and found it unmarked: neither has moved the count
+            return counting(conn, ids)
+
+        return counted
+
+    for store, _ in asked:
+        monkeypatch.setattr(store, "_mark_count", held_by_both(store._mark_count))
+    with ThreadPoolExecutor(2) as pool:
+        answers = [pool.submit(store.save_marks, ids) for store, ids in asked]
+        done = [answer.result(20) for answer in answers]
+    assert [marked for _, marked in done] == [ids for _, ids in asked]
+    counts = sorted(count for count, _ in done)
+    # The second to count marked nothing new, or (asked beside it) the other entry alone, with its own count.
+    assert counts == [0, 1] if not more else counts in ([0, 1], [1, 2])
+    rows = _rows(server, first.identity)
+    assert sorted(entity_id for entity_id, _ in rows) == sorted(asked[1][1])
+    assert {count for _, count in rows} <= set(counts) - {0}  # each mark's count the one its mark committed and told
+    assert reader.marks_since(0) == (2, [entity_id for entity_id, _ in rows], True)
+
+
+# How a 0.19.0 or 0.19.1 instance marks (its ``_MARKS`` and ``_MARK_COUNT``): each new mark's row written with 0 first,
+# then the count moved and the rows stamped with it. Instances of both run side by side while a server's instances are
+# replaced one at a time (no migration between them).
+_OLDER_MARKS = (
+    "WITH held AS (SELECT id, seq FROM vault_entities WHERE identity_id = %s AND id = ANY(%s)"
+    " ORDER BY seq FOR KEY SHARE),"
+    " added AS (INSERT INTO vault_marks (identity_id, entity_id, counted) SELECT %s, id, 0 FROM held ORDER BY seq"
+    " ON CONFLICT DO NOTHING RETURNING entity_id)"
+    " SELECT h.id, a.entity_id IS NOT NULL FROM held h LEFT JOIN added a ON a.entity_id = h.id ORDER BY h.seq"
+)
+_OLDER_MARK_COUNT = (
+    "WITH c AS (INSERT INTO change_counters (owner, counter) VALUES (%s, 1)"
+    " ON CONFLICT (owner) DO UPDATE SET counter = change_counters.counter + 1 RETURNING counter),"
+    " s AS (UPDATE vault_marks SET counted = (SELECT counter FROM c)"
+    " WHERE identity_id = %s AND entity_id = ANY(%s::text[]))"
+    " SELECT counter FROM c"
+)
+
+
+def test_a_mark_beside_an_older_instance_marking_the_same_value_is_tried_once_more(server, stores, monkeypatch):
+    """0.19.2 (T6), beside a 0.19.1 instance during a rolling replacement: the older one writes its mark's row (count 0,
+    not committed) before it moves the count; this one, which does not see that row, finds the entry unmarked, moves
+    the count and waits for the row; the older one then waits for the count: PostgreSQL ends one of the two. Ended here,
+    the mark is tried once more, and finds the older one's mark; ended there, this one's mark commits. Either way the
+    value is marked once, with a count a mark committed, and this instance's answer is no error."""
+    new, _, reader = stores
+    entity_id = _saved(new, 1)[0].id
+    tried = []
+    transaction = new._marks_written
+
+    def counted(asked):
+        tried.append(asked)
+        return transaction(asked)
+
+    monkeypatch.setattr(new, "_marks_written", counted)
+    with server.db.connection() as older, ThreadPoolExecutor(1) as pool:
+        assert older.execute(_OLDER_MARKS, (new.identity, [entity_id], new.identity)).fetchall() == [(entity_id, True)]
+        written = pool.submit(new.save_marks, [entity_id])
+        deadline = time.monotonic() + 10
+        with server.db.connection() as watch:
+            while not watch.execute(  # this instance's insert waits for the older one's row, holding the count
+                "SELECT count(*) FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid))",
+                (older.info.backend_pid,),
+            ).fetchone()[0]:
+                watch.commit()  # a new snapshot of the activity each time
+                assert time.monotonic() < deadline and not written.done()
+                time.sleep(0.02)
+        try:
+            older.execute(_OLDER_MARK_COUNT, (marks_owner(new.identity), new.identity, [entity_id]))
+            older.commit()
+            older_ended = False
+        except psycopg.errors.DeadlockDetected:
+            older.rollback()
+            older_ended = True
+        answer = written.result(20)
+    assert answer == ((1, [entity_id]) if older_ended else (0, [entity_id]))
+    assert len(tried) == (1 if older_ended else 2)  # ended here: tried once more, whole
+    assert _rows(server, new.identity) == [(entity_id, 1)]  # the mark committed first, with its count
+    count, ids, _ = reader.marks_since(0)
+    assert ids == [entity_id] and count >= 1
 
 
 # --- a Forget ---------------------------------------------------------------------------------------------------------
