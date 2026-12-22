@@ -285,6 +285,16 @@ il punto decimale (`3389140233.0`) o con un meno viene mascherato con le cifre d
 scritte allo stesso modo; una chiamata che lo copia lascia allo strumento il valore fittizio,
 segnalato `ambiguous`.
 
+Un importo il cui valore è un numero intero di 4 cifre torna allo strumento con i decimali scritti
+dal modello: `4500.0` per `4500.00` dove il modello ha scritto `2145.1`, ma `4500` dove il suo
+valore fittizio ha solo zeri dopo il punto (`7613.00`) e il modello ha scritto `7613`. Un agente che
+rimanda la chiamata al modello con `4500`, così come l'ha ricevuta o perché `JSON.stringify` di
+JavaScript scrive `4500.0` come `4500`, invia un numero intero di 4 cifre, che viene mascherato solo
+nella conversazione a cui è stato mostrato: in una nuova conversazione, o quando l'agente non invia
+più l'output dello strumento, come dopo una compattazione, esce in chiaro ([cosa resta in
+chiaro](../production-data/#cosa-resta-in-chiaro)). Il caso non riguarda Claude Code, che rimanda la
+chiamata come l'ha scritta il modello, né un importo di almeno 5 cifre.
+
 **In Claude Code.** L'hook del plugin scrive nell'input dello strumento ogni numero che il daemon
 rimette a posto, e nega la chiamata dove non si rilegge come lo stesso numero. Claude Code conserva
 nella conversazione la chiamata come l'ha scritta il modello, e rimanda al modello quella, mai il

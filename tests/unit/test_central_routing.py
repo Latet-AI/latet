@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 
 import httpx
 import pytest
@@ -549,8 +550,9 @@ async def test_a_lowering_between_the_gateway_s_comparison_and_its_masking_still
         assert await mediator.approvals.decide(batch["id"], True, by=MARK, version=version)
         stopped = await asyncio.wait_for(waiting, 10)
         assert stopped.block_reason is not None and "masked otherwise" in stopped.block_reason, stopped.block_reason
-        for _ in range(100):
-            if company.queue.withholds:
+        deadline = time.monotonic() + 5  # by the clock: on Windows with Python 3.12 a nap can end at once
+        while not company.queue.withholds:
+            if time.monotonic() > deadline:
                 break
             await asyncio.sleep(0.01)
         assert company.queue.withholds == [batch["id"]]
@@ -789,8 +791,9 @@ LAUNCH_KEY = "latet_lk_" + "A" * 43  # the shape of a Latet launch key, which ne
 
 async def _withheld(company, batch_id: str) -> None:
     """The company's record told that ``batch_id`` was withheld (in the work threads: soon)."""
-    for _ in range(500):
-        if company.queue.withholds:
+    deadline = time.monotonic() + 8  # by the clock: on Windows with Python 3.12 a nap can end at once
+    while not company.queue.withholds:
+        if time.monotonic() > deadline:
             break
         await asyncio.sleep(0.01)
     assert company.queue.withholds == [batch_id]

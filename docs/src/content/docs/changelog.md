@@ -12,6 +12,102 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.19.2 (2026-12-22)
+
+Latet 0.19.2 brings fixes set aside while 0.19.0 and 0.19.1 were made. Under strict data mode, a
+number with thousands of decimals in what an agent reads no longer holds Latet up for seconds. A
+change of your field rules or policies that lowered the protection a repository's `latet.yaml`
+gives, by moving your rules in a repository that redacts their type or by putting the file's rule
+for secrets or addresses out of use, applied without asking: it now waits for your approval. A
+change of your field rules made with a command, as an agent makes it, is now weighed in every
+repository Latet remembers, not only in those a conversation reached since the daemon started.
+Adding field rules above a long list, or sorting it, no longer waits for approval where it masks no
+field less, while a change that moves many rules past many others still waits for it without being
+weighed. On a server, each mark of a value given back is now written once instead of twice; the
+tables stay the same, and the instances are replaced one at a time ([Server
+operations](../concepts/server-operations/#upgrading-and-adding-instances)).
+
+- **A number with thousands of decimals no longer holds Latet up.** Under strict data mode, a number
+  with thousands of decimals in what an agent reads, such as a page, a file or a tool's answer, held
+  Latet for seconds and took hundreds of MB while it got ready to check the conversation's answers
+  for fakes left in them. A number of 16,000 decimals took 7.1 s and 500 MB, and now takes about
+  20 ms and less than 1 MB. With a number of 3,000 decimals in the conversation, a part of an answer
+  full of numbers took up to 25 times as long to check, and now takes about as long as without it; a
+  checked unmask of the applications API with that number in the unmask's `shown` took 230 ms, and
+  now takes about 8 ms. The answers are checked as before, and the same places are reported. No
+  value went out in clear because of it: only the time and the memory change.
+- **A change that moves your field rules in a repository that redacts their type waits for
+  approval.** In a repository whose `latet.yaml` sets a type to `redact` and has a field rule of its
+  own, a field follows the stricter of your rule and the file's, yours when they are as strict. A
+  change that moved one of your rules of that type under another of yours with a less strict
+  policy, such as `*` above your rule `iban` of type `IBAN` where the file sets `IBAN` to `redact`
+  and has its own rule `iban`, turned `[REDACTED:IBAN]` into a fake in that repository, and applied
+  without asking: your rules were weighed as one list with the file's, whose rule of the same name
+  hid yours. Your rules are now weighed apart from the file's, and such a change waits for your
+  approval, with the reason `field rules: changed or removed` for that project. No value went out
+  in clear: the value stayed masked, as a fake instead of `[REDACTED:IBAN]`. Where a rule of the
+  file keeps the field as strict, the change waits for approval all the same, although it lowers
+  nothing there. The file's own rules are weighed apart from yours too: where your settings for
+  that project set `IBAN` to `allow`, which sets aside the file's rule `iban` of type `IBAN` so that
+  its rule `*` that makes values secrets applies, a change that no longer set `IBAN` to `allow` made
+  the value a plain fake instead of a secret, and applied without asking where you had a rule `*` of
+  your own. It now waits for approval too.
+- **Adding field rules above a long list, or sorting it, no longer waits for approval when it masks
+  no field less.** Since 0.19.0 a change that puts field rules in a new order is weighed pair by
+  pair: each rule placed above another that may name the same field. Up to 0.19.1 each rule placed
+  above another counted as a pair, whether the two could name the same field or not, and past
+  20,000 pairs the change waited for your approval without being weighed: adding 41 rules above a
+  list of 500, or 11 above a list of 2,000, sorting 500 rules by name, or turning around a list of
+  more than 200 rules that mask, waited for approval as `field rules: changed or removed` although
+  it masked no field less. Only the rules that may name the same field count now, and such a change
+  applies at once, also a list of up to about 450 rules turned around. A rule added above them that
+  masks a field less, such as `*` with `mask: false`, still waits for approval. A change that moves
+  many rules past many others, such as a list of 2,000 rules that mask, sorted by name, or of about
+  450 or more turned around, still waits for approval without being weighed. A list of rules kept in
+  clear (`mask: false`) turned around applies as before up to about 6,300 rules; a longer one now
+  waits for approval at once, where it applied after up to more than a second of weighing (1.2 s for
+  60,000 rules, about 25 ms now).
+- **A server writes each mark of a value given back once.** On a server, writing the marks of an
+  answer's 200 new values given back in PostgreSQL takes about 25 ms, about 6 ms less than before on
+  the same computer (31 ms): each mark was written and then written again with the count the other
+  instances read it by, and is now written once, with that count. The other instances read the
+  marks as before.
+- **A change of your field rules or policies that puts a repository's rule for secrets or addresses
+  out of use waits for approval.** In a repository whose `latet.yaml` has field rules of its own, a
+  field follows the stricter of your rule and the file's, yours when they are as strict. A rule of
+  yours as strict or stricter took the field from the file's rule, and the change applied without
+  asking, also where the file's rule makes values secrets and yours does not, or is of type `EMAIL`
+  and yours of another type. Where the file types `customer.*` as `EMAIL` and you add `*notes` of
+  type `CUSTOMER`, both masked, the field `customer.notes` followed your rule: its value stayed
+  masked, as a fake of another type, but the domain of an address in it, which a rule of type
+  `EMAIL` also masks wherever else it appears, was left in clear elsewhere in the text under the
+  `secrets` profile, which finds no addresses of its own. The same went for a rule of yours that
+  kept `*.email` in clear made a secret, which then outranked the file's rule `email` of type
+  `EMAIL`, and for one of your policies made stricter so that a rule of the file outranked one of
+  yours that makes values secrets. Such a change now waits for your approval, with the reason
+  `field rules: changed or removed` for that project. Where Latet cannot tell whether the two rules
+  apply to one field, as with two names with a star, the change waits for approval all the same, as
+  does one that moves very many of your rules past such rules of the file.
+- **A change of your field rules made by a command is weighed in every repository Latet remembers.**
+  A change of your field rules alone, made with `latet config` or `latet reload`, the commands an
+  agent uses, was weighed only in the repositories a conversation had reached since the daemon
+  started, not in the other repositories with a `latet.yaml` of their own that Latet remembers.
+  Where it lowered protection only in one of those, it applied without asking, and that repository
+  followed it once a conversation reached it. So went a change that moves your field rules in a
+  repository that redacts their type, or that puts a repository's rule for secrets or addresses out
+  of use (both above), and, since 0.19.0, a rule of yours left with no type, such as `acct` of type
+  `IBAN` in a repository whose `latet.yaml` sets `IBAN` to `redact`, where the value became a fake
+  instead of `[REDACTED:IBAN]`. Such a change is now weighed in every repository Latet remembers,
+  and waits for your approval as it does when you save it in the dashboard; a start that finds it in
+  `config.yaml` weighs it there too. While one of those repositories cannot be read, `latet reload`
+  changes nothing and says so, as it does for a change of your policies.
+- **Upgrading.** On a server the tables stay the same: replace the instances one at a time. While an
+  instance of 0.19.0 or 0.19.1 still runs beside one of this release, the two may mark the same
+  value given back at the same moment, and PostgreSQL then ends one of the two writes after about a
+  second (its `deadlock_timeout`). Where it ends this release's, the mark is tried once more and the
+  answer goes back about a second late; where it ends the older instance's, that instance refuses
+  its answer (503). Once every instance runs this release, this no longer happens.
+
 ## 0.19.1 (2026-12-21)
 
 Latet 0.19.1 speeds up the reading that 0.19.0 added, in which Latet looks in each request for the

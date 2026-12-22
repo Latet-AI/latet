@@ -18,6 +18,121 @@ auto, les outils MCP masqués avant que Claude Code ne les lise, un programme d'
 pour Windows, vos propres modèles de noms, d'autres agents, et la documentation dans d'autres
 langues.
 
+## 0.19.2 (2026-12-22)
+
+Latet 0.19.2 apporte des corrections mises de côté pendant la préparation de la 0.19.0 et de la
+0.19.1. Avec le mode données strict, un nombre à des milliers de décimales dans ce qu'un agent lit ne
+bloque plus Latet pendant des secondes. Une modification de vos règles de champ ou de vos politiques
+qui réduisait la protection qu'apporte le `latet.yaml` d'un dépôt, en déplaçant vos règles dans un
+dépôt dont le `latet.yaml` met leur type sur `redact` ou en mettant hors d'usage une règle du fichier
+pour les secrets ou les adresses, s'appliquait sans rien demander : elle attend maintenant votre
+approbation. Une modification de vos règles de champ faite par une commande, comme le fait un agent,
+est maintenant évaluée dans chaque dépôt dont Latet se souvient, et plus seulement dans ceux qu'une
+conversation a atteints depuis le démarrage du daemon. Ajouter des règles de champ au-dessus d'une
+longue liste, ou la trier, n'attend plus votre approbation quand aucun champ n'est moins masqué,
+tandis qu'une modification qui fait passer beaucoup de règles devant beaucoup d'autres l'attend
+toujours sans être comparée. Sur un serveur, chaque marque d'une valeur rendue est maintenant écrite
+une seule fois, et non plus deux ; les tables restent les mêmes, et les instances se remplacent une
+par une ([Exploitation du
+serveur](../concepts/server-operations/#mettre-à-jour-et-ajouter-des-instances)).
+
+- **Un nombre à des milliers de décimales ne bloque plus Latet.** Avec le mode données strict, un
+  nombre à des milliers de décimales dans ce qu'un agent lit, comme une page, un fichier ou la
+  réponse d'un outil, bloquait Latet pendant des secondes et occupait des centaines de Mo pendant
+  qu'il se préparait à vérifier les valeurs factices restées dans les réponses de la conversation.
+  Un nombre à 16 000 décimales prenait 7,1 s et 500 Mo, et prend maintenant environ 20 ms et moins
+  de 1 Mo. Avec un nombre à 3 000 décimales dans la conversation, une partie d'une réponse pleine de
+  nombres prenait jusqu'à 25 fois plus de temps à vérifier, et prend maintenant à peu près autant
+  que sans lui ; une restauration vérifiée de l'API pour les applications avec ce nombre dans le
+  `shown` de la restauration prenait 230 ms, et maintenant environ 8 ms. Les réponses sont vérifiées
+  comme avant, et les mêmes endroits sont signalés. Aucune valeur n'est sortie en clair à cause de
+  cela : seuls le temps et la mémoire changent.
+- **Une modification qui déplace vos règles de champ dans un dépôt dont le `latet.yaml` met leur
+  type sur `redact` attend votre approbation.** Dans un dépôt dont le `latet.yaml` met un type sur
+  `redact` et a sa propre règle de champ, un champ suit la plus stricte de votre règle et de celle
+  du fichier, la vôtre quand elles sont aussi strictes. Une modification qui déplaçait une de vos
+  règles de ce type sous une autre de vos règles à la politique moins stricte, comme `*` au-dessus
+  de votre règle `iban` de type `IBAN` là où le fichier met `IBAN` sur `redact` et a sa propre règle
+  `iban`, changeait `[REDACTED:IBAN]` en valeur factice dans ce dépôt, et s'appliquait sans rien
+  demander : vos règles étaient comparées comme une seule liste avec celles du fichier, dont la
+  règle du même nom cachait la vôtre. Vos règles sont maintenant comparées à part de celles du
+  fichier, et une telle modification attend votre approbation, avec la raison
+  `field rules: changed or removed` pour ce projet. Aucune valeur n'est sortie en clair : la valeur
+  restait masquée, par une valeur factice au lieu de `[REDACTED:IBAN]`. Là où une règle du fichier
+  garde le champ aussi strict, la modification attend tout de même votre approbation, bien qu'elle
+  n'y réduise rien. Les règles propres du fichier sont aussi comparées à part des vôtres : là où
+  vos réglages pour ce projet mettent `IBAN` sur `allow`, ce qui écarte la règle `iban` de type
+  `IBAN` du fichier pour que s'applique sa règle `*` qui fait des valeurs des secrets, une
+  modification qui ne mettait plus `IBAN` sur `allow` faisait de la valeur une simple valeur factice
+  au lieu d'un secret, et s'appliquait sans rien demander là où vous aviez votre propre règle `*`.
+  Elle attend maintenant votre approbation elle aussi.
+- **Ajouter des règles de champ au-dessus d'une longue liste, ou la trier, n'attend plus votre
+  approbation quand aucun champ n'est moins masqué.** Depuis la 0.19.0, une modification qui change
+  l'ordre des règles de champ est comparée paire par paire : chaque règle placée au-dessus d'une
+  autre qui peut nommer le même champ. Jusqu'à la 0.19.1, chaque règle placée au-dessus d'une autre
+  comptait comme une paire, que les deux puissent nommer le même champ ou non, et au-delà de
+  20 000 paires la modification attendait votre approbation sans être comparée : ajouter 41 règles
+  au-dessus d'une liste de 500, ou 11 au-dessus d'une liste de 2 000, trier 500 règles par nom, ou
+  inverser une liste de plus de 200 règles qui masquent, attendait votre approbation avec la raison
+  `field rules: changed or removed` alors qu'aucun champ n'était moins masqué. Seules les règles qui
+  peuvent nommer le même champ comptent maintenant, et une telle modification s'applique aussitôt,
+  y compris une liste inversée d'environ 450 règles au plus. Une règle ajoutée au-dessus d'elles qui
+  masque moins un champ, comme `*` avec `mask: false`, attend toujours votre approbation. Une
+  modification qui fait passer beaucoup de règles devant beaucoup d'autres, comme une liste de 2 000
+  règles qui masquent, triée par nom, ou d'environ 450 ou plus inversée, attend toujours votre
+  approbation sans être comparée. Une liste inversée de règles qui laissent les valeurs en clair
+  (`mask: false`) s'applique comme avant jusqu'à environ 6 300 règles ; une plus longue attend
+  maintenant aussitôt votre approbation, là où elle s'appliquait après jusqu'à plus d'une seconde de
+  comparaison (1,2 s pour 60 000 règles, environ 25 ms maintenant).
+- **Un serveur écrit une seule fois la marque de chaque valeur rendue.** Sur un serveur, écrire dans
+  PostgreSQL les marques des 200 nouvelles valeurs rendues d'une réponse prend environ 25 ms,
+  environ 6 ms de moins qu'avant sur la même machine (31 ms) : chaque marque était écrite, puis
+  réécrite avec le numéro par lequel les autres instances la lisent, et elle est maintenant écrite
+  une seule fois, avec ce numéro. Les autres instances lisent les marques comme avant.
+- **Une modification de vos règles de champ ou de vos politiques qui met hors d'usage une règle d'un
+  dépôt pour les secrets ou les adresses attend votre approbation.** Dans un dépôt dont le
+  `latet.yaml` a ses propres règles de champ, un champ suit la plus stricte de votre règle et de
+  celle du fichier, la vôtre quand elles sont aussi strictes. Une de vos règles aussi stricte ou
+  plus stricte prenait le champ à la règle du fichier, et la modification s'appliquait sans rien
+  demander, aussi là où la règle du fichier fait des valeurs des secrets et la vôtre non, ou est de
+  type `EMAIL` et la vôtre d'un autre type. Là où le fichier donne à `customer.*` le type `EMAIL` et
+  où vous ajoutez `*notes` de type `CUSTOMER`, tous deux masqués, le champ `customer.notes` suivait
+  votre règle : sa valeur restait masquée, par une valeur factice d'un autre type, mais le domaine
+  d'une adresse qu'il contenait, qu'une règle de type `EMAIL` masque aussi partout ailleurs où il
+  apparaît, restait en clair dans le reste du texte avec le profil `secrets`, qui ne trouve pas
+  d'adresses par lui-même. Il en allait de même pour une de vos règles qui gardait `*.email` en
+  clair devenue un secret, qui l'emportait alors sur la règle `email` de type `EMAIL` du fichier, et
+  pour une de vos politiques rendue plus stricte de sorte qu'une règle du fichier l'emportait sur
+  une des vôtres qui fait des valeurs des secrets. Une telle modification attend maintenant votre
+  approbation, avec la raison `field rules: changed or removed` pour ce projet. Là où Latet ne peut
+  pas savoir si les deux règles s'appliquent à un même champ, comme avec deux noms à étoile, la
+  modification attend tout de même votre approbation, comme celle qui déplace un très grand nombre
+  de vos règles au-delà de telles règles du fichier.
+- **Une modification de vos règles de champ faite par une commande est évaluée dans chaque dépôt
+  dont Latet se souvient.** Une modification de vos seules règles de champ, faite avec
+  `latet config` ou `latet reload`, les commandes qu'utilise un agent, n'était évaluée que dans les
+  dépôts qu'une conversation avait atteints depuis le démarrage du daemon, et non dans les autres
+  dépôts dotés de leur propre `latet.yaml` dont Latet se souvient. Là où elle ne réduisait la
+  protection que dans l'un d'eux, elle s'appliquait sans rien demander, et ce dépôt la suivait dès
+  qu'une conversation l'atteignait. Il en allait ainsi d'une modification qui déplace vos règles de
+  champ dans un dépôt dont le `latet.yaml` met leur type sur `redact`, ou qui met hors d'usage une
+  règle d'un dépôt pour les secrets ou les adresses (toutes deux plus haut), et, depuis la 0.19.0,
+  d'une de vos règles laissée sans type, comme `acct` de type `IBAN` dans un dépôt dont le
+  `latet.yaml` met `IBAN` sur `redact`, où la valeur devenait une valeur factice au lieu de
+  `[REDACTED:IBAN]`. Une telle modification est maintenant évaluée dans chaque dépôt dont Latet se
+  souvient, et attend votre approbation comme quand vous l'enregistrez dans le tableau de bord ; un
+  démarrage qui la trouve dans `config.yaml` l'y évalue aussi. Tant que l'un de ces dépôts ne peut
+  pas être lu, `latet reload` ne change rien et le dit, comme pour une modification de vos
+  politiques.
+- **Mise à jour.** Sur un serveur, les tables restent les mêmes : remplacez les instances une par
+  une. Tant qu'une instance de la 0.19.0 ou de la 0.19.1 tourne encore à côté d'une instance de
+  cette version, les deux peuvent marquer la même valeur rendue au même moment, et PostgreSQL
+  interrompt alors l'une des deux écritures après environ une seconde (son `deadlock_timeout`). Là
+  où il interrompt celle de cette version, la marque est tentée une fois de plus et la réponse
+  revient avec environ une seconde de retard ; là où il interrompt celle de l'instance plus
+  ancienne, cette instance refuse sa réponse (503). Une fois que toutes les instances exécutent
+  cette version, cela n'arrive plus.
+
 ## 0.19.1 (2026-12-21)
 
 Latet 0.19.1 accélère la lecture que la 0.19.0 a ajoutée, par laquelle Latet cherche dans chaque

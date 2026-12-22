@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -610,8 +611,9 @@ async def test_the_marks_are_written_off_the_event_loop_and_off_the_engines_thre
         mediator.executor.submit(busy.wait, 30)  # the engine's thread, reading another conversation's document
         marks.gate = threading.Event()
         answer = asyncio.create_task(_streamed(mediator, prepared, _stream("anthropic", SAID, ARGS), marks))
-        for _ in range(1000):
-            if marks.threads:
+        deadline = time.monotonic() + 16  # by the clock: on Windows with Python 3.12 a nap can end at once
+        while not marks.threads:
+            if time.monotonic() > deadline:
                 break
             await asyncio.sleep(0.01)  # the loop goes on while the write waits
         assert marks.threads and not answer.done()

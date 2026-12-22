@@ -419,23 +419,112 @@ def _shorter(key: str) -> frozenset[str]:
     return frozenset(found)
 
 
+# The most decimals of a `DATA` number whose rounded and cut forms are made (``_shorter``): two at each shorter
+# precision, the square of its decimals in characters. A number of more has none made, a number of a text checked
+# against its key instead (``_is_shorter``). Every form made, a number of 3,000 decimals in what an agent read took
+# 250 ms and 19 MB to table under strict data mode, one of 16,000 (``VALUE_LONGEST`` lets one have about 16,370) 7 s
+# and 500 MB; a block of 16 KiB of digits took 25 times as long to check beside the first, an unmask with it in
+# ``shown`` 230 ms (0.19.2). An amount has a few decimals: its forms are made, a number of a text looked up once. Read
+# where it is used, never kept (a test sets it past any number, to have every form made).
+LONG_NUMBER_DECIMALS = 64
+_NOT_ZERO = re.compile("[1-9]")
+
+
+def _long(key: str) -> bool:
+    """Whether the number ``key`` (a ``loose.number_key``) has more than ``LONG_NUMBER_DECIMALS`` decimals."""
+    point = key.find(".")
+    return point >= 0 and len(key) - point - 1 > LONG_NUMBER_DECIMALS
+
+
+def _plus_one(whole: str) -> str:
+    """The whole number of digits ``whole`` plus one, as digits: read as text, since a whole part may have more digits
+    than ``int`` reads (``sys.get_int_max_str_digits``)."""
+    kept = whole.rstrip("9")
+    nines = len(whole) - len(kept)
+    return (kept[:-1] + chr(ord(kept[-1]) + 1) if kept else "1") + "0" * nines
+
+
+def _is_shorter(key: str, value: str) -> bool:
+    """Whether ``value`` (a ``loose.number_value``) is ``key`` (a ``loose.number_key``) cut or rounded half up at a
+    precision shorter than its own, never ``key`` itself: ``value in _shorter(key)``, read against the key alone, no
+    form made (a number of more than ``LONG_NUMBER_DECIMALS`` decimals). With W the key's whole part and D its d
+    decimals, a value of whole part Wv and m decimals Dv (none ending in 0) is one where m < d and it is the key
+
+    - cut at m decimals (or rounded down): Wv is W and D begins with Dv, other than the key's own value (the rest of D
+      all zeros);
+    - rounded up at m decimals, m of 1 or more: Wv is W, D[m] is 5 or more, D[m-1] is no 9, and Dv is D[:m-1] then
+      D[m-1] plus one;
+    - rounded up at none: m is 0, D[0] is 5 or more, and Wv is W plus one.
+
+    Rounding half up at k decimals reads D[k] alone, and a carry goes through 9s alone: rounded up at k with a carry,
+    the key is as rounded up at m, the decimals before the 9s the carry went through (D[m] is a 9, so 5 or more; D[m-1]
+    is no 9), or at none where every decimal before D[k] is a 9; ``number_value`` drops the zeros the carry leaves. Each
+    test reads the key where it stands, no copy of its decimals made."""
+    point = key.find(".")
+    places = len(key) - point - 1 if point >= 0 else 0
+    whole, _, decimals = value.partition(".")
+    kept = len(decimals)
+    if kept >= places:
+        return False
+    first = point + 1  # where the key's decimals begin
+    if not kept and key[first] >= "5" and len(whole) - point in (0, 1) and whole == _plus_one(key[:point]):
+        return True  # rounded up at none
+    if len(whole) != point or not key.startswith(whole):
+        return False
+    if key.startswith(decimals, first):  # cut, unless all that is cut is zeros
+        return _NOT_ZERO.search(key, first + kept) is not None
+    last = key[first + kept - 1]
+    return (
+        key[first + kept] >= "5"
+        and last != "9"
+        and decimals[-1] == chr(ord(last) + 1)
+        and key.startswith(decimals[:-1], first)
+    )
+
+
+def _first_forms(whole: str, decimals: str) -> set[str]:
+    """The forms of the number ``whole``.``decimals`` (``_shorter``'s, and its own value where one of them is it) cut
+    and rounded at no more decimals than make ``loose.CONVERSATION_DIGITS`` digits with the whole part, made from its
+    first decimals alone (rounded at k decimals, a number reads the next one alone): each of its forms of that many
+    digits or fewer is one of them, whatever its decimals past them."""
+    found: set[str] = set()
+    with decimal.localcontext() as context:
+        context.prec = len(whole) + CONVERSATION_DIGITS + 2
+        for kept in range(min(len(decimals), max(0, CONVERSATION_DIGITS - len(whole)) + 1)):
+            found.add(number_value(f"{whole}.{decimals[:kept]}" if kept else whole))
+            near = decimal.Decimal(f"{whole}.{decimals[: kept + 1]}")
+            rounded = near.quantize(decimal.Decimal(1).scaleb(-kept), rounding=decimal.ROUND_HALF_UP)
+            found.add(number_value(format(rounded, "f")))
+    return found
+
+
 def _numbers(text: str, scope: Sequence[Entity]) -> Iterator[tuple[int, int, Entity, Reason]]:
     """The numbers of ``text`` (``loose.number_runs``) of ``loose.DATA_NUMBER_DIGITS`` digits or more where a `DATA`
     number of ``scope`` (``vault.data_number``) may still be, each with that entity and why (plan 2's Task 6): its very
     number in a layout read two ways (`9,974` for `9974`), `ambiguous`; that number rounded or cut at a shorter
-    precision (`9,975`, `9974.8`, `9974` for `9974.76`), whichever way it reads, `number`. A sign is not read."""
-    numbers = [(number_value(key), _shorter(key), entity) for entity in scope if (key := data_number(entity))]
+    precision (`9,975`, `9974.8`, `9974` for `9974.76`), whichever way it reads, `number`: its forms made
+    (``_shorter``), or for a number of more than ``LONG_NUMBER_DECIMALS`` decimals checked against it
+    (``_is_shorter``). A sign is not read."""
+    numbers = [
+        (number_value(key), key, None if _long(key) else _shorter(key), entity)
+        for entity in scope
+        if (key := data_number(entity))
+    ]
     if not numbers:
         return
+
+    def shorter(key: str, forms: frozenset[str] | None, values: set[str]) -> bool:
+        return bool(values & forms) if forms is not None else any(_is_shorter(key, value) for value in values)
+
     for start, end, readings in number_runs(text):
         if sum(c.isdecimal() for c in text[start:end]) < DATA_NUMBER_DIGITS:
             continue
         values = {number_value(reading) for reading in readings}
-        held = next((entity for value, _, entity in numbers if value in values), None)
+        held = next((entity for value, _, _, entity in numbers if value in values), None)
         if held is not None:
             yield start, end, held, "ambiguous"
             continue
-        cut = next((entity for _, shorter, entity in numbers if values & shorter), None)
+        cut = next((entity for _, key, forms, entity in numbers if shorter(key, forms, values)), None)
         if cut is not None:
             yield start, end, cut, "number"
 
@@ -599,9 +688,16 @@ class _Tables:
     # every cut one of ``loose.CONVERSATION_DIGITS`` or more (``always``, and ``always_search`` where they are many,
     # with ``always_long``, those too long for it:
     # ``_one_pass``), and of the shorter cut ones by their entities' ids (``short``): what a text's numbers are read
-    # for at all (``_digits_held``).
+    # for at all (``_digits_held``). A number of more than ``LONG_NUMBER_DECIMALS`` decimals has no form in ``cut``:
+    # its key is with its entity in ``long``, by its whole part, and by its whole part plus one where it rounds up to
+    # it, each number of a text with that whole part checked against it (``_is_shorter``); ``always`` holds the first
+    # ``loose.CONVERSATION_DIGITS`` digits of its value and of each of its forms, and ``short`` its forms of fewer,
+    # made of its first decimals alone (``_first_forms``). Where each `DATA` number stands in the scope (``rank``):
+    # the entities of a value found in both are read in the scope's order, as in ``cut``.
     numbers: dict[str, tuple[Entity, ...]]
     cut: dict[str, tuple[Entity, ...]]
+    long: dict[str, tuple[tuple[str, Entity], ...]]
+    rank: dict[Entity, int]
     always: tuple[str, ...]
     always_search: re.Pattern[str] | None
     always_long: tuple[str, ...]
@@ -634,6 +730,8 @@ def _tables(scope: Iterable[Entity], regions: Sequence[str]) -> _Tables:
     tails: dict[str, list[tuple[str, Entity]]] = {}
     numbers: dict[str, list[Entity]] = {}
     cut: dict[str, list[Entity]] = {}
+    long: dict[str, list[tuple[str, Entity]]] = {}
+    rank: dict[Entity, int] = {}
     always: set[str] = set()
     short: dict[str, set[str]] = {}
     marked: dict[str, list[tuple[str, Entity]]] = {}
@@ -650,15 +748,34 @@ def _tables(scope: Iterable[Entity], regions: Sequence[str]) -> _Tables:
         if (key := data_number(entity)) is not None:
             value = number_value(key)
             numbers.setdefault(value, []).append(entity)  # of DATA_NUMBER_DIGITS digits or more (``data_number``)
-            always.add(value.replace(".", ""))
-            for shorter in _shorter(key):
-                digits = shorter.replace(".", "")
-                if len(digits) >= DATA_NUMBER_DIGITS:
-                    cut.setdefault(shorter, []).append(entity)
+            rank.setdefault(entity, len(rank))
+            if _long(key):  # its forms not made: each number of a text with its whole part checked against it
+                whole, _, decimals = key.partition(".")
+                long.setdefault(whole, []).append((key, entity))
+                if decimals[0] >= "5":  # rounded up at no decimal: its whole part plus one
+                    long.setdefault(_plus_one(whole), []).append((key, entity))
+                # What a text's digits hold wherever it holds the number or a form of it (``number_digits``): its
+                # value's first CONVERSATION_DIGITS digits, which each form of more digits begins with (cut, it is
+                # its value's first digits; rounded up at a decimal, the one digit it changes is past them), unless it
+                # is one of ``_first_forms`` (its whole part plus one); and of those, each one's first digits, or the
+                # form whole where it has fewer (in ``short``, read for a fake of the request's own).
+                always.add(value[: CONVERSATION_DIGITS + 1].replace(".", "")[:CONVERSATION_DIGITS])
+                for shorter in _first_forms(whole, decimals) - {value}:
+                    digits = shorter.replace(".", "")
                     if len(digits) >= CONVERSATION_DIGITS:
-                        always.add(digits)
-                    else:
+                        always.add(digits[:CONVERSATION_DIGITS])
+                    elif len(digits) >= DATA_NUMBER_DIGITS:
                         short.setdefault(entity.id, set()).add(digits)
+            else:
+                always.add(value.replace(".", ""))
+                for shorter in _shorter(key):
+                    digits = shorter.replace(".", "")
+                    if len(digits) >= DATA_NUMBER_DIGITS:
+                        cut.setdefault(shorter, []).append(entity)
+                        if len(digits) >= CONVERSATION_DIGITS:
+                            always.add(digits)
+                        else:
+                            short.setdefault(entity.id, set()).add(digits)
         if restored_whole(entity.etype, entity.eclass):
             for _, _, word in words:
                 marked.setdefault(_bare(word), []).append((word.casefold(), entity))
@@ -689,6 +806,8 @@ def _tables(scope: Iterable[Entity], regions: Sequence[str]) -> _Tables:
         keys=_text_keys(entities, regions),
         numbers={value: tuple(found) for value, found in numbers.items()},
         cut={value: tuple(found) for value, found in cut.items()},
+        long={whole: tuple(found) for whole, found in long.items()},
+        rank=rank,
         always=held,
         always_search=_held(held),
         always_long=tuple(key for key in held if len(key) > ONE_PASS_LONGEST),
@@ -725,13 +844,16 @@ def _weight(entity: Entity) -> int:
     """What making the tables of ``entity`` weighs, in characters (``TABLED_ON_LOOP_CHARS``): those of its fake and
     value, and for a `DATA` number (``data_number``) its rounded and cut forms (``_shorter``), counted by its whole
     digits and its decimals before any is made: two at each shorter precision at most, ``TABLED_FORM`` each, and one
-    more for each ``TABLED_FORM_CHARS`` characters they have in all."""
+    more for each ``TABLED_FORM_CHARS`` characters they have in all. A number of more than ``LONG_NUMBER_DECIMALS``
+    decimals has none of them made, its first digits alone (``_tables``): it weighs its key's characters, once."""
     weight = len(entity.surrogate) + len(entity.original)
     if weight > TABLED_ON_LOOP_CHARS:  # over the budget already: not read as a number (a long one costs its parse)
         return weight
     key = data_number(entity)
     if key is None:
         return weight
+    if _long(key):
+        return weight + len(key)
     whole, _, decimals = key.partition(".")
     forms = 2 * len(decimals)
     # Kept `k` decimals of `d`, a form is the whole digits, a point and `k` decimals, cut and rounded (one more digit).
@@ -975,9 +1097,23 @@ def conversation_leftovers(
                 for value in dict.fromkeys(number_value(reading) for reading in readings):
                     held = tables.numbers.get(value)  # the very number, written otherwise: whatever the request
                     entity = _chosen(held, current, True) if held else None
-                    if entity is None and (cut := tables.cut.get(value)):
+                    if entity is None and (cut := _cut(tables, value)):
                         entity = _chosen(cut, current, len(value) - ("." in value) >= CONVERSATION_DIGITS)
                     if entity is not None:
                         add(entity, start, end, "number")
                         break
     return sorted(places, key=lambda place: place.start)
+
+
+def _cut(tables: _Tables, value: str) -> Sequence[Entity]:
+    """The `DATA` numbers ``value`` (a ``loose.number_value`` of a text) is one of rounded or cut, of
+    ``loose.DATA_NUMBER_DIGITS`` digits or more, in the scope's order: those whose forms are made (``tables.cut``),
+    and those of more than ``LONG_NUMBER_DECIMALS`` decimals filed under its whole part, each checked against it
+    (``_is_shorter``)."""
+    cut = tables.cut.get(value, ())
+    if not tables.long or len(value) - ("." in value) < DATA_NUMBER_DIGITS:
+        return cut
+    found = [entity for key, entity in tables.long.get(value.partition(".")[0], ()) if _is_shorter(key, value)]
+    if not found:
+        return cut
+    return sorted((*cut, *found), key=tables.rank.__getitem__) if cut else found

@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+import time
 from concurrent.futures import Future
 from functools import partial
 from types import SimpleNamespace
@@ -271,8 +272,9 @@ async def test_resident_rearm_waits_for_tail_with_repeated_cancellation(monkeypa
             assert not ticket.pending and ticket._tail is None
             finished.set()
             await _join(work[:1])
-            for _ in range(300):
-                if old_marker() is None:
+            deadline = time.monotonic() + 5  # by the clock: on Windows with Python 3.12 a nap can end at once
+            while old_marker() is not None:
+                if time.monotonic() > deadline:
                     break
                 await asyncio.sleep(0.01)
             assert old_marker() is None and work[0].done()

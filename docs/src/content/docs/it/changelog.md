@@ -16,6 +16,113 @@ Cosa arriva dopo è nella [roadmap](../roadmap/): un rifiuto esplicito dalla mod
 strumenti MCP mascherati prima che Claude Code li legga, un installer firmato per Windows, i tuoi
 modelli dei nomi, altri agenti, e la documentazione in altre lingue.
 
+## 0.19.2 (2026-12-22)
+
+Latet 0.19.2 porta le correzioni messe da parte mentre si preparavano la 0.19.0 e la 0.19.1. Con la
+modalità dati rigorosa, un numero con migliaia di decimali in ciò che un agente legge non blocca più
+Latet per secondi. Una modifica delle tue regole di campo o dei tuoi criteri che riduceva la
+protezione data dal `latet.yaml` di un repository, spostando le tue regole in un repository che
+imposta `redact` per il loro tipo o mettendo fuori uso una regola del file per segreti o indirizzi,
+si applicava senza chiedere: ora attende la tua approvazione. Una modifica delle tue regole di campo
+fatta con un comando, come la fa un agente, ora viene valutata in ogni repository che Latet ricorda,
+non solo in quelli che una conversazione ha raggiunto dall'avvio del daemon. Aggiungere regole di
+campo sopra una lista lunga, o ordinarla, non attende più l'approvazione quando non maschera meno
+nessun campo, mentre una modifica che sposta molte regole oltre molte altre la attende ancora senza
+essere confrontata. Su un server ogni marcatura di un valore restituito ora viene scritta una volta
+sola, non più due; le tabelle restano uguali, e le istanze si sostituiscono una alla volta
+([Gestione del server](../concepts/server-operations/#aggiornare-e-aggiungere-istanze)).
+
+- **Un numero con migliaia di decimali non blocca più Latet.** Con la modalità dati rigorosa, un
+  numero con migliaia di decimali in ciò che un agente legge, come una pagina, un file o la risposta
+  di uno strumento, bloccava Latet per secondi e occupava centinaia di MB mentre si preparava a
+  controllare i valori fittizi rimasti nelle risposte della conversazione. Un numero di 16.000
+  decimali richiedeva 7,1 s e 500 MB, e ora richiede circa 20 ms e meno di 1 MB. Con un numero di
+  3.000 decimali nella conversazione, una parte di una risposta piena di numeri richiedeva fino a 25
+  volte il tempo per essere controllata, e ora richiede circa quanto senza quel numero; un ripristino
+  controllato dell'API per le applicazioni con quel numero nello `shown` del ripristino richiedeva
+  230 ms, e ora circa 8 ms. Le risposte vengono controllate come prima, e vengono segnalati gli
+  stessi punti. Nessun valore è uscito in chiaro per questo: cambiano solo il tempo e la memoria.
+- **Una modifica che sposta le tue regole di campo in un repository che imposta `redact` per il loro
+  tipo attende l'approvazione.** In un repository il cui `latet.yaml` imposta un tipo su `redact` e
+  ha una regola di campo propria, un campo segue la più severa tra la tua regola e quella del file,
+  la tua quando sono ugualmente severe. Una modifica che spostava una tua regola di quel tipo sotto
+  un'altra tua regola con un criterio meno severo, come `*` sopra la tua regola `iban` di tipo
+  `IBAN` dove il file imposta `IBAN` su `redact` e ha una propria regola `iban`, trasformava
+  `[REDACTED:IBAN]` in un valore fittizio in quel repository, e si applicava senza chiedere: le tue
+  regole venivano confrontate come un'unica lista con quelle del file, la cui regola con lo stesso
+  nome nascondeva la tua. Ora le tue regole vengono confrontate separatamente da quelle del file, e
+  una modifica così attende la tua approvazione, con il motivo `field rules: changed or removed`
+  per quel progetto. Nessun valore è uscito in chiaro: il valore restava mascherato, come valore
+  fittizio invece di `[REDACTED:IBAN]`. Dove una regola del file mantiene il campo ugualmente
+  severo, la modifica attende comunque l'approvazione, anche se lì non riduce nulla. Anche le
+  regole proprie del file vengono confrontate separatamente dalle tue: dove le tue impostazioni per
+  quel progetto impostano `IBAN` su `allow`, il che mette da parte la regola `iban` di tipo `IBAN`
+  del file così che si applichi la sua regola `*` che rende segreti i valori, una modifica che non
+  impostava più `IBAN` su `allow` rendeva il valore un semplice valore fittizio invece di un
+  segreto, e si applicava senza chiedere dove avevi una tua regola `*`. Ora attende anch'essa
+  l'approvazione.
+- **Aggiungere regole di campo sopra una lista lunga, o ordinarla, non attende più l'approvazione
+  quando non maschera meno nessun campo.** Dalla 0.19.0 una modifica che mette le regole di campo in
+  un altro ordine viene confrontata coppia per coppia: ogni regola messa sopra un'altra che può
+  nominare lo stesso campo. Fino alla 0.19.1 contava come coppia ogni regola messa sopra un'altra,
+  che le due potessero nominare lo stesso campo o no, e oltre 20.000 coppie la modifica attendeva la
+  tua approvazione senza essere confrontata: aggiungere 41 regole sopra una lista di 500, o 11 sopra
+  una lista di 2.000, ordinare 500 regole per nome, o capovolgere una lista di più di 200 regole che
+  mascherano, attendeva l'approvazione con il motivo `field rules: changed or removed` anche se non
+  mascherava meno nessun campo. Ora contano solo le regole che possono nominare lo stesso campo, e
+  una modifica così si applica subito, anche una lista capovolta fino a circa 450 regole. Una regola
+  aggiunta sopra di esse che maschera meno un campo, come `*` con `mask: false`, attende ancora
+  l'approvazione. Una modifica che sposta molte regole oltre molte altre, come una lista di 2.000
+  regole che mascherano, ordinata per nome, o di circa 450 o più capovolta, attende ancora
+  l'approvazione senza essere confrontata. Una lista capovolta di regole che lasciano i valori in
+  chiaro (`mask: false`) si applica come prima fino a circa 6.300 regole; una più lunga ora attende
+  subito l'approvazione, mentre prima si applicava dopo fino a più di un secondo di confronto (1,2 s
+  per 60.000 regole, ora circa 25 ms).
+- **Un server scrive una volta sola la marcatura di ogni valore restituito.** Su un server, scrivere
+  in PostgreSQL le marcature dei 200 nuovi valori restituiti in una risposta richiede circa 25 ms,
+  circa 6 ms in meno di prima sullo stesso computer (31 ms): ogni marcatura veniva scritta e poi
+  riscritta con il numero con cui le altre istanze la leggono, e ora viene scritta una volta sola,
+  con quel numero. Le altre istanze leggono le marcature come prima.
+- **Una modifica delle tue regole di campo o dei tuoi criteri che mette fuori uso una regola di un
+  repository per segreti o indirizzi attende l'approvazione.** In un repository il cui `latet.yaml`
+  ha regole di campo proprie, un campo segue la più severa tra la tua regola e quella del file, la
+  tua quando sono ugualmente severe. Una tua regola ugualmente severa o più severa prendeva il campo
+  alla regola del file, e la modifica si applicava senza chiedere, anche dove la regola del file
+  rende segreti i valori e la tua no, o è di tipo `EMAIL` e la tua di un altro tipo. Dove il file dà
+  a `customer.*` il tipo `EMAIL` e tu aggiungi `*notes` di tipo `CUSTOMER`, entrambi mascherati, il
+  campo `customer.notes` seguiva la tua regola: il suo valore restava mascherato, come valore
+  fittizio di un altro tipo, ma il dominio di un indirizzo al suo interno, che una regola di tipo
+  `EMAIL` maschera anche ovunque compaia altrove, restava in chiaro nel resto del testo con il
+  profilo `secrets`, che non trova indirizzi da sé. Lo stesso valeva per una tua regola che lasciava
+  `*.email` in chiaro resa segreta, che poi superava la regola `email` di tipo `EMAIL` del file, e
+  per un tuo criterio reso più severo così che una regola del file superava una tua regola che rende
+  segreti i valori. Una modifica così ora attende la tua approvazione, con il motivo
+  `field rules: changed or removed` per quel progetto. Dove Latet non può sapere se le due regole si
+  applicano a uno stesso campo, come con due nomi con un asterisco, la modifica attende comunque
+  l'approvazione, come una che sposta moltissime tue regole oltre tali regole del file.
+- **Una modifica delle tue regole di campo fatta con un comando viene valutata in ogni repository
+  che Latet ricorda.** Una modifica delle sole tue regole di campo, fatta con `latet config` o
+  `latet reload`, i comandi che usa un agente, veniva valutata solo nei repository che una
+  conversazione aveva raggiunto dall'avvio del daemon, non negli altri repository con un
+  `latet.yaml` proprio che Latet ricorda. Dove riduceva la protezione solo in uno di questi, si
+  applicava senza chiedere, e quel repository la seguiva appena una conversazione lo raggiungeva.
+  Così andava per una modifica che sposta le tue regole di campo in un repository che imposta
+  `redact` per il loro tipo, o che mette fuori uso una regola di un repository per segreti o
+  indirizzi (entrambe sopra), e, dalla 0.19.0, per una tua regola lasciata senza tipo, come `acct`
+  di tipo `IBAN` in un repository il cui `latet.yaml` imposta `IBAN` su `redact`, dove il valore
+  diventava un valore fittizio invece di `[REDACTED:IBAN]`. Ora una modifica così viene valutata in
+  ogni repository che Latet ricorda, e attende la tua approvazione come quando la salvi nella
+  dashboard; un avvio che la trova in `config.yaml` la valuta anche lì. Finché uno di quei
+  repository non può essere letto, `latet reload` non cambia nulla e lo segnala, come per una
+  modifica dei tuoi criteri.
+- **Aggiornamento.** Su un server le tabelle restano uguali: sostituisci le istanze una alla volta.
+  Finché un'istanza della 0.19.0 o della 0.19.1 è ancora attiva accanto a una di questa versione, le
+  due possono marcare lo stesso valore restituito nello stesso momento, e PostgreSQL interrompe
+  allora una delle due scritture dopo circa un secondo (il suo `deadlock_timeout`). Dove interrompe
+  quella di questa versione, la marcatura viene ritentata una volta e la risposta torna con circa un
+  secondo di ritardo; dove interrompe quella dell'istanza più vecchia, quell'istanza rifiuta la sua
+  risposta (503). Quando tutte le istanze usano questa versione, questo non accade più.
+
 ## 0.19.1 (2026-12-21)
 
 Latet 0.19.1 rende più veloce la lettura aggiunta dalla 0.19.0, con cui Latet cerca in ogni

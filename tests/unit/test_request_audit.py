@@ -3262,8 +3262,9 @@ async def test_callback_fault_keeps_same_request_owner_until_native_terminal(
     task = asyncio.create_task(app(_status_asgi_scope(dashboard), _status_receive, send))
     future = work = None
     try:
-        for _ in range(500):
-            if injected:
+        deadline = time.monotonic() + 8  # by the clock: on Windows with Python 3.12 a nap can end at once
+        while not injected:
+            if time.monotonic() > deadline:
                 break
             await asyncio.sleep(0.01)
         assert len(injected) == 1
@@ -6121,11 +6122,11 @@ def _sweep_population(audit_space, count=4):
 
 
 async def _wait_sweep_disposed(spaces):
-    for _ in range(500):
-        if spaces._status_sweep is None or spaces._status_sweep() is None:
-            return
+    deadline = time.monotonic() + 8  # by the clock: on Windows with Python 3.12 a nap can end at once
+    while not (spaces._status_sweep is None or spaces._status_sweep() is None):
+        if time.monotonic() > deadline:
+            raise AssertionError("owned sweep did not dispose")
         await asyncio.sleep(0.005)
-    raise AssertionError("owned sweep did not dispose")
 
 
 async def test_one_real_check_sweeps_four_fast_identities_without_another_beat(audit_space, monkeypatch):
@@ -6256,8 +6257,9 @@ async def test_terminal_handle_retains_sweep_charge_context_and_closed_base(audi
     try:
         spaces.kick_status()
         marker.reset(token)
-        for _ in range(500):
-            if retained and retained[0]._callback._stopped:
+        deadline = time.monotonic() + 8  # by the clock: on Windows with Python 3.12 a nap can end at once
+        while not (retained and retained[0]._callback._stopped):
+            if time.monotonic() > deadline:
                 break
             await asyncio.sleep(0.005)
         assert len(retained) == 1 and retained[0]._callback._stopped and calls

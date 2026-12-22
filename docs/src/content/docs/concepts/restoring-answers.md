@@ -262,6 +262,16 @@ A phone number or a card number that a tool's output writes as a whole number wi
 (`3389140233.0`) or with a minus is masked as its fake's digits written the same way; a call that
 copies it leaves the tool the fake, reported `ambiguous`.
 
+An amount whose value is a whole number of 4 digits comes back to the tool with the decimals the
+model wrote: `4500.0` for `4500.00` where the model wrote `2145.1`, but `4500` where its fake has
+only zeros after the point (`7613.00`) and the model wrote `7613`. An agent that sends the call back
+to the model with `4500`, as it got it or because JavaScript's `JSON.stringify` writes `4500.0` as
+`4500`, sends a whole number of 4 digits, which is masked only in the conversation that was shown
+it: in a new conversation, or once the agent no longer sends the tool's output, such as after a
+compaction, it leaves in clear ([what stays in clear](../production-data/#what-stays-in-clear)).
+Claude Code, which sends the call back as the model wrote it, is not affected, and neither is an
+amount of 5 digits or more.
+
 **In Claude Code.** The plugin's hook writes each number the daemon puts back in the tool's input,
 and denies the call where it does not read back as the same number. Claude Code keeps the call in
 the conversation as the model wrote it, and sends that back to the model, never the number the tool

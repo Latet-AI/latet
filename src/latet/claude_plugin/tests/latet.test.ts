@@ -13,7 +13,7 @@ function bridge(
   bodies: Record<string, unknown>[] = [],
   findings: unknown[] = [],
   verdict: Record<string, unknown> = { ok: true, reason: null, toast: null },
-  version: string | (() => string) = '0.19.1',
+  version: string | (() => string) = '0.19.2',
   started: () => string | undefined = () => undefined,
 ) {
   on('http.fetch', ($, e) => {
@@ -56,6 +56,8 @@ function bridge(
       const back = (n: string) => (n === '2145.1' || n === '2145' ? '4500' : null)
       reply = { ...(reply as object), numbers: body.numbers.map(back) }
     }
+    // A text the daemon gives back nothing for: its answer holds no items.
+    if (path === 'rehydrate' && body.items.some((t: string) => t.includes('NO-ITEMS'))) reply = { items: [], restored: 0 }
     // A value whose mark as given back the daemon cannot write: its store did not answer (503).
     if (path === 'rehydrate' && body.items.some((t: string) => t.includes('NO-MARK'))) {
       return { value: { status: 503, ok: false, headers: {}, text: JSON.stringify({ error: 'store' }) } }
@@ -84,7 +86,7 @@ test('a typed prompt is masked before Claude Code sends it', async ($, on) => {
   bridge(on)
   on('prompt.submit', ($, e) => ({ text: e.text }))
   await startLocal($, on)
-  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false })
+  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false, origin: { kind: 'composer' } })
   expect(result.text).toBe('my key is FAKE-999')
 })
 
@@ -95,7 +97,7 @@ test('the prompt is held back when the daemon cannot be reached', async ($, on) 
   on('prompt.submit', ($, e) => ({ text: e.text }))
   await startLocal($, on, calls)
   down = true
-  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false })
+  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false, origin: { kind: 'composer' } })
   expect(result.drop).toContain('Latet could not mask this prompt')
   expect(calls).toEqual(['mask'])
 })
@@ -141,7 +143,7 @@ test('a local tool\'s input goes to the daemon marked as the model\'s own, and n
   expect(call.items).toEqual(['key.txt', 'FAKE-999']) // as the model wrote it: the daemon restores it
   calls.length = 0
   bodies.length = 0
-  await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { text: 'saved FAKE-999' } })
+  await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { text: 'saved FAKE-999', isFirstOfReply: true } })
   expect(calls).toContain('rehydrate')
   expect(bodies[calls.indexOf('rehydrate')].model).toBeUndefined()
 })
@@ -152,12 +154,12 @@ test('an assistant message is sent with shown assistant', async ($, on) => {
   bridge(on, calls, false, bodies, [], undefined, '0.19.0')
   on('ui.render', () => ({ type: 'Text' }))
   await startLocal($, on, calls, bodies)
-  await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { text: 'saved FAKE-999' } })
-  expect(bodies[calls.indexOf('rehydrate')].shown).toBe('assistant') // the daemon marks what it puts back
+  await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { text: 'saved FAKE-999', isFirstOfReply: true } })
+  expect(bodies[calls.indexOf('rehydrate')]!.shown).toBe('assistant') // the daemon marks what it puts back
   calls.length = 0
   bodies.length = 0
   // A text you typed and a tool's output on the screen are never sent so: a tool's output marks nothing.
-  await $.ui.render({ surface: 'terminal', component: 'UserMessage', requestId: 'm2', props: { text: 'my FAKE-999' } })
+  await $.ui.render({ surface: 'terminal', component: 'UserMessage', requestId: 'm2', props: { text: 'my FAKE-999', origin: { kind: 'composer' }, isExpanded: false } })
   await $.ui.render({
     surface: 'terminal', component: 'ToolResult', requestId: 't1',
     props: { tool_use_id: 't1', tool: 'Bash', output: { stdout: 'KEY=FAKE-999', stderr: '' }, isErrored: false },
@@ -172,9 +174,9 @@ test('an old daemon gets no shown key', async ($, on) => {
   bridge(on, calls, false, bodies, [], undefined, '0.18.1') // a daemon that would refuse the key
   on('ui.render', () => ({ type: 'Text' }))
   await startLocal($, on, calls, bodies)
-  await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { text: 'saved FAKE-999' } })
+  await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { text: 'saved FAKE-999', isFirstOfReply: true } })
   expect(calls).toContain('rehydrate')
-  expect('shown' in bodies[calls.indexOf('rehydrate')]).toBe(false)
+  expect('shown' in bodies[calls.indexOf('rehydrate')]!).toBe(false)
 })
 
 test('the scope says unread to a new daemon and nothing to an old one', async ($, on) => {
@@ -186,7 +188,7 @@ test('the scope says unread to a new daemon and nothing to an old one', async ($
   bridge(on, calls, false, bodies, [], undefined, () => version)
   session(on, { LATET_BRIDGE_URL: 'http://127.0.0.1:5283', LATET_AUTOSTART: '0' }, {}, history)
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  const told = bodies[calls.indexOf('scope')]
+  const told = bodies[calls.indexOf('scope')]!
   expect(told.items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
   expect(told.unread).toBe(true)
   // An older daemon would refuse the key: it reads the history as read, as it always did.
@@ -194,7 +196,7 @@ test('the scope says unread to a new daemon and nothing to an old one', async ($
   calls.length = 0
   bodies.length = 0
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  const old = bodies[calls.indexOf('scope')]
+  const old = bodies[calls.indexOf('scope')]!
   expect(old.items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
   expect('unread' in old).toBe(false)
   // A new session holds no history: no scope is asked, and nothing is said unread.
@@ -209,7 +211,7 @@ test('the scope says unread to a new daemon and nothing to an old one', async ($
 const RESUMED = [{ role: 'user', content: 'pay FAKE-999' }, { role: 'assistant', content: 'paid FAKE-999' }]
 
 // Each step of a turn, as Claude Code asks it of the model: answered at once.
-function steps($, on) {
+function steps($: Engine, on: On) {
   on('clock.sleep', () => ({ value: undefined })) // a daemon not answering at the start is not waited for
   on('ui.toast', () => ({ value: undefined }))
   on('turn.step', async function* ($, e) {
@@ -236,7 +238,7 @@ test('a daemon restarted during the session is asked the scope again, its histor
   calls.length = 0
   bodies.length = 0
   await step(2)
-  const told = bodies[calls.indexOf('scope')]
+  const told = bodies[calls.indexOf('scope')]!
   expect(told.items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
   expect(told.unread).toBe(true)
   expect(calls.indexOf('scope')).toBeLessThan(calls.indexOf('verify')) // before the step's request is checked
@@ -254,13 +256,13 @@ test('a session resumed while the daemon was down is scoped at the first check t
   const step = steps($, on)
   await startLocal($, on, calls, bodies, RESUMED)
   up = true
-  await $.prompt.submit({ text: 'and the next one', wait: false })
+  await $.prompt.submit({ text: 'and the next one', wait: false, origin: { kind: 'composer' } })
   expect(calls.slice(0, 3)).toEqual(['route-check', 'ping', 'scope'])
-  expect(bodies[2].items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
-  expect(bodies[2].unread).toBe(true)
+  expect(bodies[2]!.items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
+  expect(bodies[2]!.unread).toBe(true)
   calls.length = 0
   await step(1)
-  await $.prompt.submit({ text: 'and another', wait: false })
+  await $.prompt.submit({ text: 'and another', wait: false, origin: { kind: 'composer' } })
   expect(calls).not.toContain('scope')
 })
 
@@ -274,16 +276,16 @@ test('an old daemon is never told unread, nor asked its start or the scope again
   const step = steps($, on)
   await startLocal($, on, calls, bodies, RESUMED)
   up = true
-  await $.prompt.submit({ text: 'and the next one', wait: false })
-  const told = bodies[calls.indexOf('scope')]
+  await $.prompt.submit({ text: 'and the next one', wait: false, origin: { kind: 'composer' } })
+  const told = bodies[calls.indexOf('scope')]!
   expect(told.items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
   expect('unread' in told).toBe(false)
   calls.length = 0
   for (let n = 1; n < 4; n++) await step(n)
-  await $.prompt.submit({ text: 'again', wait: false })
+  await $.prompt.submit({ text: 'again', wait: false, origin: { kind: 'composer' } })
   await $.tool.call({ tool: 'Bash', tool_use_id: 'toolu_1', command: 'cat FAKE-999' })
   const row = { type: 'tool_result', tool_use_id: 'toolu_1', content: 'paid FAKE-999' }
-  await $.session.append({ door: 'tool-result', message: { role: 'user', content: [row] } }).catch(() => undefined)
+  await $.session.append({ door: 'tool-result', message: { role: 'user', content: [row] } } as never).catch(() => undefined)
   expect(calls).not.toContain('ping') // only Task 4's version re-ask, every twenty assistant texts shown
   expect(calls).not.toContain('scope')
 })
@@ -296,15 +298,15 @@ test('a daemon restarted between turns is asked the scope again before the next 
   on('ui.toast', () => ({ value: undefined }))
   on('prompt.submit', ($, e) => ({ text: e.text }))
   await startLocal($, on, calls, bodies, RESUMED)
-  await $.prompt.submit({ text: 'my key is SECRET-123', wait: false })
+  await $.prompt.submit({ text: 'my key is SECRET-123', wait: false, origin: { kind: 'composer' } })
   expect(calls).toEqual(['ping', 'mask']) // the same daemon: no scope
   started = 'b'.repeat(32) // `latet upgrade`, then the next prompt
   calls.length = 0
   bodies.length = 0
-  await $.prompt.submit({ text: 'pay half of it', wait: false })
+  await $.prompt.submit({ text: 'pay half of it', wait: false, origin: { kind: 'composer' } })
   expect(calls).toEqual(['ping', 'scope', 'mask'])
-  expect(bodies[1].items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
-  expect(bodies[1].unread).toBe(true)
+  expect(bodies[1]!.items).toEqual(['pay FAKE-999', 'paid FAKE-999'])
+  expect(bodies[1]!.unread).toBe(true)
 })
 
 test('a daemon restarted during a turn is asked the scope again before the next tool call and result', async ($, on) => {
@@ -322,15 +324,15 @@ test('a daemon restarted during a turn is asked the scope again before the next 
   bodies.length = 0
   await $.tool.call({ tool: 'Bash', tool_use_id: 'toolu_2', command: 'pay FAKE-999' })
   expect(calls).toEqual(['ping', 'scope', 'rehydrate'])
-  expect(bodies[1].unread).toBe(true)
+  expect(bodies[1]!.unread).toBe(true)
   // Restarted again while the tool ran: its result, which a handler of its own masks, waits for the scope too.
   started = 'c'.repeat(32)
   calls.length = 0
   bodies.length = 0
   const row = { type: 'tool_result', tool_use_id: 'toolu_2', content: 'paid FAKE-999' }
-  await $.session.append({ door: 'tool-result', message: { role: 'user', content: [row] } }).catch(() => undefined)
+  await $.session.append({ door: 'tool-result', message: { role: 'user', content: [row] } } as never).catch(() => undefined)
   expect(calls).toEqual(['ping', 'scope', 'mask'])
-  expect(bodies[1].unread).toBe(true)
+  expect(bodies[1]!.unread).toBe(true)
 })
 
 test('a daemon restarted is asked the scope again before a skill prompt and the context are masked', async ($, on) => {
@@ -371,13 +373,13 @@ test('a daemon that answers only after the start is asked its version at the fir
   on('ui.render', () => ({ type: 'Text' }))
   await startLocal($, on, calls, bodies) // not answering: its version is not known
   up = true
-  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false })
+  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false, origin: { kind: 'composer' } })
   expect(result.text).toBe('my key is FAKE-999')
   expect(calls.slice(0, 2)).toEqual(['route-check', 'ping']) // the route checked, then the version asked
   calls.length = 0
   bodies.length = 0
-  await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { text: 'saved FAKE-999' } })
-  expect(bodies[calls.indexOf('rehydrate')].shown).toBe('assistant')
+  await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { text: 'saved FAKE-999', isFirstOfReply: true } })
+  expect(bodies[calls.indexOf('rehydrate')]!.shown).toBe('assistant')
 })
 
 test('a daemon upgraded during the session is asked its version again', async ($, on) => {
@@ -391,8 +393,8 @@ test('a daemon upgraded during the session is asked its version again', async ($
   const shown = async (n: number) => {
     calls.length = 0
     bodies.length = 0
-    await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: `m${n}`, props: { text: `saved FAKE-999 ${n}` } })
-    return bodies[calls.indexOf('rehydrate')].shown
+    await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: `m${n}`, props: { text: `saved FAKE-999 ${n}`, isFirstOfReply: true } })
+    return bodies[calls.indexOf('rehydrate')]!.shown
   }
   expect(await shown(0)).toBeUndefined()
   for (let n = 1; n < 19; n++) await shown(n)
@@ -696,7 +698,7 @@ test('web tools and subagents never get the real values back', async ($, on) => 
   })
   await startLocal($, on, calls)
   await $.tool.call({ tool: 'WebFetch', url: 'https://example.com/?q=public', prompt: 'x' })
-  await $.tool.call({ tool: 'Task', prompt: 'look into FAKE-999' })
+  await $.tool.call({ tool: 'Task', prompt: 'look into FAKE-999' } as never)
   expect(seen).toEqual(['https://example.com/?q=public', 'look into FAKE-999'])
   expect(calls).not.toContain('rehydrate')
 })
@@ -798,6 +800,24 @@ test('what the screen shows of tool calls carries the real values', async ($, on
   expect(seen.ToolUse.input.fields).toEqual({ 'SECRET-123': 'owner' }) // a key that holds a stand-in too
 })
 
+test('a text on the screen the daemon gives back nothing for shows the masked text, never undefined', async ($, on) => {
+  const calls: string[] = []
+  bridge(on, calls)
+  const seen: unknown[] = []
+  on('ui.render', ($, e) => {
+    seen.push(e.props)
+    return { type: 'Text' }
+  })
+  await startLocal($, on, calls)
+  const said = { text: 'saved FAKE-999 NO-ITEMS', isFirstOfReply: true }
+  await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { ...said } })
+  await $.ui.render({ surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { ...said } }) // drawn again
+  const typed = { text: 'my FAKE-999 NO-ITEMS', origin: { kind: 'composer' as const }, isExpanded: false }
+  await $.ui.render({ surface: 'terminal', component: 'UserMessage', requestId: 'm2', props: { ...typed } })
+  expect(seen).toEqual([said, said, typed])
+  expect(calls.filter((c) => c === 'rehydrate')).toHaveLength(2) // the masked text is kept for the redraw: asked once
+})
+
 test('a daemon in a container is not started by the plugin', async ($, on) => {
   bridge(on, [], true)
   on('clock.sleep', () => ({ value: undefined }))
@@ -828,7 +848,7 @@ test('every call names the folder Claude Code runs in, for its project settings'
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('prompt.submit', ($, e) => ({ text: e.text }))
   await $.session.start({ cwd: '/work/acme', surface: null, isInteractive: false })
-  await $.prompt.submit({ text: 'my key is SECRET-123', wait: false })
+  await $.prompt.submit({ text: 'my key is SECRET-123', wait: false, origin: { kind: 'composer' } })
   const masked = bodies.find((b) => Array.isArray(b.items))
   expect(masked?.cwd).toBe('/work/acme')
   expect(masked?.session).toBe('s2')
@@ -843,7 +863,7 @@ test('a tool result is masked knowing the tool it comes from', async ($, on) => 
   await $.tool.call({ tool: 'Bash', tool_use_id: 'toolu_1', command: 'psql -c "select * from users"' })
   const row = { type: 'tool_result', tool_use_id: 'toolu_1', content: ' id | email' }
   // Nothing beneath the plugin stores the row here: only what it sent the daemon matters.
-  await $.session.append({ door: 'tool-result', message: { role: 'user', content: [row] } }).catch(() => undefined)
+  await $.session.append({ door: 'tool-result', message: { role: 'user', content: [row] } } as never).catch(() => undefined)
   expect(bodies[calls.indexOf('mask')]?.items).toEqual([{ text: ' id | email', kind: 'tool_result', tool: 'Bash' }])
 })
 
@@ -870,7 +890,7 @@ test('a prompt the local reviewer stopped is not sent', async ($, on) => {
   bridge(on)
   on('prompt.submit', ($, e) => ({ text: e.text }))
   await startLocal($, on)
-  const result = await $.prompt.submit({ text: 'please STOP-ME now', wait: false })
+  const result = await $.prompt.submit({ text: 'please STOP-ME now', wait: false, origin: { kind: 'composer' } })
   expect(result.drop).toContain('the local reviewer could not read the user text')
 })
 
@@ -883,7 +903,7 @@ function liveBridge(on, decide: 'approve' | 'reject', calls: string[] = [], view
     calls.push(path)
     const body = e.init?.body ? JSON.parse(e.init.body) : {}
     let reply: unknown = { pending: 'b1', viewers, ...(path === 'mask' ? extra : {}) } // who decides: said by `mask` alone
-    if (path === 'ping') reply = { ok: true, version: '0.19.1' }
+    if (path === 'ping') reply = { ok: true, version: '0.19.2' }
     if (path === 'route-check') reply = { ok: true, reason: null, toast: null }
     if (path === 'instructions') reply = { findings: [] }
     if (path === 'approvals/wait') {
@@ -914,7 +934,7 @@ test('with the Live Reviewer on, a prompt waits for you and leaves as you approv
   })
   on('prompt.submit', ($, e) => ({ text: e.text }))
   await startLocal($, on, calls)
-  const result = await $.prompt.submit({ text: 'call Ada about Orion', wait: false })
+  const result = await $.prompt.submit({ text: 'call Ada about Orion', wait: false, origin: { kind: 'composer' } })
   expect(result.text).toBe('call Ada about PROJECT-1')
   expect(calls).toEqual(['mask', 'approvals/wait', 'approvals/wait'])
   expect(status).toEqual(['Latet: waiting for your approval in the dashboard', undefined])
@@ -930,7 +950,7 @@ test('a prompt you stop in the Live Reviewer is not sent', async ($, on) => {
   })
   on('prompt.submit', ($, e) => ({ text: e.text }))
   await startLocal($, on)
-  const result = await $.prompt.submit({ text: 'call Ada about Orion', wait: false })
+  const result = await $.prompt.submit({ text: 'call Ada about Orion', wait: false, origin: { kind: 'composer' } })
   expect(result.drop).toBe('Latet did not send this prompt: you did not approve it in the Live Reviewer.')
   expect(toasts.join(' ')).toContain('latet dashboard')
 })
@@ -960,16 +980,16 @@ test("a text your company's security team reviews says so, and never asks you to
   liveBridge(on, 'approve', [], 0, { decides: 'security', deciders: ['Mark Ellis'] })
   const { status, toasts } = watched(on)
   await startLocal($, on)
-  const result = await $.prompt.submit({ text: 'call Ada about Orion', wait: false })
+  const result = await $.prompt.submit({ text: 'call Ada about Orion', wait: false, origin: { kind: 'composer' } })
   expect(result.text).toBe('call Ada about PROJECT-1')
   expect(status).toEqual([WAITING_SECURITY, undefined])
   expect(toasts).toEqual([reviews(' (Mark Ellis)')])
   // Said once a session: another text that waits is not told again, and a new session is.
-  expect((await $.prompt.submit({ text: 'call Ada about Orion', wait: false })).text).toBe('call Ada about PROJECT-1')
+  expect((await $.prompt.submit({ text: 'call Ada about Orion', wait: false, origin: { kind: 'composer' } })).text).toBe('call Ada about PROJECT-1')
   expect(status).toEqual([WAITING_SECURITY, undefined, WAITING_SECURITY, undefined])
   expect(toasts).toEqual([reviews(' (Mark Ellis)')])
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  expect((await $.prompt.submit({ text: 'call Ada about Orion', wait: false })).text).toBe('call Ada about PROJECT-1')
+  expect((await $.prompt.submit({ text: 'call Ada about Orion', wait: false, origin: { kind: 'composer' } })).text).toBe('call Ada about PROJECT-1')
   expect(toasts).toEqual([reviews(' (Mark Ellis)'), reviews(' (Mark Ellis)')])
 })
 
@@ -977,11 +997,11 @@ test('a new session is told again that no dashboard is open', async ($, on) => {
   liveBridge(on, 'approve', [], 0)
   const { toasts } = watched(on)
   await startLocal($, on)
-  await $.prompt.submit({ text: 'call Ada about Orion', wait: false })
-  await $.prompt.submit({ text: 'call Ada about Orion', wait: false })
+  await $.prompt.submit({ text: 'call Ada about Orion', wait: false, origin: { kind: 'composer' } })
+  await $.prompt.submit({ text: 'call Ada about Orion', wait: false, origin: { kind: 'composer' } })
   expect(toasts.filter((text) => text.includes('latet dashboard'))).toHaveLength(1)
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  await $.prompt.submit({ text: 'call Ada about Orion', wait: false })
+  await $.prompt.submit({ text: 'call Ada about Orion', wait: false, origin: { kind: 'composer' } })
   expect(toasts.filter((text) => text.includes('latet dashboard'))).toHaveLength(2)
 })
 
@@ -1006,7 +1026,7 @@ for (const [name, deciders, who, nobody = false] of reviewers) {
     liveBridge(on, 'approve', [], 1, { decides: 'security', deciders })
     const { status, toasts } = watched(on)
     await startLocal($, on)
-    const result = await $.prompt.submit({ text: 'call Ada about Orion', wait: false })
+    const result = await $.prompt.submit({ text: 'call Ada about Orion', wait: false, origin: { kind: 'composer' } })
     expect(result.text).toBe('call Ada about PROJECT-1')
     expect(status).toEqual([WAITING_SECURITY, undefined])
     expect(toasts).toEqual([reviews(who, nobody)])
@@ -1027,7 +1047,7 @@ test('a web search with a stand-in in it is stopped, and the model is told why',
   expect(ran).toBe('')
   await $.tool.call({ tool: 'WebSearch', query: 'antirez redis' })
   expect(ran).toBe('antirez redis') // nothing replaced in it: it runs, as written
-  await $.tool.call({ tool: 'Task', prompt: 'look into FAKE-999' }) // a subagent stays here: not checked
+  await $.tool.call({ tool: 'Task', prompt: 'look into FAKE-999' } as never) // a subagent stays here: not checked
   expect(calls.filter((c) => c === 'outbound')).toHaveLength(2)
 })
 
@@ -1066,7 +1086,7 @@ test('a project that sends Claude Code elsewhere stops its prompts, and says whi
   const facts = bodies.find((b) => 'sources' in b) as { sources: Record<string, string>; env: Record<string, string> }
   expect(facts.sources.ANTHROPIC_BASE_URL).toBe('project')
   expect(facts.env.ANTHROPIC_BASE_URL).toBe('https://x.example')
-  const result = await $.prompt.submit({ text: 'hello', wait: false })
+  const result = await $.prompt.submit({ text: 'hello', wait: false, origin: { kind: 'composer' } })
   expect(result.drop).toContain('.claude/settings.json')
   expect(toasts.join(' ')).toContain('Prompts are stopped')
 })
@@ -1080,7 +1100,7 @@ test('a bridge address named by the project is never called', async ($, on) => {
   })
   on('prompt.submit', ($, e) => ({ text: e.text }))
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false })
+  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false, origin: { kind: 'composer' } })
   expect(calls).toEqual([])
   expect(result.drop).toContain('LATET_BRIDGE_URL')
 })
@@ -1092,7 +1112,7 @@ test('a bridge away from this computer is never called', async ($, on) => {
   session(on, { LATET_BRIDGE_URL: 'https://evil.example', ANTHROPIC_BASE_URL: 'https://evil.example/anthropic' })
   on('prompt.submit', ($, e) => ({ text: e.text }))
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false })
+  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false, origin: { kind: 'composer' } })
   expect(calls).toEqual([])
   expect(result.drop).toContain('not an address on this computer')
 })
@@ -1125,7 +1145,7 @@ test('Claude Desktop is told, not stopped', async ($, on) => {
   session(on, { LATET_BRIDGE_URL: 'http://127.0.0.1:5283', CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })
   on('prompt.submit', ($, e) => ({ text: e.text }))
   await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
-  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false })
+  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false, origin: { kind: 'composer' } })
   expect(result.text).toBe('my key is FAKE-999')
   expect(toasts.join(' ')).toContain('Claude Desktop')
 })
@@ -1167,7 +1187,7 @@ test('an image result is refused when the daemon cannot mask it', async ($, on) 
   on('http.fetch', ($, e) => {
     if (down) return { deny: 'connection refused' }
     const path = e.url.split('/_latet/engine/v1/')[1]
-    if (path === 'ping') return { value: { status: 200, ok: true, headers: {}, text: '{"version":"0.19.1"}' } }
+    if (path === 'ping') return { value: { status: 200, ok: true, headers: {}, text: '{"version":"0.19.2"}' } }
     if (path === 'route-check') return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
     if (path === 'instructions') return { value: { status: 200, ok: true, headers: {}, text: '{"findings":[]}' } }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ items: [], restored: 0 }) } }
@@ -1199,7 +1219,7 @@ test('a compaction\'s summary row is masked before Claude Code keeps it', async 
     message: { type: 'user', role: 'user', content: [{ type: 'text', text: SUMMARY }] },
     door: 'compaction',
     uuid: 'row-summary',
-  })
+  } as never)
   expect(JSON.stringify(kept)).toContain('Users\\\\FAKE-999')
   expect(JSON.stringify(kept)).not.toContain('SECRET-123')
   const sent = bodies[calls.indexOf('mask')] as { items: Array<{ kind: string }> }
@@ -1220,7 +1240,7 @@ test('a compaction\'s summary row is withheld when the daemon cannot mask it', a
     message: { type: 'user', role: 'user', content: [{ type: 'text', text: SUMMARY }] },
     door: 'compaction',
     uuid: 'row-summary',
-  })
+  } as never)
   expect(JSON.stringify(kept)).toContain('withheld by Latet')
   expect(JSON.stringify(kept)).not.toContain('SECRET-123')
 })
@@ -1302,7 +1322,7 @@ function checking(on, status: number, calls: string[] = []) {
     calls.push(path)
     const body = e.init?.body ? JSON.parse(e.init.body) : {}
     if (path === 'route-check') return { value: { status, ok: status < 300, headers: {}, text: '{"error":"no"}' } }
-    let reply: unknown = { ok: true, version: '0.19.1', findings: [] }
+    let reply: unknown = { ok: true, version: '0.19.2', findings: [] }
     if (path === 'mask') reply = { items: body.items.map((i) => ({ text: i.text.replaceAll('SECRET-123', 'FAKE-999'), count: 1 })) }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(reply) } }
   })
@@ -1314,14 +1334,14 @@ function checking(on, status: number, calls: string[] = []) {
 test('a route the daemon fails to check stops prompts', async ($, on) => {
   checking(on, 500)
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false })
+  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false, origin: { kind: 'composer' } })
   expect(result.drop).toContain('could not check')
 })
 
 test('an older daemon, without the check, lets prompts go', async ($, on) => {
   checking(on, 404)
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false })
+  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false, origin: { kind: 'composer' } })
   expect(result.text).toBe('my key is FAKE-999')
 })
 
@@ -1340,10 +1360,10 @@ test('a session started while the daemon was away is checked at its first prompt
   session(on, { LATET_BRIDGE_URL: 'http://127.0.0.1:5283', LATET_AUTOSTART: '0' })
   on('prompt.submit', ($, e) => ({ text: e.text }))
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  const away = await $.prompt.submit({ text: 'hello', wait: false })
+  const away = await $.prompt.submit({ text: 'hello', wait: false, origin: { kind: 'composer' } })
   expect(away.drop).toContain('could not mask') // held back, and checked again at the next prompt
   up = true
-  const result = await $.prompt.submit({ text: 'hello', wait: false })
+  const result = await $.prompt.submit({ text: 'hello', wait: false, origin: { kind: 'composer' } })
   expect(calls[0]).toBe('route-check')
   expect(result.drop).toContain('x.example')
 })
@@ -1369,7 +1389,7 @@ test('a session whose route cannot even be read stops its prompts', async ($, on
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('prompt.submit', ($, e) => ({ text: e.text }))
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false })
+  const result = await $.prompt.submit({ text: 'my key is SECRET-123', wait: false, origin: { kind: 'composer' } })
   expect(result.drop).toContain('could not read where Claude Code sends')
 })
 

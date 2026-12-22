@@ -12,9 +12,13 @@ loose row deleted only leaves a print that finds nothing). Deletions of entries 
 (``test_vault_forgets_counted``: the count of forgets).
 
 The marks of a vault (``vault_marks``, Latet 0.19.0) have a count of their own (``<identity>:marks``), by which another
-instance reads them (``PgVaultStore.marks_since``): each statement that inserts into or updates ``vault_marks`` sits in
-a function that calls ``_mark_count``, which moves that count last and stamps the rows with it, and none deletes one: a
-mark goes with its entry alone (its foreign key), and the count of forgets tells the other instances."""
+instance reads them (``PgVaultStore.marks_since``): the one statement that inserts into ``vault_marks`` is
+``_mark_count``'s, which moves that count last and writes the new marks' rows with it, each once (since 0.19.2), and
+no other function inserts into or updates ``vault_marks``, nor deletes from it. ``_mark_count`` stamps no row but those
+it inserts itself: a row another function wrote, with 0 or any count, even beside a call of ``_mark_count``, would
+keep a count no reader reads it by (``_MARKS_SINCE`` reads the marks counted past what it read, never 0), and its
+value, given back, could leave in clear from another instance. A mark goes with its entry alone (its foreign key),
+and the count of forgets tells the other instances."""
 
 import ast
 import re
@@ -39,7 +43,7 @@ WITHOUT_COUNT = {
     # ``_count(..., retired=...)``), in the same transaction.
     ("vault.py", "_retire_loose"),
 }
-# The marks' stamp itself: the statement that moves their count writes it into the rows of the marks it counts.
+# The marks' stamp itself: the statement that moves their count writes the rows of the marks it counts with it.
 MARKS_WITHOUT_COUNT = {("vault.py", "_mark_count")}
 
 
@@ -94,7 +98,7 @@ def _unstamped(source: str, name: str) -> list[str]:
     ] + [
         function.name
         for function in _writing(tree, MARKS)
-        if (name, function.name) not in MARKS_WITHOUT_COUNT and not _stamps(function, "_mark_count")
+        if (name, function.name) not in MARKS_WITHOUT_COUNT  # a call of ``_mark_count`` stamps no row of the caller's
     ]
 
 
@@ -129,8 +133,9 @@ def test_every_write_of_a_vaults_marks_stamps_them_with_their_own_count_and_none
             found[path.relative_to(SOURCES).as_posix()] = writers
         deleted += [f"{path.relative_to(SOURCES).as_posix()}:{name}" for name in _marks_deleted(source)]
     assert not deleted, f"deletes a vault's marks, which go with their entries alone: {deleted}"
-    # Not vacuous: the writer of the marks is found (and its stamp is checked by the test above), and the stamp too.
-    assert {"save_marks", "_mark_count"} <= set(found["server/vault.py"])
+    # Not vacuous: the one writer of the marks is found, the stamp itself (``save_marks`` holds the entries and finds
+    # the unmarked ones, writing nothing, then calls it: each row written once, with its count, since 0.19.2).
+    assert "_mark_count" in found["server/vault.py"]
 
 
 def test_the_guard_finds_a_write_without_the_stamp_in_a_constant_or_in_place():
@@ -194,5 +199,6 @@ class Store:
     def read(self, conn):
         return conn.execute("SELECT entity_id FROM vault_marks WHERE identity_id = %s", (self.identity,)).fetchall()
 """
-    assert sorted(_unstamped(marks, "store.py")) == ["mark", "mark_counted_as_a_change", "restamp"]
+    # ``marked`` too: its rows keep 0, as ``_mark_count`` stamps only the rows it inserts itself.
+    assert sorted(_unstamped(marks, "store.py")) == ["mark", "mark_counted_as_a_change", "marked", "restamp"]
     assert _marks_deleted(marks) == ["unmark"]

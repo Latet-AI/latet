@@ -7,6 +7,7 @@ kept for its address and TLS name alone."""
 
 import socket
 import ssl
+import time
 
 import httpcore
 import httpx
@@ -256,6 +257,9 @@ def test_a_socket_reaches_the_next_address_checked_and_never_a_name(lookups):
     try:
         with request_transport.connected(("::1", "localhost", "127.0.0.1"), server.port, 10.0) as made:
             assert made.getpeername()[:2] == ("127.0.0.1", server.port)
+            deadline = time.monotonic() + 10
+            while server.connections == 0 and time.monotonic() < deadline:  # the system made it; the thread takes it
+                time.sleep(0.01)
     finally:
         server.close()
     try:

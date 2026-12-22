@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import time
 
 import httpx
 import pytest
@@ -382,8 +383,9 @@ async def test_in_the_background_what_is_found_is_masked_from_the_next_request_o
     first = await send(m, request("Gianfranco called about the invoice"))
     assert "Gianfranco" in json.loads(first.body)["messages"][2]["content"][0]["content"]  # left before the review
     assert await m.reviewer.idle(5)
-    for _ in range(50):
-        if m.engine.vault.by_original("Gianfranco") is not None:
+    deadline = time.monotonic() + 5  # by the clock: on Windows with Python 3.12 a nap can end at once
+    while not (m.engine.vault.by_original("Gianfranco") is not None):
+        if time.monotonic() > deadline:
             break
         await asyncio.sleep(0.02)
     entity = m.engine.vault.by_original("Gianfranco")
@@ -398,8 +400,9 @@ async def test_in_the_background_signs_alone_leave_what_else_was_found_masked():
     m = mediator(server, inline=[])
     await send(m, request("Gianfranco called\n---\nabout the invoice"))
     assert await m.reviewer.idle(5)
-    for _ in range(50):
-        if m.engine.vault.by_original("Gianfranco") is not None:
+    deadline = time.monotonic() + 5  # by the clock: on Windows with Python 3.12 a nap can end at once
+    while not (m.engine.vault.by_original("Gianfranco") is not None):
+        if time.monotonic() > deadline:
             break
         await asyncio.sleep(0.02)
     assert m.engine.vault.by_original("Gianfranco") is not None and m.engine.vault.by_original("---") is None

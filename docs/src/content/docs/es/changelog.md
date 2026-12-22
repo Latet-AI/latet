@@ -16,6 +16,111 @@ Lo que viene después está en la [hoja de ruta](../roadmap/): un rechazo claro 
 las herramientas MCP enmascaradas antes de que Claude Code las lea, un instalador firmado para
 Windows, tus propios modelos de nombres, más agentes, y la documentación en más idiomas.
 
+## 0.19.2 (2026-12-22)
+
+Latet 0.19.2 trae correcciones que se dejaron aparte mientras se preparaban la 0.19.0 y la 0.19.1.
+Con el modo de datos estricto, un número con miles de decimales en lo que lee un agente ya no detiene
+a Latet durante segundos. Un cambio de tus reglas de campo o de tus políticas que reducía la
+protección que da el `latet.yaml` de un repositorio, al mover tus reglas en un repositorio cuyo
+`latet.yaml` pone su tipo en `redact` o al dejar fuera de uso una regla del archivo para secretos o
+direcciones, se aplicaba sin preguntar: ahora espera tu aprobación. Un cambio de tus reglas de campo
+hecho con un comando, como lo hace un agente, ahora se evalúa en cada repositorio que Latet recuerda,
+no solo en aquellos a los que una conversación llegó desde el arranque del daemon. Añadir reglas de
+campo encima de una lista larga, u ordenarla, ya no espera tu aprobación cuando no enmascara menos
+ningún campo, mientras que un cambio que mueve muchas reglas por delante de muchas otras sigue
+esperándola sin compararse. En un servidor, cada marca de un valor devuelto ahora se escribe una sola
+vez, y no dos; las tablas no cambian, y las instancias se sustituyen una a una ([Operación del
+servidor](../concepts/server-operations/#actualizar-y-añadir-instancias)).
+
+- **Un número con miles de decimales ya no detiene a Latet.** Con el modo de datos estricto, un
+  número con miles de decimales en lo que lee un agente, como una página, un archivo o la respuesta
+  de una herramienta, detenía a Latet durante segundos y ocupaba cientos de MB mientras se preparaba
+  para comprobar los valores ficticios que quedan en las respuestas de la conversación. Un número de
+  16.000 decimales tardaba 7,1 s y ocupaba 500 MB, y ahora tarda unos 20 ms y ocupa menos de 1 MB.
+  Con un número de 3000 decimales en la conversación, una parte de una respuesta llena de números
+  tardaba hasta 25 veces más en comprobarse, y ahora tarda más o menos lo mismo que sin él; una
+  restauración comprobada de la API para aplicaciones con ese número en el `shown` de la restauración
+  tardaba 230 ms, y ahora unos 8 ms. Las respuestas se comprueban como antes, y se informa de los
+  mismos puntos. Ningún valor salió en claro por ello: solo cambian el tiempo y la memoria.
+- **Un cambio que mueve tus reglas de campo en un repositorio cuyo `latet.yaml` pone su tipo en
+  `redact` espera tu aprobación.** En un repositorio cuyo `latet.yaml` pone un tipo en `redact` y
+  tiene una regla de campo propia, un campo sigue la más estricta entre tu regla y la del archivo,
+  la tuya cuando son igual de estrictas. Un cambio que movía una de tus reglas de ese tipo debajo de
+  otra de tus reglas con una política menos estricta, como `*` encima de tu regla `iban` de tipo
+  `IBAN` donde el archivo pone `IBAN` en `redact` y tiene su propia regla `iban`, convertía
+  `[REDACTED:IBAN]` en un valor ficticio en ese repositorio, y se aplicaba sin preguntar: tus reglas
+  se comparaban como una sola lista con las del archivo, cuya regla del mismo nombre ocultaba la
+  tuya. Ahora tus reglas se comparan aparte de las del archivo, y un cambio así espera tu
+  aprobación, con el motivo `field rules: changed or removed` para ese proyecto. Ningún valor salió
+  en claro: el valor seguía enmascarado, como un valor ficticio en lugar de `[REDACTED:IBAN]`. Donde
+  una regla del archivo mantiene el campo igual de estricto, el cambio espera tu aprobación de todos
+  modos, aunque allí no reduce nada. Las reglas propias del archivo también se comparan aparte de
+  las tuyas: donde tus ajustes para ese proyecto ponen `IBAN` en `allow`, lo que deja de lado la
+  regla `iban` de tipo `IBAN` del archivo para que se aplique su regla `*` que hace secretos los
+  valores, un cambio que ya no ponía `IBAN` en `allow` convertía el valor en un simple valor
+  ficticio en lugar de un secreto, y se aplicaba sin preguntar donde tenías una regla `*` propia.
+  Ahora también espera tu aprobación.
+- **Añadir reglas de campo encima de una lista larga, u ordenarla, ya no espera tu aprobación
+  cuando no enmascara menos ningún campo.** Desde la 0.19.0 un cambio que pone las reglas de campo
+  en otro orden se compara par por par: cada regla colocada encima de otra que puede nombrar el
+  mismo campo. Hasta la 0.19.1 cada regla colocada encima de otra contaba como un par, pudieran las
+  dos nombrar el mismo campo o no, y por encima de 20.000 pares el cambio esperaba tu aprobación sin
+  compararse: añadir 41 reglas encima de una lista de 500, u 11 encima de una lista de 2000, ordenar
+  500 reglas por nombre o invertir una lista de más de 200 reglas que enmascaran esperaba tu
+  aprobación con el motivo `field rules: changed or removed` aunque no enmascaraba menos ningún
+  campo. Ahora solo cuentan las reglas que pueden nombrar el mismo campo, y un cambio así se aplica
+  enseguida, también una lista invertida de hasta unas 450 reglas. Una regla añadida encima de ellas
+  que enmascara menos un campo, como `*` con `mask: false`, sigue esperando tu aprobación. Un cambio
+  que mueve muchas reglas por delante de muchas otras, como una lista de 2000 reglas que enmascaran,
+  ordenada por nombre, o de unas 450 o más invertida, sigue esperando tu aprobación sin compararse.
+  Una lista invertida de reglas que dejan los valores en claro (`mask: false`) se aplica como antes
+  hasta unas 6300 reglas; una más larga ahora espera tu aprobación enseguida, donde antes se
+  aplicaba tras hasta más de un segundo de comparación (1,2 s para 60.000 reglas, ahora unos 25 ms).
+- **Un servidor escribe una sola vez la marca de cada valor devuelto.** En un servidor, escribir en
+  PostgreSQL las marcas de los 200 nuevos valores devueltos de una respuesta tarda unos 25 ms, unos
+  6 ms menos que antes en el mismo equipo (31 ms): cada marca se escribía y luego se volvía a
+  escribir con el número por el que las demás instancias la leen, y ahora se escribe una sola vez,
+  con ese número. Las demás instancias leen las marcas como antes.
+- **Un cambio de tus reglas de campo o de tus políticas que deja fuera de uso una regla de un
+  repositorio para secretos o direcciones espera tu aprobación.** En un repositorio cuyo
+  `latet.yaml` tiene reglas de campo propias, un campo sigue la más estricta entre tu regla y la del
+  archivo, la tuya cuando son igual de estrictas. Una regla tuya igual de estricta o más estricta le
+  quitaba el campo a la regla del archivo, y el cambio se aplicaba sin preguntar, también donde la
+  regla del archivo hace secretos los valores y la tuya no, o es de tipo `EMAIL` y la tuya de otro
+  tipo. Donde el archivo da a `customer.*` el tipo `EMAIL` y tú añades `*notes` de tipo `CUSTOMER`,
+  ambos enmascarados, el campo `customer.notes` seguía tu regla: su valor quedaba enmascarado, como
+  un valor ficticio de otro tipo, pero el dominio de una dirección que contenía, que una regla de
+  tipo `EMAIL` enmascara también dondequiera que aparezca, quedaba en claro en el resto del texto
+  con el perfil `secrets`, que no encuentra direcciones por sí mismo. Lo mismo pasaba con una regla
+  tuya que dejaba `*.email` en claro convertida en secreto, que entonces superaba la regla `email`
+  de tipo `EMAIL` del archivo, y con una política tuya hecha más estricta de modo que una regla del
+  archivo superaba a una tuya que hace secretos los valores. Un cambio así ahora espera tu
+  aprobación, con el motivo `field rules: changed or removed` para ese proyecto. Donde Latet no
+  puede saber si las dos reglas se aplican a un mismo campo, como con dos nombres con asterisco, el
+  cambio espera tu aprobación de todos modos, como uno que mueve muchísimas reglas tuyas más allá de
+  tales reglas del archivo.
+- **Un cambio de tus reglas de campo hecho con un comando se evalúa en cada repositorio que Latet
+  recuerda.** Un cambio solo de tus reglas de campo, hecho con `latet config` o `latet reload`, los
+  comandos que usa un agente, se evaluaba solo en los repositorios a los que una conversación había
+  llegado desde el arranque del daemon, no en los demás repositorios con un `latet.yaml` propio que
+  Latet recuerda. Donde reducía la protección solo en uno de ellos, se aplicaba sin preguntar, y ese
+  repositorio lo seguía en cuanto una conversación llegaba a él. Así pasaba con un cambio que mueve
+  tus reglas de campo en un repositorio cuyo `latet.yaml` pone su tipo en `redact`, o que deja fuera
+  de uso una regla de un repositorio para secretos o direcciones (ambos más arriba), y, desde la
+  0.19.0, con una regla tuya que se queda sin tipo, como `acct` de tipo `IBAN` en un repositorio
+  cuyo `latet.yaml` pone `IBAN` en `redact`, donde el valor pasaba a ser un valor ficticio en lugar
+  de `[REDACTED:IBAN]`. Un cambio así ahora se evalúa en cada repositorio que Latet recuerda, y
+  espera tu aprobación como cuando lo guardas en el panel; un arranque que lo encuentra en
+  `config.yaml` también lo evalúa allí. Mientras uno de esos repositorios no se pueda leer,
+  `latet reload` no cambia nada y lo dice, como con un cambio de tus políticas.
+- **Actualización.** En un servidor las tablas no cambian: sustituye las instancias una a una.
+  Mientras una instancia de la 0.19.0 o la 0.19.1 sigue en marcha junto a una de esta versión, las
+  dos pueden marcar el mismo valor devuelto en el mismo momento, y PostgreSQL interrumpe entonces
+  una de las dos escrituras tras alrededor de un segundo (su `deadlock_timeout`). Donde interrumpe
+  la de esta versión, la marca se intenta una vez más y la respuesta vuelve con alrededor de un
+  segundo de retraso; donde interrumpe la de la instancia más antigua, esa instancia rechaza su
+  respuesta (503). Cuando todas las instancias ejecutan esta versión, esto ya no ocurre.
+
 ## 0.19.1 (2026-12-21)
 
 Latet 0.19.1 acelera la lectura que añadió la 0.19.0, con la que Latet busca en cada petición los
