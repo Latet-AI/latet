@@ -284,13 +284,15 @@ escritas de la misma forma; una llamada que lo copia deja a la herramienta el va
 informa como `ambiguous`.
 
 Un importe cuyo valor es un número entero de 4 cifras vuelve a la herramienta con los decimales que
-escribió el modelo: `4500.0` para `4500.00` donde el modelo escribió `2145.1`, pero `4500` donde su
-valor ficticio solo tiene ceros después del punto (`7613.00`) y el modelo escribió `7613`. Un agente
-que vuelve a enviar la llamada al modelo con `4500`, tal como la recibió o porque `JSON.stringify`
-de JavaScript escribe `4500.0` como `4500`, envía un número entero de 4 cifras, que solo se
-enmascara en la conversación a la que se le mostró: en una conversación nueva, o cuando el agente
-ya no envía la salida de la herramienta, como tras una compactación, sale en claro ([lo que queda
-en claro](../production-data/#lo-que-queda-en-claro)). Esto no afecta a Claude Code, que vuelve a
+escribió el modelo: `4500.0` para `4500.00` donde el modelo escribió `2145.1`. Desde Latet 0.19.4,
+un valor ficticio nuevo de un número con decimales nunca tiene solo ceros después del punto, así que
+el modelo no puede escribirlo como un número entero; un valor ficticio dado antes los conserva
+(`7613.00`), y donde el modelo lo escribe `7613` la herramienta recibe `4500`. Un agente que vuelve
+a enviar la llamada al modelo con `4500`, tal como la recibió o porque `JSON.stringify` de
+JavaScript escribe `4500.0` como `4500`, envía un número entero de 4 cifras, que solo se enmascara
+en la conversación a la que se le mostró: en una conversación nueva, o cuando el agente ya no envía
+la salida de la herramienta, como tras una compactación, sale en claro ([lo que queda en
+claro](../production-data/#lo-que-queda-en-claro)). Esto no afecta a Claude Code, que vuelve a
 enviar la llamada tal como la escribió el modelo, ni a un importe de al menos 5 cifras.
 
 **En Claude Code.** El hook del plugin escribe en la entrada de la herramienta cada número que el

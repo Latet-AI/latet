@@ -43,6 +43,7 @@ from typing import overload
 from latet.engine.detectors import ids
 from latet.engine.detectors.pii import IBAN_LENGTHS
 from latet.engine.json_numbers import KNOWN_PORTS
+from latet.engine.loose import number_key
 from latet.engine.surrogates.data.names import (
     ADDRESS_WORDS,
     COMPANIES,
@@ -913,6 +914,15 @@ def _reads_by_chance(fake: str) -> bool:
     return not decimals.strip("0") and _by_chance(whole)
 
 
+def _only_zeros_after_point(fake: str) -> bool:
+    """Whether ``fake``, a plain number as written, has decimals and they are all zeros (`7613.00`, `7613,0`): a whole
+    number to the answer side (design section 6, condition 2). A model that writes it without them (`7613`) would give
+    the tool the value as a whole number too (`4500` for `4500.00`), masked only in the conversation that was shown it
+    once a tool or an agent writes it again, and an amount with decimals of its own (`4500.05`) not at all."""
+    _, point, decimals = fake.replace(",", ".").partition(".")
+    return bool(point) and not decimals.strip("0")
+
+
 def _number_shape(original: str, rng: Drbg) -> str:
     """``original``'s shape (``shape``), with no leading zero where it is a plain number (``_PLAIN_NUMBER``)."""
     out = shape(original, rng)
@@ -928,7 +938,9 @@ def gen_data(original: str, rng: Drbg) -> str:
 
     An ISO date stays a valid date (moved within two years) with a valid time; a number keeps its
     digits without gaining a leading zero; a plain number's fake never reads as a number people write by themselves
-    (``_reads_by_chance``: `2000`, `8080.0`).
+    (``_reads_by_chance``: `2000`, `8080.0`), and one with decimals never has only zeros after its point,
+    however it is grouped (``_only_zeros_after_point`` of what ``number_key`` reads: `7613.00`,
+    `8,866.00`).
     """
     m = _ISO_DATE.match(original)
     if m:
@@ -949,16 +961,20 @@ def gen_data(original: str, rng: Drbg) -> str:
     if scheme and any(c.isalnum() for c in original[scheme.end() :]):
         return scheme.group() + shape(original[scheme.end() :], rng)
     out = _number_shape(original, rng)
-    if _PLAIN_DIGITS.fullmatch(original):
-        # A model's own `"limit": 2000` or `"port": 8080` that is the fake of a value would be put back as that value,
-        # with no report (design section 6). Drawn again until the fake is none, as ``Drbg.below`` draws again past
-        # its limit: no count of digits runs out (of integers, one digit keeps 3, 5, 6, 7 and 9, two keep 76 of 90; a
-        # fake with decimals is refused only where they are all zeros, so 9 draws in 10 pass at least), and a vault
-        # whose short fakes are all taken gives a longer one (``Vault._draws``), as before. The first draw is the one
-        # Latet always made: a value whose first fake is none gets the fake it always got. A fake kept before is the
-        # vault's, never drawn again.
-        while _reads_by_chance(out):
-            out = _number_shape(original, rng)
+    plain = _PLAIN_DIGITS.fullmatch(original) is not None
+    key = number_key(original)
+    decimals = key is not None and "." in key
+    # A model's own `"limit": 2000` or `"port": 8080` that is the fake of a value would be put back as that value, with
+    # no report (design section 6). Nor has a fake with decimals only zeros after its point, whatever its whole part and
+    # however it is grouped, as ``vault.data_number`` reads it (``number_key``: `8,866.00` for `1,382.00`, since
+    # 0.19.4): the tool gets the value with the decimals the model wrote, `1382` for `8866`. Drawn again until the fake
+    # is neither, as ``Drbg.below`` draws again past its limit: no count of digits runs out (of integers, one digit
+    # keeps 3, 5, 6, 7 and 9, two keep 76 of 90; a fake with decimals is refused only where they are all zeros, so 9
+    # draws in 10 pass at least), and a vault whose short fakes are all taken gives a longer one (``Vault._draws``), as
+    # before. The first draw is the one Latet always made: a value whose first fake is neither gets the fake it always
+    # got. A fake kept before is the vault's, never drawn again.
+    while (plain and _reads_by_chance(out)) or (decimals and _only_zeros_after_point(number_key(out) or "")):
+        out = _number_shape(original, rng)
     return out
 
 

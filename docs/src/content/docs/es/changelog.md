@@ -16,6 +16,34 @@ Lo que viene después está en la [hoja de ruta](../roadmap/): un rechazo claro 
 las herramientas MCP enmascaradas antes de que Claude Code las lea, un instalador firmado para
 Windows, tus propios modelos de nombres, más agentes, y la documentación en más idiomas.
 
+## 0.19.4 (2026-12-24)
+
+Latet 0.19.4 trae dos correcciones. Un valor ficticio nuevo de un importe con decimales nunca
+termina en solo ceros después del punto, así que un modelo ya no puede escribirlo como un número
+entero que da a la herramienta el valor. Con Latet Enterprise, una dirección que una regla de campo
+tuya encuentra en un campo de la empresa de tipo `EMAIL` lleva consigo su dominio, enmascarado
+dondequiera que aparezca.
+
+- **Un valor ficticio nuevo de un importe ya no termina en solo ceros después del punto.** Latet da
+  a un número con decimales un valor ficticio con tantos decimales como él, elegidos al azar, así
+  que cerca de 1 importe de cada 100 recibía un valor ficticio como `7613.00` para `4500.00`, o
+  `8,866.00` para `1,382.00`, y 1 de cada 10 de los que tienen un solo decimal (`7695.0` para
+  `4500.0`). Un modelo que escribía un valor así en una llamada a una herramienta sin sus ceros
+  (`7613`) daba a la herramienta `4500`, un número entero de 4 cifras que solo se enmascara en la
+  conversación a la que se le mostró, y un importe con decimales propios, como `4500.05`, dejaba a
+  la herramienta el valor ficticio. Ahora un valor ficticio nuevo siempre tiene un decimal distinto
+  de 0; un valor ficticio que Latet ya dio a un valor se queda como está ([números en una llamada a
+  una herramienta](../concepts/restoring-answers/#números-en-una-llamada-a-una-herramienta)).
+- **Una regla de campo tuya ya no deja en claro el dominio de una dirección de la empresa, con Latet
+  Enterprise.** Con las [reglas bloqueadas](../enterprise/locked-rules/) de la empresa, un campo al
+  que la empresa da el tipo `EMAIL` lleva consigo el dominio de su dirección: el dominio se
+  enmascara dondequiera que aparezca. Si una regla de campo tuya tenía el nombre de ese campo, como
+  `contact` de tipo `MYTYPE`, o podía nombrarlo primero, como `cont*`, la dirección se enmascaraba
+  con tu tipo y su dominio salía en claro en otra parte del texto, por ejemplo en una nota al lado.
+  Ahora una dirección que tu regla encuentra allí también lleva consigo su dominio, en este texto y
+  en los siguientes, en los dos modos de excepción; tu regla conserva su tipo, y sus valores se
+  enmascaran como dicen tus ajustes.
+
 ## 0.19.3 (2026-12-24)
 
 Latet 0.19.3 trae dos correcciones. Con Latet Enterprise, una regla de campo tuya con el nombre de

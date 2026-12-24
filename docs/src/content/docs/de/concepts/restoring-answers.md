@@ -294,15 +294,17 @@ gemeldet als `ambiguous`.
 
 Ein Betrag, dessen Wert eine ganze Zahl mit 4 Ziffern ist, kommt mit den Nachkommastellen zurück,
 die das Modell geschrieben hat: Das Tool erhält `4500.0` für `4500.00`, wo das Modell `2145.1`
-schrieb, aber `4500`, wo sein Ersatzwert nach dem Punkt nur Nullen hat (`7613.00`) und das Modell
-`7613` schrieb. Ein Agent, der den Aufruf mit `4500` an das Modell zurücksendet, so wie er ihn
-erhalten hat oder weil `JSON.stringify` von JavaScript `4500.0` als `4500` schreibt, sendet eine
-ganze Zahl mit 4 Ziffern, die nur in der Unterhaltung maskiert wird, der sie gezeigt wurde: In einer
-neuen Unterhaltung oder sobald der Agent die Ausgabe des Tools nicht mehr sendet, etwa nach einer
+schrieb. Seit Latet 0.19.4 hat ein neuer Ersatzwert einer Zahl mit Nachkommastellen nach dem Punkt
+nie nur Nullen, sodass das Modell ihn nicht als ganze Zahl schreiben kann; ein früher vergebener
+Ersatzwert behält sie (`7613.00`), und wo das Modell ihn als `7613` schreibt, erhält das Tool
+`4500`. Ein Agent, der den Aufruf mit `4500` an das Modell zurücksendet, so wie er ihn erhalten hat
+oder weil `JSON.stringify` von JavaScript `4500.0` als `4500` schreibt, sendet eine ganze Zahl mit 4
+Ziffern, die nur in der Unterhaltung maskiert wird, der sie gezeigt wurde: In einer neuen
+Unterhaltung oder sobald der Agent die Ausgabe des Tools nicht mehr sendet, etwa nach einer
 Kompaktierung, geht sie im Klartext hinaus ([was im Klartext
 bleibt](../production-data/#was-im-klartext-bleibt)). Claude Code, das den Aufruf so zurücksendet,
-wie das Modell ihn geschrieben hat, ist nicht betroffen, ebenso wenig ein Betrag mit mindestens
-5 Ziffern.
+wie das Modell ihn geschrieben hat, ist nicht betroffen, ebenso wenig ein Betrag mit mindestens 5
+Ziffern.
 
 **In Claude Code.** Der Hook des Plugins schreibt jede Zahl, die der Daemon wieder einsetzt, in die
 Eingabe des Tools und verweigert den Aufruf, wo sie sich nicht als dieselbe Zahl zurücklesen lässt.

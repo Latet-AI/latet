@@ -37,10 +37,13 @@ stricter values of their own. To lock a setting at Latet's default, write it in 
   are added to them. A term, recognizer or field rule of a type the policy allows (`policies: {CLIENT: allow}` and a
   term typed `CLIENT`) is the company's own exception instead: it is not added to anyone's settings, and a person who
   masks that value by a term or a recognizer of their own keeps it masked.
-- **The company's recognizers and field rules are used beside each person's:** a person's own recognizer or field
-  rule is never put out of use by them. Where a person's recognizer has the name or the type of one of the company's,
-  the company's is used under a name or a type of its own; where a person's field rule has the name of one of the
-  company's, the two are merged, and the field is masked.
+- **The company's recognizers and field rules are used beside each person's:** a person's own recognizer or field rule
+  is never put out of use by them. Where a person's recognizer has the name or the type of one of the company's, the
+  company's is used under a name or a type of its own; where a person's field rule has the name of one of the company's,
+  the two are merged, and the field is masked. Where the company types such a field `EMAIL`, an address a person's field
+  rule finds there, merged with the company's or one that may name its field first, brings its domain along as an
+  address of a field typed `EMAIL` does: the domain is masked wherever else it appears, and the person's rule keeps its
+  own type, its values masked as their settings say.
 - **Guidance for the local reviewer** in the policy is always given to it, before the person's own.
 - **In every project too:** Latet stays on in every project, and a project's own settings never take it below the
   floor.

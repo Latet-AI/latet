@@ -42,10 +42,14 @@ dem Standardwert von Latet zu sperren, schreiben Sie sie in die Datei.
   Unternehmens: Er wird niemandes Einstellungen hinzugefügt, und eine Person, die diesen Wert mit einem eigenen Begriff
   oder Erkenner maskiert, maskiert ihn weiterhin.
 - **Die Erkenner und Feldregeln des Unternehmens gelten neben denen jeder Person:** ein eigener Erkenner oder eine
-  eigene Feldregel einer Person wird durch diese nie außer Betrieb gesetzt. Hat ein Erkenner einer Person den
-  Namen oder den Typ eines Erkenners des Unternehmens, wird der des Unternehmens unter einem eigenen Namen oder Typ
-  verwendet; hat eine Feldregel einer Person den Namen einer Feldregel des Unternehmens, werden die beiden
-  zusammengeführt, und das Feld wird maskiert.
+  eigene Feldregel einer Person wird durch diese nie außer Betrieb gesetzt. Hat ein Erkenner einer Person den Namen oder
+  den Typ eines Erkenners des Unternehmens, wird der des Unternehmens unter einem eigenen Namen oder Typ verwendet; hat
+  eine Feldregel einer Person den Namen einer Feldregel des Unternehmens, werden die beiden zusammengeführt, und das
+  Feld wird maskiert. Wo das Unternehmen einem solchen Feld den Typ `EMAIL` gibt, bringt eine Adresse, die eine
+  Feldregel einer Person dort findet (mit der des Unternehmens zusammengeführt oder eine, die ihr Feld zuerst nennen
+  kann), ihre Domain mit, wie es eine Adresse eines Felds vom Typ `EMAIL` tut: Die Domain wird überall sonst maskiert,
+  wo sie vorkommt, und die Regel der Person behält ihren eigenen Typ, ihre Werte maskiert, wie es ihre Einstellungen
+  sagen.
 - **Hinweise für den lokalen Prüfer** in den Vorgaben erhält er immer, vor den Hinweisen der Person.
 - **Auch in jedem Projekt:** Latet bleibt in jedem Projekt eingeschaltet, und die eigenen Einstellungen eines Projekts
   bringen es nie unter die Untergrenze.

@@ -12,6 +12,30 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.19.4 (2026-12-24)
+
+Latet 0.19.4 brings two fixes. A new fake of an amount with decimals never ends in only zeros after
+the point, so a model can no longer write it as a whole number that gives the tool the value. With
+Latet Enterprise, an address a field rule of yours finds in a company field typed `EMAIL` brings its
+domain along, masked wherever else it appears.
+
+- **A new fake of an amount never ends in only zeros after the point.** Latet gives a number with
+  decimals a fake with as many decimals, drawn at random, so about 1 amount in 100 got a fake such
+  as `7613.00` for `4500.00`, or `8,866.00` for `1,382.00`, and 1 in 10 of those with one decimal
+  (`7695.0` for `4500.0`). A model that wrote such a fake in a tool call without its zeros (`7613`)
+  gave the tool `4500`, a whole number of 4 digits that is masked only in the conversation that was
+  shown it, and an amount with decimals of its own, such as `4500.05`, left the tool the fake. A new
+  fake now always has a decimal other than 0; a fake Latet already gave a value stays as it is
+  ([numbers in a tool call](../concepts/restoring-answers/#numbers-in-a-tool-call)).
+- **A field rule of yours no longer leaves a company address's domain in clear, with Latet
+  Enterprise.** Under the company's [locked rules](../enterprise/locked-rules/), a field the company
+  types `EMAIL` brings its address's domain along: the domain is masked wherever else it appears.
+  Where a field rule of yours had the name of that field, such as `contact` typed `MYTYPE`, or could
+  name it first, such as `cont*`, the address was masked as your type and its domain went out in
+  clear elsewhere in the text, such as in a note beside it. An address your rule finds there now
+  brings its domain along too, in this text and in later ones, in both exception modes; your rule
+  keeps its type, and its values are masked as your settings say.
+
 ## 0.19.3 (2026-12-24)
 
 Latet 0.19.3 brings two fixes. With Latet Enterprise, a field rule of yours with the name of a

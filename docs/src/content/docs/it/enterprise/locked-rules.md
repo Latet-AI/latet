@@ -41,11 +41,14 @@ un'impostazione al valore predefinito di Latet, scrivila nel file.
   campo di un tipo che le direttive consentono (`policies: {CLIENT: allow}` e un termine di tipo `CLIENT`) è invece
   un'eccezione dell'azienda: non viene aggiunto alle impostazioni di nessuno, e una persona che maschera quel valore
   con un termine o un riconoscitore propri continua a mascherarlo.
-- **I riconoscitori e le regole di campo dell'azienda si usano accanto a quelli di ciascuna persona:** un
-  riconoscitore o una regola di campo propri di una persona non vengono mai messi fuori uso da quelli dell'azienda. Se un
-  riconoscitore di una persona ha il nome o il tipo di uno dell'azienda, quello dell'azienda viene usato con un nome
-  o un tipo propri; se una regola di campo di una persona ha il nome di una dell'azienda, le due vengono unite e il
-  campo viene mascherato.
+- **I riconoscitori e le regole di campo dell'azienda si usano accanto a quelli di ciascuna persona:** un riconoscitore
+  o una regola di campo propri di una persona non vengono mai messi fuori uso da quelli dell'azienda. Se un
+  riconoscitore di una persona ha il nome o il tipo di uno dell'azienda, quello dell'azienda viene usato con un nome o
+  un tipo propri; se una regola di campo di una persona ha il nome di una dell'azienda, le due vengono unite e il campo
+  viene mascherato. Dove l'azienda dà a un campo così il tipo `EMAIL`, un indirizzo che vi trova una regola di campo di
+  una persona, unita a quella dell'azienda o che può nominare per prima il suo campo, porta con sé il suo dominio come
+  fa un indirizzo di un campo di tipo `EMAIL`: il dominio viene mascherato ovunque compaia altrove, e la regola della
+  persona mantiene il proprio tipo, con i valori mascherati come dicono le sue impostazioni.
 - **Le indicazioni per il revisore locale** contenute nelle direttive gli vengono sempre date, prima di quelle
   della persona.
 - **Anche in ogni progetto:** Latet resta attivo in ogni progetto, e le impostazioni di un progetto non lo portano mai

@@ -8,8 +8,8 @@ import random
 import time
 
 from latet.engine.json_numbers import KNOWN_PORTS
-from latet.engine.loose import number_value
-from latet.engine.surrogates.generators import Drbg, gen_data
+from latet.engine.loose import number_key, number_value
+from latet.engine.surrogates.generators import _PLAIN_DIGITS, Drbg, _number_shape, _reads_by_chance, gen_data
 from latet.engine.types import EntityClass
 from latet.engine.vault import Entity, Vault, data_number
 from latet.storage.db import Store
@@ -102,6 +102,39 @@ def test_a_decimal_values_fake_never_reads_as_a_common_number():
         assert key is not None
         read = number_value(key)
         assert not (read.isdecimal() and _common(read)), (number, entity.surrogate)
+
+
+def test_an_amounts_new_fake_never_ends_in_only_zeros_after_the_point():
+    """A fake whose decimals are all zeros (`7613.00` for `4500.00`) is drawn again, whatever its whole part and however
+    it is grouped (`8,866.00` for `1,382.00`, as ``vault.data_number`` reads it): a model that writes it without them
+    (`7613`) would give the tool `4500`, a whole number of 4 digits that is masked only in the conversation that was
+    shown it, and an amount such as `4500.05` would leave the tool the fake (condition 6 of ``comes_back``). The first
+    draw stays where it is neither: the value gets the fake it always got. 20,000 seeds for each value."""
+    values = ("4500.00", "4500.0", "4500,00", "-4500.00", "12480.5", "9.50", "4,500.00", "4.500,00", "4 500,00")
+    kept = 0
+    for value in values:
+        for seed in range(20_000):
+            fake = gen_data(value, Drbg(ROOT_KEY, seed.to_bytes(8, "big")))
+            key = number_key(fake)
+            assert key is None or key.partition(".")[2].strip("0"), (value, fake)
+            first = _number_shape(value, Drbg(ROOT_KEY, seed.to_bytes(8, "big")))
+            chance = _PLAIN_DIGITS.fullmatch(value) is not None and _reads_by_chance(first)
+            if (number_key(first) or "1.1").partition(".")[2].strip("0") and not chance:
+                assert fake == first, (value, seed)
+                kept += 1
+    assert kept > 0.85 * len(values) * 20_000
+
+
+def test_a_whole_numbers_fake_is_never_drawn_again_for_its_zeros():
+    """Only a number with decimals is drawn again for zeros: `4,500` (read two ways, no decimals as ``number_key``
+    reads it) keeps a first fake such as `6,000`, as `1,234,500` and `4 500` do, where it reads as no number people
+    write by themselves (``_reads_by_chance``, as before)."""
+    for value in ("4,500", "1,234,500", "4 500"):
+        for seed in range(2_000):
+            first = _number_shape(value, Drbg(ROOT_KEY, seed.to_bytes(8, "big")))
+            if _PLAIN_DIGITS.fullmatch(value) and _reads_by_chance(first):
+                continue
+            assert gen_data(value, Drbg(ROOT_KEY, seed.to_bytes(8, "big"))) == first, (value, seed)
 
 
 def test_every_count_of_digits_keeps_fakes():

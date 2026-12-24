@@ -30,6 +30,7 @@ from latet.engine.vault import MaskingError, Vault
 from latet.floor import raised_to
 from latet.projects import effective_config, repo_settings
 from latet.protection import loosened
+from latet.runtime import rules_digest
 from latet.transfer import KEYS, MAX_BYTES
 
 from ..conftest import ROOT_KEY
@@ -839,6 +840,174 @@ def test_a_rule_of_yours_a_redacting_company_field_is_merged_into_takes_the_comp
     raised = raise_to_floor(floor, mine)
     assert raised.policies.get("PUBLIC") == "allow"
     assert LEDGER not in _sent(raised, json.dumps({"ledger_code": LEDGER}), kind=SlotKind.TOOL_RESULT)
+
+
+DOMAIN = "northwind-ledgers.example"
+ADDRESS = f"k7q@{DOMAIN}"
+
+
+@pytest.mark.parametrize("exceptions", ["personal", "company"])
+@pytest.mark.parametrize(
+    "rule",
+    [
+        FieldRule(name="contact", type="MYTYPE"),  # the company's is merged into it
+        FieldRule(name="cont*", type="MYTYPE"),  # it may name the company's field first
+        FieldRule(name="cont*"),  # the same, untyped (FIELD)
+    ],
+    ids=["merged", "first", "first-untyped"],
+)
+@pytest.mark.parametrize("where", ["top", "project"])
+def test_a_company_field_typed_email_keeps_its_domain_masked_under_a_rule_of_yours(exceptions, rule, where, tmp_path):
+    """A field typed EMAIL brings its address's domain along, masked wherever else it appears (``Masker._repeats``),
+    which a field of another type does not: an address found by your rule the company's field typed EMAIL is merged
+    into, or by one that may name it first, brings it along too, in either mode, so the domain in `note` is masked as
+    without your rule; your rule stays as it is, so nothing of yours is changed or below the floor."""
+    floor = _floor(f"fields: [{{name: contact, type: EMAIL}}]\nexceptions: {exceptions}\n", tmp_path)
+    if where == "top":
+        mine = Config(pii=[], fields=[rule])
+    else:
+        mine = Config(pii=[], projects=[ProjectEntry(path="C:/work/shop", fields=[rule])])
+    raised = raise_to_floor(floor, mine)
+    entry = raised.projects[0] if raised.projects else None
+    sent = _sent(raised, json.dumps({"contact": ADDRESS, "note": f"hosted at {DOMAIN}"}), entry=entry, kind=SlotKind.TOOL_RESULT)  # fmt: skip
+    assert ADDRESS not in sent and DOMAIN not in sent
+    assert loosened(mine, raised) == [] and below_floor(floor, raised) == []
+    assert raised.addressed_fields == {rule.name}
+
+
+@pytest.mark.parametrize("policy", ["mask", "redact"])
+def test_an_address_your_rule_finds_for_a_company_field_typed_email_keeps_your_type(policy, tmp_path):
+    """Your rule keeps its type, its policy and its fake (`[REDACTED:MYTYPE]` where you redact `MYTYPE`); the address
+    brings its domain along all the same, to the vault too, so that a later text that names the domain alone finds it
+    masked. Every other address stays as your settings mask it: no policy of yours moves to EMAIL."""
+    floor = _floor("fields: [{name: contact, type: EMAIL}]\n", tmp_path)
+    mine = Config(fields=[FieldRule(name="contact", type="MYTYPE")], policies={"MYTYPE": policy})
+    raised = raise_to_floor(floor, mine)
+    assert raised.fields == mine.fields and raised.policies == {"MYTYPE": policy}
+    assert raised.addressed_fields == {"contact"}
+    masker, _ = build_masker(raised.model_copy(update={"ner": "off"}), Vault(ROOT_KEY))
+    first = masker.mask(json.dumps({"contact": ADDRESS}), SlotKind.TOOL_RESULT).text
+    assert ADDRESS not in first and DOMAIN not in first
+    # The address is masked whole as your type says (``_whole_addresses``), never cut around its domain's fake.
+    domain_fake = masker.vault.by_original(DOMAIN).surrogate
+    if policy == "redact":
+        assert json.loads(first)["contact"] == "[REDACTED:MYTYPE]"
+    else:
+        assert domain_fake not in json.loads(first)["contact"] and "[REDACTED" not in first
+    later = masker.mask(f"the portal is at portal.{DOMAIN} now", SlotKind.USER_TEXT).text
+    assert DOMAIN not in later
+    prose = masker.mask("write to mario.rossi@acme-intra.it", SlotKind.USER_TEXT).text
+    assert "mario.rossi@acme-intra.it" not in prose and "[REDACTED" not in prose
+    assert loosened(mine, raised) == [] and below_floor(floor, raised) == []
+
+
+def test_a_value_of_yours_that_only_holds_an_at_brings_no_domain_along(tmp_path):
+    """Only an address brings its domain along: a version (`node@20.11.1`), a secret (`P@ssw0rd.2024`), a file
+    (`icon@2x.png`), a git remote, a text that only reads as written out (`failed at main.py`) and an address at a
+    mailbox provider teach the vault nothing, so a later text that names them goes out as it is. A company rule with a
+    star (`*email*`) may name a field of every rule of yours."""
+    floor = _floor("fields: [{name: '*email*', type: EMAIL}]\n", tmp_path)
+    mine = Config(pii=[], fields=[FieldRule(name="notes"), FieldRule(name="svc_cred", secret=True)])
+    raised = raise_to_floor(floor, mine)
+    assert raised.addressed_fields == {"notes", "svc_cred"}
+    masker, _ = build_masker(raised.model_copy(update={"ner": "off"}), Vault(ROOT_KEY))
+    for notes in ("deployed with node@20.11.1", "icon@2x.png", "git@github.com:org/repo.git", "failed at main.py"):
+        masker.mask(json.dumps({"notes": notes, "svc_cred": "P@ssw0rd.2024"}), SlotKind.TOOL_RESULT)
+    masker.mask(json.dumps({"notes": "mario.rossi@gmail.com"}), SlotKind.TOOL_RESULT)
+    later = "Upgrade node to 20.11.1, rotate ssw0rd.2024, resize 2x.png, open main.py and github.com, mail gmail.com"
+    assert masker.mask(later, SlotKind.USER_TEXT).text == later
+    assert all(
+        masker.vault.by_original(v) is None for v in ("20.11.1", "ssw0rd.2024", "2x.png", "main.py", "gmail.com")
+    )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "ops@northwind-ledgers.example, dev@northwind-ledgers.example",  # a list
+        "mailto:ops@northwind-ledgers.example",
+        "SMTP:ops@northwind-ledgers.example",  # a scheme in capitals (an Exchange proxy address)
+        "ops@northwind-ledgers.example|dev@northwind-ledgers.example",
+        "write to OPS@NORTHWIND-LEDGERS.EXAMPLE.",  # in capitals, a sentence's point after it
+        "Ops <ops@northwind-ledgers.example>",
+        "write to o'brien@northwind-ledgers.example today.",  # a sentence that names one
+        "ops at northwind-ledgers dot example",  # written out, its dots in words
+    ],
+    ids=["list", "mailto", "smtp", "bar-list", "capitals", "named", "sentence", "written"],
+)
+def test_every_address_a_value_of_yours_holds_brings_its_domain_along(value, tmp_path):
+    """Each address of the value brings its domain along, in this text and in a later one, as an address of a field
+    typed EMAIL does."""
+    floor = _floor("fields: [{name: cc, type: EMAIL}]\n", tmp_path)
+    raised = raise_to_floor(floor, Config(pii=[], fields=[FieldRule(name="cc", type="MYTYPE")]))
+    masker, _ = build_masker(raised.model_copy(update={"ner": "off"}), Vault(ROOT_KEY))
+    sent = masker.mask(json.dumps({"cc": value, "note": f"hosted at {DOMAIN}"}), SlotKind.TOOL_RESULT).text
+    assert DOMAIN not in sent
+    assert DOMAIN not in masker.mask(f"the portal is at portal.{DOMAIN}", SlotKind.USER_TEXT).text
+
+
+def test_an_address_of_an_idn_domain_brings_it_along(tmp_path):
+    """A domain in another script, as written (`bücher.de`) or in its `xn--` form, in capitals too."""
+    floor = _floor("fields: [{name: cc, type: EMAIL}]\n", tmp_path)
+    raised = raise_to_floor(floor, Config(pii=[], fields=[FieldRule(name="cc", type="MYTYPE")]))
+    written = (("jürgen@bücher.de", "bücher.de"), ("ops@XN--BCHER-KVA.DE", "xn--bcher-kva.de"))
+    for address, domain in (*written, ("info@пример.рф", "пример.рф")):  # a last label in its own script too
+        masker, _ = build_masker(raised.model_copy(update={"ner": "off"}), Vault(ROOT_KEY))
+        sent = masker.mask(
+            json.dumps({"cc": address, "note": f"see {domain}"}, ensure_ascii=False), SlotKind.TOOL_RESULT
+        ).text
+        assert domain not in sent.lower()
+
+
+def test_the_rules_of_yours_that_bring_a_domain_along_name_the_rules_in_use(tmp_path):
+    """Texts a conversation sent are named by the rules they were masked with (``rules_digest``): settings that differ
+    only in the rules whose addresses bring their domain along are other rules."""
+    floor = _floor("fields: [{name: contact, type: EMAIL}]\n", tmp_path)
+    raised = raise_to_floor(floor, Config(fields=[FieldRule(name="contact", type="MYTYPE")]))
+    without = raised.model_copy()
+    without.address_fields([])
+    assert rules_digest(raised) != rules_digest(without)
+
+
+def test_only_a_rule_that_may_name_a_company_address_first_brings_its_domain_along(tmp_path):
+    """A rule of yours placed after the one the company's field is merged into names it never first; one placed before
+    it may (`*`). A rule of yours typed EMAIL by the merge brings its domain along as EMAIL. Without a floor nothing
+    changes: your own `contact` typed `MYTYPE` leaves the domain as your settings do."""
+    floor = _floor("fields: [{name: contact, type: EMAIL}]\n", tmp_path)
+    after = raise_to_floor(floor, Config(fields=[FieldRule(name="contact"), FieldRule(name="*", type="MYTYPE")]))
+    assert [(f.name, f.type) for f in after.fields] == [("contact", "EMAIL"), ("*", "MYTYPE")]
+    assert after.addressed_fields == set()
+    before = raise_to_floor(floor, Config(fields=[FieldRule(name="*", type="MYTYPE"), FieldRule(name="contact")]))
+    assert [(f.name, f.type) for f in before.fields] == [("*", "MYTYPE"), ("contact", "EMAIL")]
+    assert before.addressed_fields == {"*"}
+    mine = Config(pii=[], fields=[FieldRule(name="contact", type="MYTYPE")])
+    assert mine.addressed_fields == set()
+    assert DOMAIN in _sent(mine, json.dumps({"contact": ADDRESS, "note": f"hosted at {DOMAIN}"}), kind=SlotKind.TOOL_RESULT)  # fmt: skip
+
+
+def test_a_secret_rule_of_yours_keeps_its_fakes_beside_a_company_address(tmp_path):
+    """A rule of yours with a star may name every company field, so it brings an address's domain along; it stays a
+    secret of yours, faked as one (no fake of an address's shape for `Summer2024!`), and a value of yours that is no
+    address brings nothing along."""
+    floor = _floor("fields: [{name: contact, type: EMAIL}]\n", tmp_path)
+    mine = Config(pii=[], fields=[FieldRule(name="*_token", secret=True)])
+    raised = raise_to_floor(floor, mine)
+    assert raised.fields[0] == mine.fields[0] and raised.addressed_fields == {"*_token"}
+    plain = raise_to_floor(_floor("fields: [{name: ledger}]\n", tmp_path), mine)
+    text = json.dumps({"api_token": "Summer2024!", "note": "hosted at Summer2024"})
+    assert _sent(raised, text, kind=SlotKind.TOOL_RESULT) == _sent(plain, text, kind=SlotKind.TOOL_RESULT)
+    sent = _sent(raised, json.dumps({"api_token": f"svc@{DOMAIN}", "note": f"hosted at {DOMAIN}"}), kind=SlotKind.TOOL_RESULT)  # fmt: skip
+    assert DOMAIN not in sent
+
+
+def test_a_type_the_company_redacts_stays_redacted_for_an_address_your_rule_finds(tmp_path):
+    """The company's own policy for your type still applies (`CLIENT: redact`): the address is redacted, its domain
+    masked elsewhere."""
+    floor = _floor("fields: [{name: contact, type: EMAIL}]\npolicies: {CLIENT: redact}\n", tmp_path)
+    mine = Config(pii=[], fields=[FieldRule(name="cont*", type="CLIENT")])
+    raised = raise_to_floor(floor, mine)
+    sent = _sent(raised, json.dumps({"contact": ADDRESS, "note": f"hosted at {DOMAIN}"}), kind=SlotKind.TOOL_RESULT)
+    assert "[REDACTED:CLIENT]" in sent and ADDRESS not in sent and DOMAIN not in sent
 
 
 def test_a_rule_placed_before_a_company_field_masks_it_as_strictly_as_the_company_does(tmp_path):

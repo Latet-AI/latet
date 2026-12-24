@@ -41,10 +41,14 @@ un réglage à la valeur par défaut de Latet, écrivez-le dans le fichier.
   une exception de l'entreprise : il n'est ajouté aux réglages d'aucune personne, et une personne qui masque cette
   valeur par un terme ou un reconnaisseur qui lui est propre continue de la masquer.
 - **Les reconnaisseurs et les règles de champ de l'entreprise s'utilisent à côté de ceux de chaque personne :** un
-  reconnaisseur ou une règle de champ propre à une personne n'est jamais mis hors service par ceux de l'entreprise. Quand un
-  reconnaisseur d'une personne a le nom ou le type d'un reconnaisseur de l'entreprise, celui de l'entreprise est
-  utilisé sous un nom ou un type qui lui est propre ; quand une règle de champ d'une personne a le nom d'une règle de
-  l'entreprise, les deux sont fusionnées, et le champ est masqué.
+  reconnaisseur ou une règle de champ propre à une personne n'est jamais mis hors service par ceux de l'entreprise.
+  Quand un reconnaisseur d'une personne a le nom ou le type d'un reconnaisseur de l'entreprise, celui de l'entreprise
+  est utilisé sous un nom ou un type qui lui est propre ; quand une règle de champ d'une personne a le nom d'une règle
+  de l'entreprise, les deux sont fusionnées, et le champ est masqué. Là où l'entreprise donne à un tel champ le type
+  `EMAIL`, une adresse qu'y trouve une règle de champ d'une personne, fusionnée avec celle de l'entreprise ou pouvant
+  nommer son champ en premier, emporte son domaine comme le fait une adresse d'un champ de type `EMAIL` : le domaine est
+  masqué partout où il apparaît ailleurs, et la règle de la personne garde son propre type, ses valeurs masquées comme
+  le disent ses réglages.
 - **Les consignes pour le relecteur local** contenues dans les directives lui sont toujours données, avant celles de
   la personne.
 - **Dans chaque projet aussi :** Latet reste activé dans chaque projet, et les réglages propres à un projet ne le

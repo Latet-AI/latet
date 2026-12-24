@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import contextlib
 import dataclasses
+import functools
 import logging
 import re
 import threading
@@ -17,6 +18,7 @@ import re2
 
 from latet.engine.detectors.base import DetectContext, Detector, DetectorSkipped, quiet_options
 from latet.engine.detectors.fields import FieldDetector
+from latet.engine.detectors.pii import _tlds
 from latet.engine.detectors.terms import (
     SYNCED_ID,
     VALUE_LONGEST,
@@ -34,7 +36,7 @@ from latet.engine.known import Matched, PartedValues
 from latet.engine.merge import carve_around, meeting, merge_spans
 from latet.engine.modules import AGAIN, module_of
 from latet.engine.surrogates.data.names import PUBLIC_MAIL_DOMAINS
-from latet.engine.surrogates.generators import Drbg, email_domain
+from latet.engine.surrogates.generators import Drbg, email_domain, written_email
 from latet.engine.types import EntityClass, MaskedText, Policy, Replacement, SlotKind, Span
 from latet.engine.vault import MaskingError, Vault
 from latet.logline import Paced
@@ -172,6 +174,7 @@ class Masker:
         allow: AllowList | None = None,
         generators: dict[str, Callable[[str, Drbg], str]] | None = None,
         carve_terms: bool = False,
+        addressed: frozenset[str] = frozenset(),
     ) -> None:
         self.vault = vault
         self.detectors = list(detectors)
@@ -180,6 +183,9 @@ class Masker:
         # Every span of yours left in clear (a term's, a recognizer's, your identity's, and their repeats) is cut around
         # what is masked without them (``Config.carves_terms``, ``_carved_clear``, ``_carved``).
         self.carve_terms = carve_terms
+        # The field rules (by their ids, `field:contact`) an address found by which brings its domain along, as one of a
+        # field typed EMAIL does (``Config.addressed_fields``, ``_brought_domains``).
+        self.addressed = addressed
         # Fakes for the types of the user's own recognizers: masker by masker, as projects have their own.
         self.generators = dict(generators or {})
         self._skips: dict[str, Paced] = {}  # each detector's texts not read, as the log says them
@@ -811,7 +817,7 @@ class Masker:
         after its `@` that it outranks (a repeat of it, one the vault knows) is the address's. A group named by a value
         that is masked (a secret, a term of yours, one typed DOMAIN among them) is masked whole, as before, a value let
         through in it included."""
-        whole = _whole_addresses(spans)
+        whole = _whole_addresses(spans, self.addressed)
         masked = [s for s in whole if not self.lets_type_through(s)]
         own = _own_domains(text, [s for s in whole if self.lets_type_through(s)])
         out: list[Span] = []
@@ -884,6 +890,11 @@ class Masker:
         yours = span.eclass in _YOURS or span.rule.partition(":")[0] == IdentityDetector.id
         return yours and self._left_in_clear(span)
 
+    def _an_address(self, span: Span) -> bool:
+        """Whether ``span`` may be an address that brings its domain along: typed EMAIL, or found by a field rule of
+        yours of another type that may name a field your company types EMAIL (``addressed``)."""
+        return span.etype == "EMAIL" or span.rule in self.addressed
+
     def _repeats(
         self,
         text: str,
@@ -918,12 +929,16 @@ class Masker:
         """
         values = {s.of(text): s for s in spans if long_enough(s.of(text), s.etype) and s.eclass != EntityClass.STRUCT}
         entries = [(v, s.etype, s.eclass) for v, s in values.items()]
-        addresses = [(s.of(text), s) for s in spans if s.eclass == EntityClass.STRUCT and s.etype == "EMAIL"]
+        addresses = [(s.of(text), s) for s in spans if s.eclass == EntityClass.STRUCT and self._an_address(s)]
         for value, span in [*values.items(), *addresses]:
-            domain = email_domain(value).lower() if span.etype == "EMAIL" else ""
-            if len(domain) >= 4 and domain not in PUBLIC_MAIL_DOMAINS and domain not in values:
-                entries.append((domain, "DOMAIN", EntityClass.PII))
-                origin.setdefault(domain, span.rule)
+            if span.etype == "EMAIL":
+                domains = [email_domain(value).lower()]
+            else:
+                domains = _brought_domains(value) if span.rule in self.addressed else []
+            for domain in domains:
+                if len(domain) >= 4 and domain not in PUBLIC_MAIL_DOMAINS and domain not in values:
+                    entries.append((domain, "DOMAIN", EntityClass.PII))
+                    origin.setdefault(domain, span.rule)
         # In a text joined of lines, each value as the vault keeps it, its group: looked for as written, with the
         # group's type and class (last: a string is named as the vault keeps it); and a group that reads through
         # escapes, by the string as written, which a repeat of it found so reads as.
@@ -1000,6 +1015,11 @@ class Masker:
             if policy == Policy.ALLOW:
                 continue
             kept = len(original) <= VALUE_LONGEST
+            for domain in _brought_domains(reads or original) if span.rule in self.addressed else ():
+                # An address of a field your company types EMAIL, found by a rule of yours of another type: it brings
+                # its domain along to the vault, as an address kept as EMAIL does (``Vault.intern``), so that a later
+                # text finds the domain wherever it appears, whatever your type does with the address.
+                self.vault.intern("DOMAIN", EntityClass.PII, domain, context=around, rule=span.rule)
             if policy == Policy.REDACT:
                 if module_of(span.rule) in _TAUGHT and kept:
                     # Found by you or the local reviewer: in the vault all the same, with a fake of its own that never
@@ -1070,11 +1090,74 @@ def _inside(span: Span, domains: list[tuple[int, int]]) -> bool:
     return span.etype == "DOMAIN" and any(start <= span.start and span.end <= end for start, end in domains)
 
 
-def _whole_addresses(spans: list[Span]) -> list[Span]:
-    """``spans`` without the domains found in an address of a field typed EMAIL (STRUCT): its own, which it brings
-    along and a later text finds in the vault. `merge_spans` would cut the address around them, as it cuts a value of
-    a structure around what is found in it, and the address's fake has the domain's fake in it already."""
-    addresses = sorted((s.start, s.end) for s in spans if s.etype == "EMAIL" and s.eclass == EntityClass.STRUCT)
+# The pieces of a value an address may stand in, each looked at whole: a list (`ops@acme.corp, dev@acme.corp`,
+# `ops@acme.corp|dev@acme.corp`), a name and its address (`Ops <ops@acme.corp>`), a sentence that names one
+# (``_brought_domains``).
+_ADDRESS_PIECES = re.compile(r"[\s,;|<>()\[\]{}\"'`]+")
+# An address as a whole, after a scheme or a header's name too (`mailto:`, `SMTP:`, `sip:`, `To:`): its domain host
+# names in any script, the last of letters or `xn--`.
+_WHOLE_ADDRESS = re.compile(
+    r"(?:[a-z][a-z0-9+.-]{0,15}:)?[^\s@:/]+@((?:[^\W_](?:[\w-]{0,61}[^\W_])?\.)+([^\W\d_]{2,63}|xn--[a-z0-9-]{1,59}))\.?",
+    re.IGNORECASE,
+)
+# The last labels of names no public registry hands out, which companies give their own hosts (`acme.corp`), beside
+# those of the public registry (``pii._tlds``).
+_PRIVATE_TLDS = frozenset(
+    {
+        *("consul", "corp", "example", "home", "internal", "intra", "intranet", "invalid", "lan", "loc", "local"),
+        *("localdomain", "localhost", "priv", "private", "test"),
+    }
+)
+_WRITTEN_LONGEST = 320  # an address written out in words is no longer (one has 254 characters at most)
+
+
+def _brought_domains(value: str) -> list[str]:
+    """The domains the addresses of ``value``, found by a field rule of another type than EMAIL, bring along
+    (``Masker.addressed``): of each piece that is an address as a whole (a list, a name and its address, a `mailto:`
+    link, a sentence that names one), or of the whole value written out in words with its dots in words
+    (`ops at acme-intra dot it`), its domain a host name whose last label a registry hands out or a company gives its
+    own hosts (`.corp`, `.internal`), at no mailbox provider. None for a value of yours that only holds an `@`
+    (`node@20.11.1`, a password `P@ssw0rd.2024`, a file `icon@2x.png`), nor for one that only reads as written out
+    (`failed at main.py`): it teaches the vault nothing."""
+    if "@" in value:
+        pieces = _ADDRESS_PIECES.split(value)
+    elif len(value) <= _WRITTEN_LONGEST and (written := written_email(value)) is not None and written.dot != ".":
+        pieces = [written.address]
+    else:
+        return []
+    found: dict[str, None] = {}  # in order, each once
+    for piece in pieces:
+        if "@" not in piece or (address := _WHOLE_ADDRESS.fullmatch(piece)) is None:
+            continue
+        domain, last = address.group(1).lower(), address.group(2).lower()
+        if len(domain) >= 4 and domain not in PUBLIC_MAIL_DOMAINS and domain not in found and _handed_out(last):
+            found[domain] = None
+    return list(found)
+
+
+@functools.lru_cache(maxsize=1024)
+def _handed_out(label: str) -> bool:
+    """Whether ``label``, the last of a host name, is one a registry hands out (``pii._tlds``, an IDN one by its
+    `xn--` form) or a company gives its own hosts (``_PRIVATE_TLDS``)."""
+    if label in _PRIVATE_TLDS:
+        return True
+    try:
+        return label.encode("idna").decode("ascii") in _tlds()
+    except UnicodeError:
+        return False
+
+
+def _whole_addresses(spans: list[Span], addressed: frozenset[str] = frozenset()) -> list[Span]:
+    """``spans`` without the domains found in an address of a field typed EMAIL (STRUCT), or of a field rule of yours
+    of another type that brings an address's domain along (``addressed``): its own, which it brings along and a later
+    text finds in the vault. `merge_spans` would cut the address around them, as it cuts a value of a structure
+    around what is found in it, and the address's fake has the domain's fake in it already, or the whole value is
+    masked as your type says."""
+    addresses = sorted(
+        (s.start, s.end)
+        for s in spans
+        if s.eclass == EntityClass.STRUCT and (s.etype == "EMAIL" or s.rule in addressed)
+    )
     if not addresses:
         return spans
     starts = [start for start, _ in addresses]

@@ -13,7 +13,7 @@ function bridge(
   bodies: Record<string, unknown>[] = [],
   findings: unknown[] = [],
   verdict: Record<string, unknown> = { ok: true, reason: null, toast: null },
-  version: string | (() => string) = '0.19.3',
+  version: string | (() => string) = '0.19.4',
   started: () => string | undefined = () => undefined,
 ) {
   on('http.fetch', ($, e) => {
@@ -903,7 +903,7 @@ function liveBridge(on, decide: 'approve' | 'reject', calls: string[] = [], view
     calls.push(path)
     const body = e.init?.body ? JSON.parse(e.init.body) : {}
     let reply: unknown = { pending: 'b1', viewers, ...(path === 'mask' ? extra : {}) } // who decides: said by `mask` alone
-    if (path === 'ping') reply = { ok: true, version: '0.19.3' }
+    if (path === 'ping') reply = { ok: true, version: '0.19.4' }
     if (path === 'route-check') reply = { ok: true, reason: null, toast: null }
     if (path === 'instructions') reply = { findings: [] }
     if (path === 'approvals/wait') {
@@ -1187,7 +1187,7 @@ test('an image result is refused when the daemon cannot mask it', async ($, on) 
   on('http.fetch', ($, e) => {
     if (down) return { deny: 'connection refused' }
     const path = e.url.split('/_latet/engine/v1/')[1]
-    if (path === 'ping') return { value: { status: 200, ok: true, headers: {}, text: '{"version":"0.19.3"}' } }
+    if (path === 'ping') return { value: { status: 200, ok: true, headers: {}, text: '{"version":"0.19.4"}' } }
     if (path === 'route-check') return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
     if (path === 'instructions') return { value: { status: 200, ok: true, headers: {}, text: '{"findings":[]}' } }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ items: [], restored: 0 }) } }
@@ -1322,7 +1322,7 @@ function checking(on, status: number, calls: string[] = []) {
     calls.push(path)
     const body = e.init?.body ? JSON.parse(e.init.body) : {}
     if (path === 'route-check') return { value: { status, ok: status < 300, headers: {}, text: '{"error":"no"}' } }
-    let reply: unknown = { ok: true, version: '0.19.3', findings: [] }
+    let reply: unknown = { ok: true, version: '0.19.4', findings: [] }
     if (path === 'mask') reply = { items: body.items.map((i) => ({ text: i.text.replaceAll('SECRET-123', 'FAKE-999'), count: 1 })) }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(reply) } }
   })

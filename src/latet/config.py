@@ -1310,6 +1310,19 @@ class Config(BaseModel):
     def carve_terms(self) -> None:
         self._carved = True
 
+    # The names of your field rules that may name a field your company types EMAIL first (Latet Enterprise, locked
+    # rules: ``_Raise._addressed``), in any folder: an address one of them finds brings its domain along, masked
+    # wherever else it appears, as an address of a field typed EMAIL does (``Masker._repeats``), its type, its policy
+    # and its fake staying yours. Not a setting, as ``_locked_terms``.
+    _addressed: frozenset[str] = PrivateAttr(default_factory=frozenset)
+
+    @property
+    def addressed_fields(self) -> frozenset[str]:
+        return self._addressed
+
+    def address_fields(self, names: Iterable[str]) -> None:
+        self._addressed = frozenset(names)
+
     def data_mode(self) -> Literal["normal", "strict"]:
         """Strict data mode as it applies: `data` when set, else the profile's (`strict` with `max`)."""
         if self.data is not None:
