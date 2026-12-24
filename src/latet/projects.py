@@ -1455,9 +1455,11 @@ class Projects:
         changes = bool(repo is not None and repo.model_dump(exclude_defaults=True)) or bool(
             personal is not None and personal.model_dump(exclude_defaults=True, exclude={"path"})
         )
-        # A repository file only adds protection: what lowers it is your own settings, weighed as a change to them is.
+        # A repository file only adds protection: what lowers it is your own settings, weighed as a change to them is,
+        # against the global rules with what the file adds (yours that undo the file's own lower there too).
         base, _ = self._effective(None, None)
-        lowers = personal is not None and (not enabled or bool(lowered_in_project(base, config)))
+        filed = self._effective(repo, None)[0] if repo is not None and personal is not None else base
+        lowers = personal is not None and (not enabled or bool(lowered_in_project(filed, config)))
         unbuilt = 0
         if changes:
             try:

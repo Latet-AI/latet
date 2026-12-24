@@ -17,6 +17,38 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.19.3 (2026-12-24)
+
+Latet 0.19.3 bringt zwei Korrekturen. Mit Latet Enterprise lässt eine Feldregel von Ihnen mit dem
+Namen eines Felds des Unternehmens dessen Werte nicht mehr über einen eigenen Typ im Klartext, den
+Ihre Richtlinien durchlassen. Eine Anfrage, die nur ihren Ordner nennt, übernimmt nicht mehr Ihre
+Einstellungen für diesen Ordner, die aufheben, was die `latet.yaml` des Repositorys hinzufügt.
+
+- **Eine Feldregel von Ihnen mit dem Namen eines Felds des Unternehmens lässt es nicht mehr wegen
+  ihres Typs im Klartext, mit Latet Enterprise.** Unter den [gesperrten
+  Regeln](../enterprise/locked-rules/) des Unternehmens mit `exceptions: personal`, der
+  Voreinstellung, wird eine Feldregel von Ihnen mit dem Namen einer Regel des Unternehmens mit
+  dieser zusammengeführt, und das Feld wird maskiert. Gab Ihre Regel dem Feld einen eigenen Typ,
+  etwa `ledger_code` mit dem Typ `MYTYPE`, und ließen Ihre Richtlinien, die eines Projekts oder ein
+  Erkenner von Ihnen `MYTYPE` durch, gingen die Werte des Felds im Klartext hinaus, auch die eines
+  Felds, das das Unternehmen geheim hält. Ihr Typ wird jetzt mindestens so streng maskiert wie das
+  Feld des Unternehmens, wie schon bei einer Regel von Ihnen, die das Feld zuerst nennen kann, etwa
+  `customer.*`: Auch ein Begriff oder ein Erkenner von Ihnen mit diesem Typ lässt nicht mehr im
+  Klartext, was er findet. Mit `exceptions: company` ändert sich nichts: Das Feld war schon
+  maskiert.
+- **Ein Ordner, den nur die Anfrage nennt, übernimmt nicht mehr Ihre Einstellungen, die die
+  `latet.yaml` seines Repositorys aufheben.** Eine Anfrage, die nur ihren Ordner nennt, mit dem
+  Header `x-latet-project` oder mit dem Arbeitsordner, den Codex, OpenCode und Gemini CLI in ihre
+  Anfragen schreiben, erhält die Regeln des [Projekts](../concepts/projects/), die Schutz
+  hinzufügen, nie seine Lockerungen. Ihre Einstellungen für einen Ordner, die aufhoben, was seine
+  `latet.yaml` hinzufügt, etwa `profile: balanced`, wo die Datei `profile: max` setzt, senkten
+  gegenüber Ihren globalen Regeln nichts und galten nicht als Lockerung: Eine solche Anfrage erhielt
+  sie, und eine private IP-Adresse, die das Profil der Datei maskiert, ging im Klartext hinaus. Sie
+  werden jetzt gegen Ihre globalen Regeln samt denen der Datei abgewogen, und eine solche Anfrage
+  erhält die Regeln der Datei. Im Klartext ging nichts hinaus, was Ihre globalen Regeln allein
+  maskieren, und ein an den Ordner gebundener Agent, durch das Plugin oder von Latet darin
+  gestartet, erhält Ihre Einstellungen weiterhin vollständig.
+
 ## 0.19.2 (2026-12-22)
 
 Latet 0.19.2 bringt Korrekturen, die während der Arbeit an 0.19.0 und 0.19.1 zurückgestellt wurden.

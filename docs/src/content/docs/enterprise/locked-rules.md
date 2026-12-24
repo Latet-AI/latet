@@ -66,8 +66,10 @@ Values and patterns never to mask, secret rules turned off, and what keeps value
 is `allow`, `allow` for a type in `policies`, a field rule with `mask: false`) are the exceptions. The policy's
 `exceptions` key says whose count:
 
-- **`personal`** (the default): each person may still mark a value **Not sensitive** for themselves, and keeps their
-  own `allow` choices, except for the types of the company's terms that it masks.
+- **`personal`** (the default): each person may still mark a value **Not sensitive** for themselves, and keeps their own
+  `allow` choices, except for the types of the company's terms that it masks, and the type of a field rule of theirs
+  that has the name of one of the company's field rules or may name one of its fields first: that type is masked at
+  least as strictly as the company's field.
 - **`company`**: only the exceptions in the policy count. A person's own are refused when they are added, and not used
   where they were there before: their values and patterns never to mask, their secret rules turned off, their
   recognizers that leave what they find in clear, their `allow` for a type the company does not allow, and their field

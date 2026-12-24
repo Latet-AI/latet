@@ -18,6 +18,37 @@ auto, les outils MCP masqués avant que Claude Code ne les lise, un programme d'
 pour Windows, vos propres modèles de noms, d'autres agents, et la documentation dans d'autres
 langues.
 
+## 0.19.3 (2026-12-24)
+
+Latet 0.19.3 apporte deux corrections. Avec Latet Enterprise, une règle de champ à vous qui porte le
+nom d'un champ de l'entreprise ne laisse plus les valeurs du champ en clair par un type à elle que
+vos politiques laissent passer. Une requête qui nomme seulement son dossier ne prend plus vos
+réglages pour ce dossier qui annulent ce qu'ajoute le `latet.yaml` du dépôt.
+
+- **Une règle de champ à vous qui porte le nom d'un champ de l'entreprise ne le laisse plus en clair
+  par son type, avec Latet Enterprise.** Avec les [règles verrouillées](../enterprise/locked-rules/)
+  de l'entreprise et `exceptions: personal`, la valeur par défaut, une règle de champ à vous qui
+  porte le nom d'une règle de l'entreprise est fusionnée avec elle, et le champ est masqué. Quand
+  votre règle donnait au champ un type à elle, comme `ledger_code` de type `MYTYPE`, et que vos
+  politiques, celles d'un projet ou un reconnaisseur à vous laissaient passer `MYTYPE`, les valeurs
+  du champ partaient en clair, y compris celles d'un champ que l'entreprise garde secret. Votre type
+  est maintenant masqué au moins aussi strictement que le champ de l'entreprise, comme il l'était
+  déjà pour une règle à vous qui peut nommer le champ en premier, comme `customer.*` : un terme ou
+  un reconnaisseur à vous de ce type ne laisse plus en clair, lui non plus, ce qu'il trouve. Avec
+  `exceptions: company` rien ne change : le champ était déjà masqué.
+- **Un dossier que seule la requête nomme ne prend plus vos réglages qui annulent le `latet.yaml` de
+  son dépôt.** Une requête qui nomme seulement son dossier, par l'en-tête `x-latet-project` ou par
+  le dossier de travail que Codex, OpenCode et Gemini CLI écrivent dans leurs requêtes, reçoit les
+  règles du [projet](../concepts/projects/) qui ajoutent de la protection, jamais ses
+  assouplissements. Vos réglages pour un dossier qui annulaient ce que son `latet.yaml` ajoute,
+  comme `profile: balanced` là où le fichier met `profile: max`, n'abaissaient rien par rapport à
+  vos règles globales, et n'étaient pas pris pour un assouplissement : une telle requête les
+  recevait, et une adresse IP privée que le profil du fichier masque partait en clair. Ils sont
+  maintenant évalués par rapport à vos règles globales avec celles du fichier, et une telle requête
+  reçoit les règles du fichier. Rien n'est parti en clair que vos seules règles globales masquent,
+  et un agent lié au dossier, par le plugin ou lancé par Latet dans ce dossier, reçoit toujours vos
+  réglages en entier.
+
 ## 0.19.2 (2026-12-22)
 
 Latet 0.19.2 apporte des corrections mises de côté pendant la préparation de la 0.19.0 et de la

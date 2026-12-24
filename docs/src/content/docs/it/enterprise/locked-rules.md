@@ -75,7 +75,9 @@ riconoscitore il cui criterio è `allow`, `allow` per un tipo in `policies`, una
 sono le eccezioni. La chiave `exceptions` delle direttive dice di chi contano:
 
 - **`personal`** (il valore predefinito): ogni persona può ancora segnare un valore come **Non sensibile** per sé, e
-  mantiene le proprie scelte `allow`, tranne che per i tipi dei termini che l'azienda maschera.
+  mantiene le proprie scelte `allow`, tranne che per i tipi dei termini che l'azienda maschera e per il tipo di una
+  propria regola di campo che ha il nome di una regola di campo dell'azienda o può nominare per prima uno dei suoi
+  campi: quel tipo viene mascherato in modo rigoroso almeno quanto il campo dell'azienda.
 - **`company`**: contano solo le eccezioni nelle direttive. Quelle proprie di una persona vengono rifiutate quando le
   aggiunge, e non usate dove c'erano già: i suoi valori e pattern da non mascherare mai, le sue regole per i segreti
   disattivate, i suoi riconoscitori che lasciano in chiaro ciò che trovano, i suoi `allow` per un tipo che l'azienda

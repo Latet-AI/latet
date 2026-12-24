@@ -12,6 +12,34 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.19.3 (2026-12-24)
+
+Latet 0.19.3 brings two fixes. With Latet Enterprise, a field rule of yours with the name of a
+company field no longer leaves the field's values in clear through a type of its own that your
+policies let through. A request that only names its folder no longer takes your settings for it that
+undo what the repository's `latet.yaml` adds.
+
+- **A field rule of yours with the name of a company field no longer leaves it in clear by its type,
+  with Latet Enterprise.** Under the company's [locked rules](../enterprise/locked-rules/) with
+  `exceptions: personal`, the default, a field rule of yours with the name of one of the company's
+  is merged with it, and the field is masked. Where your rule gave the field a type of its own, such
+  as `ledger_code` typed `MYTYPE`, and your policies, a project's, or a recognizer of yours let
+  `MYTYPE` through, the field's values went out in clear, those of a field the company keeps secret
+  included. Your type is now masked at least as strictly as the company's field, as it already was
+  for a rule of yours that may name the field first, such as `customer.*`: a term or a recognizer of
+  yours of that type no longer leaves what it finds in clear either. With `exceptions: company`
+  nothing changes: the field was already masked.
+- **A folder that only a request names no longer takes your settings that undo its repository's
+  `latet.yaml`.** A request that only names its folder, by the header `x-latet-project` or by the
+  working folder Codex, OpenCode and Gemini CLI write into their requests, gets the
+  [project's](../concepts/projects/) rules that add protection, never its loosenings. Your settings
+  for a folder that undid what its `latet.yaml` adds, such as `profile: balanced` where the file
+  sets `profile: max`, lowered nothing against your global rules, and were not taken for a
+  loosening: such a request got them, and a private IP address the file's profile masks went out in
+  clear. They are now weighed against your global rules with the file's, and such a request gets the
+  file's rules. Nothing went out in clear that your global rules alone mask, and an agent bound to
+  the folder, by the plugin or started by Latet in it, still gets your settings whole.
+
 ## 0.19.2 (2026-12-22)
 
 Latet 0.19.2 brings fixes set aside while 0.19.0 and 0.19.1 were made. Under strict data mode, a

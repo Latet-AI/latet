@@ -695,6 +695,16 @@ class _Raise:
                     placed.append((final, theirs))
                 if final is not None and theirs is not None and rule.type is None and final.type is not None:
                     untyped.append((_field_type(final), scope.get("FIELD", Policy.MASK)))
+                # Your rule the company's field is merged into, typed as yours: your type at least as strict as the
+                # company's field, as a rule of yours that may name it first is (the loop below leaves out the company
+                # rule merged into it). With `exceptions: company`, ``_yours_lets_through`` covers it already.
+                if (
+                    final is not None
+                    and theirs is not None
+                    and not self.no_allow
+                    and _field_type(final) != _field_type(theirs)
+                ):
+                    self._require(_field_type(final), policies[known.field_at[id(theirs)]])
             # Where each company rule is: merged into a rule of yours, last at the top, else after all of them.
             at = [len(placed)] * len(self.fields)
             for i, (_, theirs) in enumerate(placed):

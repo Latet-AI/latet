@@ -75,7 +75,9 @@ mit der Richtlinie `allow`, `allow` für einen Typ in `policies`, eine Feldregel
 Ausnahmen. Der Schlüssel `exceptions` der Vorgaben sagt, wessen Ausnahmen zählen:
 
 - **`personal`** (der Standard): Jede Person kann einen Wert weiterhin für sich als **Nicht sensibel** markieren und
-  behält ihre eigenen `allow`-Entscheidungen, außer für die Typen der Begriffe, die das Unternehmen maskiert.
+  behält ihre eigenen `allow`-Entscheidungen, außer für die Typen der Begriffe, die das Unternehmen maskiert, und für
+  den Typ einer eigenen Feldregel, die den Namen einer Feldregel des Unternehmens trägt oder eines seiner Felder zuerst
+  nennen kann: Dieser Typ wird mindestens so streng maskiert wie das Feld des Unternehmens.
 - **`company`**: Es zählen nur die Ausnahmen in den Vorgaben. Eigene Ausnahmen einer Person werden abgelehnt, wenn sie
   hinzugefügt werden, und nicht verwendet, wo sie schon vorhanden waren: ihre Werte und Muster, die nie maskiert
   werden, ihre abgeschalteten Geheimnisregeln, ihre Erkenner, die Gefundenes im Klartext lassen, ihr `allow` für einen

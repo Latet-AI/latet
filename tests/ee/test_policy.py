@@ -800,6 +800,47 @@ def test_a_field_rule_of_yours_that_would_keep_a_company_field_in_clear_is_left_
     assert loosened(mine, raised) == []
 
 
+@pytest.mark.parametrize("where", ["top", "project", "recognizer"])
+def test_a_rule_of_yours_a_company_field_is_merged_into_never_leaves_it_in_clear_by_its_type(where, tmp_path):
+    """Under `exceptions: personal`, the company's secret field merged into your rule of its name, typed as yours (a
+    type you let through: by `policies`, a project's, or a recognizer of yours whose own policy is allow), masks its
+    values all the same: your type at least as strict as the company's field, as a rule of yours that may name the
+    field first already is (`customer.*`)."""
+    floor = _floor("fields: [{name: ledger_code, secret: true}]\n", tmp_path)
+    rules = [FieldRule(name="ledger_code", type="MYTYPE")]
+    if where == "top":
+        mine = Config(fields=rules, policies={"MYTYPE": "allow"})
+    elif where == "project":
+        mine = Config(projects=[ProjectEntry(path="C:/work/shop", fields=rules, policies={"MYTYPE": "allow"})])
+    else:
+        recognizer = {"name": "mine", "type": "MYTYPE", "pattern": "NEVER-[0-9]{9}", "policy": "allow"}
+        mine = Config(fields=rules, recognizers=[recognizer])
+    raised = raise_to_floor(floor, mine)
+    entry = raised.projects[0] if raised.projects else None
+    sent = _sent(raised, json.dumps({"ledger_code": LEDGER}), entry=entry, kind=SlotKind.TOOL_RESULT)
+    assert LEDGER not in sent
+    assert loosened(mine, raised) == [] and below_floor(floor, raised) == []
+
+
+def test_a_rule_of_yours_a_redacting_company_field_is_merged_into_takes_the_company_fields_policy(tmp_path):
+    """Your type is raised to the company field's own policy, not to `mask` alone: `redact` where the company redacts
+    its fields. With `exceptions: company` your type is left as it is (a type the company allows stays allowed) and
+    the field takes the company's type."""
+    floor = _floor("fields: [{name: ledger_code}]\npolicies: {FIELD: redact}\n", tmp_path)
+    mine = Config(fields=[FieldRule(name="ledger_code", type="MYTYPE")], policies={"MYTYPE": "allow"})
+    raised = raise_to_floor(floor, mine)
+    assert raised.policies["MYTYPE"] == "redact"
+    sent = _sent(raised, json.dumps({"ledger_code": LEDGER}), kind=SlotKind.TOOL_RESULT)
+    assert LEDGER not in sent and "[REDACTED:" in sent
+    floor = _floor(
+        "fields: [{name: ledger_code, secret: true}]\npolicies: {PUBLIC: allow}\nexceptions: company\n", tmp_path
+    )
+    mine = Config(fields=[FieldRule(name="ledger_code", type="PUBLIC")], policies={"PUBLIC": "allow"})
+    raised = raise_to_floor(floor, mine)
+    assert raised.policies.get("PUBLIC") == "allow"
+    assert LEDGER not in _sent(raised, json.dumps({"ledger_code": LEDGER}), kind=SlotKind.TOOL_RESULT)
+
+
 def test_a_rule_placed_before_a_company_field_masks_it_as_strictly_as_the_company_does(tmp_path):
     """Your copy of a company rule comes first, before the company's other rules: for a field both may name
     (`customer.notes`) it is the one in use, so its type is masked as strictly as the company's field."""
