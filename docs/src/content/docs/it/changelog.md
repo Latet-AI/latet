@@ -16,6 +16,36 @@ Cosa arriva dopo è nella [roadmap](../roadmap/): un rifiuto esplicito dalla mod
 strumenti MCP mascherati prima che Claude Code li legga, un installer firmato per Windows, i tuoi
 modelli dei nomi, altri agenti, e la documentazione in altre lingue.
 
+## 0.19.3 (2026-12-24)
+
+Latet 0.19.3 porta due correzioni. Con Latet Enterprise, una tua regola di campo con il nome di un
+campo dell'azienda non lascia più in chiaro i valori del campo con un tipo suo che i tuoi criteri
+lasciano passare. Una richiesta che nomina soltanto la sua cartella non prende più le tue
+impostazioni per quella cartella che annullano ciò che aggiunge il `latet.yaml` del repository.
+
+- **Una tua regola di campo con il nome di un campo dell'azienda non lo lascia più in chiaro per il
+  suo tipo, con Latet Enterprise.** Con le [regole bloccate](../enterprise/locked-rules/)
+  dell'azienda ed `exceptions: personal`, il valore predefinito, una tua regola di campo con il nome
+  di una dell'azienda viene unita a quella, e il campo viene mascherato. Se la tua regola dava al
+  campo un tipo suo, come `ledger_code` di tipo `MYTYPE`, e i tuoi criteri, quelli di un progetto o
+  un tuo riconoscitore lasciavano passare `MYTYPE`, i valori del campo uscivano in chiaro, anche
+  quelli di un campo che l'azienda tiene segreto. Ora il tuo tipo viene mascherato in modo rigoroso
+  almeno quanto il campo dell'azienda, come già succedeva per una tua regola che può nominare il
+  campo per prima, come `customer.*`: nemmeno un tuo termine o riconoscitore di quel tipo lascia più
+  in chiaro ciò che trova. Con `exceptions: company` non cambia niente: il campo era già mascherato.
+- **Una cartella che solo la richiesta nomina non prende più le tue impostazioni che annullano il
+  `latet.yaml` del suo repository.** Una richiesta che nomina soltanto la sua cartella, con l'header
+  `x-latet-project` o con la cartella di lavoro che Codex, OpenCode e Gemini CLI scrivono nelle loro
+  richieste, riceve le regole del [progetto](../concepts/projects/) che aggiungono protezione, mai i
+  suoi allentamenti. Le tue impostazioni per una cartella che annullavano ciò che il suo
+  `latet.yaml` aggiunge, come `profile: balanced` dove il file imposta `profile: max`, non
+  abbassavano niente rispetto alle tue regole globali, e non venivano considerate un allentamento:
+  una richiesta così le riceveva, e un indirizzo IP privato che il profilo del file maschera usciva
+  in chiaro. Ora vengono valutate rispetto alle tue regole globali insieme a quelle del file, e una
+  richiesta così riceve le regole del file. Non è uscito in chiaro niente che le tue sole regole
+  globali mascherino, e un agente legato alla cartella, dal plugin o avviato da Latet in quella
+  cartella, riceve ancora le tue impostazioni per intero.
+
 ## 0.19.2 (2026-12-22)
 
 Latet 0.19.2 porta le correzioni messe da parte mentre si preparavano la 0.19.0 e la 0.19.1. Con la

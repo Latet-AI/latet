@@ -73,7 +73,9 @@ reconocedor cuya política es `allow`, `allow` para un tipo en `policies`, una r
 excepciones. La clave `exceptions` de las directrices dice de quién cuentan:
 
 - **`personal`** (el valor predeterminado): cada persona puede seguir marcando un valor como **No sensible** para sí
-  misma, y conserva sus propias elecciones `allow`, salvo para los tipos de los términos que la empresa enmascara.
+  misma, y conserva sus propias elecciones `allow`, salvo para los tipos de los términos que la empresa enmascara y para
+  el tipo de una regla de campo propia que tiene el nombre de una regla de campo de la empresa o puede nombrar primero
+  uno de sus campos: ese tipo se enmascara al menos tan estrictamente como el campo de la empresa.
 - **`company`**: solo cuentan las excepciones de las directrices. Las propias de una persona se rechazan cuando las
   añade, y no se usan donde ya estaban: sus valores y patrones que nunca se enmascaran, sus reglas de secretos
   desactivadas, sus reconocedores que dejan en claro lo que encuentran, sus `allow` para un tipo que la empresa no

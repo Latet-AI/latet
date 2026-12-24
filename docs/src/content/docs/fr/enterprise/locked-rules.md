@@ -75,8 +75,10 @@ Les valeurs et les motifs à ne jamais masquer, les règles de secrets désactiv
 (un reconnaisseur dont la politique est `allow`, `allow` pour un type dans `policies`, une règle de champ avec
 `mask: false`) sont les exceptions. La clé `exceptions` des directives dit de qui elles comptent :
 
-- **`personal`** (par défaut) : chaque personne peut toujours marquer une valeur comme **Non sensible** pour
-  elle-même, et garde ses propres choix `allow`, sauf pour les types des termes que l'entreprise masque.
+- **`personal`** (par défaut) : chaque personne peut toujours marquer une valeur comme **Non sensible** pour elle-même,
+  et garde ses propres choix `allow`, sauf pour les types des termes que l'entreprise masque et pour le type d'une de
+  ses propres règles de champ qui porte le nom d'une règle de champ de l'entreprise ou peut nommer l'un de ses champs en
+  premier : ce type est masqué au moins aussi strictement que le champ de l'entreprise.
 - **`company`** : seules les exceptions des directives comptent. Celles qui sont propres à une personne sont refusées
   quand elle les ajoute, et non utilisées là où elles existaient déjà : ses valeurs et motifs à ne jamais masquer, ses
   règles de secrets désactivées, ses reconnaisseurs qui laissent en clair ce qu'ils trouvent, ses `allow` pour un

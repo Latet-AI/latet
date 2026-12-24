@@ -250,6 +250,21 @@ def test_a_claimed_folder_tightens_but_never_loosens(client, runtime, provider, 
     assert summary["project"] is not None and "project-claimed" in summary["flags"]
 
 
+@pytest.mark.parametrize("how", ["header", "text"])
+def test_a_claim_never_takes_your_settings_that_undo_the_repositorys_own(client, runtime, provider, tmp_path, how):
+    """D7 with a repository file: your settings for the folder that undo what its latet.yaml adds (`profile: max`
+    back to `balanced`) lower nothing against the global rules, and are a loosening there all the same: claimed, the
+    file's profile applies (a private address masked); trusted, yours do."""
+    root = _project(tmp_path, "profile: max\n")
+    _personal(runtime, root, profile="balanced")
+    claim = {"header": str(root)} if how == "header" else {"claim": str(root)}
+    claimed = _chat(client, "the build server is at 10.20.30.40", **claim)
+    assert claimed.status_code == 200 and b"10.20.30.40" not in provider.received[-1]
+    _bind(client, runtime, root)
+    trusted = _claude(client, "the build server is at 10.20.30.41")  # a value of its own: the vault knows .40
+    assert trusted.status_code == 200 and b"10.20.30.41" in provider.received[-1]
+
+
 def test_a_claimed_project_is_recorded_and_binds_no_conversation(client, runtime, provider, tmp_path):
     root = _project(tmp_path, "terms: [{value: Project Heron, type: PROJECT}]\n")
     assert _chat(client, "status of Project Heron?", claim=str(root)).status_code == 200

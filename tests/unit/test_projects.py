@@ -1283,6 +1283,21 @@ def test_what_a_project_lowers_applies_once_a_client_reports_its_folder_and_what
     assert engine.mask_text(f"write to {address}", SlotKind.USER_TEXT, session).text == f"write to {address}"
 
 
+def test_your_settings_that_undo_a_repository_files_own_lower_there(tmp_path):
+    """``Project.lowers`` weighs your settings for the folder against the global rules with the repository file's:
+    `profile: balanced` under a file's `profile: max` lowers nothing against the global rules, and lowers there all
+    the same; ``safe`` keeps the file's profile, yours apply whole once a client reports the folder. A server reads no
+    latet.yaml: nothing changes there."""
+    root = _repo(tmp_path, "profile: max\n")
+    config = Config(ner="off", projects=[ProjectEntry(path=str(root), profile="balanced")])
+    project = Projects(config, Vault(ROOT_KEY)).resolve(str(root))
+    assert project.lowers and project.safe is not None
+    assert "10.20.30.40" not in project.safe.masker.mask("at 10.20.30.40", SlotKind.USER_TEXT).text
+    assert "10.20.30.41" in project.scope.masker.mask("at 10.20.30.41", SlotKind.USER_TEXT).text  # yours, reported
+    on_server = Projects(config, Vault(ROOT_KEY), files=False).resolve(str(root))
+    assert on_server.repo is None and not on_server.lowers
+
+
 @pytest.mark.parametrize("files", [True, False], ids=["a-computer", "a-server"])
 def test_a_folders_live_reviewer_applies_before_a_client_reports_the_folder_though_the_folder_lowers_something(files):
     """Your settings for a folder turn the Live Reviewer on there and let an address through: taken from elsewhere (on
