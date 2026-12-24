@@ -287,14 +287,17 @@ un point décimal (`3389140233.0`) ou avec un moins est masqué par les chiffres
 `ambiguous`.
 
 Un montant dont la valeur est un nombre entier de 4 chiffres revient à l'outil avec les décimales
-que le modèle a écrites : `4500.0` pour `4500.00` là où le modèle a écrit `2145.1`, mais `4500` là
-où sa valeur factice n'a que des zéros après le point (`7613.00`) et où le modèle a écrit `7613`. Un
-agent qui renvoie l'appel au modèle avec `4500`, tel qu'il l'a reçu ou parce que `JSON.stringify` de
-JavaScript écrit `4500.0` comme `4500`, envoie un nombre entier de 4 chiffres, masqué seulement dans
-la conversation à laquelle il a été montré : dans une nouvelle conversation, ou une fois que l'agent
-n'envoie plus la sortie de l'outil, comme après une compaction, il part en clair ([ce qui reste en
-clair](../production-data/#ce-qui-reste-en-clair)). Claude Code, qui renvoie l'appel tel que le
-modèle l'a écrit, n'est pas concerné, pas plus qu'un montant d'au moins 5 chiffres.
+que le modèle a écrites : `4500.0` pour `4500.00` là où le modèle a écrit `2145.1`. Depuis Latet
+0.19.4, une nouvelle valeur factice d'un nombre à décimales a toujours après le point une décimale
+autre que 0, si bien que le modèle ne peut pas l'écrire comme un nombre entier ; une valeur factice
+donnée auparavant garde ses zéros (`7613.00`), et là où le modèle l'écrit `7613`, l'outil reçoit
+`4500`. Un agent qui renvoie l'appel au modèle avec `4500`, tel qu'il l'a reçu ou parce que
+`JSON.stringify` de JavaScript écrit `4500.0` comme `4500`, envoie un nombre entier de 4 chiffres,
+masqué seulement dans la conversation à laquelle il a été montré : dans une nouvelle conversation,
+ou une fois que l'agent n'envoie plus la sortie de l'outil, comme après une compaction, il part en
+clair ([ce qui reste en clair](../production-data/#ce-qui-reste-en-clair)). Claude Code, qui renvoie
+l'appel tel que le modèle l'a écrit, n'est pas concerné, pas plus qu'un montant d'au moins 5
+chiffres.
 
 **Dans Claude Code.** Le hook du plugin écrit chaque nombre que le daemon remet en place dans
 l'entrée de l'outil, et refuse l'appel là où il ne se relit pas comme le même nombre. Claude Code

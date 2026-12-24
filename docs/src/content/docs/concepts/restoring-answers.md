@@ -263,14 +263,15 @@ A phone number or a card number that a tool's output writes as a whole number wi
 copies it leaves the tool the fake, reported `ambiguous`.
 
 An amount whose value is a whole number of 4 digits comes back to the tool with the decimals the
-model wrote: `4500.0` for `4500.00` where the model wrote `2145.1`, but `4500` where its fake has
-only zeros after the point (`7613.00`) and the model wrote `7613`. An agent that sends the call back
-to the model with `4500`, as it got it or because JavaScript's `JSON.stringify` writes `4500.0` as
-`4500`, sends a whole number of 4 digits, which is masked only in the conversation that was shown
-it: in a new conversation, or once the agent no longer sends the tool's output, such as after a
-compaction, it leaves in clear ([what stays in clear](../production-data/#what-stays-in-clear)).
-Claude Code, which sends the call back as the model wrote it, is not affected, and neither is an
-amount of 5 digits or more.
+model wrote: `4500.0` for `4500.00` where the model wrote `2145.1`. Since Latet 0.19.4 a new fake of
+a number with decimals never has only zeros after its point, so the model cannot write it as a whole
+number; a fake Latet gave before keeps them (`7613.00`), and where the model writes it `7613` the
+tool gets `4500`. An agent that sends the call back to the model with `4500`, as it got it or
+because JavaScript's `JSON.stringify` writes `4500.0` as `4500`, sends a whole number of 4 digits,
+which is masked only in the conversation that was shown it: in a new conversation, or once the agent
+no longer sends the tool's output, such as after a compaction, it leaves in clear ([what stays in
+clear](../production-data/#what-stays-in-clear)). Claude Code, which sends the call back as the
+model wrote it, is not affected, and neither is an amount of 5 digits or more.
 
 **In Claude Code.** The plugin's hook writes each number the daemon puts back in the tool's input,
 and denies the call where it does not read back as the same number. Claude Code keeps the call in

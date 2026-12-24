@@ -40,10 +40,14 @@ predeterminado de Latet, escríbelo en el archivo.
   de un tipo que las directrices permiten (`policies: {CLIENT: allow}` y un término de tipo `CLIENT`) es una excepción
   de la empresa: no se añade a los ajustes de nadie, y una persona que enmascara ese valor con un término o un
   reconocedor propios lo sigue enmascarando.
-- **Los reconocedores y las reglas de campo de la empresa se usan junto a los de cada persona:** los de la empresa
-  nunca dejan fuera de uso un reconocedor o una regla de campo propios de una persona. Cuando un reconocedor de una persona
+- **Los reconocedores y las reglas de campo de la empresa se usan junto a los de cada persona:** los de la empresa nunca
+  dejan fuera de uso un reconocedor o una regla de campo propios de una persona. Cuando un reconocedor de una persona
   tiene el nombre o el tipo de uno de la empresa, el de la empresa se usa con un nombre o un tipo propios; cuando una
-  regla de campo de una persona tiene el nombre de una de la empresa, las dos se fusionan y el campo se enmascara.
+  regla de campo de una persona tiene el nombre de una de la empresa, las dos se fusionan y el campo se enmascara. Donde
+  la empresa da a un campo así el tipo `EMAIL`, una dirección que encuentra allí una regla de campo de una persona,
+  fusionada con la de la empresa o que puede nombrar su campo primero, lleva consigo su dominio como lo hace una
+  dirección de un campo de tipo `EMAIL`: el dominio se enmascara dondequiera que aparezca, y la regla de la persona
+  conserva su propio tipo, con los valores enmascarados como dicen sus ajustes.
 - **Las indicaciones para el revisor local** que contienen las directrices se le dan siempre, antes que las de la
   persona.
 - **También en cada proyecto:** Latet sigue activado en cada proyecto, y los ajustes propios de un proyecto nunca lo

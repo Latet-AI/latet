@@ -158,6 +158,7 @@ def build_masker(
         allow=AllowList(values=set(config.allow_values), patterns=list(config.allow_patterns)),
         generators={r.etype: r.generate for r in recognizers},
         carve_terms=config.carves_terms,
+        addressed=frozenset(f"field:{name}" for name in config.addressed_fields),
     )
     return masker, statuses
 

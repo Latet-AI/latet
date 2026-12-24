@@ -18,6 +18,34 @@ auto, les outils MCP masqués avant que Claude Code ne les lise, un programme d'
 pour Windows, vos propres modèles de noms, d'autres agents, et la documentation dans d'autres
 langues.
 
+## 0.19.4 (2026-12-24)
+
+Latet 0.19.4 apporte deux corrections. Une nouvelle valeur factice d'un montant à décimales ne finit
+jamais par des zéros seuls après le point, si bien qu'un modèle ne peut plus l'écrire comme un
+nombre entier qui donne la valeur à l'outil. Avec Latet Enterprise, une adresse qu'une règle de
+champ à vous trouve dans un champ de l'entreprise de type `EMAIL` emporte son domaine, masqué
+partout où il apparaît ailleurs.
+
+- **Une nouvelle valeur factice d'un montant ne finit plus par des zéros seuls après le point.**
+  Latet donne à un nombre à décimales une valeur factice avec autant de décimales, tirées au hasard,
+  si bien qu'environ 1 montant sur 100 recevait une valeur factice comme `7613.00` pour `4500.00`,
+  ou `8,866.00` pour `1,382.00`, et 1 sur 10 de ceux à une seule décimale (`7695.0` pour `4500.0`).
+  Un modèle qui écrivait une telle valeur dans un appel d'outil sans ses zéros (`7613`) donnait à
+  l'outil `4500`, un nombre entier de 4 chiffres masqué seulement dans la conversation à laquelle il
+  a été montré, et un montant avec des décimales à lui, comme `4500.05`, laissait à l'outil la
+  valeur factice. Une nouvelle valeur factice a maintenant toujours une décimale autre que 0 ; une
+  valeur factice que Latet a déjà donnée à une valeur reste telle quelle ([nombres dans un appel
+  d'outil](../concepts/restoring-answers/#nombres-dans-un-appel-doutil)).
+- **Une règle de champ à vous ne laisse plus en clair le domaine d'une adresse de l'entreprise, avec
+  Latet Enterprise.** Avec les [règles verrouillées](../enterprise/locked-rules/) de l'entreprise,
+  un champ que l'entreprise type `EMAIL` emporte le domaine de son adresse : le domaine est masqué
+  partout où il apparaît ailleurs. Quand une règle de champ à vous portait le nom de ce champ, comme
+  `contact` de type `MYTYPE`, ou pouvait le nommer en premier, comme `cont*`, l'adresse était
+  masquée selon votre type et son domaine partait en clair ailleurs dans le texte, par exemple dans
+  une note à côté. Une adresse que votre règle y trouve emporte maintenant elle aussi son domaine,
+  dans ce texte et dans les suivants, dans les deux modes d'exception ; votre règle garde son type,
+  et ses valeurs sont masquées comme le disent vos réglages.
+
 ## 0.19.3 (2026-12-24)
 
 Latet 0.19.3 apporte deux corrections. Avec Latet Enterprise, une règle de champ à vous qui porte le

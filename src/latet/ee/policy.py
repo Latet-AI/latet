@@ -339,6 +339,7 @@ def _raised(floor: Floor, config: Config) -> _Raise:
     raising = _Raise(floor, config.model_copy(deep=True))
     raising.run()
     raising.c.lock_terms(t.model_copy() for t in floor.company.terms)
+    raising.c.address_fields(raising.addressed)
     if floor.carves_terms:
         raising.c.carve_terms()
     return raising
@@ -665,6 +666,9 @@ class _Raise:
         self.floor, self.c = floor, config
         self.left_out: dict[tuple[str, str], int] = {}  # (folder, what): how many of yours out of use as exceptions
         self.excepted_fields: dict[str, list[int]] = {}  # by folder, where those field rules are among yours
+        # The names of your field rules that may name a company field typed EMAIL first (``_addressed``), in any
+        # folder: an address in one brings its domain along (``Config.addressed_fields``).
+        self.addressed: set[str] = set()
         known = self.known = floor.company
         self.rules, self.locks = known.rules, known.locks
         self.company = floor.exceptions == "company"
@@ -747,6 +751,16 @@ class _Raise:
     def _fields_met(self, rule: FieldRule) -> list[FieldRule]:
         """The company's field rules ``rule`` may name a field of."""
         return [self.fields[k] for k in self._fields_met_at(rule)]
+
+    def _addressed(self, final: FieldRule, earlier: set[str]) -> bool:
+        """Whether ``final``, a rule of yours as it is in use, may name a company field typed EMAIL first, and is of
+        another type: the company's merged into it, or one not merged into a rule of yours before it (``earlier``,
+        their names). Such a field's address brings its domain along, masked wherever else it appears
+        (``Masker._repeats``), which a field of another type does not: an address found by ``final`` brings it along
+        too (``Config.addressed_fields``), its type, its policy and its fake staying yours."""
+        if not final.mask or _field_type(final) == "EMAIL":
+            return False
+        return any(_field_type(t) == "EMAIL" and t.name.lower() not in earlier for t in self._fields_met(final))
 
     def _rules_and_merges(self, mine: list[FieldRule]) -> Iterable[tuple[FieldRule, FieldRule | None]]:
         """Each rule of ``mine``, with the company's rule of its name when it is the first of its name (the one in use
@@ -1068,12 +1082,14 @@ class _Raise:
         yours that may name a company field first made a secret where the company's is one, and left out where it keeps
         its values in clear, as one the company does not keep in clear with `exceptions: company`, or one of a type in
         ``gone`` (``_no_personal_clear``: one the company's is merged into takes the company's type instead); at the top
-        (``folder`` empty) the company's that none of yours is named as, last, where none of yours goes out of use."""
+        (``folder`` empty) the company's that none of yours is named as, last, where none of yours goes out of use.
+        Those of yours that may name a company field typed EMAIL first are named in ``addressed`` (``_addressed``)."""
         top = not folder
         merged: set[str] = set()
         out: list[FieldRule] = []
         excepted: list[int] = []
         for at, (rule, theirs) in enumerate(self._rules_and_merges(mine)):
+            earlier = set(merged)
             if theirs is not None:
                 merged.add(theirs.name.lower())
             final = self._final(rule, theirs)
@@ -1083,6 +1099,8 @@ class _Raise:
                     continue
                 final = final.model_copy(update={"type": theirs.type})  # yours let it through: the company's type
             if final is not None:
+                if self._addressed(final, earlier):
+                    self.addressed.add(final.name)
                 out.append(final)
         self._left_out(folder, "field rules", len(excepted))
         if excepted:

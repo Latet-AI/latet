@@ -17,6 +17,34 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.19.4 (2026-12-24)
+
+Latet 0.19.4 bringt zwei Korrekturen. Ein neuer Ersatzwert eines Betrags mit Nachkommastellen endet
+nach dem Punkt nie nur auf Nullen, sodass ein Modell ihn nicht mehr als ganze Zahl schreiben kann,
+die dem Tool den Wert gibt. Mit Latet Enterprise bringt eine Adresse, die eine Feldregel von Ihnen
+in einem Feld des Unternehmens vom Typ `EMAIL` findet, ihre Domain mit, die überall sonst maskiert
+wird, wo sie vorkommt.
+
+- **Ein neuer Ersatzwert eines Betrags endet nicht mehr nach dem Punkt nur auf Nullen.** Latet gibt
+  einer Zahl mit Nachkommastellen einen Ersatzwert mit ebenso vielen, zufällig gezogenen
+  Nachkommastellen, sodass etwa 1 Betrag von 100 einen Ersatzwert wie `7613.00` für `4500.00` oder
+  `8,866.00` für `1,382.00` erhielt, und 1 von 10 derer mit einer Nachkommastelle (`7695.0` für
+  `4500.0`). Ein Modell, das einen solchen Ersatzwert in einem Tool-Aufruf ohne seine Nullen schrieb
+  (`7613`), gab dem Tool `4500`, eine ganze Zahl mit 4 Ziffern, die nur in der Unterhaltung maskiert
+  wird, der sie gezeigt wurde, und ein Betrag mit eigenen Nachkommastellen, etwa `4500.05`, ließ dem
+  Tool den Ersatzwert. Ein neuer Ersatzwert hat jetzt immer eine Nachkommastelle ungleich 0; ein
+  Ersatzwert, den Latet einem Wert schon gegeben hat, bleibt, wie er ist ([Zahlen in einem
+  Tool-Aufruf](../concepts/restoring-answers/#zahlen-in-einem-tool-aufruf)).
+- **Eine Feldregel von Ihnen lässt die Domain einer Adresse des Unternehmens nicht mehr im Klartext,
+  mit Latet Enterprise.** Unter den [gesperrten Regeln](../enterprise/locked-rules/) des
+  Unternehmens bringt ein Feld, dem das Unternehmen den Typ `EMAIL` gibt, die Domain seiner Adresse
+  mit: Die Domain wird überall sonst maskiert, wo sie vorkommt. Hatte eine Feldregel von Ihnen den
+  Namen dieses Felds, etwa `contact` mit dem Typ `MYTYPE`, oder konnte sie es zuerst nennen, etwa
+  `cont*`, wurde die Adresse mit Ihrem Typ maskiert, und ihre Domain ging an anderer Stelle im Text
+  im Klartext hinaus, etwa in einer Notiz daneben. Eine Adresse, die Ihre Regel dort findet, bringt
+  ihre Domain jetzt ebenfalls mit, in diesem Text und in späteren, in beiden Ausnahmemodi; Ihre
+  Regel behält ihren Typ, und ihre Werte werden maskiert, wie es Ihre Einstellungen sagen.
+
 ## 0.19.3 (2026-12-24)
 
 Latet 0.19.3 bringt zwei Korrekturen. Mit Latet Enterprise lässt eine Feldregel von Ihnen mit dem
