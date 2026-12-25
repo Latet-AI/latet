@@ -45,6 +45,7 @@ from latet.config import (
     join_guidance,
 )
 from latet.ee.license import file_text
+from latet.engine.detectors.fields import last_part
 from latet.engine.detectors.ids import REGIONS as ID_COUNTRIES
 from latet.engine.detectors.ids import types_for
 from latet.engine.detectors.pii import effective_pii
@@ -340,6 +341,9 @@ def _raised(floor: Floor, config: Config) -> _Raise:
     raising.run()
     raising.c.lock_terms(t.model_copy() for t in floor.company.terms)
     raising.c.address_fields(raising.addressed)
+    fields = raising.known.fields  # the company's that mask, the first of each name, in order
+    if any(_field_type(rule) == "EMAIL" for rule in fields):
+        raising.c.know_company_fields(rule.model_copy() for rule in fields)
     if floor.carves_terms:
         raising.c.carve_terms()
     return raising
@@ -401,74 +405,34 @@ def _globs_meet(a: str, b: str) -> bool:
     return _glob_matches(a, b) if "*" in a else _glob_matches(b, a)
 
 
-def _may_share_a_field(a: str, b: str) -> bool:
-    """Whether a field may be named by both rules ``a`` and ``b``: a rule names a field by its whole name or by its last
-    part (``FieldDetector._rule``: after the last dot, without ``[]``), without case. Never false where they may share
-    one: so each is weighed against the other's names of a last part, ``_globs_meet`` of each with ``y``, ``*.y``,
-    ``y[]``, ``*.y[]``, ``*.y[]*`` and ``y[]*`` of the other. One with a star meets ``*.y[]*`` of any other (their texts
-    before the first star and after the last agree with nothing); two without one meet as ``_part_of`` says."""
-    a, b = a.lower(), b.lower()
-    if "*" in a or "*" in b:
-        return True
-    return _part_of(a, b) or _part_of(b, a)
-
-
-def _part_of(a: str, b: str) -> bool:
-    """Whether a field name ``a`` holds ``b`` as ``_may_share_a_field`` weighs it (both without a star, in lower case):
-    ``a`` is ``b``, or ``b`` is ``a`` up to a ``[]`` of it, or ``a`` after a dot of it, to its end or to a ``[]``."""
-    return a == b or a.startswith(f"{b}[]") or a.endswith(f".{b}") or f".{b}[]" in a
-
-
-_MANY_PARTS = 256  # a name with more parts than this is weighed against each name instead of looked up (200 characters)
-
-
-def _parts(a: str) -> set[str] | None:
-    """Every ``b`` that ``a`` holds (``_part_of``), at most ``_MANY_PARTS`` of them (None when there are more)."""
-    brackets = [at for at in range(len(a) - 1) if a.startswith("[]", at)]
-    dots = [at for at, character in enumerate(a) if character == "."]
-    if len(dots) * (len(brackets) + 1) + len(brackets) > _MANY_PARTS:
-        return None
-    out = {a, *(a[:at] for at in brackets), *(a[dot + 1 :] for dot in dots)}
-    out.update(a[dot + 1 : at] for dot in dots for at in brackets if at > dot)
-    return out
-
-
 class _FieldIndex:
-    """The company's field rules found by the names they may share a field with (``_may_share_a_field``), in their
-    order: a rule with a star meets every name; two without one are found through what each holds (``_parts``). A
-    lookup costs the parts of the name looked up, not the rules: a policy's 500 rules against 500 of yours."""
+    """The company's field rules found by the names they may share a field with (``may_share_a_field``), in their
+    order: a rule with a star meets every name; two without one share a field where they are the same name or one is
+    the other's last part, so each is found by its name and by its last part (``last_part``). A lookup costs a name
+    and its last part, not the rules: a policy's 500 rules against 500 of yours."""
 
     def __init__(self, rules: list[FieldRule]) -> None:
         self.rules = rules
         self.everywhere: list[int] = []  # with a star
-        self.weighed: list[int] = []  # too many parts to be found by them: weighed against each name
         self.named: dict[str, list[int]] = {}  # the others by their name
-        self.held: dict[str, list[int]] = {}  # and by what they hold
+        self.lasts: dict[str, list[int]] = {}  # and by their last part, where it is not their name
         for at, rule in enumerate(rules):
             name = rule.name.lower()
-            parts = None if "*" in name else _parts(name)
             if "*" in name:
                 self.everywhere.append(at)
-            elif parts is None:
-                self.weighed.append(at)
-            else:
-                self.named.setdefault(name, []).append(at)
-                for part in parts:
-                    self.held.setdefault(part, []).append(at)
+                continue
+            self.named.setdefault(name, []).append(at)
+            if (last := last_part(name)) != name:
+                self.lasts.setdefault(last, []).append(at)
 
     def met(self, name: str) -> list[FieldRule]:
         """The rules a field rule named ``name`` may share a field with, in their order."""
         name = name.lower()
         if "*" in name:
             return list(self.rules)
-        found = {*self.everywhere, *self.held.get(name, ())}
-        found.update(at for at in self.weighed if _may_share_a_field(name, self.rules[at].name))
-        parts = _parts(name)
-        if parts is None:
-            found.update(at for other, ats in self.named.items() if _part_of(name, other) for at in ats)
-        else:
-            for part in parts:
-                found.update(self.named.get(part, ()))
+        found = {*self.everywhere, *self.named.get(name, ()), *self.lasts.get(name, ())}
+        if (last := last_part(name)) != name:
+            found.update(self.named.get(last, ()))
         return [self.rules[at] for at in sorted(found)]
 
 

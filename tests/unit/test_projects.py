@@ -1,6 +1,7 @@
 """Settings for one project: the repository's latet.yaml (only stricter) and your own (anything)."""
 
 import errno
+import json
 import logging
 import os
 import re
@@ -16,8 +17,10 @@ import pytest
 
 from latet.config import Config, FieldRule, Profile, ProjectEntry, ProjectSettings, TermConfig
 from latet.edition import Community
-from latet.engine.build import build
+from latet.engine.build import build, build_masker
+from latet.engine.detectors.fields import FieldDetector
 from latet.engine.detectors.terms import LiveTerms
+from latet.engine.masker import Masker
 from latet.engine.pipeline import Engine
 from latet.engine.types import Policy, SlotKind
 from latet.engine.vault import MaskingError, Vault
@@ -494,6 +497,235 @@ def test_a_repository_files_masked_terms_and_stricter_rules_still_apply():
     assert (config.policies["URL"], config.policies["EMAIL"]) == (Policy.MASK, Policy.REDACT)
     masked = _sent(config, "Acme Corp and Project Falcon", SlotKind.USER_TEXT)[0]
     assert "Acme Corp" not in masked and "Project Falcon" not in masked
+
+
+LEDGERS = "northwind-ledgers.example"
+
+
+_REDACT = (FieldRule(name="contact", type="STRICT"), {"STRICT": "redact"}, "[REDACTED:STRICT]")  # by its policy
+_SECRET = (FieldRule(name="contact", secret=True), {}, None)  # a secret's, as strict by its policy
+_STAR = (FieldRule(name="cont*", type="STRICT"), {"STRICT": "redact"}, "[REDACTED:STRICT]")  # one that may name it
+_SHAPES = {
+    "alone": (f"k7q@{LEDGERS}", LEDGERS),
+    "list": ("ops@acme.mycorp, dev@acme.mycorp", "acme.mycorp"),  # a list, a last label of its own
+    "sentence": ("Ops desk: ops@acme.mycorp", "acme.mycorp"),
+    "named": ("Mario Rossi (ops@acme.mycorp)", "acme.mycorp"),  # a name and its address
+    "digit": ("ops@mail.northwind.c0rp", "mail.northwind.c0rp"),  # a digit in the last label
+    "digit-list": ("ops@mail.a.c0rp, dev@mail.b.c0rp", "mail.a.c0rp"),  # not the last address's (review round 6, M2)
+    "digit-list-utf8": ("jörg@mail.a.c0rp, ops@münchen.c0rp, dev@mail.b.c0rp", "mail.a.c0rp"),  # review round 7, N1
+}
+
+
+@pytest.mark.parametrize(
+    ("stricter", "policies", "shown", "value", "domain"),
+    [
+        *(pytest.param(*rule, *_SHAPES[shape], id=f"{kind}-{shape}")
+          for kind, rule in (("redact", _REDACT), ("secret", _SECRET), ("star", _STAR)) for shape in _SHAPES),
+        pytest.param(*_STAR, "ops at acme dot mycorp", "acme.mycorp", id="star-written"),  # written out, alone
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("email", ["yours", "file"])
+def test_a_stricter_rule_of_another_layer_keeps_an_email_fields_domain_masked(
+    stricter, policies, shown, value, domain, email
+):
+    """A field typed EMAIL brings its address's domain along, masked wherever else it appears; in a project, the
+    stricter of each layer's first rule for a field applies (``FieldDetector._rule``). A stricter rule of another type,
+    yours or the repository file's, took `contact` from the other layer's rule typed EMAIL, and the domain went out in
+    clear in `note`, past the final check: the file only adds protection, and your rule loosens none of the file's.
+    The addresses a stricter rule of the same name finds now bring their domain along as the rule typed EMAIL's do,
+    whatever the value holds besides them and whatever their last label (review I2), the rule keeping its type and its
+    policy. So do those one with a star (`cont*`) finds in `contact`, a field the other layer types EMAIL: it was read
+    as an address is, as it may name fields that hold no address, and a list or a sentence whose last label no registry
+    hands out (`acme.mycorp`) brought nothing (``Span.email_field``)."""
+    typed = FieldRule(name="contact", type="EMAIL")
+    if email == "yours":
+        mine, repo = Config(pii=[], fields=[typed]), ProjectSettings(fields=[stricter], policies=policies)
+    else:
+        mine, repo = Config(pii=[], fields=[stricter], policies=policies), ProjectSettings(fields=[typed])
+    config, notices = effective_config(mine, repo, None)
+    assert notices == []
+    masked, leaks = _sent(config, json.dumps({"contact": value, "note": f"hosted at {domain}"}))
+    assert domain not in masked and leaks == []
+    if shown is not None:
+        assert json.loads(masked)["contact"] == shown
+
+
+def _conversation(config: Config, texts: list[str], later: str) -> tuple[str, list[str]]:
+    """``texts`` masked in one conversation, then ``later`` as a user's text: as it is sent, and the types the final
+    check finds left in clear in it."""
+    built = build(config.model_copy(update={"identity": config.identity.model_copy(update={"enabled": False})}),
+                  Vault(ROOT_KEY))  # fmt: skip
+    session = built.engine.session("s")
+    for text in texts:
+        built.engine.mask_text(text, SlotKind.TOOL_RESULT, session)
+    masked = built.engine.mask_text(later, SlotKind.USER_TEXT, session).text
+    return masked, [leak.etype for leak in built.verifier.verify([(masked, SlotKind.USER_TEXT, False)], "s").blocking]
+
+
+_NOT_HOSTS = ["merged into origin@main", "tagged release@2024", "pinned lodash@4.17.21", "failed at main.py",
+              "getty@tty1.service", "logo@retina.svg", "logo at retina dot svg"]  # fmt: skip
+_LATER = "git checkout main, the 2024 plan, npm i lodash@4.17.21, open main.py, restart tty1.service, retina.svg"
+
+
+@pytest.mark.parametrize("email", ["yours", "file"])
+def test_a_rule_that_shares_a_field_with_a_rule_typed_email_only_through_a_star_teaches_no_word_after_an_at(email):
+    """A rule typed EMAIL with a star (`*email*`) and a stricter rule of the other layer (`notes`): the stricter rule
+    was read as typed EMAIL (review round 2, N1), and what followed an `@` in its values went to the vault as a domain
+    (`origin@main` taught `main`, `release@2024` `2024`): a later `git checkout main` went out with a fake, and the final
+    check stopped a text that named them in clear. Through a star only, its values are read as an address is: none of
+    these is one, and a later text goes out as it is."""
+    star = FieldRule(name="*email*", type="EMAIL")
+    notes = FieldRule(name="notes", type="NOTE")
+    if email == "yours":
+        mine, repo = Config(pii=[], fields=[star]), ProjectSettings(fields=[notes], policies={"NOTE": "redact"})
+    else:
+        mine, repo = Config(pii=[], fields=[notes], policies={"NOTE": "redact"}), ProjectSettings(fields=[star])
+    config, notices = effective_config(mine, repo, None)
+    assert notices == []
+    texts = [json.dumps({"notes": value}) for value in _NOT_HOSTS]
+    assert _conversation(config, texts, _LATER) == (_LATER, [])
+
+
+def test_a_rule_read_as_typed_email_keeps_only_a_host_name_after_its_last_at():
+    """A stricter rule of the same name as another layer's rule typed EMAIL reads its values as a value typed EMAIL is,
+    its last address's domain whatever its last label (`mail.acme.c0rp`): only where an `@` is written before a host
+    name. `origin@main`, a version, a text written out (`failed at main.py`) and an address in brackets
+    (`gmail.com>`) teach the vault nothing, so a later text that names them goes out as it is."""
+    mine = Config(pii=[], fields=[FieldRule(name="contact", type="EMAIL")])
+    repo = ProjectSettings(fields=[FieldRule(name="contact", type="STRICT")], policies={"STRICT": "redact"})
+    config, _ = effective_config(mine, repo, None)
+    values = ["origin@main", "release@2024", "lodash@4.17.21", "failed at main.py", "Mario <mario@gmail.com>",
+              "sdk@1.0.0-beta", "pkg@1.2.3-alpha.beta", "mod@v1.2.3-alpha.beta"]  # fmt: skip
+    later = ("git checkout main, the 2024 plan, npm i lodash@4.17.21, open main.py, write to <bob@gmail.com>, 1.0.0-beta, "
+             "1.2.3-alpha.beta, v1.2.3-alpha.beta")  # fmt: skip
+    assert _conversation(config, [json.dumps({"contact": value}) for value in values], later) == (later, [])
+
+
+@pytest.mark.parametrize(
+    "domain", ["123.example.com", "1and1.example", "mail_relay.acme.com", "10.0.0.1.nip.io", "2024.03.example"]
+)
+def test_a_rule_read_as_typed_email_keeps_a_host_name_begun_by_a_number_or_with_an_underscore(domain):
+    """A stricter rule of the same name as another layer's rule typed EMAIL keeps the domain of every address of a list,
+    as a field typed EMAIL does: of a host name begun by a number or with an underscore in a label too. Round 4 kept
+    only those shaped as host names, and these went out in clear in `note` (review round 4, minor 1): only a version's
+    shape (`1.2.3-alpha.beta`) is set aside now."""
+    mine = Config(pii=[], fields=[FieldRule(name="contact", type="EMAIL")])
+    repo = ProjectSettings(fields=[FieldRule(name="contact", type="STRICT")], policies={"STRICT": "redact"})
+    config, _ = effective_config(mine, repo, None)
+    masked, _ = _sent(config, json.dumps({"contact": f"dev@{domain}, ops@acme.example", "note": f"hosted at {domain}"}))
+    assert domain not in masked
+
+
+def test_a_rule_read_as_typed_email_keeps_the_domain_of_an_address_written_out_in_words():
+    """A stricter rule of the same name as another layer's rule typed EMAIL keeps its value's last address's domain
+    whatever its last label: of an address written out in words with its dots in words too, as round 1 did (review
+    round 3, minor 3), not of a text that writes its dots as dots (`failed at main.py`)."""
+    mine = Config(pii=[], fields=[FieldRule(name="contact", type="EMAIL")])
+    repo = ProjectSettings(fields=[FieldRule(name="contact", type="STRICT")], policies={"STRICT": "redact"})
+    config, _ = effective_config(mine, repo, None)
+    doc = json.dumps({"contact": "ops at mail dot northwind dot c0rp", "note": "hosted at mail.northwind.c0rp"})
+    masked, leaks = _sent(config, doc)
+    assert "northwind.c0rp" not in masked and leaks == []
+
+
+def test_a_rule_broader_than_another_layers_rule_typed_email_reads_its_other_fields_as_an_address_is_read():
+    """Your `user.contact` typed EMAIL and a repository file's `contact`, stricter: `contact` names `ticket.contact` too,
+    which `user.contact` does not. It was read as typed EMAIL there (review round 3, minor 4), and a file, a version and
+    a unit taught the vault `retina.svg`, `1.0.0-beta` and `tty1.service`: a later text naming them went out with fakes.
+    Its values are read as an address is now; an address alone in `user.contact` still brings its domain along, and
+    where a tool output's JSON is masked value by value with the path of its key, so does every address of a list or a
+    sentence in `user.contact`, a field your rule types EMAIL, whatever its last label (``Span.email_field``)."""
+    mine = Config(pii=[], fields=[FieldRule(name="user.contact", type="EMAIL")])
+    repo = ProjectSettings(fields=[FieldRule(name="contact", type="STRICT")], policies={"STRICT": "redact"})
+    config, notices = effective_config(mine, repo, None)
+    assert notices == []
+    values = ["logo@retina.svg", "sdk@1.0.0-beta", "getty@tty1.service"]
+    later = "retina.svg, 1.0.0-beta, tty1.service"
+    assert _conversation(config, [json.dumps({"ticket": {"contact": value}}) for value in values], later) == (later, [])
+    masked, leaks = _sent(config, json.dumps({"user": {"contact": "ops@acme.mycorp"}, "note": "hosted at acme.mycorp"}))
+    assert "acme.mycorp" not in masked and leaks == []
+    for value in ("ops@acme.mycorp, dev@acme.mycorp", "write to ops@acme.mycorp today"):
+        masker, _ = build_masker(config.model_copy(update={"ner": "off"}), Vault(ROOT_KEY))
+        assert masker.mask(value, SlotKind.TOOL_RESULT, field="user.contact").text == "[REDACTED:STRICT]"
+        assert "acme.mycorp" not in masker.mask("hosted at acme.mycorp", SlotKind.USER_TEXT).text
+        masker, _ = build_masker(config.model_copy(update={"ner": "off"}), Vault(ROOT_KEY))
+        masker.mask(value, SlotKind.TOOL_RESULT, field="ticket.contact")  # no rule types it EMAIL: as before
+        assert "acme.mycorp" in masker.mask("hosted at acme.mycorp", SlotKind.USER_TEXT).text
+
+
+@pytest.mark.parametrize("email", ["yours", "file"])
+@pytest.mark.parametrize("value", ["ops@acme.mycorp, dev@acme.mycorp", "write to ops@acme.mycorp today"])
+def test_a_stricter_rule_of_a_field_a_rule_with_a_star_types_email_keeps_every_domain_masked(email, value):
+    """A rule typed EMAIL with a star (`*email*`) and a stricter rule of the other layer for `user_email`, a field the
+    star names: through a star, its values were read as an address is, and a list or a sentence whose last label no
+    registry hands out (`acme.mycorp`) brought nothing. `user_email` is a field typed EMAIL by the other layer's first
+    rule for it: its addresses bring their domains along as a value typed EMAIL's do (``Span.email_field``)."""
+    star = FieldRule(name="*email*", type="EMAIL")
+    stricter = FieldRule(name="user_email", type="STRICT")
+    if email == "yours":
+        mine, repo = Config(pii=[], fields=[star]), ProjectSettings(fields=[stricter], policies={"STRICT": "redact"})
+    else:
+        mine, repo = Config(pii=[], fields=[stricter], policies={"STRICT": "redact"}), ProjectSettings(fields=[star])
+    config, notices = effective_config(mine, repo, None)
+    assert notices == []
+    masked, leaks = _sent(config, json.dumps({"user_email": value, "note": "hosted at acme.mycorp"}))
+    assert "acme.mycorp" not in masked and leaks == []
+    assert json.loads(masked)["user_email"] == "[REDACTED:STRICT]"
+
+
+def test_a_value_typed_email_is_read_as_one_before_the_rule_that_found_it():
+    """A value found typed EMAIL by a rule whose id is also named among those whose addresses bring their domain along
+    the narrower way (``Masker.addressed``: a rule of yours of the same name and another type, merged with your
+    company's field typed EMAIL): read as a value typed EMAIL, every address of a list bringing its domain along
+    whatever its last label (review M1), its type asked before its rule (review round 3, minor 2)."""
+    masker = Masker(Vault(ROOT_KEY), [FieldDetector([FieldRule(name="contact", type="EMAIL")])],
+                    addressed=frozenset({"field:contact"}))  # fmt: skip
+    doc = json.dumps({"contact": "ops@a-ledgers.mycorp, dev@b-ledgers.mycorp", "note": "hosted at a-ledgers.mycorp"})
+    assert "a-ledgers.mycorp" not in masker.mask(doc, SlotKind.TOOL_RESULT).text
+
+
+def test_every_address_of_a_value_typed_email_brings_its_domain_with_a_digit_in_its_last_label():
+    """A value typed EMAIL brings every address's domain along, whatever its last label: of a list whose last labels
+    hold a digit (`mail.a.c0rp`) only the last address's came along (review round 6, M2), and `mail.a.c0rp` went out in
+    clear in `note` and in a later text. A version after an `@` (`sdk@4.17.21`) still teaches the vault nothing."""
+    config = Config(pii=[], fields=[FieldRule(name="contact", type="EMAIL")])
+    doc = json.dumps({"contact": "ops@mail.a.c0rp, dev@mail.b.c0rp", "note": "hosted at mail.a.c0rp"})
+    masked, leaks = _sent(config, doc)
+    assert "mail.a.c0rp" not in masked and leaks == []
+    later = "open mail.a.c0rp, npm i sdk@4.17.21"
+    masked, leaks = _conversation(config, [json.dumps({"contact": "sdk@4.17.21, ops@mail.a.c0rp, dev@x.org"})], later)
+    assert "mail.a.c0rp" not in masked and "4.17.21" in masked and leaks == []
+
+
+def test_a_value_that_says_its_field_is_typed_email_brings_its_domains_along_and_stays_whole():
+    """A value found by your `cont*` in `contact`, a field your company types EMAIL, its rule named nowhere among those
+    whose addresses bring their domain along (``Masker.addressed``): the value says so itself (``Span.email_field``).
+    Every address of its list brings its domain along, masked in the same text (`note`) and kept by the vault, and the
+    value is masked whole as your type says, never cut around its domain's fake (``_whole_addresses``)."""
+    detector = FieldDetector([FieldRule(name="cont*", type="MINE")], company=[FieldRule(name="contact", type="EMAIL")])
+    masker = Masker(Vault(ROOT_KEY), [detector])
+    doc = json.dumps({"contact": "ops@acme.mycorp, dev@acme.mycorp", "note": "hosted at acme.mycorp"})
+    first = masker.mask(doc, SlotKind.TOOL_RESULT).text
+    assert "acme.mycorp" not in first
+    domain = masker.vault.by_original("acme.mycorp")
+    assert domain is not None and domain.surrogate not in json.loads(first)["contact"]
+
+
+def test_a_value_typed_email_is_read_as_typed_email_whatever_other_rule_has_its_name():
+    """A rule of yours of another type named as the file's rule typed EMAIL, which applies (yours is not the first of
+    yours for the field: `cont*` in clear is), takes nothing, but is named among those that may take the field: the
+    value found typed EMAIL is read as one all the same, every address of a list bringing its domain along (review
+    round 2, minor 3), not as the rule of yours would read it."""
+    mine = Config(
+        pii=[],
+        fields=[FieldRule(name="cont*", mask=False), FieldRule(name="contact", type="MINE")],
+        policies={"MINE": "redact"},
+    )
+    repo = ProjectSettings(fields=[FieldRule(name="contact", type="EMAIL")])
+    config, _ = effective_config(mine, repo, None)
+    doc = json.dumps({"contact": "ops@a-ledgers.mycorp, dev@b-ledgers.mycorp", "note": "hosted at a-ledgers.mycorp"})
+    masked, leaks = _sent(config, doc)
+    assert "a-ledgers.mycorp" not in masked and leaks == []
 
 
 def test_a_repository_file_cannot_set_a_policy_looser_than_a_recognizers_own():

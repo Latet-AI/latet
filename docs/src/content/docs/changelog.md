@@ -12,6 +12,44 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.19.5 (2026-12-25)
+
+Latet 0.19.5 brings two fixes on the domains of addresses. Where a stricter rule takes a field typed
+`EMAIL`, the address's domain no longer goes out in clear elsewhere in the text, and every address
+of a list in such a field now brings its domain along. More forms of an address bring their domain
+along too: in a link's query, with a local part in quotes, in a script with combining marks and in
+JSON written inside a longer text.
+
+- **An address's domain no longer goes out in clear where a stricter rule takes a field typed
+  `EMAIL`, nor from a list of addresses.** A field typed `EMAIL` brings its address's domain along:
+  the domain is masked wherever else it appears. In a project, of your first rule for a field and
+  the first of the repository's `latet.yaml`, the stricter applies; where one of them typed the
+  field `EMAIL` and the other, stricter (redacted, or a secret), applied in its place, the address
+  was masked as that rule says, and its domain went out in clear elsewhere in the text, such as in a
+  note beside it. With Latet Enterprise, so did a stricter rule of a `latet.yaml` over a company
+  field typed `EMAIL`. And of a list of addresses in a field typed `EMAIL`, split by commas, by `/`
+  or by lines, only the last address's domain was masked; with `EMAIL` left out of `pii`, not even
+  that of an address after a name (`Ops desk <ops@acme.example>`). The domain of every address of a
+  field typed `EMAIL` is now masked too, in the same text and in later ones, whatever else the value
+  holds. Where a stricter rule takes such a field, yours or the `latet.yaml`'s, the addresses it
+  finds there bring their domains along all the same, whatever names the two rules have (`contact`,
+  `user.contact`, `cont*`, `*email*`), and that rule keeps its type; so do those of a field your
+  company types `EMAIL` (Latet Enterprise), whichever rule takes it. A rule with a star or a broader
+  name (`contact` over `user.contact`) may name other fields too, which no rule types `EMAIL`: there
+  an address it finds brings its domain along where its last label is one a registry hands out or a
+  company gives its own hosts (`.corp`, or `.mycorp` where the address is the whole value) ([field
+  rules](../concepts/production-data/#field-rules)).
+- **More forms of an address bring its domain along.** Every address of a field typed `EMAIL` brings
+  its domain along, whether the rule that types it is yours, the `latet.yaml`'s or your company's
+  (Latet Enterprise, [locked rules](../enterprise/locked-rules/)), and whichever rule takes the
+  field. They now do so in a link's query (`?to=ops@acme.example`), with a local part in quotes, in
+  a domain in a script with combining marks (Devanagari, Thai) and in JSON written inside a longer
+  text with its escapes as they are (`\n`). In the other fields a rule with a star or a broader name
+  may name, an address also brings its domain along where the address is the whole value and its
+  domain's last label is one a company gave its own hosts (`acme.mycorp`). Unless a rule types the
+  field `EMAIL`, a version (`node@20.11.1`), a branch (`origin@main`) or a file such as
+  `logo@retina.svg` or `getty@tty1.service` still brings nothing.
+
 ## 0.19.4 (2026-12-24)
 
 Latet 0.19.4 brings two fixes. A new fake of an amount with decimals never ends in only zeros after

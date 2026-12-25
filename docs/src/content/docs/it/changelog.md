@@ -16,6 +16,49 @@ Cosa arriva dopo è nella [roadmap](../roadmap/): un rifiuto esplicito dalla mod
 strumenti MCP mascherati prima che Claude Code li legga, un installer firmato per Windows, i tuoi
 modelli dei nomi, altri agenti, e la documentazione in altre lingue.
 
+## 0.19.5 (2026-12-25)
+
+Latet 0.19.5 porta due correzioni sui domini degli indirizzi. Dove una regola più severa prende un
+campo di tipo `EMAIL`, il dominio dell'indirizzo non esce più in chiaro altrove nel testo, e ogni
+indirizzo di un elenco in un campo così porta ora con sé il suo dominio. Lo portano con sé anche più
+forme di un indirizzo: nella query di un link, con la parte locale tra virgolette, in una scrittura
+con segni diacritici combinanti e in un JSON scritto dentro un testo più lungo.
+
+- **Il dominio di un indirizzo non esce più in chiaro dove una regola più severa prende un campo di
+  tipo `EMAIL`, né da un elenco di indirizzi.** Un campo di tipo `EMAIL` porta con sé il dominio del
+  suo indirizzo: il dominio viene mascherato ovunque compaia altrove. In un progetto, tra la tua
+  prima regola per un campo e la prima del `latet.yaml` del repository si applica la più severa;
+  dove una delle due dava al campo il tipo `EMAIL` e l'altra, più severa (oscurata, o un segreto),
+  si applicava al suo posto, l'indirizzo veniva mascherato come dice quella regola, e il suo dominio
+  usciva in chiaro altrove nel testo, per esempio in una nota accanto. Con Latet Enterprise
+  succedeva lo stesso con una regola più severa di un `latet.yaml` su un campo dell'azienda di tipo
+  `EMAIL`. E di un elenco di indirizzi in un campo di tipo `EMAIL`, separati da virgole, da `/` o da
+  righe, veniva mascherato solo il dominio dell'ultimo; con `EMAIL` tolto da `pii`, nemmeno quello
+  di un indirizzo dopo un nome (`Ops desk <ops@acme.example>`). Ora viene mascherato anche il
+  dominio di ogni indirizzo di un campo di tipo `EMAIL`, nello stesso testo e in quelli successivi,
+  qualunque altra cosa contenga il valore. Dove una regola più severa prende un campo così, la tua o
+  quella del `latet.yaml`, gli indirizzi che vi trova portano comunque con sé i loro domini,
+  qualunque nome abbiano le due regole (`contact`, `user.contact`, `cont*`, `*email*`), e quella
+  regola mantiene il suo tipo; lo stesso vale per quelli di un campo dell'azienda di tipo `EMAIL`
+  (Latet Enterprise), qualunque regola lo prenda. Una regola con un asterisco o con un nome più
+  generico (`contact` al posto di `user.contact`) può riguardare anche altri campi, a cui nessuna
+  regola dà il tipo `EMAIL`: lì un indirizzo che trova porta con sé il suo dominio dove l'ultima
+  etichetta è una che un registro assegna o che un'azienda dà ai propri host (`.corp`, oppure
+  `.mycorp` dove l'indirizzo è l'intero valore) ([Regole di
+  campo](../concepts/production-data/#regole-di-campo)).
+- **Più forme di un indirizzo portano con sé il suo dominio.** Ogni indirizzo di un campo di tipo
+  `EMAIL` porta con sé il suo dominio, che a dargli il tipo sia una tua regola, quella del
+  `latet.yaml` o quella della tua azienda (Latet Enterprise, [regole
+  bloccate](../enterprise/locked-rules/)), e qualunque regola prenda il campo. Ora lo fanno anche
+  nella query di un link (`?to=ops@acme.example`), con una parte locale tra virgolette, in un
+  dominio in una scrittura con segni diacritici combinanti (devanagari, thai) e in un JSON scritto
+  dentro un testo più lungo con i suoi escape così come sono (`\n`). Negli altri campi che una
+  regola con un asterisco o con un nome più generico può riguardare, un indirizzo porta con sé il
+  suo dominio anche dove l'indirizzo è l'intero valore e l'ultima etichetta del dominio è una che
+  un'azienda ha dato ai propri host (`acme.mycorp`). Se nessuna regola dà al campo il tipo `EMAIL`,
+  una versione (`node@20.11.1`), un ramo (`origin@main`) o un file come `logo@retina.svg` o
+  `getty@tty1.service` continuano a non portare nulla.
+
 ## 0.19.4 (2026-12-24)
 
 Latet 0.19.4 porta due correzioni. Un nuovo valore fittizio di un importo con decimali non finisce

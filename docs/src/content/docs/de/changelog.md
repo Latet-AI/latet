@@ -17,6 +17,50 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.19.5 (2026-12-25)
+
+Latet 0.19.5 bringt zwei Korrekturen an den Domains von Adressen. Wo eine strengere Regel ein Feld
+vom Typ `EMAIL` übernimmt, geht die Domain der Adresse an anderer Stelle im Text nicht mehr im
+Klartext hinaus, und jede Adresse einer Liste in einem solchen Feld bringt jetzt ihre Domain mit.
+Auch mehr Formen einer Adresse bringen ihre Domain mit: im Query-String eines Links, mit einem
+lokalen Teil in Anführungszeichen, in einer Schrift mit kombinierenden diakritischen Zeichen und in
+JSON innerhalb eines längeren Textes.
+
+- **Die Domain einer Adresse geht nicht mehr im Klartext hinaus, wo eine strengere Regel ein Feld
+  vom Typ `EMAIL` übernimmt, noch aus einer Liste von Adressen.** Ein Feld vom Typ `EMAIL` bringt
+  die Domain seiner Adresse mit: Die Domain wird überall sonst maskiert, wo sie vorkommt. In einem
+  Projekt gilt von Ihrer ersten Regel für ein Feld und der ersten der `latet.yaml` des Repositorys
+  die strengere; wo eine der beiden dem Feld den Typ `EMAIL` gab und die andere, strengere
+  (geschwärzt oder ein Geheimnis), an ihrer Stelle galt, wurde die Adresse maskiert, wie es diese
+  Regel sagt, und ihre Domain ging an anderer Stelle im Text im Klartext hinaus, etwa in einer Notiz
+  daneben. Mit Latet Enterprise geschah dasselbe mit einer strengeren Regel einer `latet.yaml` über
+  einem Feld des Unternehmens vom Typ `EMAIL`. Und von einer Liste von Adressen in einem Feld vom
+  Typ `EMAIL`, getrennt durch Kommas, `/` oder Zeilen, wurde nur die Domain der letzten maskiert;
+  ohne `EMAIL` in `pii` nicht einmal die einer Adresse nach einem Namen (`Ops desk
+  <ops@acme.example>`). Jetzt wird auch die Domain jeder Adresse eines Felds vom Typ `EMAIL`
+  maskiert, im selben Text und in späteren, was auch immer der Wert sonst enthält. Wo eine strengere
+  Regel ein solches Feld übernimmt, Ihre oder die der `latet.yaml`, bringen die Adressen, die sie
+  dort findet, ihre Domains trotzdem mit, welche Namen die beiden Regeln auch haben (`contact`,
+  `user.contact`, `cont*`, `*email*`), und diese Regel behält ihren Typ; ebenso die Adressen eines
+  Felds des Unternehmens vom Typ `EMAIL` (Latet Enterprise), welche Regel es auch übernimmt. Eine
+  Regel mit Sternchen oder mit einem allgemeineren Namen (`contact` statt `user.contact`) kann auch
+  andere Felder nennen, denen keine Regel den Typ `EMAIL` gibt: Dort bringt eine Adresse, die sie
+  findet, ihre Domain mit, wo das letzte Label eines ist, das eine Registry vergibt oder ein
+  Unternehmen seinen eigenen Hosts gibt (`.corp`, oder `.mycorp`, wo die Adresse der ganze Wert ist)
+  ([Feldregeln](../concepts/production-data/#feldregeln)).
+- **Mehr Formen einer Adresse bringen ihre Domain mit.** Jede Adresse eines Felds vom Typ `EMAIL`
+  bringt ihre Domain mit, ob die Regel, die ihm diesen Typ gibt, Ihre ist, die der `latet.yaml` oder
+  die Ihres Unternehmens (Latet Enterprise, [gesperrte Regeln](../enterprise/locked-rules/)), und
+  welche Regel das Feld auch übernimmt. Das tun sie jetzt auch im Query-String eines Links
+  (`?to=ops@acme.example`), mit einem lokalen Teil in Anführungszeichen, in einer Domain in einer
+  Schrift mit kombinierenden diakritischen Zeichen (Devanagari, Thai) und in JSON innerhalb eines
+  längeren Textes, dessen Escapes unverändert stehen (`\n`). In den anderen Feldern, die eine Regel
+  mit Sternchen oder mit einem allgemeineren Namen nennen kann, bringt eine Adresse ihre Domain auch
+  dort mit, wo die Adresse der ganze Wert ist und das letzte Label ihrer Domain eines, das ein
+  Unternehmen seinen eigenen Hosts gab (`acme.mycorp`). Gibt keine Regel dem Feld den Typ `EMAIL`,
+  bringt eine Version (`node@20.11.1`), ein Branch (`origin@main`) oder eine Datei wie
+  `logo@retina.svg` oder `getty@tty1.service` weiterhin nichts mit.
+
 ## 0.19.4 (2026-12-24)
 
 Latet 0.19.4 bringt zwei Korrekturen. Ein neuer Ersatzwert eines Betrags mit Nachkommastellen endet

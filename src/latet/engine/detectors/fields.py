@@ -932,8 +932,30 @@ def _secretish(text: str) -> bool:
     return _SECRETISH.search(_utf8(text)) is not None
 
 
-def _last(field: str) -> str:
+def last_part(field: str) -> str:
+    """A field's last part, by which a rule names it too (``FieldDetector._rule``): after its last dot, without
+    ``[]``."""
     return field.rsplit(".", 1)[-1].replace("[]", "")
+
+
+_last = last_part
+
+
+def _an_email_rule(rule: FieldRule) -> bool:
+    """Whether ``rule`` masks its values typed EMAIL, whose address brings its domain along (``Masker._repeats``)."""
+    return rule.mask and (rule.type or "FIELD").upper() == "EMAIL"
+
+
+def may_share_a_field(a: str, b: str) -> bool:
+    """Whether a field may be named by both rules ``a`` and ``b``: a rule names a field by its whole name or by its last
+    part (``last_part``), without case (``FieldDetector._rule``). Never false where they may share one. One with a
+    star may (``*.y`` meets any name of a last part ``y``); two without one share a field where they are the same name,
+    or one is the other's last part (`items[].email` and `email`): each names a field by one of the field's whole name
+    and its last part, and the field may be the one of them that is a whole name."""
+    a, b = a.lower(), b.lower()
+    if "*" in a or "*" in b:
+        return True
+    return a == b or b == last_part(a) or a == last_part(b)
 
 
 def shown_rule(rule: str, field: str, shown: str) -> str:
@@ -1110,6 +1132,43 @@ def masks_as_strict(strict: bool, files: Sequence[str], hosts: Sequence[str], ru
     return strict or bool(files) or bool(hosts) or any(rule.mask and not rule.secret for rule in rules)
 
 
+def _takes(mark: tuple[int, bool], layer: int, its_mark: tuple[int, bool], its_layer: int) -> bool:
+    """Whether a layer's first rule for a field as strict as ``mark`` applies over another layer's as strict as
+    ``its_mark`` (``FieldDetector._rule``): it is stricter, or as strict and of a layer before the other's."""
+    return mark > its_mark or (mark == its_mark and layer < its_layer)
+
+
+class _Sources:
+    """A layer's rules whose addresses bring their domain along (``FieldDetector.taking``): those without a star by
+    their name, each with how strict it is and whether it is typed EMAIL, and how strict they are by their last part;
+    and how strict those with a star are, and all of them (a few values each: ``_rank``, as many rules as there are)."""
+
+    def __init__(self) -> None:
+        self.named: dict[str, set[tuple[tuple[int, bool], bool]]] = {}
+        self.lasts: dict[str, set[tuple[int, bool]]] = {}  # by their last part, where it is not the name
+        self.stars: set[tuple[int, bool]] = set()
+        self.every: set[tuple[int, bool]] = set()
+
+    def add(self, name: str, mark: tuple[int, bool], email: bool) -> None:
+        self.every.add(mark)
+        if "*" in name:
+            self.stars.add(mark)
+            return
+        self.named.setdefault(name, set()).add((mark, email))
+        if (last := last_part(name)) != name:
+            self.lasts.setdefault(last, set()).add(mark)
+
+    def met(self, name: str) -> list[tuple[tuple[int, bool], bool]]:
+        """Those without a star that share a field with a rule named ``name`` (without one): the same name, or one is
+        the other's last part (``may_share_a_field``); each with how strict it is and whether a value the rule named
+        ``name`` finds reads as one typed EMAIL: where it is typed EMAIL and names every field that rule does (the same
+        name, or its name is that rule's last part: `contact` for `user.contact`). One whose last part is ``name``
+        (`user.contact` for `contact`) names fewer: `ticket.contact` holds none of its addresses."""
+        last = last_part(name)
+        met = [*self.named.get(name, ()), *((mark, False) for mark in self.lasts.get(name, ()))]
+        return [*met, *self.named.get(last, ())] if last != name else met
+
+
 class FieldDetector:
     """Values by the field they sit in: secret names, your field rules and strict data mode."""
 
@@ -1125,15 +1184,19 @@ class FieldDetector:
         hosts: Sequence[str] = (),
         policies: Mapping[str, Policy] | None = None,
         phone_regions: Sequence[str] = DEFAULT_PHONE_REGIONS,
+        company: Sequence[FieldRule] = (),
     ) -> None:
         """``policies``: each type's policy where the rules apply, which says how strict a rule is (``_rank``).
-        ``phone_regions``: those of the phone numbers an unquoted ``key=value`` value takes in whole."""
+        ``phone_regions``: those of the phone numbers an unquoted ``key=value`` value takes in whole. ``company``: your
+        company's field rules that mask, in order (Latet Enterprise: ``Config.company_fields``), which never apply here
+        but say which fields it types EMAIL (``_weighed``)."""
         self.phone_regions = tuple(phone_regions)
         self.rules = [(_pattern(r.name), r) for r in rules]
         self.layered = any(r._layer for r in rules)
         # Each layer's rules, in order: the first that matches a field in each (``_rule``).
         layers = sorted({r._layer for r in rules})
         self.firsts = [(layer, _FirstRule([(p, r) for p, r in self.rules if r._layer == layer])) for layer in layers]
+        self.company = _FirstRule([(_pattern(r.name), r) for r in company]) if company else None
         masking = [r.name for r in rules if r.mask]
         self.keys = _NamedKeys(masking) if masking else None
         self.policies = dict(policies or {})
@@ -1147,14 +1210,80 @@ class FieldDetector:
         layers that may only add protection (a repository file: ``FieldRule._layer``), the stricter of the first that
         matches in each layer, yours when as strict (Ruling 098-R2), so that no layer loosens another's rule for the
         field, whatever their order."""
+        return self._weighed(field, email=False)[0]
+
+    def _weighed(self, field: str, email: bool = True) -> tuple[FieldRule | None, bool]:
+        """The rule a field's values follow (``_rule``), and with ``email`` whether, that rule masking by another type
+        than EMAIL, a rule types the field EMAIL that is the first for it of a layer or of your company's
+        (``company``): one that may name other fields too (a star, a broader name: `cont*`, `contact` for
+        `user.contact`) took this one from a rule typed EMAIL, and the addresses it finds here bring their domains along
+        as a value typed EMAIL's do (``Span.email_field``). Each layer's first rule found once for both (``_read``)."""
         if not self.rules:
-            return None
+            return None, False
         name, last = _utf8(field.lower()), _utf8(_last(field).lower())
         if not self.layered:
-            return self.firsts[0][1].first(name, last)
-        firsts = [rule for _, layer in self.firsts if (rule := layer.first(name, last)) is not None]
-        # By layer, yours first: max keeps the first of the strictest.
-        return max(firsts, key=self._rank, default=None)
+            rule = self.firsts[0][1].first(name, last)
+            firsts = [] if rule is None else [rule]
+        else:
+            firsts = [rule for _, layer in self.firsts if (rule := layer.first(name, last)) is not None]
+            # By layer, yours first: max keeps the first of the strictest.
+            rule = max(firsts, key=self._rank, default=None)
+        if not email or rule is None or not rule.mask or _an_email_rule(rule):
+            return rule, False
+        if any(_an_email_rule(first) for first in firsts):
+            return rule, True
+        return rule, self.company is not None and (theirs := self.company.first(name, last)) is not None and (
+            _an_email_rule(theirs)
+        )
+
+    def taking(self, addressed: Iterable[str] = ()) -> tuple[frozenset[str], frozenset[str]]:
+        """The ids of the rules (``field:<name>``) that may take a field from a rule of another layer whose address
+        brings its domain along (``_rule``): of another type, ranked above it, or as high and of a layer before its.
+        A field typed EMAIL brings its address's domain along, masked wherever else it appears (``Masker._repeats``),
+        and so does a rule of yours that may name a field your company types EMAIL (``addressed``, their names:
+        ``Config.addressed_fields``); a field of another type does not: a repository file's stricter rule of the field
+        took it from yours, or yours from the file's, and the domain went out in clear, where no layer loosens
+        another's rule. An address such a rule finds brings its domain along too, the rule keeping its type, its policy
+        and its fake: first those that name no field but those a rule typed EMAIL names (the same name, or its name is
+        their last part: `contact` for `user.contact`), whose values read as a value typed EMAIL does
+        (``Masker.typed``); then those that may take one only from a rule of ``addressed``, through a star (`*email*`,
+        `c*`), or by a name that is the last part of the rule typed EMAIL's (`contact` for `user.contact`), whose values
+        read as an address of ``addressed`` does (``Masker.addressed``): they may name fields that are never addresses
+        (`notes` beside `*email*`, `ticket.contact`), whose `origin@main` is no address. Never left out where the two
+        may share a field: where they share none, an address the rule finds brings its domain along all the same
+        (more masking only). Each rule is looked up among the other layers' by its name and its last part, and weighed
+        against those with a star by how strict they are: a repository file's rules are not weighed against each
+        other, nor each of yours against each of its. Asked once, of a masker's detector (``build_masker``)."""
+        if not self.layered:
+            return frozenset(), frozenset()
+        names = {name.lower() for name in addressed}
+        layers: dict[int, _Sources] = {}
+        for _, rule in self.rules:
+            email = _an_email_rule(rule)
+            if email or (rule.mask and rule.name.lower() in names):
+                layers.setdefault(rule._layer, _Sources()).add(rule.name.lower(), self._rank(rule), email)
+        if not layers:
+            return frozenset(), frozenset()
+        typed: set[str] = set()
+        others: set[str] = set()
+        for _, rule in self.rules:
+            ref = f"field:{rule.name}"
+            if not rule.mask or _an_email_rule(rule) or ref in typed:
+                continue
+            mark, layer, name = self._rank(rule), rule._layer, rule.name.lower()
+            for its_layer, its in layers.items():
+                if its_layer == layer:
+                    continue
+                if "*" in name:  # through a star only
+                    if any(_takes(mark, layer, its_mark, its_layer) for its_mark in its.every):
+                        others.add(ref)
+                    continue
+                if any(_takes(mark, layer, its_mark, its_layer) for its_mark in its.stars):
+                    others.add(ref)
+                for its_mark, email in its.met(name):
+                    if _takes(mark, layer, its_mark, its_layer):
+                        (typed if email else others).add(ref)
+        return frozenset(typed), frozenset(others - typed)
 
     def _rank(self, rule: FieldRule) -> tuple[int, bool]:
         """How strict a rule is: its values in clear (`mask: false`, or of a type let through), masked, or redacted,
@@ -1299,7 +1428,8 @@ class FieldDetector:
         # longer one, which no rule can name, is named by its kind, and costs each value no more than a field's name.
         secret = f"field-secret:{last}" if len(last) <= _NAMED else f"field-secret:{kind or 'secret'}"
         strict = f"strict:{field}" if len(field) <= _NAMED else "strict"
-        return _Field(self._rule(field), kind, secret, strict, _status_name(last))
+        rule, email = self._weighed(field)
+        return _Field(rule, kind, secret, strict, _status_name(last), email)
 
     def _leaf(self, text: str, field: str, strict: bool, known: dict[str, _Field]) -> Iterator[Span]:
         """A decoded JSON value and the path of its key.
@@ -1338,7 +1468,8 @@ class FieldDetector:
                 return
             if (rule.secret or len(value) >= _SHORTEST) and not _NOTHING.match(value):
                 eclass = EntityClass.SECRET if rule.secret else EntityClass.STRUCT
-                yield Span(start, end, (rule.type or "FIELD").upper(), eclass, f"field:{rule.name}")
+                etype = (rule.type or "FIELD").upper()
+                yield Span(start, end, etype, eclass, f"field:{rule.name}", email_field=about.email)
             return
         kind = about.kind
         if kind is not None and _literal_secret(value, kind, about.status):  # a field in clear still keeps its secrets
@@ -1371,6 +1502,8 @@ class _Field:
     status: bool = (
         False  # its last word says what a check found about a secret (`auth_status`): see ``_literal_secret``
     )
+    # Its rule is of another type, and a rule that did not apply types it EMAIL (``FieldDetector._weighed``).
+    email: bool = False
 
 
 def _strip_space(text: str, start: int, end: int) -> tuple[int, int]:

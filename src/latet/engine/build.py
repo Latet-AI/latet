@@ -90,6 +90,7 @@ def detectors_for(
             hosts=config.data_hosts,
             policies=policies_of(config, recognizers or []),
             phone_regions=config.phone_regions,
+            company=config.company_fields,
         ),
     ]
     if config.profile != Profile.SECRETS:
@@ -151,14 +152,28 @@ def build_masker(
     recognizers, statuses = recognizers_for(config)
     policies = policies_of(config, recognizers)
     vault.phone_regions = tuple(config.phone_regions)  # those of its ``PiiDetector`` (``detectors_for``)
+    detectors = detectors_for(config, identity, models, recognizers, bounded=bounded, extra=extra)
+    # The rules whose addresses bring their domain along: yours that may name a company field typed EMAIL first (Latet
+    # Enterprise), and in a project those that may take a field from another layer's rule typed EMAIL of its name,
+    # read as a value typed EMAIL (``typed``), or from such a rule of yours, by a star, or by a broader name
+    # (``FieldDetector.taking``). And each value found in a field a rule that did not apply types EMAIL, another layer's
+    # or your company's (``config.company_fields``), says so itself (``Span.email_field``).
+    addressed = {f"field:{name}" for name in config.addressed_fields}
+    typed: set[str] = set()
+    for detector in detectors:
+        if isinstance(detector, FieldDetector):
+            its_typed, its_others = detector.taking(config.addressed_fields)
+            typed |= its_typed
+            addressed |= its_others
     masker = Masker(
         vault,
-        detectors_for(config, identity, models, recognizers, bounded=bounded, extra=extra),
+        detectors,
         policies=policies,
         allow=AllowList(values=set(config.allow_values), patterns=list(config.allow_patterns)),
         generators={r.etype: r.generate for r in recognizers},
         carve_terms=config.carves_terms,
-        addressed=frozenset(f"field:{name}" for name in config.addressed_fields),
+        addressed=frozenset(addressed),
+        typed=frozenset(typed),
     )
     return masker, statuses
 

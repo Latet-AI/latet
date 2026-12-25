@@ -249,6 +249,20 @@ Pour un champ, votre première règle qui lui correspond (d'abord vos réglages 
 vos règles globales) et la première du `latet.yaml` du projet qui lui correspond sont comparées : la
 plus stricte s'applique (caviardé, puis masqué, puis en clair), la vôtre à égalité.
 
+Un champ de type `EMAIL` emporte le domaine de chacune de ses adresses, celles d'une liste aussi
+(séparées par des virgules, des lignes ou des `/`) : le domaine est masqué partout où il apparaît
+ailleurs, dans le même texte et dans les suivants. Là où la plus stricte des deux règles s'applique
+à un tel champ à la place de celle de type `EMAIL`, la vôtre ou celle du `latet.yaml`, les adresses
+qu'elle y trouve emportent quand même leur domaine, quels que soient les noms des deux règles
+(`contact`, `user.contact`, `cont*`, `*email*`), et cette règle garde son type. Il en va de même des
+adresses d'un champ de l'entreprise de type `EMAIL` (Latet Enterprise, [règles
+verrouillées](../../enterprise/locked-rules/)), quelle que soit la règle qui le prend. Une règle
+avec un astérisque ou un nom plus général (`contact` à la place de `user.contact`) peut aussi nommer
+d'autres champs, auxquels aucune règle ne donne le type `EMAIL` : dans ces champs, une adresse
+qu'elle trouve emporte son domaine là où sa dernière étiquette est une de celles qu'un registre
+attribue ou qu'une entreprise donne à ses propres hôtes (`.corp`, ou `.mycorp` là où l'adresse est
+la valeur tout entière).
+
 Dans un texte, une règle trouve la valeur écrite après sa clé de chacune de ces façons, seule sur sa
 ligne ou au milieu d'autre texte :
 

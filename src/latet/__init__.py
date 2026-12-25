@@ -1,3 +1,3 @@
 """Latet: a local privacy firewall for AI agents."""
 
-__version__ = "0.19.4"
+__version__ = "0.19.5"

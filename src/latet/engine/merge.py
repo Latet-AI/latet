@@ -144,7 +144,9 @@ def _piece(
         while b > a and text[b - 1].isspace():
             b -= 1
         if b > a and any(c.isalnum() for c in text[a:b]):
-            out.append(Span(a, b, struct.etype, struct.eclass, struct.rule, struct.score))
+            out.append(
+                Span(a, b, struct.etype, struct.eclass, struct.rule, struct.score, email_field=struct.email_field)
+            )
     return out
 
 
@@ -162,4 +164,4 @@ def _collapse(group: list[Span], text: str | None) -> Span:
         # and end, or as written).
         value = reading.read(start, end)
         value = None if value == text[start:end] else value
-    return Span(start, end, best.etype, best.eclass, best.rule, best.score, value)
+    return Span(start, end, best.etype, best.eclass, best.rule, best.score, value, best.email_field)

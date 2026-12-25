@@ -49,7 +49,8 @@ dem Standardwert von Latet zu sperren, schreiben Sie sie in die Datei.
   Feldregel einer Person dort findet (mit der des Unternehmens zusammengeführt oder eine, die ihr Feld zuerst nennen
   kann), ihre Domain mit, wie es eine Adresse eines Felds vom Typ `EMAIL` tut: Die Domain wird überall sonst maskiert,
   wo sie vorkommt, und die Regel der Person behält ihren eigenen Typ, ihre Werte maskiert, wie es ihre Einstellungen
-  sagen.
+  sagen. Ebenso eine Adresse, die eine strengere Regel der `latet.yaml` eines Projekts in einem solchen Feld findet, wo
+  diese Regel anstelle der des Unternehmens oder der Person gilt.
 - **Hinweise für den lokalen Prüfer** in den Vorgaben erhält er immer, vor den Hinweisen der Person.
 - **Auch in jedem Projekt:** Latet bleibt in jedem Projekt eingeschaltet, und die eigenen Einstellungen eines Projekts
   bringen es nie unter die Untergrenze.

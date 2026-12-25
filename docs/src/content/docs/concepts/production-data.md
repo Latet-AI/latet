@@ -233,6 +233,17 @@ For a field, your first rule that matches it (your settings for a project first,
 rules) and the first of the project's `latet.yaml` that matches it are weighed: the stricter applies
 (redacted, then masked, then in clear), yours when they are as strict.
 
+A field typed `EMAIL` brings the domain of each of its addresses along, those of a list too (split
+by commas, by lines or by `/`): the domain is masked wherever else it appears, in the same text and
+in later ones. Where the stricter of the two rules applies to such a field in place of the one typed
+`EMAIL`, yours or the `latet.yaml`'s, the addresses it finds there bring their domains along all the
+same, whatever names the two rules have (`contact`, `user.contact`, `cont*`, `*email*`), and that
+rule keeps its type. So do those of a field your company types `EMAIL` (Latet Enterprise, [locked
+rules](../../enterprise/locked-rules/)), whichever rule takes it. A rule with a star or a broader
+name (`contact` over `user.contact`) may name other fields too, which no rule types `EMAIL`: there
+an address it finds brings its domain along where its last label is one a registry hands out or a
+company gives its own hosts (`.corp`, or `.mycorp` where the address is the whole value).
+
 In a text, a rule finds the value written after its key in any of these ways, alone on its line or
 among other text:
 

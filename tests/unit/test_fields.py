@@ -615,6 +615,158 @@ def test_a_fields_rule_found_by_halves_is_the_one_each_rule_matched_in_turn_find
     assert detector._rule(field) is _first_by_turns(detector, field)
 
 
+def _laid(rule: FieldRule, layer: int) -> FieldRule:
+    rule._layer = layer
+    return rule
+
+
+@pytest.mark.parametrize(
+    ("rules", "policies", "typed", "others"),
+    [
+        ([("contact", "EMAIL", 0), ("contact", "REPO", 2)], {"REPO": "redact"}, {"field:contact"}, set()),  # stricter
+        ([("contact", "EMAIL", 0), ("contact", "REPO", 2)], {}, set(), set()),  # as strict: yours applies
+        ([("contact", "EMAIL", 2), ("contact", "MINE", 0)], {}, {"field:contact"}, set()),  # as strict: yours takes it
+        ([("contact", "EMAIL", 0), ("cont*", "REPO", 2)], {"REPO": "redact"}, set(), {"field:cont*"}),  # a star
+        ([("contact", "EMAIL", 0), ("notes", "REPO", 2)], {"REPO": "redact"}, set(), set()),  # names no field of it
+        ([("contact", "EMAIL", 0), ("contact", "MINE", 0)], {"MINE": "redact"}, set(), set()),  # one layer: the first
+        ([("contact", "EMAIL", 0), ("contact", "EMAIL", 2)], {}, set(), set()),  # typed EMAIL itself
+        ([("a[]b", "EMAIL", 0), ("ab", "REPO", 2)], {"REPO": "redact"}, set(), {"field:ab"}),  # broader: its last part
+        ([("contact", "EMAIL", 0), ("user.contact", "REPO", 2)], {"REPO": "redact"}, {"field:user.contact"}, set()),
+        ([("contact", "MINE", 0), ("c*", "REPO", 2)], {"REPO": "redact"}, set(), {"field:c*"}),  # from a company's
+        ([("contact", "MINE", 0), ("contact", "EMAIL", 1), ("c*", "REPO", 2)], {"REPO": "redact"},
+         {"field:contact"}, {"field:c*"}),  # as strict, yours takes it from the EMAIL rule too
+        ([("*email*", "EMAIL", 0), ("notes", "REPO", 2)], {"REPO": "redact"}, set(), {"field:notes"}),
+        ([("contact", "MINE", 0), ("notes", "REPO", 2)], {"REPO": "redact"}, set(), set()),
+        ([("contact", "EMAIL", 2), ("contact", "REPO", 2), ("notes", "MINE", 0)], {"REPO": "redact"}, set(), set()),
+    ],
+    ids=["stricter", "as-strict", "yours-first", "star", "elsewhere", "one-layer", "both-email", "last-part",
+         "its-own-last-part", "addressed", "typed-over-addressed", "star-email", "addressed-elsewhere",
+         "one-layer-of-a-project"],
+)  # fmt: skip
+def test_a_rule_that_may_take_a_field_from_another_layers_rule_typed_email_brings_its_domain_along(
+    rules, policies, typed, others
+):
+    """In a project, of each layer's first rule for a field the stricter applies, yours when as strict: a rule of
+    another type that may take a field from another layer's rule typed EMAIL that shares it by name (the same name, or
+    one is the other's last part) is named, so that the addresses it finds bring their domain along as the rule typed
+    EMAIL's do (``Masker.typed``); through a star, apart (review round 2, N1). One that may take a field only from a rule
+    of yours that may name a field your company types EMAIL (`contact` here: ``Config.addressed_fields``) is named
+    apart too, its addresses read as that rule's are (review I1). In one layer the first rule applies, as you set it."""
+    laid = [_laid(FieldRule(name=name, type=etype), layer) for name, etype, layer in rules]
+    assert FieldDetector(laid, policies=policies).taking(["contact"]) == (typed, others)
+
+
+@pytest.mark.parametrize(
+    ("rules", "company", "field", "applies", "email"),
+    [
+        ([("contact", "EMAIL", 0), ("cont*", "REPO", 2)], [], "contact", "cont*", True),
+        ([("contact", "EMAIL", 0), ("cont*", "REPO", 2)], [], "content", "cont*", False),
+        ([("*email*", "EMAIL", 2), ("user_email", "REPO", 0)], [], "user_email", "user_email", True),
+        ([("user.contact", "EMAIL", 0), ("contact", "REPO", 2)], [], "user.contact", "contact", True),
+        ([("user.contact", "EMAIL", 0), ("contact", "REPO", 2)], [], "ticket.contact", "contact", False),
+        ([("user.contact", "REPO", 0), ("user.*", "NOTE", 2), ("contact", "EMAIL", 2)], [], "user.contact",
+         "user.contact", False),
+        ([("cont*", "REPO", 0)], [("contact", "EMAIL")], "contact", "cont*", True),
+        ([("cont*", "REPO", 0)], [("contact", "EMAIL")], "content", "cont*", False),
+        ([("cont*", "REPO", 0)], [("cont*", "NOTE"), ("contact", "EMAIL")], "contact", "cont*", False),
+        ([("contact", "REPO", 0)], [], "contact", "contact", False),
+        ([("contact", "EMAIL", 0)], [("contact", "EMAIL")], "contact", "contact", False),
+    ],
+    ids=["star", "star-elsewhere", "star-typed-email", "broader", "broader-elsewhere", "another-first", "company",
+         "company-elsewhere", "company-another-first", "one-layer", "typed-email-itself"],
+)  # fmt: skip
+def test_a_value_found_in_a_field_a_rule_that_did_not_apply_types_email_says_so(rules, company, field, applies, email):
+    """A field typed EMAIL brings its addresses' domains along; in a project, of each layer's first rule for a field the
+    stricter applies, and a rule of another type may take it from the rule typed EMAIL, through a star or by a broader
+    name too (`cont*`, `contact` for `user.contact`). Where a rule took it whose name may name other fields, its values
+    were read as an address is (``Masker.addressed``), and a list or a sentence of addresses whose last label no
+    registry hands out (`acme.mycorp`) brought nothing. Each value now says whether the first rule of another layer for
+    its own field, or your company's first (Latet Enterprise), types it EMAIL (``Span.email_field``): there its
+    addresses bring their domains along as a value typed EMAIL's do, whichever rule took it."""
+    laid = [_laid(FieldRule(name=name, type=etype), layer) for name, etype, layer in rules]
+    theirs = [FieldRule(name=name, type=etype) for name, etype in company]
+    detector = FieldDetector(laid, policies={"REPO": "redact"}, company=theirs)
+    ctx = DetectContext(SlotKind.TOOL_RESULT, tool="query", field=field)
+    found = list(detector.detect("ops@acme.mycorp, dev@acme.mycorp", ctx))
+    assert [(span.rule, span.email_field) for span in found] == [(f"field:{applies}", email)]
+
+
+def test_a_value_that_says_its_field_is_typed_email_says_so_cut_or_merged():
+    """A value of a structure is cut around what is found in it, and spans that overlap are merged into one: the pieces
+    and the span that stands for them say what the span they come from says (``Span.email_field``)."""
+    text = "ops desk 4111 1111 1111 1111 dev desk"
+    struct = Span(0, len(text), "REPO", EntityClass.STRUCT, "field:cont*", email_field=True)
+    card = Span(9, 28, "CREDIT_CARD", EntityClass.PII, "pii:card")
+    pieces = [s for s in merge_spans([struct, card], text) if s.rule == "field:cont*"]
+    assert pieces and all(span.email_field for span in pieces)
+    longer = Span(0, 14, "REPO", EntityClass.STRUCT, "field:cont*", email_field=True)  # names the group it is in
+    merged = merge_spans([longer, Span(10, 20, "DATA", EntityClass.STRUCT, "strict")], text)
+    assert [(span.start, span.end, span.rule, span.email_field) for span in merged] == [(0, 20, "field:cont*", True)]
+
+
+# Names and fields of the pieces a rule's name and a JSON path are made of: a key, a dot, an array's `[]`, a star.
+_NAME_PIECES = st.lists(st.sampled_from(["a", "b", "A", ".", "[]", "*"]), min_size=1, max_size=5).map("".join)
+_FIELD_PIECES = st.lists(st.sampled_from(["a", "b", "A", ".", "[]"]), max_size=6).map("".join)
+
+
+def _names_it(name: str, field: str) -> bool:
+    """Whether a rule named ``name`` names ``field``, as a layer's first rule is found (``_FirstRule.first``)."""
+    pattern = fields._pattern(name)
+    whole, last = fields._utf8(field.lower()), fields._utf8(fields._last(field).lower())
+    return pattern.fullmatch(whole) is not None or pattern.fullmatch(last) is not None
+
+
+@hypothesis_settings(max_examples=500, deadline=None)
+@given(a=_NAME_PIECES, b=_NAME_PIECES, field=_FIELD_PIECES)
+def test_two_rules_that_name_the_same_field_may_share_a_field(a, b, field):
+    """Whatever the names and the field: where both rules name it, ``may_share_a_field`` says they may share one, never
+    false (`a[]b` and `ab` share the field `a[]b`, whose last part is `ab`: review M3). Of two names without a star it
+    says so only where they do: each names its own name as a field."""
+    if _names_it(a, field) and _names_it(b, field):
+        assert fields.may_share_a_field(a, b)
+    if "*" not in a and "*" not in b and fields.may_share_a_field(a, b):
+        assert any(_names_it(a, f) and _names_it(b, f) for f in (a, b))
+
+
+@hypothesis_settings(max_examples=300, deadline=None)
+@given(
+    names=st.lists(_NAME_PIECES, min_size=1, max_size=16),
+    kinds=st.lists(st.sampled_from(["EMAIL", "REPO", "MINE", None]), max_size=16),
+    layers=st.lists(st.integers(0, 2), max_size=16),
+    fields_=st.lists(_FIELD_PIECES, max_size=6),
+    marked=st.lists(_NAME_PIECES, max_size=3),
+)
+def test_every_rule_that_takes_a_field_from_another_layers_rule_typed_email_is_named(
+    names, kinds, layers, fields_, marked
+):
+    """Whatever the rules and the field: where the rule that applies is of another type than a first rule typed EMAIL
+    of another layer, it is named (``FieldDetector.taking``), never left out: among those read as typed EMAIL where
+    neither name has a star and the rule typed EMAIL names every field it does (its name, or its last part); where it takes the field only from a first rule of another layer that ``marked`` names (a
+    company's field typed EMAIL may be its first), it is named all the same."""
+    rules = [
+        _laid(FieldRule(name=name, type=kinds[i] if i < len(kinds) else None, mask=i % 5 != 4, secret=i % 3 == 0),
+              layers[i] if i < len(layers) else 0)
+        for i, name in enumerate(names)
+    ]  # fmt: skip
+    detector = FieldDetector(rules, policies={"REPO": "redact", "MINE": "mask"})
+    typed, others = detector.taking(marked)
+    lowered = {name.lower() for name in marked}
+    for field in fields_:
+        applies = detector._rule(field)
+        if applies is None or not applies.mask or (applies.type or "").upper() == "EMAIL":
+            continue
+        name, last = fields._utf8(field.lower()), fields._utf8(fields._last(field).lower())
+        firsts = [rule for _, layer in detector.firsts if (rule := layer.first(name, last)) is not None]
+        taken = [rule for rule in firsts if rule.mask and rule._layer != applies._layer]
+        ref = f"field:{applies.name}"
+        narrower = {applies.name.lower(), fields.last_part(applies.name.lower())}
+        if any(rule.type == "EMAIL" and "*" not in rule.name + applies.name and rule.name.lower() in narrower
+               for rule in taken):  # fmt: skip
+            assert ref in typed
+        elif any(rule.type == "EMAIL" or rule.name.lower() in lowered for rule in taken):
+            assert ref in typed or ref in others
+
+
 def test_rules_too_many_for_one_pattern_are_looked_into_by_halves(monkeypatch):
     """No pattern holds all the rules: a field's rule is found all the same, and so are the keys they name."""
     monkeypatch.setattr(fields, "_any_of", lambda names: None)
@@ -637,6 +789,41 @@ def test_in_strict_mode_a_value_of_one_line_with_a_key_a_rule_names_in_another_f
     memo = "project Coral-Lantern-4417 --pin 580274"
     pin = ("580274", "FIELD", EntityClass.SECRET, "field:pin")
     assert _strict_leaf(memo) == {(memo, "DATA", EntityClass.STRUCT, "strict:memo"), pin}
+
+
+@pytest.mark.parametrize("joint", [", ", "/", "\n", "\t", " / "])
+@pytest.mark.parametrize("as_json", [True, False], ids=["json", "fragment"])
+def test_every_address_of_a_list_typed_email_brings_its_domain_along(joint, as_json):
+    """A field typed EMAIL brings its address's domain along, masked wherever else it appears: of a list of addresses
+    (split by commas, by `/`, one a line or by a tab), only the last's came along, and the others' went out in clear
+    in `note` and in a later text, whatever types of personal data were on. Every address's does now, in a JSON
+    document and in a `"key": value` fragment of a longer text, which writes its escapes as they are (`\\n`)."""
+    first, last = "ops@northwind-ledgers.example", "billing@coho-winery.example"
+    mediator, session = _mediator(pii=[], ner="off", fields=[FieldRule(name="contact", type="EMAIL")])
+    doc = json.dumps({"contact": f"{first}{joint}{last}", "note": "hosted at northwind-ledgers.example"})
+    text = doc if as_json else f"[sync] row 4 {doc} done"
+    sent = _mask(mediator, session, text).text
+    later = _mask(mediator, session, "the portal is at northwind-ledgers.example", kind=SlotKind.USER_TEXT).text
+    assert "northwind-ledgers" not in sent and "coho-winery" not in sent and "northwind-ledgers" not in later
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Ops desk <ops@northwind-ledgers.example>",
+        "Mario Rossi (ops@northwind-ledgers.example)",
+        "ops@northwind-ledgers.example (on call)",
+        "Ops desk: ops@northwind-ledgers.example",
+    ],
+    ids=["brackets", "parens", "after", "sentence"],
+)
+def test_an_address_with_a_name_or_a_note_in_a_field_typed_email_brings_its_domain_along(value):
+    """A field typed EMAIL brings its address's domain along: of a value that names its address with a name or a note,
+    only an address alone or in a list did, and with no types of personal data on the domain went out in clear in
+    `note` (review M1). It comes along now, as of an address alone."""
+    mediator, session = _mediator(pii=[], ner="off", fields=[FieldRule(name="contact", type="EMAIL")])
+    doc = json.dumps({"contact": value, "note": "hosted at northwind-ledgers.example"})
+    assert "northwind-ledgers" not in _mask(mediator, session, doc).text
 
 
 def test_json_values_with_their_paths():
