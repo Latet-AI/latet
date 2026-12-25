@@ -70,6 +70,10 @@ class Span:
     # The value as it reads, where the text writes it in escapes (`Niccol%C3%B2`, found where they read as what they
     # stand for: ``escapes.decoded``); None: as it is written there. Never in a log line.
     value: str | None = field(default=None, repr=False)
+    # Found by a field rule of another type in a field that a rule which did not apply types EMAIL: in a project, the
+    # first rule for it of another layer, or your company's first (Latet Enterprise: ``FieldDetector``). Its addresses
+    # bring their domains along as a value typed EMAIL's do (``Masker._brought``), whichever rule took the field.
+    email_field: bool = False
 
     def __post_init__(self) -> None:
         if not 0 <= self.start < self.end:

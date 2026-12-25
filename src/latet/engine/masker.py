@@ -6,6 +6,7 @@ import bisect
 import contextlib
 import dataclasses
 import functools
+import json
 import logging
 import re
 import threading
@@ -175,6 +176,7 @@ class Masker:
         generators: dict[str, Callable[[str, Drbg], str]] | None = None,
         carve_terms: bool = False,
         addressed: frozenset[str] = frozenset(),
+        typed: frozenset[str] = frozenset(),
     ) -> None:
         self.vault = vault
         self.detectors = list(detectors)
@@ -184,8 +186,12 @@ class Masker:
         # what is masked without them (``Config.carves_terms``, ``_carved_clear``, ``_carved``).
         self.carve_terms = carve_terms
         # The field rules (by their ids, `field:contact`) an address found by which brings its domain along, as one of a
-        # field typed EMAIL does (``Config.addressed_fields``, ``_brought_domains``).
-        self.addressed = addressed
+        # field typed EMAIL does: of yours that may name a field your company types EMAIL (``Config.addressed_fields``,
+        # ``_brought_domains``), or in a project that may take a field from such a rule of another layer
+        # (``FieldDetector.taking``); and ``typed``, those that may take a field from another layer's rule typed EMAIL
+        # that shares it by name, whose values read as a value typed EMAIL does (``_brought``).
+        self.typed = typed
+        self.addressed = addressed | typed
         # Fakes for the types of the user's own recognizers: masker by masker, as projects have their own.
         self.generators = dict(generators or {})
         self._skips: dict[str, Paced] = {}  # each detector's texts not read, as the log says them
@@ -890,10 +896,42 @@ class Masker:
         yours = span.eclass in _YOURS or span.rule.partition(":")[0] == IdentityDetector.id
         return yours and self._left_in_clear(span)
 
+    def _brought(self, span: Span, value: str) -> list[str]:
+        """The domains ``value``, found as ``span``, brings along besides the one an address typed EMAIL brings, which
+        the vault keeps with it (``email_domain``, its last address's: ``Vault.intern``): of a value typed EMAIL, every
+        other address's, whatever its last label (a list split by commas, by `/`, by lines; a name and its address
+        alone), as its type says they are addresses; of a value of a rule that may take a field from another layer's
+        rule typed EMAIL (``typed``), or found in a field a rule that did not apply types EMAIL (``Span.email_field``),
+        as of one typed EMAIL, its last address's too; and of a value of a rule that brings its address's domain along
+        (``addressed``), those of its addresses ``_brought_domains`` reads."""
+        if span.etype == "EMAIL":
+            if value.count("@") == 1 and _ADDRESS_PIECES.search(value) is None:
+                return []  # an address alone: its own domain only
+            last = email_domain(value).lower()
+            return [domain for domain in _brought_domains(value, typed=True) if domain != last]
+        if span.email_field or span.rule in self.typed:
+            found = [domain for domain in _brought_domains(value, typed=True) if _VERSION.match(domain) is None]
+            # Its last address's domain too, whatever its last label (`mail.acme.c0rp`), as the vault keeps one of a
+            # value typed EMAIL: where an `@`, or an `at` with its dots in words, is written before a host name (not
+            # `origin@main`, `failed at main.py`).
+            written = written_email(value) if "@" not in value and len(value) <= _WRITTEN_LONGEST else None
+            if "@" in value:
+                last = email_domain(value).lower()
+            elif written is not None and written.dot != ".":
+                last = email_domain(written.address).lower()
+            else:
+                last = ""
+            if not _host_shaped(last) or last in PUBLIC_MAIL_DOMAINS or last in found:
+                return found
+            return [last, *found]
+        if span.rule in self.addressed:
+            return _brought_domains(value)
+        return []
+
     def _an_address(self, span: Span) -> bool:
         """Whether ``span`` may be an address that brings its domain along: typed EMAIL, or found by a field rule of
-        yours of another type that may name a field your company types EMAIL (``addressed``)."""
-        return span.etype == "EMAIL" or span.rule in self.addressed
+        another type whose addresses bring their domain along (``addressed``, ``typed``, ``Span.email_field``)."""
+        return span.etype == "EMAIL" or span.email_field or span.rule in self.addressed
 
     def _repeats(
         self,
@@ -931,10 +969,8 @@ class Masker:
         entries = [(v, s.etype, s.eclass) for v, s in values.items()]
         addresses = [(s.of(text), s) for s in spans if s.eclass == EntityClass.STRUCT and self._an_address(s)]
         for value, span in [*values.items(), *addresses]:
-            if span.etype == "EMAIL":
-                domains = [email_domain(value).lower()]
-            else:
-                domains = _brought_domains(value) if span.rule in self.addressed else []
+            domains = dict.fromkeys([email_domain(value).lower()] if span.etype == "EMAIL" else [])
+            domains.update(dict.fromkeys(self._brought(span, value)))
             for domain in domains:
                 if len(domain) >= 4 and domain not in PUBLIC_MAIL_DOMAINS and domain not in values:
                     entries.append((domain, "DOMAIN", EntityClass.PII))
@@ -1015,10 +1051,12 @@ class Masker:
             if policy == Policy.ALLOW:
                 continue
             kept = len(original) <= VALUE_LONGEST
-            for domain in _brought_domains(reads or original) if span.rule in self.addressed else ():
-                # An address of a field your company types EMAIL, found by a rule of yours of another type: it brings
-                # its domain along to the vault, as an address kept as EMAIL does (``Vault.intern``), so that a later
-                # text finds the domain wherever it appears, whatever your type does with the address.
+            for domain in self._brought(span, reads or original):
+                # An address found by a rule of another type whose addresses bring their domain along (one of a field
+                # your company types EMAIL, or a field it may take from another layer's rule typed EMAIL), or one of a
+                # value typed EMAIL but its last: it brings its domain along to the vault, as an address kept as EMAIL
+                # does (``Vault.intern``, its last address's), so that a later text finds the domain wherever it
+                # appears, whatever the rule's type does with the address.
                 self.vault.intern("DOMAIN", EntityClass.PII, domain, context=around, rule=span.rule)
             if policy == Policy.REDACT:
                 if module_of(span.rule) in _TAUGHT and kept:
@@ -1093,12 +1131,35 @@ def _inside(span: Span, domains: list[tuple[int, int]]) -> bool:
 # The pieces of a value an address may stand in, each looked at whole: a list (`ops@acme.corp, dev@acme.corp`,
 # `ops@acme.corp|dev@acme.corp`), a name and its address (`Ops <ops@acme.corp>`), a sentence that names one
 # (``_brought_domains``).
-_ADDRESS_PIECES = re.compile(r"[\s,;|<>()\[\]{}\"'`]+")
+# What splits a value into the pieces each read for an address: blanks, punctuation that lists, brackets and quotes,
+# and a link's path and query (`https://portal.example.com/?to=ada@acme.it`).
+_ADDRESS_PIECES = re.compile(r"[\s,;|<>()\[\]{}\"'`/?&=]+")
+# A local part in quotes (`"ada rossi"@acme.it`), read as a word before the value is split.
+_QUOTED_LOCAL = re.compile(r'"(?:[^"\\\r\n]|\\.){1,64}"(?=@)')
 # An address as a whole, after a scheme or a header's name too (`mailto:`, `SMTP:`, `sip:`, `To:`): its domain host
 # names in any script, the last of letters or `xn--`.
 _WHOLE_ADDRESS = re.compile(
     r"(?:[a-z][a-z0-9+.-]{0,15}:)?[^\s@:/]+@((?:[^\W_](?:[\w-]{0,61}[^\W_])?\.)+([^\W\d_]{2,63}|xn--[a-z0-9-]{1,59}))\.?",
     re.IGNORECASE,
+)
+# The same, its domain any text, its labels read one by one (``_host_last``): one in a script whose letters take
+# combining marks (`उदाहरण.भारत`), which ``\w`` does not hold.
+_ANY_ADDRESS = re.compile(r"(?:[a-z][a-z0-9+.-]{0,15}:)?[^\s@:/]+@([^\s@:/]{1,253}?)\.?", re.IGNORECASE)
+# The endings of file names whose last label is none of a host's a registry hands out: `icon@2x.png` names a file.
+_FILE_ENDINGS = frozenset(
+    {
+        *("apk", "avi", "bak", "bash", "bat", "bin", "bmp", "cfg", "cjs", "class", "conf", "cpp", "csv", "dat", "db"),
+        *("deb", "dll", "dmg", "doc", "docx", "dylib", "egg", "env", "exe", "gif", "gz", "heic", "htm", "html", "ico"),
+        *("ini", "ipynb", "iso", "jar", "java", "jpeg", "jpg", "js", "json", "jsx", "kt", "lock", "log", "lua", "mjs"),
+        *("mkv", "mp", "msi", "odt", "ogg", "pdf", "php", "png", "ppt", "pptx", "pyc", "rar", "rb", "rpm", "rst"),
+        *("scss", "sql", "sqlite", "svg", "swift", "swp", "tar", "tex", "tgz", "tif", "tiff", "tmp", "toml", "ts"),
+        *("tsv", "tsx", "txt", "vue", "war", "wasm", "wav", "webm", "webp", "whl", "xls", "xlsx", "xml", "yaml", "yml"),
+        *("zsh",),
+        # A unit of systemd (`getty@tty1.service`), a model's weights, a picture's or a font's file, a certificate.
+        *("automount", "mount", "path", "scope", "service", "slice", "socket", "swap", "target", "timer"),
+        *("ckpt", "gguf", "h5", "npy", "npz", "onnx", "pkl", "pth", "safetensors"),
+        *("avif", "eot", "jxl", "otf", "ttf", "woff", "woff2", "cer", "crt", "csr", "der", "p12", "pem", "pfx"),
+    }
 )
 # The last labels of names no public registry hands out, which companies give their own hosts (`acme.corp`), beside
 # those of the public registry (``pii._tlds``).
@@ -1111,28 +1172,113 @@ _PRIVATE_TLDS = frozenset(
 _WRITTEN_LONGEST = 320  # an address written out in words is no longer (one has 254 characters at most)
 
 
-def _brought_domains(value: str) -> list[str]:
+def _brought_domains(value: str, *, typed: bool = False) -> list[str]:
     """The domains the addresses of ``value``, found by a field rule of another type than EMAIL, bring along
     (``Masker.addressed``): of each piece that is an address as a whole (a list, a name and its address, a `mailto:`
-    link, a sentence that names one), or of the whole value written out in words with its dots in words
+    link, a link's query, a sentence that names one), or of the whole value written out in words with its dots in words
     (`ops at acme-intra dot it`), its domain a host name whose last label a registry hands out or a company gives its
-    own hosts (`.corp`, `.internal`), at no mailbox provider. None for a value of yours that only holds an `@`
-    (`node@20.11.1`, a password `P@ssw0rd.2024`, a file `icon@2x.png`), nor for one that only reads as written out
-    (`failed at main.py`): it teaches the vault nothing."""
+    own hosts (`.corp`, `.internal`), or any of letters where the value is that address alone (`ada@acme.mycorp`, or
+    after a name: ``_alone``) and no file's ending, at no mailbox provider. None for a value of yours that only holds an
+    `@` (`node@20.11.1`, a password `P@ssw0rd.2024`, a file `icon@2x.png`), nor for one that only reads as written out
+    (`failed at main.py`): it teaches the vault nothing. ``typed``: a value typed EMAIL, whose every address's domain
+    comes along whatever its last label, as its last address's does (``email_domain``). A value as written in a JSON
+    text read as it is (a `"key": value` fragment) is read with its escapes read (``_unescaped``)."""
+    if "\\" in value:
+        value = _unescaped(value)
+    written = None
     if "@" in value:
+        if '"' in value:
+            value = _QUOTED_LOCAL.sub("q", value)  # a local part in quotes, read as a word: alone in it too
         pieces = _ADDRESS_PIECES.split(value)
     elif len(value) <= _WRITTEN_LONGEST and (written := written_email(value)) is not None and written.dot != ".":
         pieces = [written.address]
     else:
         return []
+    addresses = [piece for piece in pieces if "@" in piece]
+    # Written out, the value is the address alone: ``written_email`` reads none in a longer text.
+    alone = len(addresses) == 1 and (written is not None or _alone(value, addresses[0]))
     found: dict[str, None] = {}  # in order, each once
-    for piece in pieces:
-        if "@" not in piece or (address := _WHOLE_ADDRESS.fullmatch(piece)) is None:
+    for piece in addresses:
+        if (address := _WHOLE_ADDRESS.fullmatch(piece)) is not None:
+            domain, last = address.group(1).lower(), address.group(2).lower()
+        elif (address := _ANY_ADDRESS.fullmatch(piece)) is None:
             continue
-        domain, last = address.group(1).lower(), address.group(2).lower()
-        if len(domain) >= 4 and domain not in PUBLIC_MAIL_DOMAINS and domain not in found and _handed_out(last):
+        else:
+            domain = address.group(1).lower()
+            # A domain in a script whose letters take marks (``_host_last``); typed EMAIL, also a host name whose last
+            # label holds a digit (`mail.a.c0rp`, `jörg@mail.a.c0rp`, `münchen.c0rp`), as the last address's comes
+            # along (``email_domain``): never a version of digits or with a pre-release (`4.17.21`,
+            # `1.2.3-alpha.beta`: ``_host_shaped``).
+            if (last := None if piece.isascii() else _host_last(domain)) is None:
+                if not (typed and _host_shaped(domain)):
+                    continue
+                last = domain.rsplit(".", 1)[-1]
+        if len(domain) < 4 or domain in PUBLIC_MAIL_DOMAINS or domain in found:
+            continue
+        if typed or _handed_out(last) or (alone and last not in _FILE_ENDINGS):
             found[domain] = None
     return list(found)
+
+
+def _unescaped(value: str) -> str:
+    """``value`` with the escapes of a JSON string read (`\\n`, `\\"`, `\\u00fc`), where it is one as written; as it is
+    where it is none."""
+    try:
+        decoded = json.loads(f'"{value}"')
+    except ValueError:
+        return value
+    return decoded if isinstance(decoded, str) else value
+
+
+def _alone(value: str, address: str) -> bool:
+    """Whether ``value`` is the address ``address`` and nothing else: as it is, in brackets, or after a name (`Ada Rossi
+    <ada@acme.mycorp>`). A sentence that names it is more than it (`resize icon@2x.png`)."""
+    text = value.strip()
+    if text in (address, f"<{address}>", f'"{address}"'):
+        return True
+    name, bracket, rest = text.partition("<")
+    return bool(bracket) and "@" not in name and rest.rstrip() == f"{address}>"
+
+
+def _host_last(domain: str) -> str | None:
+    """The last label of ``domain`` where it is a host name of two labels or more, each of letters, digits, combining
+    marks and hyphens, neither begun nor ended by a hyphen nor begun by a mark, the last of letters and marks; else
+    None. For a name in a script whose letters take marks (`उदाहरण.भारत`), which ``_WHOLE_ADDRESS`` does not read."""
+    labels = domain.split(".")
+    if len(labels) < 2:
+        return None
+    for label in labels:
+        if not 0 < len(label) <= 63 or label[0] == "-" or label[-1] == "-" or _a_mark(label[0]):
+            return None
+        if not all(ch.isalnum() or ch == "-" or _a_mark(ch) for ch in label):
+            return None
+    last = labels[-1]
+    return last if len(last) >= 2 and all(ch.isalpha() or _a_mark(ch) for ch in last) else None
+
+
+_VERSION = re.compile(r"v?\d+\.\d+\.\d+-")  # a version with a pre-release (`1.2.3-alpha.beta`), shaped as a host name
+
+
+def _host_shaped(domain: str) -> bool:
+    """Whether ``domain`` is written as a host name: two labels or more, each of letters, digits, combining marks and
+    hyphens, neither begun nor ended by a hyphen, the last begun by a letter, and not begun as a version with a
+    pre-release is (`mail.acme.c0rp`, `10.0.0.1.nip.io`; not `main`, `2024`, `4.17.21`, `1.0.0-beta`,
+    `v1.2.3-alpha.beta`, `gmail.com>`)."""
+    labels = domain.split(".")
+    if len(labels) < 2 or not labels[-1][:1].isalpha() or _VERSION.match(domain) is not None:
+        return False
+    return all(
+        0 < len(label) <= 63
+        and label[0] != "-"
+        and label[-1] != "-"
+        and all(ch.isalnum() or ch == "-" or _a_mark(ch) for ch in label)
+        for label in labels
+    )
+
+
+def _a_mark(ch: str) -> bool:
+    """Whether ``ch`` is a combining mark (a vowel sign, a tone mark), which a letter of its script takes."""
+    return unicodedata.category(ch).startswith("M")
 
 
 @functools.lru_cache(maxsize=1024)
@@ -1149,14 +1295,14 @@ def _handed_out(label: str) -> bool:
 
 def _whole_addresses(spans: list[Span], addressed: frozenset[str] = frozenset()) -> list[Span]:
     """``spans`` without the domains found in an address of a field typed EMAIL (STRUCT), or of a field rule of yours
-    of another type that brings an address's domain along (``addressed``): its own, which it brings along and a later
-    text finds in the vault. `merge_spans` would cut the address around them, as it cuts a value of a structure
-    around what is found in it, and the address's fake has the domain's fake in it already, or the whole value is
-    masked as your type says."""
+    of another type that brings an address's domain along (``addressed``, ``Span.email_field``): its own, which it
+    brings along and a later text finds in the vault. `merge_spans` would cut the address around them, as it cuts a
+    value of a structure around what is found in it, and the address's fake has the domain's fake in it already, or
+    the whole value is masked as your type says."""
     addresses = sorted(
         (s.start, s.end)
         for s in spans
-        if s.eclass == EntityClass.STRUCT and (s.etype == "EMAIL" or s.rule in addressed)
+        if s.eclass == EntityClass.STRUCT and (s.etype == "EMAIL" or s.email_field or s.rule in addressed)
     )
     if not addresses:
         return spans

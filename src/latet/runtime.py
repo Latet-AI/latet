@@ -196,9 +196,14 @@ def rules_digest(config: Config) -> str:
     the settings in use as ``digest`` names them, with the terms a company locks (Latet Enterprise), which no dump holds
     (``Config.locked_terms``), and whether every span of yours left in clear is cut around what is masked without them
     (``Config.carves_terms``), and the field rules of yours whose addresses bring their domain along
-    (``Config.addressed_fields``).
+    (``Config.addressed_fields``), and the company's that say which fields are typed EMAIL (``Config.company_fields``).
     ``digest`` itself without any of them; etags and approvals name your own settings by ``digest``."""
-    if not config.locked_terms and not config.carves_terms and not config.addressed_fields:
+    if (
+        not config.locked_terms
+        and not config.carves_terms
+        and not config.addressed_fields
+        and not config.company_fields
+    ):
         return digest(config)
     locked = [term.model_dump(mode="json") for term in config.locked_terms]
     settings = config.model_dump(mode="json", exclude=_NOT_SETTINGS)
@@ -207,6 +212,8 @@ def rules_digest(config: Config) -> str:
         named["carves_terms"] = True
     if config.addressed_fields:
         named["addressed_fields"] = sorted(config.addressed_fields)
+    if config.company_fields:
+        named["company_fields"] = [rule.model_dump(mode="json") for rule in config.company_fields]
     return hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()
 
 

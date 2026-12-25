@@ -252,6 +252,19 @@ dann Ihre globalen Regeln), und die erste der `latet.yaml` des Projekts, die dar
 verglichen: Es gilt die strengere (geschwärzt, dann maskiert, dann im Klartext), bei gleicher
 Strenge Ihre.
 
+Ein Feld vom Typ `EMAIL` bringt die Domain jeder seiner Adressen mit, auch die einer Liste (getrennt
+durch Kommas, Zeilen oder `/`): Die Domain wird überall sonst maskiert, wo sie vorkommt, im selben
+Text und in späteren. Wo für ein solches Feld statt der Regel vom Typ `EMAIL` die strengere der
+beiden Regeln gilt, Ihre oder die der `latet.yaml`, bringen die Adressen, die sie dort findet, ihre
+Domains trotzdem mit, welche Namen die beiden Regeln auch haben (`contact`, `user.contact`, `cont*`,
+`*email*`), und diese Regel behält ihren Typ. Ebenso bringen die Adressen eines Felds des
+Unternehmens vom Typ `EMAIL` (Latet Enterprise, [gesperrte Regeln](../../enterprise/locked-rules/))
+ihre Domains mit, welche Regel es auch übernimmt. Eine Regel mit Sternchen oder mit einem
+allgemeineren Namen (`contact` statt `user.contact`) kann auch andere Felder nennen, denen keine
+Regel den Typ `EMAIL` gibt: Dort bringt eine Adresse, die sie findet, ihre Domain mit, wo das letzte
+Label eines ist, das eine Registry vergibt oder ein Unternehmen seinen eigenen Hosts gibt (`.corp`,
+oder `.mycorp`, wo die Adresse der ganze Wert ist).
+
 In einem Text findet eine Regel den Wert nach ihrem Schlüssel in jeder dieser Schreibweisen, allein
 in seiner Zeile oder inmitten von anderem Text:
 

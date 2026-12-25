@@ -254,6 +254,19 @@ proyecto, luego tus reglas globales) y la primera del `latet.yaml` del proyecto 
 se aplica la más estricta (suprimido, luego enmascarado, luego en claro), y la tuya si son igual de
 estrictas.
 
+Un campo de tipo `EMAIL` lleva consigo el dominio de cada una de sus direcciones, también las de una
+lista (separadas por comas, por líneas o por `/`): el dominio se enmascara dondequiera que aparezca,
+en el mismo texto y en los siguientes. Donde a un campo así se le aplica la más estricta de las dos
+reglas en lugar de la de tipo `EMAIL`, la tuya o la del `latet.yaml`, las direcciones que encuentra
+en él llevan consigo sus dominios igualmente, tengan los nombres que tengan las dos reglas
+(`contact`, `user.contact`, `cont*`, `*email*`), y esa regla conserva su tipo. Lo mismo vale para
+las direcciones de un campo de la empresa de tipo `EMAIL` (Latet Enterprise, [reglas
+bloqueadas](../../enterprise/locked-rules/)), sea cual sea la regla que lo toma. Una regla con un
+asterisco o con un nombre más general (`contact` en lugar de `user.contact`) puede nombrar también
+otros campos, a los que ninguna regla da el tipo `EMAIL`: en ellos, una dirección que encuentra
+lleva consigo su dominio donde su última etiqueta es una de las que asigna un registro o que una
+empresa da a sus propios hosts (`.corp`, o `.mycorp` donde la dirección es todo el valor).
+
 En un texto, una regla encuentra el valor escrito tras su clave de cada una de estas maneras, aislado
 en su línea o entre otro texto:
 

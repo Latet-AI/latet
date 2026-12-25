@@ -47,7 +47,9 @@ predeterminado de Latet, escríbelo en el archivo.
   la empresa da a un campo así el tipo `EMAIL`, una dirección que encuentra allí una regla de campo de una persona,
   fusionada con la de la empresa o que puede nombrar su campo primero, lleva consigo su dominio como lo hace una
   dirección de un campo de tipo `EMAIL`: el dominio se enmascara dondequiera que aparezca, y la regla de la persona
-  conserva su propio tipo, con los valores enmascarados como dicen sus ajustes.
+  conserva su propio tipo, con los valores enmascarados como dicen sus ajustes. Lo mismo vale para una dirección que
+  encuentra allí una regla más estricta del `latet.yaml` de un proyecto, donde esa regla se aplica en lugar de la de la
+  empresa o de la persona.
 - **Las indicaciones para el revisor local** que contienen las directrices se le dan siempre, antes que las de la
   persona.
 - **También en cada proyecto:** Latet sigue activado en cada proyecto, y los ajustes propios de un proyecto nunca lo

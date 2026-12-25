@@ -18,6 +18,51 @@ auto, les outils MCP masqués avant que Claude Code ne les lise, un programme d'
 pour Windows, vos propres modèles de noms, d'autres agents, et la documentation dans d'autres
 langues.
 
+## 0.19.5 (2026-12-25)
+
+Latet 0.19.5 apporte deux corrections sur les domaines des adresses. Là où une règle plus stricte
+prend un champ de type `EMAIL`, le domaine de l'adresse ne sort plus en clair ailleurs dans le
+texte, et chaque adresse d'une liste dans un tel champ emporte désormais son domaine. Plus de formes
+d'une adresse emportent aussi leur domaine : dans la requête d'un lien, avec une partie locale entre
+guillemets, dans une écriture à diacritiques combinants et dans du JSON écrit dans un texte plus
+long.
+
+- **Le domaine d'une adresse ne sort plus en clair là où une règle plus stricte prend un champ de
+  type `EMAIL`, ni d'une liste d'adresses.** Un champ de type `EMAIL` emporte le domaine de son
+  adresse : le domaine est masqué partout où il apparaît ailleurs. Dans un projet, de votre première
+  règle pour un champ et de la première du `latet.yaml` du dépôt, la plus stricte s'applique ; là où
+  l'une des deux donnait au champ le type `EMAIL` et l'autre, plus stricte (caviardée, ou un
+  secret), s'appliquait à sa place, l'adresse était masquée comme le dit cette règle, et son domaine
+  sortait en clair ailleurs dans le texte, par exemple dans une note à côté. Avec Latet Enterprise,
+  il en allait de même d'une règle plus stricte d'un `latet.yaml` sur un champ de l'entreprise de
+  type `EMAIL`. Et d'une liste d'adresses dans un champ de type `EMAIL`, séparées par des virgules,
+  des `/` ou des lignes, seul le domaine de la dernière était masqué ; sans `EMAIL` dans `pii`, pas
+  même celui d'une adresse après un nom (`Ops desk <ops@acme.example>`). Le domaine de chaque
+  adresse d'un champ de type `EMAIL` est désormais masqué lui aussi, dans le même texte et dans les
+  suivants, quoi que la valeur contienne d'autre. Là où une règle plus stricte prend un tel champ,
+  la vôtre ou celle du `latet.yaml`, les adresses qu'elle y trouve emportent quand même leur
+  domaine, quels que soient les noms des deux règles (`contact`, `user.contact`, `cont*`,
+  `*email*`), et cette règle garde son type ; il en va de même des adresses d'un champ de
+  l'entreprise de type `EMAIL` (Latet Enterprise), quelle que soit la règle qui le prend. Une règle
+  avec un astérisque ou un nom plus général (`contact` à la place de `user.contact`) peut aussi
+  nommer d'autres champs, auxquels aucune règle ne donne le type `EMAIL` : dans ces champs, une
+  adresse qu'elle trouve emporte son domaine là où sa dernière étiquette est une de celles qu'un
+  registre attribue ou qu'une entreprise donne à ses propres hôtes (`.corp`, ou `.mycorp` là où
+  l'adresse est la valeur tout entière) ([Règles de
+  champ](../concepts/production-data/#règles-de-champ)).
+- **Plus de formes d'une adresse emportent son domaine.** Chaque adresse d'un champ de type `EMAIL`
+  emporte son domaine, que la règle qui lui donne ce type soit la vôtre, celle du `latet.yaml` ou
+  celle de votre entreprise (Latet Enterprise, [règles verrouillées](../enterprise/locked-rules/)),
+  et quelle que soit la règle qui prend le champ. Elles le font désormais aussi dans la chaîne de
+  requête d'un lien (`?to=ops@acme.example`), avec une partie locale entre guillemets, dans un
+  domaine d'une écriture à diacritiques combinants (devanagari, thaï) et dans du JSON écrit dans un
+  texte plus long avec ses échappements tels quels (`\n`). Dans les autres champs qu'une règle avec
+  un astérisque ou un nom plus général peut nommer, une adresse emporte aussi son domaine là où
+  l'adresse est la valeur tout entière et où la dernière étiquette de son domaine est une de celles
+  qu'une entreprise donne à ses propres hôtes (`acme.mycorp`). Si aucune règle ne donne au champ le
+  type `EMAIL`, une version (`node@20.11.1`), une branche (`origin@main`) ou un fichier comme
+  `logo@retina.svg` ou `getty@tty1.service` n'emporte toujours rien.
+
 ## 0.19.4 (2026-12-24)
 
 Latet 0.19.4 apporte deux corrections. Une nouvelle valeur factice d'un montant à décimales ne finit

@@ -48,7 +48,8 @@ un réglage à la valeur par défaut de Latet, écrivez-le dans le fichier.
   `EMAIL`, une adresse qu'y trouve une règle de champ d'une personne, fusionnée avec celle de l'entreprise ou pouvant
   nommer son champ en premier, emporte son domaine comme le fait une adresse d'un champ de type `EMAIL` : le domaine est
   masqué partout où il apparaît ailleurs, et la règle de la personne garde son propre type, ses valeurs masquées comme
-  le disent ses réglages.
+  le disent ses réglages. De même pour une adresse qu'y trouve une règle plus stricte du `latet.yaml` d'un projet, là où
+  cette règle s'applique à la place de celle de l'entreprise ou de la personne.
 - **Les consignes pour le relecteur local** contenues dans les directives lui sont toujours données, avant celles de
   la personne.
 - **Dans chaque projet aussi :** Latet reste activé dans chaque projet, et les réglages propres à un projet ne le

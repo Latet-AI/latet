@@ -1316,12 +1316,25 @@ class Config(BaseModel):
     # and its fake staying yours. Not a setting, as ``_locked_terms``.
     _addressed: frozenset[str] = PrivateAttr(default_factory=frozenset)
 
+    # Your company's field rules that mask, in order, where one of them is typed EMAIL (Latet Enterprise, locked rules:
+    # ``_raised``): a field the first of them that names it types EMAIL is one whose addresses bring their domains
+    # along, whichever rule of yours or of a repository file takes it (``FieldDetector``). Not a setting, as
+    # ``_locked_terms``.
+    _company_fields: tuple[FieldRule, ...] = PrivateAttr(default_factory=tuple)
+
     @property
     def addressed_fields(self) -> frozenset[str]:
         return self._addressed
 
+    @property
+    def company_fields(self) -> tuple[FieldRule, ...]:
+        return self._company_fields
+
     def address_fields(self, names: Iterable[str]) -> None:
         self._addressed = frozenset(names)
+
+    def know_company_fields(self, rules: Iterable[FieldRule]) -> None:
+        self._company_fields = tuple(rules)
 
     def data_mode(self) -> Literal["normal", "strict"]:
         """Strict data mode as it applies: `data` when set, else the profile's (`strict` with `max`)."""

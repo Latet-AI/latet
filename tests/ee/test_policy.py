@@ -24,6 +24,7 @@ from latet.ee.policy import (
     read_policy,
 )
 from latet.engine.build import build_masker
+from latet.engine.detectors.fields import may_share_a_field
 from latet.engine.detectors.recognizers import compile_all
 from latet.engine.types import SlotKind
 from latet.engine.vault import MaskingError, Vault
@@ -911,14 +912,18 @@ def test_a_value_of_yours_that_only_holds_an_at_brings_no_domain_along(tmp_path)
     raised = raise_to_floor(floor, mine)
     assert raised.addressed_fields == {"notes", "svc_cred"}
     masker, _ = build_masker(raised.model_copy(update={"ner": "off"}), Vault(ROOT_KEY))
-    for notes in ("deployed with node@20.11.1", "icon@2x.png", "git@github.com:org/repo.git", "failed at main.py"):
+    junk = ("deployed with node@20.11.1", "icon@2x.png", "git@github.com:org/repo.git", "failed at main.py")
+    alone = ("logo@retina.svg", "getty@tty1.service", "user@1000.service", "model@epoch10.ckpt", "hero@2x.avif")
+    for notes in (*junk, "https://medium.com/@ada.rossi/notes", *alone):  # a link's path, a file or a unit alone
         masker.mask(json.dumps({"notes": notes, "svc_cred": "P@ssw0rd.2024"}), SlotKind.TOOL_RESULT)
     masker.mask(json.dumps({"notes": "mario.rossi@gmail.com"}), SlotKind.TOOL_RESULT)
     later = "Upgrade node to 20.11.1, rotate ssw0rd.2024, resize 2x.png, open main.py and github.com, mail gmail.com"
     assert masker.mask(later, SlotKind.USER_TEXT).text == later
     assert all(
-        masker.vault.by_original(v) is None for v in ("20.11.1", "ssw0rd.2024", "2x.png", "main.py", "gmail.com")
+        masker.vault.by_original(v) is None
+        for v in ("20.11.1", "ssw0rd.2024", "2x.png", "main.py", "gmail.com", "ada.rossi", "retina.svg")
     )
+    assert all(masker.vault.by_original(v) is None for v in ("tty1.service", "1000.service", "epoch10.ckpt", "2x.avif"))
 
 
 @pytest.mark.parametrize(
@@ -932,31 +937,114 @@ def test_a_value_of_yours_that_only_holds_an_at_brings_no_domain_along(tmp_path)
         "Ops <ops@northwind-ledgers.example>",
         "write to o'brien@northwind-ledgers.example today.",  # a sentence that names one
         "ops at northwind-ledgers dot example",  # written out, its dots in words
+        "ops@northwind-ledgers.example/dev@northwind-ledgers.example",
+        "ops@northwind-ledgers.example\ndev@northwind-ledgers.example",  # one a line
+        "https://portal.example.com/compose?to=ops@northwind-ledgers.example&cc=dev@northwind-ledgers.example",
+        '"ops desk"@northwind-ledgers.example',  # a local part in quotes
     ],
-    ids=["list", "mailto", "smtp", "bar-list", "capitals", "named", "sentence", "written"],
+    ids=[
+        *("list", "mailto", "smtp", "bar-list", "capitals", "named", "sentence", "written"),
+        *("slash-list", "lines", "link-query", "quoted"),
+    ],
 )
-def test_every_address_a_value_of_yours_holds_brings_its_domain_along(value, tmp_path):
+@pytest.mark.parametrize(("rule", "field"), [("cc", "cc"), ("c*", "calc")], ids=["typed", "named-too"])
+def test_every_address_a_value_of_yours_holds_brings_its_domain_along(value, rule, field, tmp_path):
     """Each address of the value brings its domain along, in this text and in a later one, as an address of a field
-    typed EMAIL does."""
+    typed EMAIL does: in the company's `cc` typed EMAIL, and in `calc`, which your `c*` names too and no rule types
+    EMAIL, where a domain whose last label a registry hands out comes along (the narrower reading)."""
     floor = _floor("fields: [{name: cc, type: EMAIL}]\n", tmp_path)
-    raised = raise_to_floor(floor, Config(pii=[], fields=[FieldRule(name="cc", type="MYTYPE")]))
+    raised = raise_to_floor(floor, Config(pii=[], fields=[FieldRule(name=rule, type="MYTYPE")]))
     masker, _ = build_masker(raised.model_copy(update={"ner": "off"}), Vault(ROOT_KEY))
-    sent = masker.mask(json.dumps({"cc": value, "note": f"hosted at {DOMAIN}"}), SlotKind.TOOL_RESULT).text
+    sent = masker.mask(json.dumps({field: value, "note": f"hosted at {DOMAIN}"}), SlotKind.TOOL_RESULT).text
     assert DOMAIN not in sent
     assert DOMAIN not in masker.mask(f"the portal is at portal.{DOMAIN}", SlotKind.USER_TEXT).text
 
 
-def test_an_address_of_an_idn_domain_brings_it_along(tmp_path):
-    """A domain in another script, as written (`bücher.de`) or in its `xn--` form, in capitals too."""
+@pytest.mark.parametrize(("rule", "field"), [("cc", "cc"), ("c*", "calc")], ids=["typed", "named-too"])
+def test_an_address_of_an_idn_domain_brings_it_along(rule, field, tmp_path):
+    """A domain in another script, as written (`bücher.de`) or in its `xn--` form, in capitals too, in a field typed
+    EMAIL and in one your `c*` names too that no rule types EMAIL (``_host_last``: its last label handed out). There a
+    last label with a digit (`mail.a.c0rp`) brings nothing, alone or after a name in another script: a company's own
+    hosts come along there only with a last label of letters."""
     floor = _floor("fields: [{name: cc, type: EMAIL}]\n", tmp_path)
-    raised = raise_to_floor(floor, Config(pii=[], fields=[FieldRule(name="cc", type="MYTYPE")]))
+    raised = raise_to_floor(floor, Config(pii=[], fields=[FieldRule(name=rule, type="MYTYPE")]))
     written = (("jürgen@bücher.de", "bücher.de"), ("ops@XN--BCHER-KVA.DE", "xn--bcher-kva.de"))
-    for address, domain in (*written, ("info@пример.рф", "пример.рф")):  # a last label in its own script too
+    own = (("info@пример.рф", "пример.рф"), ("info@उदाहरण.भारत", "उदाहरण.भारत"), ("info@ตัวอย่าง.ไทย", "ตัวอย่าง.ไทย"))
+    for address, domain in (*written, *own):  # a last label in its own script too, its letters with marks
         masker, _ = build_masker(raised.model_copy(update={"ner": "off"}), Vault(ROOT_KEY))
         sent = masker.mask(
-            json.dumps({"cc": address, "note": f"see {domain}"}, ensure_ascii=False), SlotKind.TOOL_RESULT
+            json.dumps({field: f"{address}, dev@other.example", "note": f"see {domain}"}, ensure_ascii=False),
+            SlotKind.TOOL_RESULT,
         ).text
         assert domain not in sent.lower()
+    if field == "calc":
+        for address in ("ops@mail.a.c0rp", "jörg@mail.a.c0rp"):
+            masker, _ = build_masker(raised.model_copy(update={"ner": "off"}), Vault(ROOT_KEY))
+            masker.mask(json.dumps({field: address}, ensure_ascii=False), SlotKind.TOOL_RESULT)
+            assert masker.vault.by_original("mail.a.c0rp") is None
+
+
+@pytest.mark.parametrize(
+    "value", ["ops@acme.mycorp", "Ops Desk <ops@acme.mycorp>", "mailto:ops@acme.mycorp", '"ops desk"@acme.mycorp']
+)
+def test_an_address_alone_in_its_value_brings_its_domain_whatever_its_last_label(value, tmp_path):
+    """A company's own hosts may have a last label no registry hands out nor ``_PRIVATE_TLDS`` names (`acme.mycorp`):
+    an address of a field typed EMAIL brings it along, and so does one your rule finds there. In a field the company
+    does not type EMAIL, which your rule with a star names too (`calc`), an address brings it along where it is the
+    value alone (or after a name): a list or a sentence of such addresses there brings nothing, as Latet finds no such
+    address in a text, and an `@` before such a name in a sentence (`x@w.shape`) is no reason to think it a host."""
+    floor = _floor("fields: [{name: cc, type: EMAIL}]\n", tmp_path)
+    raised = raise_to_floor(floor, Config(pii=[], fields=[FieldRule(name="c*", type="MYTYPE")]))
+    later = "the portal is at portal.acme.mycorp"
+    for field in ("cc", "calc"):
+        masker, _ = build_masker(raised.model_copy(update={"ner": "off"}), Vault(ROOT_KEY))
+        masker.mask(json.dumps({field: value}), SlotKind.TOOL_RESULT)
+        assert "acme.mycorp" not in masker.mask(later, SlotKind.USER_TEXT).text
+    masker, _ = build_masker(raised.model_copy(update={"ner": "off"}), Vault(ROOT_KEY))
+    masker.mask(json.dumps({"calc": f"{value}, dev@acme.mycorp"}), SlotKind.TOOL_RESULT)
+    masker.mask(json.dumps({"calc": "y = x@w.shape[0]"}), SlotKind.TOOL_RESULT)
+    assert masker.vault.by_original("w.shape") is None and masker.mask(later, SlotKind.USER_TEXT).text == later
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["ops@acme.mycorp, dev@acme.mycorp", "write to ops@acme.mycorp today", "Ops: ops@acme.mycorp / dev@acme.mycorp"],
+    ids=["list", "sentence", "slash-list"],
+)
+@pytest.mark.parametrize("who", ["yours", "yours-star", "file-star"])
+def test_every_address_of_a_company_field_typed_email_brings_its_domain_whatever_rule_takes_it(who, value, tmp_path):
+    """The company's `contact` typed EMAIL, taken by your rule of another type of its name or with a star, or by a
+    repository file's stricter rule with a star: its values were read as an address is, as the rule that took it may
+    name fields that hold no address, and a list or a sentence whose last label no registry hands out (`acme.mycorp`)
+    brought nothing. `contact` is a field the company types EMAIL: its addresses bring their domains along as a value
+    typed EMAIL's do, whichever rule took it (``Span.email_field``), that rule keeping its type and its policy. Under
+    the file's star the company's rule, among yours where none of yours has its name, types the field itself; under
+    yours, merged into it or after it, the company's rules do (``Config.company_fields``)."""
+    floor = _floor("fields: [{name: contact, type: EMAIL}]\n", tmp_path)
+    if who == "file-star":
+        raised = raise_to_floor(floor, Config(pii=[]))
+        repo, _ = repo_settings({"fields": [{"name": "c*", "type": "REPO"}], "policies": {"REPO": "redact"}})
+        config, notices = effective_config(raised, repo, None)
+        assert notices == []
+    else:
+        name = "contact" if who == "yours" else "cont*"
+        config = raise_to_floor(floor, Config(pii=[], fields=[FieldRule(name=name, type="MYTYPE")]))
+        assert config.addressed_fields == {name}
+    sent = _sent(config, json.dumps({"contact": value, "note": "hosted at acme.mycorp"}), kind=SlotKind.TOOL_RESULT)
+    assert "acme.mycorp" not in sent
+
+
+def test_the_company_fields_typed_email_name_the_rules_in_use(tmp_path):
+    """Texts a conversation sent are named by the rules they were masked with (``rules_digest``): the company's field
+    rules decide which of your fields are typed EMAIL (``Config.company_fields``), so settings that differ only in them
+    are other rules; a company without a field typed EMAIL names none."""
+    mine = Config(fields=[FieldRule(name="c*", type="MYTYPE")])
+    raised = raise_to_floor(_floor("fields: [{name: contact, type: EMAIL}]\n", tmp_path), mine)
+    assert [(rule.name, rule.type) for rule in raised.company_fields] == [("contact", "EMAIL")]
+    without = raised.model_copy()
+    without.know_company_fields(())  # the same rules of yours, no company field
+    assert without.company_fields == () and rules_digest(raised) != rules_digest(without)
+    assert raise_to_floor(_floor("fields: [{name: ledger}]\n", tmp_path), mine).company_fields == ()
 
 
 def test_the_rules_of_yours_that_bring_a_domain_along_name_the_rules_in_use(tmp_path):
@@ -967,6 +1055,77 @@ def test_the_rules_of_yours_that_bring_a_domain_along_name_the_rules_in_use(tmp_
     without = raised.model_copy()
     without.address_fields([])
     assert rules_digest(raised) != rules_digest(without)
+
+
+@pytest.mark.parametrize("exceptions", ["personal", "company"])
+@pytest.mark.parametrize(
+    "stricter",
+    [
+        {"fields": [{"name": "contact", "type": "REPO"}], "policies": {"REPO": "redact"}},
+        {"fields": [{"name": "contact", "secret": True}]},
+        {"fields": [{"name": "*contact", "type": "REPO"}], "policies": {"REPO": "redact"}},
+    ],
+    ids=["redact", "secret", "star"],
+)
+def test_a_repository_files_stricter_rule_keeps_a_company_addresss_domain_masked(exceptions, stricter, tmp_path):
+    """A repository file's stricter rule of a field the company types EMAIL took it from the company's rule (of each
+    layer's first rule for a field, the stricter applies: ``FieldDetector._rule``), and the domain went out in clear in
+    `note`, no rule of yours involved (review M4). The address it finds now brings its domain along, as the company's
+    rule's does, the file's rule keeping its type and its policy."""
+    floor = _floor(f"fields: [{{name: contact, type: EMAIL}}]\nexceptions: {exceptions}\n", tmp_path)
+    raised = raise_to_floor(floor, Config(pii=[]))
+    repo, _ = repo_settings(stricter)
+    config, notices = effective_config(raised, repo, None)
+    assert notices == []
+    sent = _sent(config, json.dumps({"contact": ADDRESS, "note": f"hosted at {DOMAIN}"}), kind=SlotKind.TOOL_RESULT)
+    assert ADDRESS not in sent and DOMAIN not in sent
+    if "policies" in stricter:
+        assert json.loads(sent)["contact"] == "[REDACTED:REPO]"
+
+
+@pytest.mark.parametrize("exceptions", ["personal", "company"])
+@pytest.mark.parametrize("yours", ["contact", "cont*"])
+@pytest.mark.parametrize(
+    "stricter",
+    [
+        {"fields": [{"name": "contact", "type": "REPO"}], "policies": {"REPO": "redact"}},
+        {"fields": [{"name": "c*", "type": "REPO"}], "policies": {"REPO": "redact"}},
+        {"fields": [{"name": "contact", "secret": True}]},
+        {"fields": [{"name": "c*", "secret": True}]},
+    ],
+    ids=["redact", "star-redact", "secret", "star-secret"],
+)
+def test_a_repository_files_stricter_rule_keeps_the_domain_of_a_company_address_your_rule_finds_masked(
+    exceptions, yours, stricter, tmp_path
+):
+    """The company's `contact` typed EMAIL merged into your rule of another type, or met by it first: an address your
+    rule finds brings its domain along (``Config.addressed_fields``). A repository file's stricter rule of another name
+    took the field from yours, and the domain went out in clear in `note`, past the final check (review I1): it was
+    named only where its name was your rule's. Its addresses now bring their domain along, as your rule's do."""
+    floor = _floor(f"fields: [{{name: contact, type: EMAIL}}]\nexceptions: {exceptions}\n", tmp_path)
+    raised = raise_to_floor(floor, Config(pii=[], fields=[FieldRule(name=yours, type="MYTYPE")]))
+    assert raised.addressed_fields == {yours}
+    repo, _ = repo_settings(stricter)
+    config, notices = effective_config(raised, repo, None)
+    assert notices == []
+    sent = _sent(config, json.dumps({"contact": ADDRESS, "note": f"hosted at {DOMAIN}"}), kind=SlotKind.TOOL_RESULT)
+    assert ADDRESS not in sent and DOMAIN not in sent
+
+
+def test_a_repository_files_rule_typed_email_reads_its_value_as_typed_email_where_yours_is_merged_with_the_companys(
+    tmp_path,
+):
+    """The company's `contact` typed EMAIL merged into your `contact` of another type names `field:contact` among those
+    whose addresses bring their domain along the narrower way (``Config.addressed_fields``); a repository file's
+    `contact` typed EMAIL, stricter, applies: the value it finds is read as one typed EMAIL, every address of a list
+    bringing its domain along whatever its last label (review round 3, minor 2), not as your rule's would be."""
+    floor = _floor("fields: [{name: contact, type: EMAIL}]\n", tmp_path)
+    raised = raise_to_floor(floor, Config(pii=[], fields=[FieldRule(name="contact", type="MYTYPE")]))
+    assert raised.addressed_fields == {"contact"}
+    repo, _ = repo_settings({"fields": [{"name": "contact", "type": "EMAIL"}], "policies": {"EMAIL": "redact"}})
+    config, _ = effective_config(raised, repo, None)
+    doc = json.dumps({"contact": "ops@a-ledgers.mycorp, dev@b-ledgers.mycorp", "note": "hosted at a-ledgers.mycorp"})
+    assert "a-ledgers.mycorp" not in _sent(config, doc, kind=SlotKind.TOOL_RESULT)
 
 
 def test_only_a_rule_that_may_name_a_company_address_first_brings_its_domain_along(tmp_path):
@@ -1217,29 +1376,16 @@ def test_what_the_policy_alone_gives_is_worked_out_once_for_a_floor():
     assert floor.company is known
 
 
-def _meet_as_written(a, b):
-    """``_may_share_a_field`` as it was first written: each name against the other's names of a last part."""
-    a, b = a.lower(), b.lower()
-    wider = ("{}", "*.{}", "{}[]", "*.{}[]", "*.{}[]*", "{}[]*")
-    return a == b or any(policy_module._globs_meet(x, w.format(y)) for x, y in ((a, b), (b, a)) for w in wider)
-
-
-@pytest.mark.parametrize("many", [None, 1])
-def test_the_companys_field_rules_a_name_may_share_a_field_with_are_found_as_pair_by_pair(monkeypatch, many):
+def test_the_companys_field_rules_a_name_may_share_a_field_with_are_found_as_pair_by_pair():
     """Every name of up to four parts among a letter, a dot, ``[]`` and a star, against every other: the index finds
-    the rules weighing them pair by pair finds, in their order (with ``many`` 1, through what each holds weighed name
-    by name)."""
-    if many is not None:
-        monkeypatch.setattr(policy_module, "_MANY_PARTS", many)
+    the rules weighing them pair by pair finds (``may_share_a_field``), in their order: a rule with a star everywhere,
+    two without one where they are the same name or one is the other's last part (`a[]a` and `aa` too: review M3)."""
     names = ["".join(p) for n in (1, 2, 3, 4) for p in itertools.product(["a", ".", "[]", "*"], repeat=n)]
     rules = [FieldRule(name=name) for name in names]
     index = policy_module._FieldIndex(rules)
     for name in [*names, "A.a[]", "a.A", "B"]:
-        assert index.met(name) == [rule for rule in rules if _meet_as_written(name, rule.name)], name
-        assert all(
-            policy_module._may_share_a_field(name, rule.name) == _meet_as_written(name, rule.name)
-            for rule in rules[:40]
-        )
+        assert index.met(name) == [rule for rule in rules if may_share_a_field(name, rule.name)], name
+    assert "a[]a" in [rule.name for rule in index.met("aa")]
 
 
 def test_a_policy_of_profile_max_alone_locks_what_max_brings_at_the_engine_and_says_so(tmp_path):

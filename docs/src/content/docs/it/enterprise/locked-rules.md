@@ -48,7 +48,9 @@ un'impostazione al valore predefinito di Latet, scrivila nel file.
   viene mascherato. Dove l'azienda dà a un campo così il tipo `EMAIL`, un indirizzo che vi trova una regola di campo di
   una persona, unita a quella dell'azienda o che può nominare per prima il suo campo, porta con sé il suo dominio come
   fa un indirizzo di un campo di tipo `EMAIL`: il dominio viene mascherato ovunque compaia altrove, e la regola della
-  persona mantiene il proprio tipo, con i valori mascherati come dicono le sue impostazioni.
+  persona mantiene il proprio tipo, con i valori mascherati come dicono le sue impostazioni. Lo stesso vale per un
+  indirizzo che vi trova una regola più severa del `latet.yaml` di un progetto, dove quella regola si applica al posto
+  di quella dell'azienda o della persona.
 - **Le indicazioni per il revisore locale** contenute nelle direttive gli vengono sempre date, prima di quelle
   della persona.
 - **Anche in ogni progetto:** Latet resta attivo in ogni progetto, e le impostazioni di un progetto non lo portano mai

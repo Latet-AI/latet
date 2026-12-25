@@ -16,6 +16,50 @@ Lo que viene después está en la [hoja de ruta](../roadmap/): un rechazo claro 
 las herramientas MCP enmascaradas antes de que Claude Code las lea, un instalador firmado para
 Windows, tus propios modelos de nombres, más agentes, y la documentación en más idiomas.
 
+## 0.19.5 (2026-12-25)
+
+Latet 0.19.5 trae dos correcciones sobre los dominios de las direcciones. Donde una regla más
+estricta toma un campo de tipo `EMAIL`, el dominio de la dirección ya no sale en claro en otra parte
+del texto, y cada dirección de una lista en un campo así lleva ahora consigo su dominio. Más formas
+de una dirección llevan también consigo su dominio: en la consulta de un enlace, con la parte local
+entre comillas, en una escritura con diacríticos combinantes y en un JSON escrito dentro de un texto
+más largo.
+
+- **El dominio de una dirección ya no sale en claro donde una regla más estricta toma un campo de
+  tipo `EMAIL`, ni de una lista de direcciones.** Un campo de tipo `EMAIL` lleva consigo el dominio
+  de su dirección: el dominio se enmascara dondequiera que aparezca. En un proyecto, de tu primera
+  regla para un campo y la primera del `latet.yaml` del repositorio se aplica la más estricta; donde
+  una de las dos daba al campo el tipo `EMAIL` y la otra, más estricta (suprimida, o un secreto), se
+  aplicaba en su lugar, la dirección se enmascaraba como dice esa regla, y su dominio salía en claro
+  en otra parte del texto, por ejemplo en una nota al lado. Con Latet Enterprise pasaba lo mismo con
+  una regla más estricta de un `latet.yaml` sobre un campo de la empresa de tipo `EMAIL`. Y de una
+  lista de direcciones en un campo de tipo `EMAIL`, separadas por comas, por `/` o por líneas, solo
+  se enmascaraba el dominio de la última; sin `EMAIL` en `pii`, ni siquiera el de una dirección
+  después de un nombre (`Ops desk <ops@acme.example>`). Ahora se enmascara también el dominio de
+  cada dirección de un campo de tipo `EMAIL`, en el mismo texto y en los siguientes, contenga además
+  lo que contenga el valor. Donde una regla más estricta toma un campo así, la tuya o la del
+  `latet.yaml`, las direcciones que encuentra en él llevan consigo sus dominios igualmente, tengan
+  los nombres que tengan las dos reglas (`contact`, `user.contact`, `cont*`, `*email*`), y esa regla
+  conserva su tipo; lo mismo vale para las direcciones de un campo de la empresa de tipo `EMAIL`
+  (Latet Enterprise), sea cual sea la regla que lo toma. Una regla con un asterisco o con un nombre
+  más general (`contact` en lugar de `user.contact`) puede nombrar también otros campos, a los que
+  ninguna regla da el tipo `EMAIL`: en ellos, una dirección que encuentra lleva consigo su dominio
+  donde su última etiqueta es una de las que asigna un registro o que una empresa da a sus propios
+  hosts (`.corp`, o `.mycorp` donde la dirección es todo el valor) ([Reglas de
+  campo](../concepts/production-data/#reglas-de-campo)).
+- **Más formas de una dirección llevan consigo su dominio.** Cada dirección de un campo de tipo
+  `EMAIL` lleva consigo su dominio, tanto si le da ese tipo una regla tuya como si se lo da la del
+  `latet.yaml` o la de tu empresa (Latet Enterprise, [reglas
+  bloqueadas](../enterprise/locked-rules/)), sea cual sea la regla que toma el campo. Ahora lo hacen
+  también en la cadena de consulta de un enlace (`?to=ops@acme.example`), con una parte local entre
+  comillas, en un dominio de una escritura con diacríticos combinantes (devanagari, tailandés) y en
+  un JSON escrito dentro de un texto más largo con sus escapes tal cual (`\n`). En los demás campos
+  que puede nombrar una regla con un asterisco o con un nombre más general, una dirección lleva
+  consigo su dominio también donde la dirección es todo el valor y la última etiqueta de su dominio
+  es una de las que una empresa da a sus propios hosts (`acme.mycorp`). Si ninguna regla da al campo
+  el tipo `EMAIL`, una versión (`node@20.11.1`), una rama (`origin@main`) o un archivo como
+  `logo@retina.svg` o `getty@tty1.service` sigue sin llevar nada.
+
 ## 0.19.4 (2026-12-24)
 
 Latet 0.19.4 trae dos correcciones. Un valor ficticio nuevo de un importe con decimales nunca
