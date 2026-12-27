@@ -18,6 +18,27 @@ auto, les outils MCP masqués avant que Claude Code ne les lise, un programme d'
 pour Windows, vos propres modèles de noms, d'autres agents, et la documentation dans d'autres
 langues.
 
+## 0.19.6 (2026-12-27)
+
+Latet 0.19.6 corrige une importation refusée en entier : une règle de champ qui réduirait la
+protection est maintenant laissée de côté avec ce qui la réduirait, et le reste de l'importation est
+ajouté.
+
+- **Une importation n'est plus refusée en entier à cause d'une seule règle de champ.** Une
+  importation laisse de côté ce qui réduirait la protection et ajoute le reste. Une règle de champ
+  qui pouvait prendre un champ à une règle secrète ou `EMAIL`, et donc réduire la protection,
+  n'était évaluée qu'avec le reste de l'importation : toute l'importation était refusée, et avec
+  elle les règles qui ne font qu'ajouter de la protection. Dans le tableau de bord, qui évalue une
+  importation dans les dépôts dotés de leur propre `latet.yaml` que Latet a vus, c'était une règle
+  de champ qui pouvait y prendre un champ à la règle secrète ou `EMAIL` du fichier (un `contact`
+  d'un autre type à côté du `contact` de type `EMAIL` du fichier) ; avec `latet rules import
+  --project`, une règle qui pouvait prendre un champ à l'une de vos règles globales (`x.contact` à
+  côté de votre `contact` de type `EMAIL`). Une telle règle est maintenant laissée de côté avec ce
+  qui réduirait la protection, `--all` ou *Les appliquer aussi* l'applique elle aussi, et le reste
+  est ajouté. Une importation dont les ajouts ne réduisent la protection qu'ensemble, ou qui compte
+  trop d'ajouts pour trouver ceux qui la réduisent à eux seuls, est toujours refusée ([exportation
+  et importation](../concepts/export-import/)).
+
 ## 0.19.5 (2026-12-25)
 
 Latet 0.19.5 apporte deux corrections sur les domaines des adresses. Là où une règle plus stricte

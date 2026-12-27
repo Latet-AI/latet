@@ -89,6 +89,15 @@ ha respondido, que el archivo está guardado y que no está confirmado que se ap
 `latet.yaml` propio que Latet ha visto: el daemon evalúa la importación en ellos al volver a cargar, y
 una adición que reduce la protección en uno de ellos también espera tu aprobación.
 
+El panel evalúa una importación en esos repositorios antes de mostrar lo que añadiría. Una regla de
+campo que allí podría quitar un campo a la regla secreta o `EMAIL` del `latet.yaml` (tu `contact` de
+otro tipo junto al `contact` de tipo `EMAIL` del archivo) se deja fuera con lo que reduciría la
+protección, y lo mismo ocurre con una regla importada en un proyecto que podría quitar un campo a
+una de tus reglas globales (`x.contact` junto a tu `contact` de tipo `EMAIL`). Todo lo que reduce la
+protección por sí solo se deja fuera del mismo modo, y el resto se añade. Una importación se rechaza
+entera donde sus adiciones solo reducen la protección juntas, o donde tiene demasiadas adiciones
+para encontrar las que la reducen por sí solas.
+
 También se puede importar un `config.yaml` o el `latet.yaml` de un proyecto: lo que no es una regla
 (el puerto, la identidad...) se deja fuera, y la importación lo indica.
 

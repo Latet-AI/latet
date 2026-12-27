@@ -17,6 +17,27 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.19.6 (2026-12-27)
+
+Latet 0.19.6 behebt einen Import, der ganz abgelehnt wurde: Eine Feldregel, die den Schutz
+verringern würde, wird jetzt mit dem ausgelassen, was ihn verringern würde, und der Rest des Imports
+wird hinzugefügt.
+
+- **Ein Import wird nicht mehr wegen einer einzigen Feldregel ganz abgelehnt.** Ein Import lässt
+  aus, was den Schutz verringern würde, und fügt den Rest hinzu. Eine Feldregel, die einer geheimen
+  oder einer `EMAIL`-Regel ein Feld abnehmen und so den Schutz verringern konnte, wurde nur zusammen
+  mit dem Rest des Imports abgewogen: Der ganze Import wurde abgelehnt, und mit ihm die Regeln, die
+  nur Schutz hinzufügen. Im Dashboard, das einen Import in den Repositorys mit einer eigenen
+  `latet.yaml` abwägt, die Latet gesehen hat, war das eine Feldregel, die dort der geheimen oder der
+  `EMAIL`-Regel der Datei ein Feld abnehmen konnte (ein `contact` eines anderen Typs neben dem
+  `contact` der Datei vom Typ `EMAIL`); mit `latet rules import --project` eine, die einer Ihrer
+  globalen Regeln ein Feld abnehmen konnte (`x.contact` neben Ihrem `contact` vom Typ `EMAIL`).
+  Jetzt wird eine solche Regel mit dem ausgelassen, was den Schutz verringern würde, `--all` oder
+  *Auch diese anwenden* wendet sie ebenfalls an, und der Rest wird hinzugefügt. Ein Import, dessen
+  Ergänzungen den Schutz nur zusammen verringern oder der zu viele Ergänzungen hat, um die zu
+  finden, die ihn für sich allein verringern, wird weiterhin abgelehnt ([Export und
+  Import](../concepts/export-import/)).
+
 ## 0.19.5 (2026-12-25)
 
 Latet 0.19.5 bringt zwei Korrekturen an den Domains von Adressen. Wo eine strengere Regel ein Feld

@@ -14,6 +14,7 @@ applied only when asked for: then it waits for approval, like any change that lo
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -336,7 +337,7 @@ def merge_rules(
     in every folder of yours and in ``repositories``, the folders seen whose repository has a latet.yaml
     of its own (``Projects.repositories``), as a change of config.yaml is (``Runtime.propose``)."""
     from latet.engine.detectors.pii import effective_pii
-    from latet.protection import folders_let_through, found_type, lets_through, loosened
+    from latet.protection import folders_let_through, found_type, holds_its_kind, lets_through, loosened
 
     current = _applies(base, root)
     report = Report()
@@ -345,17 +346,25 @@ def merge_rules(
     # Whether each addition can lower protection in a folder of yours: what changes the settings a folder's own are laid
     # over (a value, a policy, the personal-data types and their countries, a recognizer named or typed as one of a
     # folder's). Terms, phone countries and field rules that mask only add, there as at the top, but for a term or a
-    # field rule of a type the folder's own settings let through.
+    # field rule of a type the folder's own settings let through, and a field rule that may take a field from a secret
+    # or an EMAIL rule (``kinds`` below).
     reach: list[bool] = []
+    # The place of each addition and of each held change in the file's order, so what is held is said, and applied
+    # when asked for, in that order (in a layer the first field rule for a field applies).
+    order = itertools.count()
+    added_at: list[int] = []
+    held_at: list[int] = []
 
     def add(sentence: str, change: Change, *, folders: bool = True) -> None:
         report.added.append(sentence)
         adds.append(change)
         reach.append(folders)
+        added_at.append(next(order))
 
     def hold(sentence: str, change: Change) -> None:
         report.held.append(sentence)
         holds.append(change)
+        held_at.append(next(order))
 
     _scalars(current, imported, add, hold)
     # Lists: what is new is added; nothing of yours is removed.
@@ -404,7 +413,14 @@ def merge_rules(
     )
     theirs = {str(r.get("name")) for r in folders} | {_rtype(r) for r in folders}
     _recognizers(current, imported, report, add, hold, theirs)
-    _fields(current, imported, report, add, hold, through, in_folders)
+    # A field rule that may share a field with a repository's secret or EMAIL rule may take that field from it there
+    # (``protection._crossed``); added to your settings for a project, it comes before your global rules, and may take
+    # a field from one of those. Such a rule is weighed alone too. A folder's own rules come before whatever an import
+    # adds in your settings: none is taken.
+    kinds = [r.name for _, repo in repositories for r in repo.fields if holds_its_kind(r)]
+    if root is not None:
+        kinds += [r.name for r in base.fields if holds_its_kind(r)]
+    _fields(current, imported, report, add, hold, through, in_folders, kinds)
     _exceptions(current, imported, hold)
     guidance = imported.review_guidance
     if guidance and guidance not in (current.llm_review.guidance or ""):
@@ -416,24 +432,66 @@ def merge_rules(
             preview = guidance if len(guidance) <= 80 else guidance[:77] + "..."
             hold(f"the local reviewer's guidance: {preview}", lambda t: _add_guidance(t, guidance))
 
+    spent = itertools.count()  # the weighings taken to set additions apart, at most ``_WEIGHINGS``
+    out_of_weighings = False
+
+    def weighing() -> bool:
+        """Whether one more weighing to set additions apart may be taken (``_WEIGHINGS``)."""
+        nonlocal out_of_weighings
+        out_of_weighings = out_of_weighings or next(spent) >= _WEIGHINGS
+        return not out_of_weighings
+
+    def lowers(picked: list[int]) -> bool:
+        """Whether the additions ``picked`` lower protection together, in a folder or a repository's seen: weighed on a
+        copy sharing what they do not change (each of a thousand additions weighed on a deep copy of the whole
+        settings, checked again, took a minute)."""
+        return bool(loosened(base, _sketched(base, root, *(adds[i] for i in picked)), repositories))
+
+    def lowering(picked: list[int]) -> list[int]:
+        """Of ``picked``, those that lower protection alone, found by halves, within ``_WEIGHINGS``. Only a way to
+        choose what to hold back: one missed (past the weighings, or in a part another addition makes lower nothing
+        together) stays with the rest, which is weighed whole again and refused if it lowers protection."""
+        if not picked or not weighing() or not lowers(picked):
+            return []
+        if len(picked) == 1:
+            return picked
+        half = len(picked) // 2
+        return lowering(picked[:half]) + lowering(picked[half:])
+
+    def held_back(picked: list[int]) -> bool:
+        """The additions ``picked`` held back, as what lowers protection is; whether there were any."""
+        for i in sorted(picked, reverse=True):
+            report.held.append(report.added.pop(i))
+            holds.append(adds.pop(i))
+            held_at.append(added_at.pop(i))
+            reach.pop(i)
+        return bool(picked)
+
     protective = _applied(base, root, adds)
-    if loosened(base, protective, repositories):
+    reasons = loosened(base, protective, repositories)
+    if reasons:
         # Stricter where it is measured, an addition can lower protection in a folder of yours, or a repository's seen,
         # whose own settings are stricter still: a list of personal-data types written out at the top is used as it is
         # there too, where a max profile detects every country's ID numbers; `images: mask` sends what a max profile
-        # blocks. Weighed as it lands in each folder (``loosened``), such an addition is held back, as what lowers
-        # protection is. Only those that can reach a folder are weighed alone (``reach``), each on a copy sharing what
-        # it does not change: each of a thousand additions weighed on a deep copy of the whole settings, checked again,
-        # took a minute.
-        for i in reversed(range(len(adds))):
-            if reach[i] and loosened(base, _sketched(base, root, adds[i]), repositories):
-                report.held.insert(0, report.added.pop(i))
-                holds.insert(0, adds.pop(i))
-                reach.pop(i)
-        protective = _applied(base, root, adds)
+        # blocks. Those that can reach a folder are weighed alone first (``reach``). Weighed alone, a field rule another
+        # of the same import shields (one before it in your settings that matches every field it does) may be held
+        # back though the whole lowers nothing with it: it still applies when asked for, as what is held does. Within
+        # ``_WEIGHINGS``: a repository's rule `*email*` typed EMAIL marks every field rule an import adds.
+        if held_back([i for i in range(len(adds)) if reach[i] and weighing() and lowers([i])]):
+            protective = _applied(base, root, adds)
+            reasons = loosened(base, protective, repositories)
+        # One said to only add is still said to lower a folder: the others are weighed too, by halves, so that one is
+        # held back and the rest imported, not all refused.
+        if reasons and held_back(lowering([i for i in range(len(adds)) if not reach[i]])):
+            protective = _applied(base, root, adds)
+            reasons = loosened(base, protective, repositories)
+    in_order = sorted(range(len(holds)), key=held_at.__getitem__)
+    holds[:] = [holds[i] for i in in_order]
+    report.held[:] = [report.held[i] for i in in_order]
     full = _applied(base, root, [*adds, *holds])
-    if reasons := loosened(base, protective, repositories):  # never: what is added only protects
-        raise RulesError(f"the import would lower protection ({'; '.join(reasons)}): nothing was imported")
+    if reasons:  # what was not set apart: additions that lower protection only together, or past ``_WEIGHINGS``
+        why = "it has too many additions to find those that lower it alone; " if out_of_weighings else ""
+        raise RulesError(f"the import would lower protection ({'; '.join(reasons)}): {why}nothing was imported")
     if not report.added and not report.held:
         report.skipped.insert(0, "nothing new: these rules are yours already")
     return Merged(protective, full, report)
@@ -453,6 +511,14 @@ def _applied(base: Config, root: str | None, changes: list[Change]) -> Config:
     return _valid(config)
 
 
+# The weighings of the whole settings an import may take to set apart what lowers protection alone (``merge_rules``),
+# each addition that may reach a folder weighed alone and the others by halves: one addition that lowers protection
+# among a thousand takes about 21. Past them, what is left is refused whole: each weighing reads every repository
+# seen, the dashboard weighs an import twice, the second time under the settings' lock, and one rule `*email*` in a
+# repository's latet.yaml makes every field rule an import adds one to weigh alone (500 beside 20 repositories of
+# 3,330 rules: about four minutes).
+_WEIGHINGS = 64
+
 # What a change may change in place (``t.terms.extend``, ``_appended``, a policy set): copied for a sketch; anything
 # else a change sets anew.
 _IN_PLACE = ("terms", "recognizers", "fields", "policies")
@@ -464,13 +530,14 @@ def _own_containers(settings: Any) -> dict[str, Any]:
     return {key: type(getattr(settings, key))(getattr(settings, key)) for key in _IN_PLACE}
 
 
-def _sketched(base: Config, root: str | None, change: Change) -> Config:
-    """``base`` with ``change`` made, on a copy sharing what it does not change, unchecked: only weighed
+def _sketched(base: Config, root: str | None, *changes: Change) -> Config:
+    """``base`` with ``changes`` made, on a copy sharing what they do not change, unchecked: only weighed
     (``loosened`` reads it), at the cost of a few lists of references rather than of a copy of every term."""
     config = base.model_copy(update={**_own_containers(base), "projects": list(base.projects)})
     if root is not None:  # the project entry a change lands in: its own containers copied too
         config.projects = [e.model_copy(update=_own_containers(e)) for e in base.projects]
-    change(_target(config, root))
+    for change in changes:
+        change(_target(config, root))
     return config
 
 
@@ -564,11 +631,15 @@ def _fields(
     hold: Any,
     through: Collection[str],
     in_folders: Collection[str],
+    kinds: Collection[str] = (),
 ) -> None:
     """``through``: the types the rules in use let through, whose field rules leave what they find in clear;
-    ``in_folders``: those a folder of yours, or a repository's seen, may let through (``folders_let_through``)."""
+    ``in_folders``: those a folder of yours, or a repository's seen, may let through (``folders_let_through``);
+    ``kinds``: the names of the secret and EMAIL field rules a rule may take a field from (``merge_rules``)."""
+    from latet.engine.detectors.fields import sharing_a_field
     from latet.protection import found_type
 
+    crosses = sharing_a_field(kinds)
     names = {f.name.casefold(): f for f in current.fields}
     for rule in imported.fields:
         if rule.name.casefold() in names:
@@ -582,8 +653,12 @@ def _fields(
         elif etype in through:
             hold(f"field rule {rule.name}: leaves what it finds in clear (policy allow)", _appended("fields", rule))
         else:  # a folder's field rules come first, and this one adds a field: it only adds there, unless of a type
-            # the folder lets through
-            add(f"field rule {rule.name}", _appended("fields", rule.model_copy()), folders=etype in in_folders)
+            # the folder lets through, or it may take a field from a secret or an EMAIL rule
+            add(
+                f"field rule {rule.name}",
+                _appended("fields", rule.model_copy()),
+                folders=etype in in_folders or crosses(rule.name),
+            )
 
 
 def _exceptions(current: Config, imported: ProjectSettings, hold: Any) -> None:

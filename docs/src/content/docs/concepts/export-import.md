@@ -82,6 +82,14 @@ runs). The command does not read the repositories Latet has seen with a `latet.y
 the daemon weighs the import in them when it reloads, and an addition that lowers protection in one
 of them waits for your approval too.
 
+The dashboard weighs an import in those repositories before it shows what it would add. A field rule
+that could take a field there from the secret or `EMAIL` rule of the `latet.yaml` (your `contact` of
+another type beside the file's `contact` typed `EMAIL`) is left out with what would lower
+protection, and so is a rule imported into a project that could take a field from one of your global
+rules (`x.contact` beside your `contact` typed `EMAIL`). Whatever lowers protection alone is left
+out the same way, and the rest is added. An import is refused whole where its additions lower
+protection only together, or where it has too many additions to find those that lower it alone.
+
 A `config.yaml` or a project's `latet.yaml` can be imported too: what in it is not a rule (the
 port, the identity...) is left out, and said.
 

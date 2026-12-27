@@ -89,6 +89,16 @@ eigenen `latet.yaml`, die Latet gesehen hat, nicht: Der Daemon wägt den Import 
 ab, und eine Ergänzung, die den Schutz in einem von ihnen verringert, wartet ebenfalls auf Ihre
 Freigabe.
 
+Das Dashboard wägt einen Import in diesen Repositorys ab, bevor es zeigt, was er hinzufügen würde.
+Eine Feldregel, die dort der geheimen oder der `EMAIL`-Regel der `latet.yaml` ein Feld abnehmen
+könnte (Ihr `contact` eines anderen Typs neben dem `contact` der Datei vom Typ `EMAIL`), wird mit
+dem ausgelassen, was den Schutz verringern würde, ebenso eine in ein Projekt importierte Regel, die
+einer Ihrer globalen Regeln ein Feld abnehmen könnte (`x.contact` neben Ihrem `contact` vom Typ
+`EMAIL`). Alles, was den Schutz schon für sich allein verringert, wird ebenso ausgelassen, und der
+Rest wird hinzugefügt. Ein Import wird ganz abgelehnt, wo seine Ergänzungen den Schutz nur zusammen
+verringern oder wo er zu viele Ergänzungen hat, um die zu finden, die ihn für sich allein
+verringern.
+
 Auch eine `config.yaml` oder die `latet.yaml` eines Projekts lässt sich importieren: Was darin keine
 Regel ist (der Port, die Identität...), wird ausgelassen, und der Import weist darauf hin.
 

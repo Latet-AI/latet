@@ -8,7 +8,10 @@ minutes.
 One thread watches the whole run, started before the first test, so that a test comparing the threads before and
 after it does not see it, and named so that no count of Latet's own threads (`latet-...`) takes it in. It writes to
 a copy of the standard error made before any test's capture holds it. A test that holds the interpreter's lock
-forever stops this thread too: CI's limit on a job's minutes ends that run."""
+forever stops this thread too: CI's limit on a job's minutes ends that run.
+
+A test that failed and then does not end in the teardown of its fixtures (a request it left waiting, which the end
+of its fixtures waits for) has its failure written first: the run ends before pytest reports it."""
 
 from __future__ import annotations
 
@@ -24,6 +27,7 @@ SECONDS = "LATET_TEST_HANG_SECONDS"
 _seconds = 0.0
 _terminal = -1
 _running: tuple[str, float] | None = None  # the running test's id, and when it began
+_failed = ""  # what the running test's setup or call reported, when it failed
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -36,23 +40,36 @@ def pytest_configure(config: pytest.Config) -> None:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
-    global _running
+    global _running, _failed
+    _failed = ""
     _running = (item.nodeid, time.monotonic())
     try:
         return (yield)
     finally:
         _running = None
+        _failed = ""
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
+    global _failed
+    report = yield
+    if report.failed and report.when != "teardown":
+        _failed = report.longreprtext
+    return report
 
 
 def _watch() -> None:
     while True:
         time.sleep(min(1.0, _seconds / 4))
-        running = _running
+        running, failed = _running, _failed
         if running is not None and time.monotonic() - running[1] > _seconds:
             os.write(
                 _terminal,
                 f"\n\n{running[0]} is still running {_seconds:g} s after it began: the stack of every thread "
                 "follows, and the run ends here.\n\n".encode(),
             )
+            if failed:
+                os.write(_terminal, f"It had already failed:\n\n{failed}\n\n".encode(errors="replace"))
             faulthandler.dump_traceback(file=_terminal, all_threads=True)
             os._exit(1)

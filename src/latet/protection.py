@@ -377,7 +377,7 @@ def _fields_lowered(
     return _crossed(rules[: len(old)], rules[len(old) :], before, after)
 
 
-def _holds_its_kind(rule: FieldRule) -> bool:
+def holds_its_kind(rule: FieldRule) -> bool:
     """Whether ``rule`` masks as a secret or as EMAIL, which only a rule of its kind keeps (``_masks_as_much``)."""
     return rule.mask and (rule.secret or found_type(rule) == "EMAIL")
 
@@ -534,7 +534,7 @@ def _crossed(
     ``_SHARES_UNITS`` steps, times the weight of the one with a star (``_Name.weight``): about 40 to 200 ns a step."""
     from latet.engine.detectors.fields import _last as last_part
 
-    if not any(_holds_its_kind(rule) for rule, _ in old):
+    if not any(holds_its_kind(rule) for rule, _ in old):
         return False
     places: dict[int, dict[str, tuple[int, FieldRule]]] = {}  # each layer's first rule of each name before, its place
     ends: dict[int, int] = {}  # the place of each layer's first rule of stars alone, which matches every field
@@ -571,7 +571,7 @@ def _crossed(
     for layer, firsts in places.items():
         end = ends.get(layer, len(firsts))
         for name, (place, rule) in firsts.items():
-            if place <= end and _holds_its_kind(rule):
+            if place <= end and holds_its_kind(rule):
                 kind = found_type(rule), rule.secret
                 kinds.setdefault(kind, rule)
                 entry = _Held(layer, rule, least(rule), _read_name(name, last_part), rank(rule, before), kind)
@@ -1490,7 +1490,7 @@ def _repositories(
                 # A secret or an EMAIL rule of the file put out of use by one of your rules (``_crossed``): the file's
                 # rules and your settings for the folder the same on both sides, laid before the top's, as
                 # ``effective_config`` lays them.
-                if fields_changed and CHANGED_FIELDS not in (*reasons, *top) and any(map(_holds_its_kind, repo.fields)):
+                if fields_changed and CHANGED_FIELDS not in (*reasons, *top) and any(map(holds_its_kind, repo.fields)):
                     laid, _ = effective_config(contexts[1], repo, now)
                     here = policies_in_force(laid)
                     first = [(rule, _layer_of(rule)) for rule in laid.fields]

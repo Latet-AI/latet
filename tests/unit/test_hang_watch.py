@@ -16,6 +16,10 @@ TESTS = {
     "sync": "import time\n\n\ndef test_quick():\n    pass\n\n\ndef test_stuck():\n    time.sleep(300)\n",
     "async": "import asyncio\n\n\ndef test_quick():\n    pass\n\n\nasync def test_stuck():\n    await asyncio.sleep(300)\n",
     "slow": "import time\n\n\ndef test_slow():\n    time.sleep(3)\n",
+    "teardown": (
+        "import time\n\nimport pytest\n\n\n@pytest.fixture\ndef held():\n    yield\n    time.sleep(300)\n\n\n"
+        "def test_failed(held):\n    assert 1 == 2, 'what really failed'\n"
+    ),
 }
 
 
@@ -39,6 +43,20 @@ def test_a_test_that_does_not_end_is_named_with_every_thread_s_stack_and_the_run
     assert "Thread 0x" in run.stderr or "Current thread 0x" in run.stderr, run
     if kind == "sync":
         assert 'test_hang.py", line 9 in test_stuck' in run.stderr, run
+
+
+def test_a_test_that_failed_and_does_not_end_in_its_teardown_has_its_failure_written_first(tmp_path):
+    run = _pytest(tmp_path, "teardown", "1")
+    assert run.returncode == 1, run
+    assert "test_hang.py::test_failed is still running 1 s after it began" in run.stderr, run
+    failure = run.stderr.index("It had already failed:")
+    assert "what really failed" in run.stderr[failure:] and failure < run.stderr.index("Thread 0x"), run
+
+
+def test_a_test_that_does_not_end_without_failing_has_no_failure_written(tmp_path):
+    run = _pytest(tmp_path, "sync", "1")
+    assert run.returncode == 1 and "still running" in run.stderr, run
+    assert "already failed" not in run.stderr, run
 
 
 def test_without_the_setting_a_test_runs_as_long_as_it_takes(tmp_path):
