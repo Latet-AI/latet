@@ -16,6 +16,25 @@ Lo que viene después está en la [hoja de ruta](../roadmap/): un rechazo claro 
 las herramientas MCP enmascaradas antes de que Claude Code las lea, un instalador firmado para
 Windows, tus propios modelos de nombres, más agentes, y la documentación en más idiomas.
 
+## 0.19.6 (2026-12-27)
+
+Latet 0.19.6 corrige una importación rechazada entera: una regla de campo que reduciría la
+protección ahora se deja fuera con lo que la reduciría, y el resto de la importación se añade.
+
+- **Una importación ya no se rechaza entera por una sola regla de campo.** Una importación deja
+  fuera lo que reduciría la protección y añade el resto. Una regla de campo que podía quitar un
+  campo a una regla secreta o `EMAIL`, y reducir así la protección, solo se evaluaba junto con el
+  resto de la importación: se rechazaba toda la importación, y con ella las reglas que solo añaden
+  protección. En el panel, que evalúa una importación en los repositorios con un `latet.yaml` propio
+  que Latet ha visto, era una regla de campo que allí podía quitar un campo a la regla secreta o
+  `EMAIL` del archivo (un `contact` de otro tipo junto al `contact` de tipo `EMAIL` del archivo);
+  con `latet rules import --project`, una que podía quitar un campo a una de tus reglas globales
+  (`x.contact` junto a tu `contact` de tipo `EMAIL`). Ahora una regla así se deja fuera con lo que
+  reduciría la protección, `--all` o *Aplicar también estas* también la aplica, y el resto se añade.
+  Una importación cuyas adiciones solo reducen la protección juntas, o con demasiadas adiciones para
+  encontrar las que la reducen por sí solas, se sigue rechazando ([exportación e
+  importación](../concepts/export-import/)).
+
 ## 0.19.5 (2026-12-25)
 
 Latet 0.19.5 trae dos correcciones sobre los dominios de las direcciones. Donde una regla más

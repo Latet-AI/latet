@@ -166,6 +166,255 @@ def test_what_is_stricter_at_the_top_and_lowers_a_stricter_repository_seen_is_he
     assert "BE_NATIONAL_NUMBER" in (merged.full.pii or [])  # applied when asked for, and waits
 
 
+@pytest.mark.parametrize("root", [None, "/work/acme"], ids=["at-the-top", "into-the-repositorys-folder"])
+@pytest.mark.parametrize("contact", [{"type": "NOTE"}, {"secret": True}], ids=["note", "secret"])
+def test_a_field_rule_a_repositorys_file_reports_as_lowering_is_held_back_and_the_rest_imported(
+    root, contact, monkeypatch
+):
+    """A field rule that masks only adds where no folder lets its type through, so it was not weighed alone; but a
+    repository's file holding an EMAIL rule for the same field reports it as lowering there (``_crossed``). The whole
+    import was refused then, the rules that only protect with it: now that rule alone is held back, as what lowers
+    protection is, and the rest is imported. A rule that may share a field with such a rule of a folder is weighed
+    alone at once, without the search by halves among the others."""
+    import latet.protection
+
+    weighings = []
+    weigh = latet.protection.loosened
+    monkeypatch.setattr(latet.protection, "loosened", lambda *a, **k: weighings.append(1) or weigh(*a, **k))
+    repository = ("/work/acme", ProjectSettings(fields=[{"name": "contact", "type": "EMAIL"}]))
+    text = yaml.safe_dump({
+        "latet_rules": FORMAT,
+        "fields": [{"name": "contact", **contact}, {"name": "iban", "type": "IBAN"}],
+        "terms": [{"value": "Fonderia Brambilla"}],
+    })  # fmt: skip
+    settings, _ = read_rules(text)
+    merged = merge_rules(Config(), settings, root, repositories=[repository])
+    assert merged.report.added == ["terms: Fonderia Brambilla", "field rule iban"]
+    assert merged.report.held == ["field rule contact"]
+    assert loosened(Config(), merged.protective, [repository]) == []
+    applied = merged.protective if root is None else merged.protective.projects[0]
+    assert [f.name for f in applied.fields] == ["iban"] and [t.value for t in applied.terms] == ["Fonderia Brambilla"]
+    full = merged.full if root is None else merged.full.projects[0]
+    assert [f.name for f in full.fields] == ["iban", "contact"]  # applied when asked for, after the rest, and waits
+    assert len(weighings) == 3  # the whole, that rule alone, the rest
+
+
+def test_an_addition_said_to_only_add_that_lowers_a_folder_after_all_is_found_by_halves(monkeypatch):
+    """Whatever else is said to lower a folder of an addition that was not weighed alone (here a stand-in for
+    ``loosened`` that says so of one recognizer), that addition is found among the others by halves and held back, the
+    rest imported: not a refusal, and not one weighing per addition (each over the whole settings)."""
+    import latet.protection
+
+    calls = []
+
+    def stand_in(old, new, repositories=()):
+        calls.append(1)
+        return ["project acme: a stand-in's reason"] if any(r.get("name") == "r-27" for r in new.recognizers) else []
+
+    monkeypatch.setattr(latet.protection, "loosened", stand_in)
+    recognizers = [
+        {"name": f"r-{i:02d}", "type": f"KIND_{i:02d}", "pattern": f"R{i:02d}-[0-9]{{4}}"} for i in range(40)
+    ]
+    settings, _ = read_rules(yaml.safe_dump({"latet_rules": FORMAT, "recognizers": recognizers}))
+    merged = merge_rules(Config(), settings)
+    assert merged.report.held == ["recognizer r-27"] and len(merged.report.added) == 39
+    assert "r-27" not in {r["name"] for r in merged.protective.recognizers}
+    assert len(calls) < 20, len(calls)  # 40 weighed alone would be 40 and more
+
+
+def _recognizers_lowering(monkeypatch, lowers):
+    """An import of 40 recognizers weighed by a stand-in for ``loosened`` that says the names present lower protection
+    where ``lowers`` says so; the weighings counted."""
+    import latet.protection
+
+    calls = []
+
+    def stand_in(old, new, repositories=()):
+        calls.append(1)
+        return ["project acme: a stand-in's reason"] if lowers({r.get("name") for r in new.recognizers}) else []
+
+    monkeypatch.setattr(latet.protection, "loosened", stand_in)
+    recognizers = [
+        {"name": f"r-{i:02d}", "type": f"KIND_{i:02d}", "pattern": f"R{i:02d}-[0-9]{{4}}"} for i in range(40)
+    ]
+    settings, _ = read_rules(yaml.safe_dump({"latet_rules": FORMAT, "recognizers": recognizers}))
+    return settings, calls
+
+
+def test_additions_that_lower_protection_only_together_refuse_the_import(monkeypatch):
+    """Two additions in different halves that lower protection only together: the search singles out neither, and the
+    whole is weighed again and refused, as it was before the search: nothing of it is imported."""
+    settings, _ = _recognizers_lowering(monkeypatch, lambda names: {"r-03", "r-30"} <= names)
+    with pytest.raises(RulesError, match=r"would lower protection \(project acme: .*\): nothing was imported"):
+        merge_rules(Config(), settings)
+
+
+def test_the_search_by_halves_stops_after_its_weighings_and_refuses_what_is_left(monkeypatch):
+    """Twenty additions among forty that each lower protection alone would take the search past its weighings (each
+    one of the whole settings): it stops there, and what is left, weighed whole, refuses the import."""
+    from latet.transfer import _WEIGHINGS
+
+    culprits = {f"r-{i:02d}" for i in range(0, 40, 2)}
+    settings, calls = _recognizers_lowering(monkeypatch, lambda names: bool(culprits & names))
+    with pytest.raises(
+        RulesError, match="it has too many additions to find those that lower it alone; nothing was imported"
+    ):
+        merge_rules(Config(), settings)
+    assert len(calls) <= _WEIGHINGS + 2, len(calls)  # the whole first, the rest again after what was held
+
+
+def test_the_field_rules_a_repositorys_star_rule_marks_are_weighed_alone_within_the_same_count(monkeypatch):
+    """A repository's `*email*` typed EMAIL may share a field with every field rule, so each of a hundred an import
+    adds is one to weigh alone, each weighing reading every repository seen: past ``_WEIGHINGS`` the import is
+    refused whole, saying why, instead of weighing on for minutes (the dashboard weighs it twice, once under the
+    settings' lock)."""
+    import latet.protection
+    from latet.transfer import _WEIGHINGS
+
+    calls = []
+
+    def stand_in(old, new, repositories=()):
+        calls.append(len(new.fields))
+        return ["project acme: a stand-in's reason"] if new.fields else []
+
+    monkeypatch.setattr(latet.protection, "loosened", stand_in)
+    repository = ("/work/acme", ProjectSettings(fields=[{"name": "*email*", "type": "EMAIL"}]))
+    fields = [{"name": f"f{i:03d}", "type": "NOTE"} for i in range(100)]
+    settings, _ = read_rules(yaml.safe_dump({"latet_rules": FORMAT, "fields": fields}))
+    with pytest.raises(RulesError, match="it has too many additions to find those that lower it alone"):
+        merge_rules(Config(), settings, repositories=[repository])
+    assert len(calls) <= _WEIGHINGS + 2, len(calls)
+    assert calls[1 : _WEIGHINGS + 1] == [1] * _WEIGHINGS  # each weighed alone, as the star rule marks them all
+
+
+def test_both_passes_share_one_count_of_weighings(monkeypatch):
+    """Thirty field rules a repository's `*email*` marks, weighed alone, and forty recognizers, by halves, each lowering
+    protection alone (a stand-in): the two passes spend one count between them, then the import is refused whole."""
+    import latet.protection
+    from latet.transfer import _WEIGHINGS
+
+    calls = []
+
+    def stand_in(old, new, repositories=()):
+        calls.append(1)
+        return ["project acme: a stand-in's reason"] if new.fields or new.recognizers else []
+
+    monkeypatch.setattr(latet.protection, "loosened", stand_in)
+    repository = ("/work/acme", ProjectSettings(fields=[{"name": "*email*", "type": "EMAIL"}]))
+    fields = [{"name": f"f{i:02d}", "type": "NOTE"} for i in range(30)]
+    recognizers = [
+        {"name": f"r-{i:02d}", "type": f"KIND_{i:02d}", "pattern": f"R{i:02d}-[0-9]{{4}}"} for i in range(40)
+    ]
+    settings, _ = read_rules(yaml.safe_dump({"latet_rules": FORMAT, "fields": fields, "recognizers": recognizers}))
+    with pytest.raises(RulesError, match="it has too many additions to find those that lower it alone"):
+        merge_rules(Config(), settings, repositories=[repository])
+    assert len(calls) <= _WEIGHINGS + 3, len(calls)  # the whole, again after each pass that held: one count between
+
+
+def test_a_field_rule_imported_into_a_project_that_takes_a_field_from_your_global_email_rule_is_held_back(
+    monkeypatch,
+):
+    """`latet rules import --project`: added to your settings for the project, a rule comes before your global ones, so
+    `x.contact` (NOTE) takes `x.contact` from your global `contact` typed EMAIL, a lowering of your own settings. It was
+    refused with the whole import; now it is held back at once (it may share a field with a global EMAIL rule), the
+    rest imported, and what is held is said and applied in the file's order: the term your policies let through, held
+    from the start, before it."""
+    import latet.protection
+
+    weighings = []
+    weigh = latet.protection.loosened
+    monkeypatch.setattr(latet.protection, "loosened", lambda *a, **k: weighings.append(1) or weigh(*a, **k))
+    mine = Config(fields=[{"name": "contact", "type": "EMAIL"}], policies={"BADGE": "allow"})
+    text = yaml.safe_dump({
+        "latet_rules": FORMAT,
+        "terms": [{"value": "BD-381904", "type": "BADGE"}, {"value": "Fonderia Brambilla"}],
+        "fields": [{"name": "x.contact", "type": "NOTE"}, {"name": "iban", "type": "IBAN"}],
+    })  # fmt: skip
+    settings, _ = read_rules(text)
+    merged = merge_rules(mine, settings, "C:/work/shop")
+    assert merged.report.added == ["terms: Fonderia Brambilla", "field rule iban"]
+    assert [s.split(":")[0] for s in merged.report.held] == [
+        "terms that leave what they find in clear (policy allow)",
+        "field rule x.contact",
+    ]
+    assert loosened(mine, merged.protective) == []
+    assert [f.name for f in merged.protective.projects[0].fields] == ["iban"]
+    full = merged.full.projects[0]
+    assert [f.name for f in full.fields] == ["iban", "x.contact"]
+    assert [t.value for t in full.terms] == ["Fonderia Brambilla", "BD-381904"]
+    assert len(weighings) == 3  # the whole, x.contact alone, the rest: no search by halves
+
+
+def test_what_is_held_from_the_start_by_each_pass_and_by_halves_is_said_and_applied_in_the_files_order():
+    """Into a project, with the real weighing: a term your policies let through is held from the start, `x.contact`
+    weighed alone (it may take a field from your global `contact` typed EMAIL), and `x.code` and `a.code`, which take
+    fields from your global `code` (CUSTOMER, redacted) and mask less, found by halves; `pin` kept in clear is held from
+    the start. What is held is said and applied in the file's order, and the rest lowers nothing."""
+    mine = Config(
+        fields=[{"name": "contact", "type": "EMAIL"}, {"name": "code", "type": "CUSTOMER"}],
+        policies={"BADGE": "allow", "CUSTOMER": "redact"},
+    )
+    text = yaml.safe_dump({
+        "latet_rules": FORMAT,
+        "terms": [{"value": "BD-381904", "type": "BADGE"}, {"value": "Fonderia Brambilla"}],
+        "fields": [
+            {"name": "x.code", "type": "NOTE"},
+            {"name": "pin", "mask": False},
+            {"name": "x.contact", "type": "NOTE"},
+            {"name": "iban", "type": "IBAN"},
+            {"name": "a.code", "type": "NOTE"},
+            {"name": "sku", "type": "SKU"},
+        ],
+    })  # fmt: skip
+    settings, _ = read_rules(text)
+    merged = merge_rules(mine, settings, "C:/work/shop")
+    assert merged.report.added == ["terms: Fonderia Brambilla", "field rule iban", "field rule sku"]
+    assert [s.split(":")[0] for s in merged.report.held] == [
+        "terms that leave what they find in clear (policy allow)",
+        "field rule x.code",
+        "field rule pin",
+        "field rule x.contact",
+        "field rule a.code",
+    ]
+    assert loosened(mine, merged.protective) == []
+    assert [f.name for f in merged.protective.projects[0].fields] == ["iban", "sku"]
+    assert [f.name for f in merged.full.projects[0].fields] == ["iban", "sku", "x.code", "pin", "x.contact", "a.code"]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        [],
+        ["contact"],
+        ["user.contact", "items[].email"],
+        ["*email*", "token"],
+        ["Contact", "a.b.C", "x[]y"],
+    ],
+)
+def test_sharing_a_field_says_what_may_share_a_field_says_of_each_name(names):
+    from latet.engine.detectors.fields import may_share_a_field, sharing_a_field
+
+    shares = sharing_a_field(names)
+    rules = [
+        "contact",
+        "CONTACT",
+        "x.contact",
+        "user.contact",
+        "email",
+        "items[].email",
+        "*",
+        "c*",
+        "token",
+        "b.c",
+        "y",
+        "x[]y",
+        "a.b.c",
+        "other",
+    ]
+    for rule in rules:
+        assert shares(rule) == any(may_share_a_field(rule, name) for name in names), (rule, names)
+
+
 def test_a_large_import_over_large_settings_is_weighed_in_a_fraction_of_a_second():
     """Weighing each addition alone over the whole settings, each a deep copy checked again, took 56 s for this file over
     these settings (R3-5): only what can lower a folder is weighed alone, on a copy that shares what it does not

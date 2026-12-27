@@ -958,6 +958,20 @@ def may_share_a_field(a: str, b: str) -> bool:
     return a == b or b == last_part(a) or a == last_part(b)
 
 
+def sharing_a_field(names: Iterable[str]) -> Callable[[str], bool]:
+    """Whether a rule may share a field with one of the rules ``names`` (``may_share_a_field`` with each), in time
+    independent of how many they are: the names and their last parts are read once."""
+    whole = {name.lower() for name in names}
+    lasts = {last_part(name) for name in whole}
+    star = any("*" in name for name in whole)
+
+    def shares(rule: str) -> bool:
+        name = rule.lower()
+        return bool(whole) and (star or "*" in name or name in whole or last_part(name) in whole or name in lasts)
+
+    return shares
+
+
 def shown_rule(rule: str, field: str, shown: str) -> str:
     """The rule a value of ``field`` was found by, naming the field as it is sent (``shown``: its keys masked where they
     are values) where it names it, as ``FieldDetector`` names it: what an exchange shows and keeps of a value left

@@ -88,6 +88,15 @@ se il daemon non ha risposto, che il file è stato salvato ma non è confermato 
 con un `latet.yaml` proprio che Latet ha visto: il daemon vi valuta l'importazione quando ricarica, e un'aggiunta che
 riduce la protezione in uno di essi attende anch'essa la tua approvazione.
 
+La dashboard valuta l'importazione in quei repository prima di mostrare cosa aggiungerebbe. Una
+regola di campo che lì potrebbe prendere un campo alla regola segreta o `EMAIL` del `latet.yaml` (il
+tuo `contact` di un altro tipo accanto al `contact` di tipo `EMAIL` del file) viene esclusa insieme
+a ciò che ridurrebbe la protezione, e lo stesso vale per una regola importata in un progetto che
+potrebbe prendere un campo a una delle tue regole globali (`x.contact` accanto al tuo `contact` di
+tipo `EMAIL`). Tutto ciò che riduce la protezione già da solo viene escluso allo stesso modo, e il
+resto viene aggiunto. Un'importazione viene rifiutata per intero dove le sue aggiunte riducono la
+protezione solo insieme, o dove ha troppe aggiunte per trovare quelle che la riducono da sole.
+
 Si possono importare anche un `config.yaml` o il `latet.yaml` di un progetto: ciò che contengono e
 che non è una regola (la porta, l'identità...) viene escluso, e l'importazione lo segnala.
 

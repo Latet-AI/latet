@@ -52,6 +52,27 @@ def _daemon(tmp_path, monkeypatch, upstream, reader):
         rt.close()
 
 
+@contextlib.contextmanager
+def _sending(client):
+    """The thread that sends a request waiting for your decision. A test client's request never goes away and a text
+    has no time limit by default: a test that fails while one waits has it rejected until it ended (10 seconds at
+    most), and fails with its own message, where the pool's end used to wait for the request for good."""
+    pool = ThreadPoolExecutor(1)
+    try:
+        yield pool
+    except BaseException:
+        with contextlib.suppress(Exception):  # what goes wrong here must not hide the test's own failure
+            last = pool.submit(lambda: None)  # one thread: it runs once the request sent before it has ended
+            deadline = time.monotonic() + 10
+            while not last.done() and time.monotonic() < deadline:
+                for batch in client.get(f"{API}/approvals").json()["batches"]:
+                    client.post(f"{API}/approvals/{batch['id']}", json={"action": "reject"}, headers=UI)
+                time.sleep(0.05)
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    pool.shutdown()
+
+
 def _send(client, data: str):
     image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
     body = {"model": "claude-sonnet-4-5", "max_tokens": 5, "messages": [{"role": "user", "content": [image]}]}
@@ -75,7 +96,7 @@ def _sent_image(upstream) -> str:
 def test_an_image_waits_with_its_boxes_and_leaves_with_your_rectangles(tmp_path, monkeypatch, upstream):
     reader = FakeOcr()
     data = reader.screenshot([f"Email: {EMAIL}", "Customer since 2019, VIP"])
-    with _daemon(tmp_path, monkeypatch, upstream, reader) as client, ThreadPoolExecutor(1) as pool:
+    with _daemon(tmp_path, monkeypatch, upstream, reader) as client, _sending(client) as pool:
         sent = pool.submit(_send, client, data)
         batch = _waiting(client)
         [item] = batch["items"]
@@ -97,7 +118,7 @@ def test_an_image_waits_with_its_boxes_and_leaves_with_your_rectangles(tmp_path,
         first = _sent_image(upstream)
     assert first != data and EMAIL not in upstream.all_received()
     # Restarted: the same image, sent again, waits with your rectangle already drawn, and leaves the same.
-    with _daemon(tmp_path, monkeypatch, upstream, reader) as client, ThreadPoolExecutor(1) as pool:
+    with _daemon(tmp_path, monkeypatch, upstream, reader) as client, _sending(client) as pool:
         sent = pool.submit(_send, client, data)
         batch = _waiting(client)
         assert batch["items"][0]["image"]["rects"] == [rect]
@@ -109,7 +130,7 @@ def test_an_image_waits_with_its_boxes_and_leaves_with_your_rectangles(tmp_path,
 def test_an_image_you_withhold_is_not_sent(tmp_path, monkeypatch, upstream):
     reader = FakeOcr()
     data = reader.screenshot([f"Email: {EMAIL}"])
-    with _daemon(tmp_path, monkeypatch, upstream, reader) as client, ThreadPoolExecutor(1) as pool:
+    with _daemon(tmp_path, monkeypatch, upstream, reader) as client, _sending(client) as pool:
         sent = pool.submit(_send, client, data)
         batch = _waiting(client)
         decision = {"action": "approve", "images": [{"item": 0, "withhold": True}]}

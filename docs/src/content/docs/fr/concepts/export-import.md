@@ -89,6 +89,16 @@ s'applique (`1` : `latet reload` l'applique dès que le daemon tourne). La comma
 dépôts dotés de leur propre `latet.yaml` que Latet a vus : le daemon y évalue l'importation quand il
 recharge, et un ajout qui réduit la protection dans l'un d'eux attend lui aussi votre approbation.
 
+Le tableau de bord évalue une importation dans ces dépôts avant de montrer ce qu'elle ajouterait.
+Une règle de champ qui pourrait y prendre un champ à la règle secrète ou `EMAIL` du `latet.yaml`
+(votre `contact` d'un autre type à côté du `contact` de type `EMAIL` du fichier) est laissée de côté
+avec ce qui réduirait la protection, et il en va de même d'une règle importée dans un projet qui
+pourrait prendre un champ à l'une de vos règles globales (`x.contact` à côté de votre `contact` de
+type `EMAIL`). Tout ce qui réduit la protection à lui seul est laissé de côté de la même façon, et
+le reste est ajouté. Une importation est refusée en entier là où ses ajouts ne réduisent la
+protection qu'ensemble, ou là où elle compte trop d'ajouts pour trouver ceux qui la réduisent à eux
+seuls.
+
 Un `config.yaml` ou le `latet.yaml` d'un projet peut aussi être importé : ce qu'il contient et qui
 n'est pas une règle (le port, l'identité...) est laissé de côté, et l'importation le signale.
 

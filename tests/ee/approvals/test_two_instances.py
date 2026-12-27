@@ -3,6 +3,7 @@ through one instance is decided through the other, and the first hears it: her d
 plugin's long poll, her settings; and what she changes in an API key's space waits for the key's other controller."""
 
 import asyncio
+import contextlib
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -415,6 +416,36 @@ def _decide(cluster, batch: dict, approve: bool) -> None:
     assert decided.status_code == 200, decided.text
 
 
+@contextlib.contextmanager
+def _requests(cluster, mark):
+    """The thread a test sends its requests from, each waiting for the security team. A test client's request never
+    goes away and a text has no time limit by default: a test that failed while one waited left it waiting, the pool's
+    end waited for it for good and the failure never showed (the release of 0.19.5: server (3.13) waited here until the
+    hang watch ended the run 900 s later). After a failure, whatever still waits is rejected until the requests ended
+    (`_ended`), and the failure goes on; a request that does not end then is no longer waited for here."""
+    pool = ThreadPoolExecutor(1)
+    try:
+        yield pool
+    except BaseException:
+        with contextlib.suppress(Exception):  # what goes wrong here must not hide the test's own failure
+            _ended(cluster, mark, pool)
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    pool.shutdown()
+
+
+def _ended(cluster, mark, pool: ThreadPoolExecutor, seconds: float = 30.0) -> None:
+    """Every batch that waits for the security team rejected, as Mark through the second instance, until the requests
+    sent from ``pool`` ended, for ``seconds`` at most: a batch that comes later is rejected too."""
+    last = pool.submit(lambda: None)  # one thread: it runs once every request sent before it has ended
+    company_session(cluster, mark, "sso")
+    deadline = time.monotonic() + seconds
+    while not last.done() and time.monotonic() < deadline:
+        for batch in cluster.b.get(QUEUE).json()["batches"]:
+            cluster.b.post(f"{QUEUE}/batches/{batch['id']}", json={"action": "reject"}, headers=UI)
+        time.sleep(0.05)
+
+
 def _waits_again(cluster, mark, pool, client, route: str, text: str, seen: set[str]) -> None:
     """The same text sent again through ``client``: it waits for the security team again (a new batch), and is
     rejected so that the request ends."""
@@ -479,7 +510,7 @@ def test_a_decider_s_approval_of_a_request_refused_because_its_settings_changed_
     cluster, emily, mark, token = company
     route = f"/u/{route_key(token)}"
     text = "ask emily.carter@acme.com about the Orion contract"
-    with ThreadPoolExecutor(1) as pool:
+    with _requests(cluster, mark) as pool:
         answer, batch = _approved_after_review(cluster, emily, mark, route, pool, text, _moved)
         assert answer.status_code == 400 and "the settings changed" in answer.text, answer.text
         _eventually(lambda: _recorded_withheld(cluster, batch["id"]))
@@ -496,7 +527,7 @@ def test_a_decider_s_approval_of_a_request_refused_otherwise_before_it_leaves_le
     cluster, emily, mark, token = company
     route = f"/u/{route_key(token)}"
     text = "ask emily.carter@acme.com about the Halden renewal"
-    with ThreadPoolExecutor(1) as pool:
+    with _requests(cluster, mark) as pool:
         answer, batch = _approved_after_review(cluster, emily, mark, route, pool, text, _refused_otherwise)
         assert answer.status_code >= 400 and "stopped after its reviews" in answer.text, answer.text
         _eventually(lambda: _recorded_withheld(cluster, batch["id"]))  # fix round 3: never kept approved
@@ -512,7 +543,7 @@ def test_a_decider_s_approval_of_a_request_that_left_is_kept_on_every_instance(c
     cluster, emily, mark, token = company
     route = f"/u/{route_key(token)}"
     text = "ask emily.carter@acme.com about the Kestrel audit"
-    with ThreadPoolExecutor(1) as pool:
+    with _requests(cluster, mark) as pool:
         answer, batch = _approved_after_review(cluster, emily, mark, route, pool, text, lambda prepared, runtime: None)
         assert answer.status_code == 200, answer.text
         for client in cluster.clients:
@@ -548,11 +579,31 @@ def test_a_decider_s_approval_of_a_request_refused_before_it_leaves_is_recorded_
         return real(*args, **kwargs)
 
     monkeypatch.setattr(forward, "_visible", once)
-    with ThreadPoolExecutor(1) as pool:
+    with _requests(cluster, mark) as pool:
         answer, batch = _approved_after_review(cluster, emily, mark, route, pool, text, lambda prepared, runtime: None)
         assert answer.status_code == 503 and "could not be kept visible" in answer.text, answer.text
         _eventually(lambda: _recorded_withheld(cluster, batch["id"]))
         _waits_again(cluster, mark, pool, cluster.b, route, text, {batch["id"]})
+    assert "emily.carter@acme.com" not in model.all_received()
+
+
+def test_a_test_that_fails_while_a_request_waits_ends_with_its_own_failure(company, model):
+    """The tests' thread for requests (`_requests`): a test that fails while a request waits for the security team has
+    what waits rejected, so that the request ends and the test fails with its own message, where the pool's end used
+    to wait for the request for good (the release of 0.19.5: server (3.13) waited 900 s and showed nothing)."""
+    cluster, _emily, mark, token = company
+    route = f"/u/{route_key(token)}"
+    sent = []
+
+    def failing() -> None:
+        with _requests(cluster, mark) as pool:
+            sent.append(pool.submit(_send, cluster.a, route, "ask emily.carter@acme.com about the Merlin lease"))
+            _waits(cluster, mark)  # it waits for the security team
+            raise AssertionError("the test's own failure")
+
+    with pytest.raises(AssertionError, match="the test's own failure"):
+        failing()
+    assert sent[0].done() and sent[0].result().status_code >= 400  # rejected: it ended, nothing sent
     assert "emily.carter@acme.com" not in model.all_received()
 
 

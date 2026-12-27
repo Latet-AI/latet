@@ -12,6 +12,24 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.19.6 (2026-12-27)
+
+Latet 0.19.6 fixes an import refused whole: a field rule that would lower protection is now left out
+with what would lower it, and the rest of the import is added.
+
+- **An import is no longer refused whole for one field rule.** An import leaves out what would lower
+  protection and adds the rest. A field rule that could take a field from a secret or `EMAIL` rule,
+  and so lower protection, was weighed only together with the rest of the import: the whole import
+  was refused, and with it the rules that only add protection. In the dashboard, which weighs an
+  import in the repositories Latet has seen with a `latet.yaml` of their own, that was a field rule
+  that could take a field there from the file's secret or `EMAIL` rule (a `contact` of another type
+  beside the file's `contact` typed `EMAIL`); with `latet rules import --project`, one that could
+  take a field from one of your global rules (`x.contact` beside your `contact` typed `EMAIL`). Such
+  a rule is now left out with what would lower protection, `--all` or *Apply these too* applies it
+  as well, and the rest is added. An import whose additions lower protection only together, or with
+  too many additions to find those that lower it alone, is still refused ([export and
+  import](../concepts/export-import/)).
+
 ## 0.19.5 (2026-12-25)
 
 Latet 0.19.5 brings two fixes on the domains of addresses. Where a stricter rule takes a field typed
