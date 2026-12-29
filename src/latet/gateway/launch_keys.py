@@ -28,7 +28,9 @@ ENTRIES = 4096
 HOLDS = 256
 ENTRY_BYTES = 1024
 BINDING_BYTES = 16384
-HOLD_BYTES = 65536
+# What a launch's hold is charged: what it holds (its answer's tasks, among them the one that waits for the app's stop,
+# their frames and futures; about 57 KiB on a server under Python 3.14) and 8 KiB to spare.
+HOLD_BYTES = 69632
 DIRECTORY_BYTES = 65536
 FOLDER_BYTES = 4096
 IDENTIFIER_BYTES = 1024
