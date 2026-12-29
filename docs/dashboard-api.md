@@ -215,7 +215,7 @@ type VaultEntity = { id: string; type: string; class: EntityClass; surrogate: st
 | PUT | `/projects/{id}/repo` | `{settings, tag}` | `ProjectDetail`; writes latet.yaml: only the keys a repository file may set (400 otherwise), 409 when `tag` is not the file's current one, 403 in the container |
 | POST | `/projects/{id}/suggest` | | `{files, shapes, drafts}`, as `latet rules suggest` (never a value) |
 | GET | `/stats?days=7` | | `Stats` (below) |
-| GET | `/integrations` | | `{checks: {status: "ok"\|"warn"\|"fail", title, detail}[], agents: {id, name, installed, version, status, notes}[]}` |
+| GET | `/integrations` | | `{checks: {status: "ok"\|"warn"\|"fail", title, detail, title_coded, detail_coded}[], agents: {id, name, installed, version, status, notes, notes_coded}[]}` (Company endpoints, below) |
 | DELETE | `/destinations/{name}` | | `{ok: true, rules_version}`: that destination alone (Company endpoints, below); 404 when there is none, 409 while it is in use |
 | GET | `/stream` | | Server-sent events: `event: exchange`, `data: ExchangeSummary` |
 | GET | `/ee/license` | | `LicenseStanding` (below), the server's license as a person on it is told it; the Enterprise Edition only, which is a server's (404 elsewhere); it answers in every state, a trial that ended included; `users_in_use` and `over_since` are told to whoever has `license.manage` (the administrators) and are null for anyone else (`latet server license show` says them too). The standing a `PUT` or a `DELETE` answers is the same, told to its maker as to any reader |
@@ -937,8 +937,10 @@ type ApprovedView = {
 ```ts
 // GET /integrations: each agent's route, and your destinations (config.yaml `upstreams`).
 type Integrations = {
-  checks: Check[]
-  agents: (AgentIntegration & {route: {summary: string | null; problem: string | null; notes: string[]} | null})[]
+  checks: (Check & {title_coded: AgentNote; detail_coded: AgentNote | null})[]
+  agents: (AgentIntegration & {route: {summary: string | null; problem: string | null; notes: string[]
+                                        summary_coded: AgentNote | null; problem_coded: AgentNote | null
+                                        notes_coded: AgentNote[]} | null})[]
   destinations: {name: string; url: string; agent: 'claude' | 'codex' | null
                  last_used: number | null   // epoch seconds of the last exchange through it
                  in_use: boolean}[]          // Claude Code or Codex uses it (an unused one may be removed): its
@@ -948,6 +950,22 @@ type Integrations = {
                                              // (latet claude, latet codex, agents apply, global-install);
                                              // another agent's settings (OpenCode...) are not read
 }
+// An agent's notes and its route's: `notes` in English, as `latet agents status` and `latet doctor` say them, and
+// `notes_coded` the same notes, in the same order, with the code and parameters the dashboard words each with in the
+// reader's language (latet/integrations/notes.py, dashboard/src/lib/agentNotes.ts). A code the dashboard does not
+// know, a note whose code is null, or one without a parameter its words name: it shows `text`.
+// The same for a route's `summary` and `problem` (`summary_coded`, `problem_coded`) and a check's `title` and
+// `detail` (`title_coded`, `detail_coded`): null when the English is null or empty, `code` null for words that have
+// none (a settings file that cannot be read, a check that failed with an error). Gemini CLI's route and the
+// tutorial's view have them too; Copilot CLI's route is said in English only. A daemon older than them gives none:
+// the dashboard shows the English.
+type AgentNote = {code: string | null   // 'codex-outdated', 'route-gateway', 'port-latet'... (NOTES, ROUTES and
+                                        // CHECKS of notes.py)
+                  params: Record<string, string | AgentNote>  // a command, an address, a version: never
+                                        // translated; or a message of its own (the reason an address is refused
+                                        // for, the port's reason, the masking profile), worded first in the same
+                                        // language
+                  text: string}
 // PUT /config {upstreams: Destination[]}: from the dashboard, a destination moved applies at once.
 // DELETE /destinations/{name}: takes away that destination alone, from the settings as they are now (one
 //   added since the page was loaded stays) → {ok: true, rules_version}. 404 {error} when there is none of

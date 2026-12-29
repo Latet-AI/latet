@@ -28,7 +28,9 @@ ENTRIES = 4096
 HOLDS = 256
 ENTRY_BYTES = 1024
 BINDING_BYTES = 16384
-HOLD_BYTES = 65536
+# What a launch's hold is charged: what it holds (its answer's tasks, among them the one that waits for the app's stop,
+# their frames and futures; about 57 KiB on a server under Python 3.14) and 8 KiB to spare.
+HOLD_BYTES = 69632
 DIRECTORY_BYTES = 65536
 FOLDER_BYTES = 4096
 IDENTIFIER_BYTES = 1024
@@ -138,6 +140,12 @@ class HeldLaunch(Protocol):
 
     def stop(self) -> None: ...
 
+    def leave(self) -> None:
+        """The hold ends because the server that serves it stops, while its client stays: a launch kept in a store that
+        other servers share (a Latet server's instances) is left live there, for the one its client reaches next; any
+        other ends as with ``stop``."""
+        ...
+
     async def drain(self) -> None: ...
 
     def close(self) -> None: ...
@@ -226,6 +234,11 @@ class Hold:
         owner = self._owner
         if owner is not None:
             owner._stop(self)
+
+    def leave(self) -> None:
+        """A daemon that stops: its launches live in its memory, which goes with it, and the daemon that starts next
+        recovers them (its wrapper finds no daemon until then). Nothing is left behind: as ``stop``."""
+        self.stop()
 
 
 class LocalLaunchKeys:

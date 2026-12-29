@@ -569,6 +569,18 @@ def _require(command: str) -> None:
         raise typer.Exit(127)
 
 
+def _ended(refusal: Exception) -> str:
+    """The daemon's words (``wrappers.DaemonError``) ending a sentence: with a period, never two (a server's words may
+    end in one already)."""
+    words = str(refusal)
+    return words if words.endswith(".") else f"{words}."
+
+
+def _route_refused(agent: str, refusal: Exception) -> None:
+    """The daemon refused the agent's route (``wrappers.DaemonError``), in its words, as one sentence."""
+    typer.secho(f"Latet could not set {agent}'s route: {_ended(refusal)}", fg="red", err=True)
+
+
 def _say_keyless(agent: str, reason: str | None) -> None:
     """Why the agent starts without a launch key, in a sentence (``launch_session.keyless_words``)."""
     from latet.launch_session import keyless_words
@@ -618,7 +630,7 @@ def _claude(args: list[str], exe: str = "claude") -> int:
         asked = config.auto_mode_review.user_name == "surrogate" or prepared.connection is not None
         surrogate = wrappers.user_name_surrogate(config, _prepared=prepared) if asked else None
     except wrappers.DaemonError as exc:
-        typer.secho(f"Latet cannot give Claude Code your user name's fake: {exc}.", fg="red", err=True)
+        typer.secho(f"Latet cannot give Claude Code your user name's fake: {_ended(exc)}", fg="red", err=True)
         return 2
     sessions: list[str] = []
 
@@ -644,7 +656,7 @@ def _claude(args: list[str], exe: str = "claude") -> int:
             address=_agent_base(prepared, config),
         )
     except wrappers.DaemonError as exc:
-        typer.secho(f"Latet could not set Claude Code's route: {exc}", fg="red", err=True)
+        _route_refused("Claude Code", exc)
         return 2
     if route.problem:
         typer.secho(f"Latet cannot go in front of Claude Code: {route.problem}.", fg="red", err=True)
@@ -760,7 +772,7 @@ def _codex(args: list[str], exe: str = "codex") -> int:
             address=base,
         )
     except wrappers.DaemonError as exc:
-        typer.secho(f"Latet could not set Codex's route: {exc}", fg="red", err=True)
+        _route_refused("Codex", exc)
         return 2
     if route.problem:
         typer.secho(f"Latet cannot go in front of Codex: {route.problem}.", fg="red", err=True)
@@ -961,7 +973,7 @@ def _copilot(args: list[str], exe: str = "copilot") -> int:
             address=base,
         )
     except wrappers.DaemonError as exc:
-        typer.secho(f"Latet could not set Copilot CLI's route: {exc}", fg="red", err=True)
+        _route_refused("Copilot CLI", exc)
         return 2
     if route.problem:
         typer.secho(f"Latet cannot go in front of Copilot CLI: {route.problem}.", fg="red", err=True)

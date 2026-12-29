@@ -188,7 +188,7 @@ def test_the_sandbox_serves_until_the_page_ends_it_and_nothing_is_left(yours, mo
         assert tutorial.ended, "the server did not stop"
     assert tutorial.error is None and tutorial.exit == 0, tutorial.console.getvalue()
     output = tutorial.console.getvalue()
-    assert f"Tutorial at http://127.0.0.1:{port} — Ctrl+C ends it" in output
+    assert f"Tutorial at http://127.0.0.1:{port} (Ctrl+C ends it)" in output
     assert output.rstrip().splitlines()[-1] == "Tutorial ended"
     assert not folder.exists() and list(temp.iterdir()) == []  # runtime closed first, then the folder deleted
     assert latet_threads(before_threads) == []  # and no worker thread of the mediator left behind

@@ -22,7 +22,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket
 
 from latet import __version__
-from latet.gateway import ws
+from latet.gateway import stopping, ws
 from latet.gateway.aws import AwsCredentialStore
 from latet.gateway.capture import Capture
 from latet.gateway.cloud import CLOUD_UPSTREAMS
@@ -141,6 +141,10 @@ class GatewayConfig:
     # space's on a server): what a request whose new parts wait is judged by, and opens or joins a card of. None: none
     # kept, and each such request waits with no card.
     new_parts: NewParts | None = field(default=None, repr=False)
+    # On a server, the event its instance sets once the uvicorn server that runs it has begun to stop and takes no new
+    # connection (``latet.server.app.watch_stopping``), handed by the server as it builds the space: the app's
+    # ``state.stopping``. None: the app makes its own.
+    stopping: asyncio.Event | None = field(default=None, repr=False)
 
 
 def _checking(pin: Pin | None, on_server: OnServer | None) -> Pin | None:
@@ -223,9 +227,15 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
         return config.personal_names
 
     @asynccontextmanager
-    async def lifespan(_: Starlette) -> AsyncIterator[None]:
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
         if config.mediator is not None:  # known from the start: what a worker thread tells the dashboards goes there
             config.mediator.loop = asyncio.get_running_loop()
+        # Set once the server that runs it has begun to stop and no longer listens (``latet.gateway.stopping``): the
+        # answers that last as long as their client stays end then. A space's on a Latet server is its instance's,
+        # which the instance watches (``config.stopping``); never set where no server was told (``uvicorn_server``
+        # tells it): a test's app.
+        app.state.stopping = config.stopping if config.stopping is not None else asyncio.Event()
+        server = getattr(app.state, "server", None)
         async with AsyncExitStack() as clients:
             client = await clients.enter_async_context((config.client or make_client)())
             # A destination of the identity's own: a client of its own, which takes no proxy and no credential of the
@@ -244,13 +254,17 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
             pruning: asyncio.Task[None] | None = None
             if config.recorder is not None and config.recorder.enabled:  # a history is also pruned by the clock
                 pruning = asyncio.create_task(config.recorder.prune_when_due(), name="latet-prune")
+            watching: asyncio.Task[None] | None = None
+            if server is not None:
+                watching = asyncio.create_task(stopping.watch(server, app.state.stopping), name="latet-stopping")
             try:
                 yield
             finally:
-                if pruning is not None:
-                    pruning.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await pruning
+                for task in (pruning, watching):
+                    if task is not None:
+                        task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await task
                 if config.new_parts is not None:  # the counts its cards hold in memory written as it stops
                     try:
                         await config.new_parts.cards.flush()

@@ -351,8 +351,15 @@ La limite par défaut du corps d'une requête est de 32 Mio. `requests_in_flight
 par identité sur une instance, avec des quotas séparés pour les destinations, le tableau
 de bord, le bridge et l'API pour les applications. Les requêtes longues et les flux ont leurs propres limites. Un
 refus de capacité appelle une vérification de la charge et des limites, pas la désactivation
-de la protection. L'arrêt laisse 30 secondes à l'instance pour terminer ; les longs flux
-peuvent être coupés, les clients doivent donc gérer la déconnexion.
+de la protection. Une instance qui s'arrête cesse d'abord d'accepter de nouvelles connexions,
+puis termine aussitôt ce qui reste ouvert tant que son client reste : le flux d'un tableau de
+bord, l'attente de votre décision dans le Relecteur en direct, les connexions qu'un agent lancé
+par Latet garde ouvertes. Chaque client se reconnecte, par le répartiteur de charge, à une autre
+instance, qui reprend la clé de lancement de l'agent et sa session AWS. Une réponse d'un modèle
+en cours a 30 secondes pour se terminer et est coupée ensuite, les clients doivent donc toujours
+gérer la déconnexion. Sans autre instance, un agent ne garde sa clé de lancement que si une
+instance le sert à nouveau dans les 40 secondes qui suivent l'arrêt ; ensuite, ses requêtes sont
+refusées jusqu'à ce qu'il soit relancé.
 
 Une instance fait l'essentiel de son travail sur un seul cœur du processeur. Une machine qui a plus de
 cœurs sert davantage avec plusieurs workers sous Linux ([plus bas](#plusieurs-instances-sur-une-machine)),
@@ -571,7 +578,8 @@ latet server migrate --check
 ```
 
 - **Les tables restent les mêmes :** remplacez les instances une par une derrière le répartiteur de
-  charge. Une instance arrêtée termine ses requêtes en 30 secondes au plus.
+  charge. Une instance arrêtée laisse 30 secondes à une réponse d'un modèle en cours pour se
+  terminer, et ses agents et tableaux de bord continuent avec les autres instances.
 - **Les tables changent :** arrêtez toutes les instances, lancez `latet server migrate` une fois avec la
   nouvelle version, puis démarrez les instances avec elle. `latet server migrate` refuse tant qu'une
   instance est en vie (une de la 0.10 pendant 30 secondes après son arrêt), et une instance ne
@@ -754,8 +762,9 @@ Commencez par un worker pour chaque cœur que la machine donne au serveur.
   `net.ipv4.tcp_migrate_req = 1` dans un fichier sous `/etc/sysctl.d/` et chargez-le avec
   `sysctl --system`. Ce réglage n'est pas actif par défaut : sur un noyau plus ancien, Docker refuse
   de démarrer un conteneur qui le définit.
-- **Arrêt :** un signal d'arrêt atteint chaque worker, et chacun a 30 secondes pour terminer le travail en
-  cours, comme une instance seule.
+- **Arrêt :** un signal d'arrêt atteint chaque worker, et chacun s'arrête comme une instance seule :
+  ce qui reste ouvert tant que son client reste se termine aussitôt, et une réponse d'un modèle en
+  cours a 30 secondes pour se terminer.
 - **Windows :** plusieurs workers nécessitent Linux ou l'image du conteneur. Sous Windows,
   `latet server run` en refuse plus d'un : un socket n'y sert qu'un processus, et la seule boucle
   d'événements qui pourrait le partager arrête un worker au-delà de 512 connexions. Démarrez une instance

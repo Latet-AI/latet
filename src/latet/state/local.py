@@ -458,6 +458,21 @@ class LocalSignIns:
 
 # The last settings you approved: a change that lowers protection against them waits for you.
 REVIEWED_FILE = "config.reviewed.json"
+# A change on a computer whose record (``REVIEWED_FILE``) cannot be written: refused, nothing changed. No final period:
+# a command adds one.
+UNRECORDED_SETTINGS = (
+    "Latet could not write config.reviewed.json, where it keeps the settings you approved (another program, such as an"
+    " antivirus or OneDrive, may be holding it): nothing changed, try again in a moment"
+)
+
+
+class SettingsUnrecorded(OSError):
+    """On a computer, settings that could not be recorded as approved (``REVIEWED_FILE`` held by another program past
+    the retries, a full disk): they never apply, so that the record is never behind the settings in force, and a
+    restart weighs config.yaml against what you approved last. An OSError, as every refused save is."""
+
+    def __init__(self, *_: object) -> None:  # its words whatever it is given: a copy or a pickle passes them back
+        super().__init__(UNRECORDED_SETTINGS)
 
 
 class LocalSettings:

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from latet.config import Config, data_dir, save_config
+from latet.config import Config, Profile, data_dir, load_config, save_config
 from latet.doctor import checks
 from latet.service import autostart, daemon
 
@@ -55,6 +55,137 @@ def test_doctor_names_latet_port_where_it_sets_a_port_windows_holds(computer, mo
     assert check.status == checks.FAIL
     assert "LATET_PORT" in check.detail
     assert "latet reserve-port" not in check.detail
+
+
+def _coded(message):
+    """A message's code and parameters, as the dashboard words it (a parameter that is a message: its own pair); None
+    for one with no code."""
+    code = getattr(message, "code", None)
+    if code is None:
+        return None
+    params = getattr(message, "params", {})
+    return code, {name: _coded(value) if hasattr(value, "code") else value for name, value in params.items()}
+
+
+HELD = "reserved by Windows (5241-5340)"
+RESERVED = ("port-reserved", {"start": "5241", "end": "5340"})
+
+
+@pytest.mark.parametrize(
+    ("reason", "finding", "env", "code", "english"),
+    [
+        ("free", "safe", None, ("port-free", {"port": "5283"}), "5283 is free"),
+        ("latet", "reserved", None, ("port-latet", {"port": "5283"}), "5283, in use by Latet"),
+        (
+            "free",
+            "at-risk",
+            None,
+            ("port-free-at-risk", {"port": "5283"}),
+            "5283 is free, and Windows may take it when it starts: `latet reserve-port` reserves it for Latet",
+        ),
+        (
+            "latet",
+            "at-risk",
+            None,
+            ("port-latet-at-risk", {"port": "5283"}),
+            "5283, in use by Latet, and Windows may take it when it starts: `latet reserve-port` reserves it for Latet",
+        ),
+        (
+            HELD,
+            "held",
+            None,
+            ("port-held", {"port": "5283", "reason": RESERVED}),
+            "5283 is reserved by Windows (5241-5340): `latet reserve-port` moves Latet to a free port and reserves it",
+        ),
+        (
+            HELD,
+            "held",
+            "5283",
+            ("port-held-by-env", {"port": "5283", "reason": RESERVED}),
+            "5283 is reserved by Windows (5241-5340), and the port comes from LATET_PORT: set LATET_PORT to a port "
+            "Windows does not hold",
+        ),
+        (
+            "in use by another program",
+            "safe",
+            None,
+            ("port-unusable", {"port": "5283", "reason": ("port-in-use", {})}),
+            "5283 is in use by another program: `latet global-install` moves Latet to a free port",
+        ),
+        (
+            "not allowed",
+            "safe",
+            None,
+            ("port-unusable", {"port": "5283", "reason": ("port-not-allowed", {})}),
+            "5283 is not allowed: `latet global-install` moves Latet to a free port",
+        ),
+        (  # a reason this Latet does not know: its English alone, never English words as a parameter
+            "something new",
+            "safe",
+            None,
+            None,
+            "5283 is something new: `latet global-install` moves Latet to a free port",
+        ),
+    ],
+    ids=[
+        "free",
+        "latet",
+        "free-at-risk",
+        "latet-at-risk",
+        "held",
+        "held-by-latet-port",
+        "in-use",
+        "not-allowed",
+        "unknown",
+    ],
+)
+def test_each_port_check_has_its_code_for_the_dashboard_and_the_same_english(
+    computer, monkeypatch, reason, finding, env, code, english
+):
+    """Protected agents words the port check in the reader's language; `latet doctor` says the same English. The
+    port's reason ("in use by another program", Windows' range) is a message of its own, the range's numbers its
+    parameters."""
+    from latet.service import ports
+
+    if env is None:
+        monkeypatch.delenv("LATET_PORT", raising=False)
+    else:
+        monkeypatch.setenv("LATET_PORT", env)
+    usable = reason in ("free", "latet")
+    monkeypatch.setattr(ports, "probe", lambda port: ports.PortState(5283, usable, reason))
+    monkeypatch.setattr(ports, "reservation", lambda port: finding)
+    (check,) = checks.check_port()
+    assert (check.title, _coded(check.title)) == ("Port", ("check-port", {}))
+    assert check.detail == english
+    assert _coded(check.detail) == code
+
+
+def test_the_masking_self_test_has_its_code_for_the_dashboard_and_the_same_english(computer, monkeypatch):
+    (check,) = checks.check_engine()
+    assert check.status == checks.OK
+    assert (check.title, _coded(check.title)) == ("Masking self-test", ("check-masking", {}))
+    profile = str(load_config().profile)
+    count = check.detail.split(" values masked and restored (")[0]
+    assert check.detail == f"{count} values masked and restored ({profile} profile)"
+    assert _coded(check.detail) == ("engine-ok", {"count": count, "profile": (f"profile-{profile}", {})})
+    assert int(count) >= 3
+
+
+def test_a_failed_masking_self_test_has_its_code_for_the_dashboard_and_the_same_english(computer, monkeypatch):
+    """Neither failure counts words in the parameters: the count is a number, the words around it the language's."""
+    from latet.engine import build as building
+    from latet.engine import rehydrate
+
+    monkeypatch.setattr(rehydrate, "restore_text", lambda text, restores: ("not the original", None))
+    (check,) = checks.check_engine()
+    assert (check.status, check.detail) == (checks.FAIL, "restore did not give back the original")
+    assert _coded(check.detail) == ("engine-restore-failed", {})
+    unmasked = SimpleNamespace(mask=lambda text, slot: SimpleNamespace(text=text, replacements=[]))
+    monkeypatch.setattr(building, "build", lambda *args, **kwargs: SimpleNamespace(masker=unmasked))
+    (check,) = checks.check_engine()
+    assert (check.status, check.detail) == (checks.FAIL, "3 canary value(s) not masked")
+    assert _coded(check.detail) == ("engine-leaked", {"count": "3"})
+    assert _coded(check.title) == ("check-masking", {})
 
 
 def _daemon(found):
@@ -144,3 +275,15 @@ def test_the_names_line_says_where_names_are_looked_for(computer, monkeypatch, c
     monkeypatch.setattr(ner, "runtime_available", lambda: True)
     monkeypatch.setattr(ner, "is_installed", lambda data, spec=ner.MODEL: True)
     assert said in _names()
+
+
+@pytest.mark.parametrize("profile", list(Profile))
+def test_each_masking_profile_is_a_message_the_dashboard_names_as_its_rules_page_does(profile):
+    said = checks._profile(profile)
+    assert (said, _coded(said)) == (profile.value, (f"profile-{profile.value}", {}))
+    assert type(str(said)) is str and str(said) == profile.value
+
+
+def test_a_profile_latet_has_no_code_for_is_said_as_it_is():
+    said = checks._profile("custom")
+    assert said == "custom" and _coded(said) is None

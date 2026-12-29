@@ -16,6 +16,7 @@ from starlette.routing import BaseRoute, Route
 
 from latet.api.rest import API as DASHBOARD
 from latet.api.rest import Handler
+from latet.integrations.notes import Note, coded, coded_message
 from latet.tutorial.agent import AGENT, UA
 from latet.tutorial.chapters import ENGLISH
 from latet.tutorial.model import NAME
@@ -138,12 +139,17 @@ class TutorialApi:
     def integrations(self, port: int) -> dict[str, Any]:
         """`GET /integrations` in the sandbox: its own view. The agents of this computer are neither run (`<agent>
         --version`) nor read (their settings), and the sandbox has no destination."""
+        note = Note("tutorial-agent")
+        title, detail = Note("check-daemon"), Note("daemon-tutorial", port=str(port))
+        summary = Note("route-tutorial", model=NAME)
         return {
             "checks": [
                 {
                     "status": "ok",
-                    "title": "Daemon",
-                    "detail": f"the tutorial's sandbox, on 127.0.0.1:{port}: nothing leaves this computer",
+                    "title": str(title),
+                    "detail": str(detail),
+                    "title_coded": coded_message(title),
+                    "detail_coded": coded_message(detail),
                 }
             ],
             "agents": [
@@ -153,8 +159,16 @@ class TutorialApi:
                     "installed": True,
                     "version": UA.split("/", 1)[1].split(" ", 1)[0],
                     "status": "applied",
-                    "notes": ["The tutorial's pretend agent: it works in the sandbox only."],
-                    "route": {"summary": f"Latet, then {NAME}, the pretend model", "problem": None, "notes": []},
+                    "notes": [str(note)],
+                    "notes_coded": coded([note]),
+                    "route": {
+                        "summary": str(summary),
+                        "problem": None,
+                        "summary_coded": coded_message(summary),
+                        "problem_coded": None,
+                        "notes": [],
+                        "notes_coded": [],
+                    },
                 }
             ],
             "destinations": [],

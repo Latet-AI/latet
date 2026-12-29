@@ -176,7 +176,10 @@ def _physical_owner(task, *, drained=False):
     assert thread_pools.frame_locals(served)["ticket"] is lease._physical
     assert thread_pools.frame_locals(bridged)["mutation"] is lease._ticket
     helpers = tuple(thread_pools.frame_locals(outer)["tasks"])
-    assert len(helpers) == 2 and all(type(helper) is asyncio.Task and not helper.done() for helper in helpers)
+    # Its client leaving, its lease ending, and its instance's stop (latet.gateway.stopping), which every space's
+    # long answers wait for.
+    assert len(helpers) == 3 and all(type(helper) is asyncio.Task and not helper.done() for helper in helpers)
+    assert cast(CoroutineType, helpers[2].get_coro()).cr_code is bridge_api._until_stopping.__code__
     assert response.drain_task is None
     return lease, (task, response, lease._physical, *helpers)
 
@@ -427,10 +430,15 @@ async def test_protected_hold_partitions_replacement_and_actual_drain(
                 assert timeout_exit.__globals__ is vars(asyncio.timeouts) and timeout_exit.__closure__ is None
                 assert timeout_exit.__module__ == "asyncio.timeouts"
                 assert timeout_exit.__qualname__ == "Timeout.__aexit__"
+                # The space's app's stop (latet.gateway.stopping), which every hold of the space waits for: its own
+                # here, the instance's under its lifespan.
+                stopping = space.app.state.stopping
+                assert type(stopping) is asyncio.Event and not stopping.is_set()
                 shared = {
                     id(timeout_exit): "pre-existing Timeout.__aexit__ class method definition",
                     id(loop): "exact running loop",
                     id(server): "pre-existing Server",
+                    id(stopping): "pre-existing app stop, every hold's",
                     id(server.spaces): "pre-existing Spaces",
                     id(vars(server_spaces)): "pre-existing Spaces globals",
                     id(space): "pre-existing Space",

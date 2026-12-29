@@ -333,9 +333,15 @@ Limita separatamente l'accesso diretto ai provider se il server è il punto di c
 Il limite predefinito del corpo della richiesta è 32 MiB. `requests_in_flight` vale per impostazione
 predefinita 16 per identità su un'istanza, con quote separate per richieste alle destinazioni, alla
 dashboard, al bridge e all'API per le applicazioni. Long polling e stream hanno limiti propri. Un rifiuto per capacità
-richiede di controllare carico e limiti, non di disattivare la protezione. All'arresto
-un'istanza ha 30 secondi per terminare; gli stream lunghi possono essere interrotti, quindi
-i client devono gestire la disconnessione.
+richiede di controllare carico e limiti, non di disattivare la protezione. Un'istanza che si
+ferma smette prima di accettare nuove connessioni, poi chiude subito ciò che resta aperto finché
+resta il suo client: lo stream di una dashboard, l'attesa della tua decisione nel Revisore Live,
+le connessioni che un agente avviato tramite Latet tiene aperte. Ogni client si ricollega,
+attraverso il bilanciatore, a un'altra istanza, che riprende la chiave di avvio dell'agente e la
+sua sessione AWS. Una risposta di un modello in corso ha 30 secondi per finire e dopo viene
+interrotta, quindi i client devono comunque gestire la disconnessione. Senza un'altra istanza, un
+agente conserva la sua chiave di avvio solo se un'istanza lo serve di nuovo entro 40 secondi
+dall'arresto; dopo, le sue richieste vengono rifiutate finché non viene riavviato.
 
 Un'istanza fa la maggior parte del suo lavoro su un solo core del processore. Una macchina con più
 core serve di più con più worker su Linux ([sotto](#più-istanze-su-una-macchina)), e un server serve
@@ -547,7 +553,8 @@ latet server migrate --check
 ```
 
 - **Le tabelle restano uguali:** sostituisci le istanze una alla volta dietro il bilanciatore. Un'istanza
-  fermata completa le sue richieste entro 30 secondi.
+  fermata dà 30 secondi per finire a una risposta di un modello in corso, e i suoi agenti e le sue
+  dashboard continuano con le altre istanze.
 - **Le tabelle cambiano:** ferma tutte le istanze, esegui `latet server migrate` una volta con la nuova
   versione, poi avvia le istanze con quella. `latet server migrate` si rifiuta finché un'istanza è attiva (una
   della 0.10 per 30 secondi dopo il suo arresto), e un'istanza non parte su tabelle di un'altra versione.
@@ -723,8 +730,9 @@ come farebbero istanze su N macchine, e il bilanciatore resta com'è. Nell'esemp
   `net.ipv4.tcp_migrate_req = 1` in un file sotto `/etc/sysctl.d/` e caricalo con `sysctl --system`.
   Non è impostato in modo predefinito: su un kernel più vecchio, Docker rifiuta di avviare un
   container che lo imposta.
-- **Arresto:** un segnale di arresto raggiunge ogni worker, e ognuno ha 30 secondi per finire il lavoro
-  in corso, come un'istanza sola.
+- **Arresto:** un segnale di arresto raggiunge ogni worker, e ognuno si ferma come un'istanza sola:
+  ciò che resta aperto finché resta il suo client si chiude subito, e una risposta di un modello in
+  corso ha 30 secondi per finire.
 - **Windows:** più worker richiedono Linux o l'immagine del container. Su Windows `latet server run` ne
   rifiuta più di uno: lì un socket serve un solo processo, e l'unico ciclo di eventi che potrebbe
   condividerlo chiude un worker oltre le 512 connessioni. Avvia un'istanza su ogni macchina Windows dietro

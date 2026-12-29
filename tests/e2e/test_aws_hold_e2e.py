@@ -1,8 +1,11 @@
 """The AWS credentials of an `latet claude` session end with that session, even when it is killed, and at
-their own expiry: a real server on a real port, real sockets, and a real process that is killed."""
+their own expiry: a real server on a real port, real sockets, and a real process that is killed. A daemon that stops
+ends its holds, and its dashboards' streams, at once."""
 
 import base64
 import http.client
+import json
+import logging
 import socket
 import struct
 import subprocess
@@ -10,13 +13,15 @@ import sys
 import textwrap
 import threading
 import time
+from pathlib import Path
 
 import pytest
 import uvicorn
 
 from latet import wrappers
 from latet.bridge import api
-from latet.config import Config, IdentityConfig
+from latet.cli.main import uvicorn_server
+from latet.config import Config, IdentityConfig, ProjectEntry
 from latet.gateway.app import create_app
 from latet.gateway.aws import AwsCredentialStore, AwsError
 from latet.gateway.sigv4 import AwsCredentials
@@ -32,7 +37,8 @@ WITHIN = 20.0  # the daemon notices from its own thread: poll this long, never s
 
 
 class Daemon:
-    """The gateway as `latet serve` runs it, with the store's clock in the test's hands."""
+    """The gateway as `latet serve` runs it, with the store's clock in the test's hands, what uvicorn logs as an
+    error (``errors``), and the folder of a project an agent can be launched in (``project``)."""
 
     def __init__(
         self,
@@ -42,8 +48,11 @@ class Daemon:
         token: str,
         aws: AwsCredentialStore,
         now: list[float],
+        errors: list[str],
+        project: Path,
     ) -> None:
         self.server, self.thread, self.port, self.token, self.aws, self.now = server, thread, port, token, aws, now
+        self.errors, self.project = errors, project
         self.config = Config(port=port)
 
     def stop(self) -> None:
@@ -87,37 +96,48 @@ def _soon(condition, within: float = WITHIN) -> bool:
     return condition()
 
 
+class _Errors(logging.Handler):
+    """What uvicorn logs as an error, each record's message and traceback."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.ERROR)
+        self.said: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.said.append(self.format(record))
+
+
 @pytest.fixture
 def daemon(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "SESSION_BEAT", BEAT)
     monkeypatch.setenv("LATET_ROOT_KEY", base64.b64encode(ROOT_KEY).decode())
     monkeypatch.setenv("LATET_DATA_DIR", str(tmp_path / "data"))  # where the wrapper reads the bridge token
-    runtime = make_runtime(
-        Config(identity=IdentityConfig(enabled=False)), data=tmp_path / "data", config_file=tmp_path / "config.yaml"
-    )
+    project = tmp_path / "project"  # where an agent is launched through Latet
+    (project / ".git").mkdir(parents=True)
+    (project / "latet.yaml").write_text("{}\n", encoding="utf-8")
+    config = Config(identity=IdentityConfig(enabled=False), projects=[ProjectEntry(path=str(project))])
+    runtime = make_runtime(config, data=tmp_path / "data", config_file=tmp_path / "config.yaml")
     now = [THEN]
     runtime.gateway.aws = AwsCredentialStore(clock=lambda: now[0])
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         runtime.gateway.port = probe.getsockname()[1]
-    server = uvicorn.Server(
-        uvicorn.Config(
-            create_app(runtime.gateway),
-            host="127.0.0.1",
-            port=runtime.gateway.port,
-            log_level="warning",
-            timeout_graceful_shutdown=1,
-        )
-    )
+    # The daemon's own server and settings (its graceful stop's timeout among them); the records of uvicorn's errors
+    # taken where uvicorn logs them, whatever another test set up for its loggers.
+    errors, logger = _Errors(), logging.getLogger("uvicorn.error")
+    logger.addHandler(errors)
+    server = uvicorn_server(create_app(runtime.gateway), "127.0.0.1", runtime.gateway.port, "warning", log_config=None)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.time() + 10
     while not server.started and time.time() < deadline:
         time.sleep(0.02)
     assert server.started
-    running = Daemon(server, thread, runtime.gateway.port, runtime.gateway.bridge_token or "", runtime.gateway.aws, now)
+    token, aws = runtime.gateway.bridge_token or "", runtime.gateway.aws
+    running = Daemon(server, thread, runtime.gateway.port, token, aws, now, errors.said, project)
     yield running
     running.stop()
+    logger.removeHandler(errors)
     runtime.close()
 
 
@@ -267,14 +287,159 @@ def test_a_wrapper_that_is_killed_loses_its_session_though_its_agent_lives_on(da
                 pipe.close()
 
 
-def test_a_daemon_that_stops_does_not_wait_for_its_holds(daemon):
+def _aws_held(daemon) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse, str]:
+    """An AWS session held, as `latet claude` holds it: its connection, its answer after its first beat, the session."""
     session = daemon.add()
     conn, answer = daemon.hold(session)
+    assert answer.status == 200 and answer.read(1) == b"\n"
+    return conn, answer, session
+
+
+def _dashboard_watching(daemon) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+    """A dashboard signed in, watching what waits for you: its connection, and its stream after the first event."""
+    conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=10)
+    conn.request("POST", "/_latet/admin/login-code", headers={"x-latet-token": daemon.token})
+    code = conn.getresponse()
+    assert code.status == 200
+    conn.request("GET", f"/_latet/ui/login?code={json.loads(code.read())['code']}")
+    signed = conn.getresponse()
+    signed.read()
+    assert signed.status == 303
+    cookie = signed.getheader("set-cookie", "").split(";")[0]
+    conn.request("GET", "/_latet/api/v1/approvals/stream", headers={"cookie": cookie})
+    stream = conn.getresponse()
+    assert stream.status == 200
+    while b"event: snapshot" not in stream.readline():  # what waits now: the dashboard watches
+        pass
+    return conn, stream
+
+
+def _launch_held(daemon) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+    """A launch opened in the project and held, as every agent launched through Latet holds its own for as long as it
+    runs (`latet claude` among them): its connection, and its answer after the acknowledgment."""
+    conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=10)
+    headers = {"x-latet-token": daemon.token, "content-type": "application/json"}
+    conn.request("POST", "/_latet/engine/v1/launches", json.dumps({"folder": str(daemon.project)}), headers)
+    opened = conn.getresponse()
+    assert opened.status == 200
+    launch = json.loads(opened.read())["launch_id"]
+    conn.request(
+        "GET", f"/_latet/engine/v1/launches/{launch}/hold?generation=0", headers={"x-latet-token": daemon.token}
+    )
+    held = conn.getresponse()
+    assert held.status == 200 and json.loads(held.readline()) == {"held": True, "generation": 1}
+    return conn, held
+
+
+# A stop that waits for what is under way takes uvicorn's graceful timeout, 3 s in the daemon, then cancels it and logs
+# two errors, one with the CancelledError's traceback: the tests below read those errors, which no clock decides.
+
+
+def test_a_daemon_that_stops_ends_its_holds_at_once(daemon):
+    conn, answer, session = _aws_held(daemon)
     try:
-        assert answer.status == 200 and answer.read(1) == b"\n"
-        started = time.monotonic()
         daemon.stop()
-        assert not daemon.thread.is_alive() and time.monotonic() - started < 8
+        assert not daemon.thread.is_alive()
+        # Neither "timeout graceful shutdown exceeded" nor a hold cancelled then, with its traceback.
+        assert daemon.errors == []
         assert not daemon.holds(session)  # a daemon that restarts keeps nothing, and neither does this one
+        while answer.read(1) == b"\n":  # its answer ended, as an answer ends
+            pass
     finally:
         conn.close()
+
+
+def test_a_daemon_that_stops_ends_its_dashboards_streams_at_once(daemon):
+    conn, stream = _dashboard_watching(daemon)
+    try:
+        daemon.stop()
+        assert not daemon.thread.is_alive()
+        assert daemon.errors == []
+        while stream.readline():  # its stream ended, as an answer ends: the dashboard connects again later
+            pass
+    finally:
+        conn.close()
+
+
+def test_a_daemon_that_stops_ends_its_launches_holds_at_once(daemon):
+    # Its wrapper asks the daemon that starts next for it again.
+    conn, held = _launch_held(daemon)
+    try:
+        daemon.stop()
+        assert not daemon.thread.is_alive()
+        assert daemon.errors == []
+        assert held.read() == b""  # its answer ended, as an answer ends
+    finally:
+        conn.close()
+
+
+STOPPED = 2.0  # seconds: well under the daemon's graceful timeout (3 s); a stop takes a few tenths here
+
+
+@pytest.mark.timing  # a whole stop, the lifespan's end included: a loaded runner can take longer
+def test_a_daemon_with_its_long_answers_open_stops_well_within_its_graceful_timeout(daemon):
+    opened = [_aws_held(daemon)[:2], _dashboard_watching(daemon), _launch_held(daemon)]
+    try:
+        started = time.monotonic()
+        daemon.stop()
+        assert not daemon.thread.is_alive() and time.monotonic() - started < STOPPED
+        assert daemon.errors == []
+    finally:
+        for conn, _ in opened:
+            conn.close()
+
+
+def _launch_call(daemon, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+    """One launch control, as the wrapper makes it: on a connection of its own."""
+    conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=10)
+    try:
+        headers = {"x-latet-token": daemon.token, "content-type": "application/json"}
+        conn.request(method, f"/_latet/engine/v1/launches{path}", None if body is None else json.dumps(body), headers)
+        answer = conn.getresponse()
+        return answer.status, json.loads(answer.read() or b"{}")
+    finally:
+        conn.close()
+
+
+def test_a_launchs_wrapper_that_asks_again_as_the_daemon_stops_finds_no_daemon_not_an_ended_launch(daemon, monkeypatch):
+    # The app looks at uvicorn's flag every tenth of a second, and so does uvicorn's loop, each on its own clock (two
+    # clocks that drift apart on a daemon that has run a while). Here uvicorn's loop looks half a second after the
+    # app: the hold must not end before uvicorn stops taking connections, since its wrapper asks again at once. Asked
+    # by a daemon going away, it was told that its launch had ended, and it never asked the next daemon for it.
+    on_tick, seen = daemon.server.on_tick, []
+
+    async def late(counter: int) -> bool:
+        if daemon.server.should_exit and not seen:
+            seen.append(time.monotonic())
+        if seen and time.monotonic() - seen[0] < 0.5:
+            return False  # uvicorn's loop has not seen the flag yet: it still takes connections
+        return await on_tick(counter)
+
+    monkeypatch.setattr(daemon.server, "on_tick", late)
+    status, opened = _launch_call(daemon, "POST", "", {"folder": str(daemon.project)})
+    assert status == 200
+    conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=10)
+    try:
+        conn.request(
+            "GET",
+            f"/_latet/engine/v1/launches/{opened['launch_id']}/hold?generation=0",
+            headers={"x-latet-token": daemon.token},
+        )
+        held = conn.getresponse()
+        assert held.status == 200 and json.loads(held.readline()) == {"held": True, "generation": 1}
+        daemon.server.should_exit = True
+        assert held.read() == b""  # the hold ended: its wrapper asks again at once, as `run_owned` does
+    finally:
+        conn.close()
+    asked = []
+    try:
+        status, fence = _launch_call(daemon, "GET", "/prepare")
+        asked.append(("prepare", status))
+        body = {"key": opened["key"], "launch_id": opened["launch_id"], "folder": str(daemon.project), **fence}
+        status, answer = _launch_call(daemon, "POST", "/recover", body)
+        asked.append(("recover", status, answer.get("error")))
+    except OSError:  # no one listens: the wrapper waits, and asks the daemon that starts next
+        asked.append("refused")
+    assert asked == ["refused"]
+    daemon.thread.join(10)
+    assert not daemon.thread.is_alive() and daemon.errors == []

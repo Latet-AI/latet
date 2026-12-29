@@ -614,6 +614,29 @@ async def test_an_incomplete_reload_is_a_fixed_retryable_refusal_and_the_cli_say
     assert _refusal({"status": 503, "error": "x"}).startswith("it answered 503")
 
 
+def test_a_reload_refused_for_its_record_says_why_in_the_clis_own_words(computer, monkeypatch):
+    """`latet reload`, and a command that saves config.yaml then reloads, while config.reviewed.json is held: the
+    daemon's 503 with ``settings_unrecorded`` is said in words of the CLI's own, never the answer's, naming the file
+    and what to do; the command's config.yaml stays saved, for the reload once the file is free."""
+    from latet.cli import admin
+    from latet.cli.main import app
+
+    save_config(Config(identity=IdentityConfig(enabled=False)))
+    refused = {"error": "words of another program", "status": 503, "reason": "settings_unrecorded"}
+    monkeypatch.setattr(admin, "_admin", lambda *args, **kwargs: dict(refused))
+    for args in (["reload"], ["config", "add", "terms", "{value: Mercury Labs}"]):
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == 1, (args, result.output)
+        said = " ".join(result.output.split())
+        assert said.endswith(
+            "The daemon did not reload: Latet could not write config.reviewed.json, where it keeps the settings you "
+            "approved (another program, such as an antivirus or OneDrive, may be holding it): nothing applied; reload "
+            "again in a moment."
+        ), said
+        assert "words of another program" not in said
+    assert [term.value for term in load_config().terms] == ["Mercury Labs"]
+
+
 async def test_a_change_that_cannot_lower_a_repository_applies_while_one_cannot_be_read(tmp_path, monkeypatch):
     """Only a change that could lower protection in a repository waits on its being read: a term added, which adds
     protection everywhere and is laid over no repository's own settings, applies as before."""

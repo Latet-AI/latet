@@ -176,12 +176,17 @@ local et sur internet passent toujours par Latet.
   ci-dessous.
 - **L'API Mantle d'Amazon Bedrock** (`CLAUDE_CODE_USE_MANTLE`) : Latet ne la lit pas. Utilisez
   l'API Invoke de Bedrock (`CLAUDE_CODE_USE_BEDROCK`) ou la passerelle de votre entreprise.
-- **Amazon Bedrock via un point de terminaison VPC** (un `ANTHROPIC_BEDROCK_BASE_URL` sur
-  `vpce-….vpce.amazonaws.com`) : non pris en charge. Latet devrait signer pour ce point de
-  terminaison, et Amazon refuse une signature faite pour l'adresse de Latet. Latet le dit et ne lance pas
-  Claude Code : utilisez l'adresse publique de Bedrock, ou la passerelle de votre entreprise. Avec une clé
-  d'API Bedrock (`AWS_BEARER_TOKEN_BEDROCK`), rien n'a à être signé, et le point de terminaison est une
-  destination comme toute adresse d'entreprise.
+- **Amazon Bedrock via un point de terminaison VPC** (un `ANTHROPIC_BEDROCK_BASE_URL` sur un point
+  de terminaison de n'importe quel service d'Amazon Bedrock : le runtime,
+  `vpce-….bedrock-runtime.<region>.vpce.amazonaws.com`, ou un autre comme `bedrock`,
+  `bedrock-agent-runtime` ou `bedrock-mantle`, zonaux et FIPS compris) : non pris en charge. Latet
+  devrait signer pour ce point de terminaison, et Amazon refuse une signature faite pour l'adresse
+  de Latet. Latet le dit et ne lance pas Claude Code : utilisez l'adresse publique de Bedrock, ou la
+  passerelle de votre entreprise. Avec une clé d'API Bedrock (`AWS_BEARER_TOKEN_BEDROCK`), rien n'a
+  à être signé, et le point de terminaison est une destination comme toute adresse d'entreprise. Un
+  point de terminaison VPC d'un autre service, comme PrivateLink vers la passerelle de votre
+  entreprise ou le point de terminaison d'une API privée d'API Gateway, n'est pas Bedrock : c'est
+  une destination comme toute adresse d'entreprise.
 - **L'adresse FIPS d'Amazon Bedrock** (un `ANTHROPIC_BEDROCK_BASE_URL` sur
   `bedrock-runtime-fips.us-east-1.amazonaws.com`) : non prise en charge. Latet ne peut envoyer qu'à
   l'adresse standard, qui n'est pas un point de terminaison FIPS : il le dit donc et ne lance pas Claude

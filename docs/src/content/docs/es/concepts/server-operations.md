@@ -341,8 +341,15 @@ El límite predeterminado del cuerpo de una petición es de 32 MiB. `requests_in
 vale 16 por identidad en una instancia, con cuotas separadas para las peticiones a destinos,
 al panel, al bridge y a la API para aplicaciones. Las esperas largas y los flujos tienen sus propios límites. Un
 rechazo por capacidad exige revisar carga y límites, no desactivar la protección.
-Al apagarse, una instancia tiene 30 segundos para terminar; los flujos largos pueden
-cortarse, así que los clientes deben gestionar la desconexión.
+Una instancia que se detiene deja primero de aceptar conexiones nuevas y luego termina en el acto
+lo que sigue abierto mientras sigue su cliente: el flujo de un panel, la espera de tu decisión en
+el Revisor en directo, las conexiones que un agente iniciado a través de Latet mantiene abiertas.
+Cada cliente se vuelve a conectar, a través del equilibrador de carga, a otra instancia, que
+retoma la clave de lanzamiento del agente y su sesión AWS. Una respuesta de un modelo en curso
+tiene 30 segundos para terminar y después se corta, así que los clientes deben seguir gestionando
+la desconexión. Sin otra instancia, un agente conserva su clave de lanzamiento solo si una
+instancia vuelve a atenderlo en los 40 segundos siguientes a la parada; después, sus peticiones se
+rechazan hasta que se vuelve a iniciar.
 
 Una instancia hace la mayor parte de su trabajo en un solo núcleo del procesador. Una máquina con más
 núcleos sirve más con varios workers en Linux ([más abajo](#varias-instancias-en-una-máquina)), y un
@@ -558,7 +565,8 @@ latet server migrate --check
 ```
 
 - **Las tablas no cambian:** sustituye las instancias una a una detrás del equilibrador de carga. Una
-  instancia detenida termina sus peticiones en 30 segundos como máximo.
+  instancia detenida da 30 segundos para terminar a una respuesta de un modelo en curso, y sus
+  agentes y paneles siguen con las demás instancias.
 - **Las tablas cambian:** detén todas las instancias, ejecuta `latet server migrate` una vez con la nueva
   versión y luego arranca las instancias con ella. `latet server migrate` se niega mientras una
   instancia está viva (una de la 0.10 durante 30 segundos después de detenerse), y una instancia no
@@ -738,8 +746,9 @@ núcleo que la máquina da al servidor.
   `net.ipv4.tcp_migrate_req = 1` en un archivo bajo `/etc/sysctl.d/` y cárgalo con
   `sysctl --system`. No está activado de forma predeterminada: en un kernel más antiguo, Docker se
   niega a arrancar un contenedor que lo define.
-- **Parada:** una señal de parada llega a cada worker, y cada uno tiene 30 segundos para terminar el
-  trabajo en curso, como una instancia sola.
+- **Parada:** una señal de parada llega a cada worker, y cada uno se detiene como una instancia sola:
+  lo que sigue abierto mientras sigue su cliente termina en el acto, y una respuesta de un modelo en
+  curso tiene 30 segundos para terminar.
 - **Windows:** varios workers necesitan Linux o la imagen del contenedor. En Windows `latet server run`
   rechaza más de uno: allí un socket sirve a un solo proceso, y el único bucle de eventos que podría
   compartirlo detiene un worker a partir de 512 conexiones. Arranca una instancia en cada máquina Windows

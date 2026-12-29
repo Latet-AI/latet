@@ -18,7 +18,7 @@ It opens the tutorial in your browser, on the menu of chapters, and runs until y
 terminal says where it is:
 
 ```text
-Tutorial at http://127.0.0.1:52817 — Ctrl+C ends it
+Tutorial at http://127.0.0.1:52817 (Ctrl+C ends it)
 ```
 
 | Command | What it does |

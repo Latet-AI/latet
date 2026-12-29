@@ -317,6 +317,18 @@ parole del controllo finale, e nessuna approvazione può farlo passare. Per far 
 volta controllate, come prima della 0.16.0, imposta `unknown_members: check`, una modifica che attende
 la tua approvazione.
 
+### Una modifica viene rifiutata: config.reviewed.json non si può scrivere
+
+Latet tiene le impostazioni che hai approvato per ultime in `config.reviewed.json`, nella sua
+cartella dei dati, e lo scrive prima che una modifica venga applicata. Quando un altro programma
+tiene aperto il file (un antivirus che lo controlla, OneDrive che sincronizza la cartella), Latet
+riprova per circa due secondi; se il file è ancora in uso, la modifica non viene applicata. La
+dashboard e il comando te lo dicono, e una modifica che hai approvato continua ad attenderti. Un
+comando che modifica `config.yaml`, come `latet rules add`, ha già salvato lì la modifica:
+`latet reload` la applica quando `config.reviewed.json` è di nuovo libero. Riprova tra poco; se
+succede ogni volta, aggiungi la cartella dei dati di Latet alle esclusioni del programma che tiene
+aperto il file.
+
 ### La modalità auto dice che il suo revisore è temporaneamente non disponibile
 
 In modalità auto, Claude Code chiede a un modello revisore se ogni azione è sicura. Quando Latet
@@ -583,6 +595,8 @@ consente. Usa uno di questi nell'URL di base.
   con `latet codex`, che gli passa l'indirizzo in `OPENAI_BASE_URL`, l'unico che legge. Con un
   provider suo (Azure, il gateway della tua azienda), `latet codex` non lo avvia, e dice di
   aggiornare Codex.
+- Se Latet dice che `codex --version` non ha dato alcuna versione, controlla che il comando ne
+  stampi una: finché non lo fa, Latet tratta Codex come se potesse essere precedente alla 0.115.
 - Esegui `latet agents status`: Codex dovrebbe mostrare `applied`, e il suo percorso.
 - Se hai cambiato modo di accesso, da ChatGPT a una chiave API o viceversa, o hai aggiunto un
   provider, esegui di nuovo `latet agents apply codex`.

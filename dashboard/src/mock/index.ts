@@ -341,7 +341,7 @@ function route(method: Method, path: string, body: unknown): unknown {
 
   if (method === 'GET' && p === '/me') {
     const me: Me = {
-      version: '0.19.6',
+      version: '0.19.7',
       profile: config.profile,
       port: 5283,
       data_dir: 'C:\\Users\\dhayes\\AppData\\Local\\latet',
@@ -591,8 +591,18 @@ function route(method: Method, path: string, body: unknown): unknown {
     if (!SERVER) return json(integrations)
     // On a Latet server: no agent (they run on the person's computers), the destinations set for everyone marked.
     const shared = new Set(MOCK_SHARED_DESTINATIONS.map((d) => d.name))
+    const detail = `masking for ${MOCK_SERVER.identity.name} at ${MOCK_SERVER.url}`
+    const params = { who: MOCK_SERVER.identity.name, url: MOCK_SERVER.url }
     return json({
-      checks: [{ status: 'ok', title: 'Server', detail: `masking for ${MOCK_SERVER.identity.name} at ${MOCK_SERVER.url}` }],
+      checks: [
+        {
+          status: 'ok',
+          title: 'Server',
+          detail,
+          title_coded: { code: 'check-server', params: {}, text: 'Server' },
+          detail_coded: { code: 'server-masking-for', params, text: detail },
+        },
+      ],
       agents: [],
       destinations: (integrations.destinations ?? []).map((d) => ({ ...d, shared: shared.has(d.name) })),
     })

@@ -2097,6 +2097,9 @@ class Spaces:
 
     async def _started(self, built: _Built) -> Space:
         """The built runtime's app, its lifespan entered, and the space."""
+        # Its long answers end when this instance's stop begins, as a daemon's do (``latet.gateway.stopping``): the
+        # instance's event, which its lifespan makes and watches (``app.watch_stopping``); None outside it.
+        built.runtime.gateway.stopping = self.server.stopping
         app = create_app(built.runtime.gateway)
         stack = contextlib.AsyncExitStack()
         try:

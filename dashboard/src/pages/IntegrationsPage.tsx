@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../api/client'
-import type { AgentIntegration, CheckStatus, DestinationUse } from '../api/types'
+import type { AgentIntegration, AgentRoute, Check, CheckStatus, DestinationUse } from '../api/types'
 import { ApprovedPartsSection } from '../components/ApprovedParts'
 import { DocsSectionLink } from '../components/DocsLinks'
 import { Icon, StatusGlyph } from '../components/Icon'
@@ -9,6 +9,7 @@ import { RequestExceptionsSection } from '../components/RequestExceptions'
 import { useToast } from '../components/Toast'
 import { CommandLine, EmptyState, ErrorState, errorText, InlineCodeText, Loading, PageHeader } from '../components/ui'
 import { tk } from '../i18n'
+import { agentNotes, messageWords, noteWords } from '../lib/agentNotes'
 import { CMD_DOCTOR, CMD_GLOBAL_INSTALL, fixCommand } from '../lib/commands'
 import { pendingKey } from '../lib/deployment'
 import { extractCommands } from '../lib/inlineCode'
@@ -78,32 +79,9 @@ export function IntegrationsPage() {
           </div>
         ) : (
           <ul className="panel divide-y divide-line">
-            {sorted.map((check, i) => {
-              const commands = extractCommands(check.detail)
-              return (
-                <li key={`${check.title}:${i}`} className="flex items-start gap-3 px-4 py-3">
-                  <span className="mt-0.5">
-                    <StatusGlyph status={check.status} label={t(CHECK_LABEL[check.status])} />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-ui font-medium text-ink">{check.title}</p>
-                    {check.detail && (
-                      <p className="mt-0.5 text-ui text-ink-2">
-                        <InlineCodeText text={check.detail} />
-                      </p>
-                    )}
-                    {check.status !== 'ok' && commands.length > 0 && (
-                      <div className="mt-2 grid max-w-[520px] gap-1.5">
-                        <p className="text-meta text-ink-3">{t('integrations.fixWith')}</p>
-                        {commands.map((command) => (
-                          <CommandLine key={command} command={command} />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </li>
-              )
-            })}
+            {sorted.map((check, i) => (
+              <HealthCheck key={`${check.title}:${i}`} check={check} />
+            ))}
           </ul>
         )}
       </section>
@@ -144,9 +122,6 @@ export function IntegrationsPage() {
                 <tbody>
                   {agents.map((agent) => {
                     const status = agentStatus(agent)
-                    const fix = fixCommand(agent)
-                    const notes = [...agent.notes, ...(agent.route?.notes ?? [])]
-                    const noteCommands = notes.flatMap(extractCommands)
                     return (
                       <tr key={agent.id}>
                         <td className="font-medium whitespace-nowrap text-ink">{agent.name}</td>
@@ -159,44 +134,10 @@ export function IntegrationsPage() {
                           </span>
                         </td>
                         <td className="min-w-[220px] text-ui">
-                          {agent.route?.problem ? (
-                            <span className="inline-flex items-start gap-1.5 text-ink">
-                              <StatusGlyph status="warn" size={14} />
-                              <span>
-                                {t('integrations.agents.routeProblem')} <InlineCodeText text={agent.route.problem} />
-                              </span>
-                            </span>
-                          ) : agent.route?.summary ? (
-                            <span className="text-ink-2">
-                              <InlineCodeText text={agent.route.summary} />
-                            </span>
-                          ) : (
-                            <span className="text-ink-3">{t('common.none')}</span>
-                          )}
+                          <RouteCell route={agent.route} />
                         </td>
                         <td className="min-w-[280px]">
-                          {notes.length === 0 && !fix ? (
-                            <span className="text-ink-3">{t('common.none')}</span>
-                          ) : (
-                            <div className="space-y-2">
-                              {notes.map((note, i) => (
-                                <p key={i} className="text-ui text-ink-2">
-                                  <InlineCodeText text={note} />
-                                </p>
-                              ))}
-                              {fix && (
-                                <div className="max-w-[420px] space-y-1">
-                                  <p className="text-meta text-ink-3">{t('integrations.agents.fix')}</p>
-                                  <CommandLine command={fix} />
-                                </div>
-                              )}
-                              {noteCommands.map((command) => (
-                                <div key={command} className="max-w-[420px]">
-                                  <CommandLine command={command} />
-                                </div>
-                              ))}
-                            </div>
-                          )}
+                          <AgentNotes agent={agent} />
                         </td>
                       </tr>
                     )
@@ -224,6 +165,93 @@ export function IntegrationsPage() {
           </>
         )}
       </section>
+    </div>
+  )
+}
+
+/** A health check, its title and detail in the reader's language (the daemon's English for one the page cannot word),
+ * and, when it is not passed, each command its detail names, to copy. */
+export function HealthCheck({ check }: { check: Check }) {
+  const { t } = useTranslation()
+  const title = messageWords(t, check.title, check.title_coded)
+  const detail = check.detail ? messageWords(t, check.detail, check.detail_coded) : ''
+  const commands = extractCommands(detail)
+  return (
+    <li className="flex items-start gap-3 px-4 py-3">
+      <span className="mt-0.5">
+        <StatusGlyph status={check.status} label={t(CHECK_LABEL[check.status])} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-ui font-medium text-ink">{title}</p>
+        {detail && (
+          <p className="mt-0.5 text-ui text-ink-2">
+            <InlineCodeText text={detail} />
+          </p>
+        )}
+        {check.status !== 'ok' && commands.length > 0 && (
+          <div className="mt-2 grid max-w-[520px] gap-1.5">
+            <p className="text-meta text-ink-3">{t('integrations.fixWith')}</p>
+            {commands.map((command) => (
+              <CommandLine key={command} command={command} />
+            ))}
+          </div>
+        )}
+      </div>
+    </li>
+  )
+}
+
+/** Where an agent's requests go, or why Latet cannot go in front of it, in the reader's language (the daemon's English
+ * for what the page cannot word). */
+export function RouteCell({ route }: { route: AgentRoute | null | undefined }) {
+  const { t } = useTranslation()
+  if (route?.problem) {
+    return (
+      <span className="inline-flex items-start gap-1.5 text-ink">
+        <StatusGlyph status="warn" size={14} />
+        <span>
+          {t('integrations.agents.routeProblem')}{' '}
+          <InlineCodeText text={messageWords(t, route.problem, route.problem_coded)} />
+        </span>
+      </span>
+    )
+  }
+  if (route?.summary) {
+    return (
+      <span className="text-ink-2">
+        <InlineCodeText text={messageWords(t, route.summary, route.summary_coded)} />
+      </span>
+    )
+  }
+  return <span className="text-ink-3">{t('common.none')}</span>
+}
+
+/** An agent's notes and its route's, in the reader's language (the daemon's English for one the page cannot word), the
+ * command that routes it through Latet when it does not go through Latet, and each command the notes name, once. */
+export function AgentNotes({ agent }: { agent: AgentIntegration }) {
+  const { t } = useTranslation()
+  const fix = fixCommand(agent)
+  const notes = agentNotes(agent).map((note) => noteWords(t, note))
+  const commands = [...new Set(notes.flatMap(extractCommands))].filter((command) => command !== fix)
+  if (notes.length === 0 && !fix) return <span className="text-ink-3">{t('common.none')}</span>
+  return (
+    <div className="space-y-2">
+      {notes.map((note, i) => (
+        <p key={i} className="text-ui text-ink-2">
+          <InlineCodeText text={note} />
+        </p>
+      ))}
+      {fix && (
+        <div className="max-w-[420px] space-y-1">
+          <p className="text-meta text-ink-3">{t('integrations.agents.fix')}</p>
+          <CommandLine command={fix} />
+        </div>
+      )}
+      {commands.map((command) => (
+        <div key={command} className="max-w-[420px]">
+          <CommandLine command={command} />
+        </div>
+      ))}
     </div>
   )
 }

@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -588,6 +589,56 @@ def test_an_aws_session_is_held_over_https_at_the_spaces_address(space):
     space.space_answers["_latet/engine/v1/aws-sessions/" + "0" * 32 + "/hold"] = Response(b"x", status_code=200)
     assert wrappers.hold_aws_session("0" * 32) is not None
     assert ("GET", f"_latet/engine/v1/aws-sessions/{'0' * 32}/hold") in space.calls
+    wrappers.drop_aws_session("0" * 32)  # its hold is not opened again
+
+
+HOLD = f"_latet/engine/v1/aws-sessions/{'0' * 32}/hold"
+
+
+def _holds_asked(space, at_least: int) -> int:
+    deadline = time.monotonic() + 10
+    while space.calls.count(("GET", HOLD)) < at_least and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return space.calls.count(("GET", HOLD))
+
+
+def test_a_hold_that_ends_is_opened_again_until_its_session_is_gone(space, monkeypatch):
+    # The review's M1: a server's instance that stops ends the hold and keeps the session, for the instance the agent
+    # reaches next. Not opened again, the session was held by nothing: an agent idle for an hour lost it on every
+    # instance, and a wrapper killed after the stop left it there for an hour.
+    monkeypatch.setattr(wrappers, "AWS_HOLD_AGAIN", 0.01)
+    space.space_answers[HOLD] = Response(b"\n", status_code=200)  # held, then ended: its instance stops
+    thread = wrappers.hold_aws_session("0" * 32)
+    assert thread is not None
+    assert _holds_asked(space, 3) >= 3  # opened again, wherever the load balancer sends it
+    space.space_answers[HOLD] = JSONResponse({"error": "no such session"}, status_code=404)  # its credentials ended
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+
+
+def test_a_hold_is_not_opened_again_once_its_session_is_dropped(space, monkeypatch):
+    monkeypatch.setattr(wrappers, "AWS_HOLD_AGAIN", 0.01)
+    space.space_answers[HOLD] = Response(b"\n", status_code=200)
+    thread = wrappers.hold_aws_session("0" * 32)
+    assert thread is not None and _holds_asked(space, 2) >= 2
+    wrappers.drop_aws_session("0" * 32)  # `latet claude` ends
+    thread.join(timeout=10)
+    assert not thread.is_alive() and ("DELETE", f"_latet/engine/v1/aws-sessions/{'0' * 32}") in space.calls
+
+
+def test_a_hold_a_busy_server_does_not_take_is_asked_again_then_given_up(space, monkeypatch):
+    monkeypatch.setattr(wrappers, "AWS_HOLD_AGAIN", 0.01)
+    monkeypatch.setattr(wrappers, "AWS_HOLD_MOST", 0.02)
+    monkeypatch.setattr(wrappers, "AWS_HOLD_FAILING", 0.5)
+    space.space_answers[HOLD] = Response(b"\n", status_code=200)
+    thread = wrappers.hold_aws_session("0" * 32)
+    assert thread is not None and _holds_asked(space, 2) >= 2
+    # A load balancer's, between the instance that stopped and the one started again.
+    space.space_answers[HOLD] = JSONResponse({"error": "no instance"}, status_code=503)
+    asked = space.calls.count(("GET", HOLD))
+    thread.join(timeout=10)
+    assert not thread.is_alive()  # past AWS_HOLD_FAILING of answers that do not hold it
+    assert space.calls.count(("GET", HOLD)) >= asked + 3  # each asked again
 
 
 @pytest.mark.parametrize("session", ["a b", "x\r\nHost: evil", "0" * 32])

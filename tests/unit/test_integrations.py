@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import tomllib
 from pathlib import Path
@@ -121,6 +122,43 @@ def test_opencodes_chatgpt_sign_in_is_said_to_be_on_the_roadmap_not_in_a_version
     monkeypatch.setattr(agents, "_opencode_desktop", lambda: None)
     [note] = [note for note in OpenCode().detect().notes if "ChatGPT" in note]
     assert note == "API-key providers only: OpenCode's ChatGPT sign-in plugin cannot be routed (on the roadmap)."
+
+
+def _coded(notes: list[str]) -> list[tuple[str, str | None, dict | None]]:
+    return [(str(note), getattr(note, "code", None), getattr(note, "params", None)) for note in notes]
+
+
+def test_opencode_s_notes_have_their_codes_for_the_dashboard_and_the_same_english(isolated, monkeypatch):
+    """The dashboard words each note in the reader's language from its code and parameters, the commands among them as
+    they are; the command line says the same English as before."""
+    app = isolated / "OpenCode.exe"
+    app.write_bytes(b"")
+    monkeypatch.setattr(agents.shutil, "which", lambda name: None)
+    monkeypatch.setattr(agents, "_opencode_desktop", lambda: app)
+    assert _coded(OpenCode().detect().notes) == [
+        (
+            "OpenCode Desktop reads this configuration: `latet agents apply opencode` routes it once the app is "
+            "restarted; `latet opencode` starts the command-line OpenCode only.",
+            "opencode-desktop",
+            {"apply": "latet agents apply opencode", "start": "latet opencode"},
+        ),
+        (
+            "API-key providers only: OpenCode's ChatGPT sign-in plugin cannot be routed (on the roadmap).",
+            "opencode-api-keys-only",
+            {},
+        ),
+    ]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Codex Desktop is looked for on Windows alone")
+def test_codex_desktop_s_note_has_its_code_for_the_dashboard_and_the_same_english(isolated, monkeypatch):
+    (isolated / "local" / "OpenAI" / "Codex").mkdir(parents=True)
+    monkeypatch.setenv("LOCALAPPDATA", str(isolated / "local"))
+    monkeypatch.setattr(agents.shutil, "which", lambda name: f"C:/bin/{name}.cmd" if name == "codex" else None)
+    monkeypatch.setattr(agents, "_version", lambda exe: "codex-cli 0.161.0")
+    assert _coded(Codex().detect().notes) == [
+        ("Codex Desktop found: it reads the same config.toml.", "codex-desktop", {})
+    ]
 
 
 @pytest.mark.e2e

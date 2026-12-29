@@ -12,6 +12,76 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.19.7 (2026-12-29)
+
+Latet 0.19.7 fixes a re-apply that undid Claude Code for an address Latet refuses, a change applied
+although Latet could not record it as approved, VPC endpoints of other services refused as Bedrock,
+a Codex whose version cannot be read taken for a recent one, and the daemon and a server's instance
+slow to stop while agents are connected. The agents' notes, where their requests go and the health
+checks on Protected agents are now in the dashboard's language.
+
+- **A re-apply no longer undoes Claude Code for an address Latet refuses.** Where you had changed
+  the address in Claude Code's `settings.json` by hand since Latet wrote its own,
+  `latet agents apply claude` and `latet upgrade` checked the address Latet had replaced, not
+  yours. With one Latet refuses (plain `http` to a server on the internet), they uninstalled the
+  plugin, then said that Claude Code was left as it was, while its requests went straight to that
+  address. They now refuse before undoing anything, and an address of yours that Latet accepts is
+  no longer refused because of the one it replaced.
+- **A change Latet cannot record as approved no longer applies.** When `config.reviewed.json`
+  could not be written (held by another program, such as an antivirus or OneDrive), Latet only
+  said so in its log and weighed the next change against the older record: undoing what you had
+  just approved applied without asking, and so did a `config.yaml` put back while Latet was off.
+  Latet now writes the record first and tries again for about two seconds; when the file stays
+  held, nothing applies, the dashboard and the command say why, and a change you approve keeps
+  waiting for you.
+- **Only a VPC endpoint of an Amazon Bedrock service is refused as Bedrock.** With your AWS login,
+  an `ANTHROPIC_BEDROCK_BASE_URL` on any VPC endpoint (`….vpce.amazonaws.com`) was refused as
+  Amazon Bedrock through a VPC endpoint, and Latet did not start Claude Code, also for PrivateLink
+  to your company's gateway or a private API Gateway endpoint. Now only the endpoints of Bedrock's
+  services are refused (its runtime, `vpce-….bedrock-runtime.<region>.vpce.amazonaws.com`, and the
+  others such as `bedrock-agent-runtime`, zonal and FIPS ones included); an endpoint of another
+  service is a destination like any company address ([company
+  endpoints](../agents/company-endpoints/#where-latet-cannot-go-in-front)).
+- **A Codex whose version cannot be read is no longer taken for a recent one.** When
+  `codex --version` failed or did not answer in time, Latet treated Codex as 0.115 or later. On an
+  older Codex, `latet codex` then gave the address only in an option such a Codex ignores, so its
+  requests went round Latet, and `latet agents apply codex` wrote into `config.toml` an address it
+  never reads. `latet codex` now also hands it the address in `OPENAI_BASE_URL`, the only one an
+  older Codex reads, and does not start it with a provider of its own; `latet agents apply codex`
+  and `latet global-install` leave it as it is, and they and `latet doctor` say to check that
+  `codex --version` works ([Codex](../agents/codex/)).
+- **The daemon stops at once while an agent or a dashboard is connected.** With an agent started
+  through Latet (such as `latet claude`) running, a dashboard open, or Claude Code waiting for your
+  decision in the Live Reviewer, stopping the daemon (`latet stop`, for one) waited three seconds
+  for these connections, which stay open as long as they last, then cut them and wrote two errors
+  into its log, one with a traceback ("Exception in ASGI application"). They now end as soon as the
+  daemon takes no new connection, the wait for your decision answered as still pending: the daemon
+  stops at once and logs no error, and agents and dashboards connect again to the daemon that
+  starts next, as before. An answer from a model still under way is given three seconds to finish,
+  as before, and one that takes longer is still cut with those two errors.
+- **A Latet server's instance stops at once while agents or dashboards are connected.** Stopping an
+  instance (to replace it in an upgrade, for one) waited its 30 seconds for the dashboards' streams
+  and for the connections that agents started through Latet keep open, then cut them, with errors
+  and tracebacks in its log. An agent cut that way had its launch key ended on every instance, so
+  each of its requests was refused until it was started again, and `latet claude` lost the AWS
+  session it had handed over. These connections, and Claude Code's wait for your decision in the
+  Live Reviewer, now end as soon as the instance takes no new connection, and their clients connect
+  again through the load balancer to another instance, which takes over the agent's launch key and
+  its AWS session, held there again by `latet claude` so that it still ends with it. A text you
+  approve just as the instance stops now reaches Claude Code through the next instance; it could be
+  lost before, and Claude Code withheld it. An answer from a model still under way is given 30
+  seconds to finish, as before ([Server
+  operations](../concepts/server-operations/#upgrading-and-adding-instances)).
+- **The agents' notes, where their requests go and the health checks on Protected agents are in
+  the dashboard's language.** The notes beside each agent (an older Codex, Codex Desktop or
+  OpenCode Desktop found, an address on this computer that Latet leaves alone, and the others),
+  where each agent's requests go or why Latet cannot go in front of it, and the health checks
+  above the table were in English whatever language the dashboard was set to. They are now in its
+  language, the commands they name as they are and still offered to copy, each once; the command
+  that updates an older Codex and the one that adds an address on this computer as a destination
+  are now offered to copy too. `latet doctor` and `latet agents status` say them in English, as
+  before.
+
 ## 0.19.6 (2026-12-27)
 
 Latet 0.19.6 fixes an import refused whole: a field rule that would lower protection is now left out

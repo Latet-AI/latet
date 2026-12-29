@@ -1,6 +1,8 @@
 """The settings through their store: a change is weighed, applied, saved and approved there, the settings approved
 last are read from it (and count as none when they cannot be read), and a reload reads config.yaml through it."""
 
+import copy
+import errno
 import json
 import logging
 import os
@@ -11,6 +13,7 @@ from dataclasses import replace
 import pytest
 from starlette.testclient import TestClient
 
+from latet import runtime as runtime_module
 from latet.config import Config, IdentityConfig, Profile, ProjectEntry, TermConfig, load_config, save_config
 from latet.edition import Community
 from latet.engine.types import SlotKind
@@ -19,7 +22,14 @@ from latet.projects import SeenRepositories
 from latet.runtime import REVIEWED_FILE, make_runtime
 from latet.state import LocalSettings, local_backends
 from latet.state import local as local_module
-from latet.state.local import REPOSITORIES_BYTES, REPOSITORIES_FILE, REPOSITORIES_KEPT, LocalRepositories
+from latet.state.local import (
+    REPOSITORIES_BYTES,
+    REPOSITORIES_FILE,
+    REPOSITORIES_KEPT,
+    UNRECORDED_SETTINGS,
+    LocalRepositories,
+    SettingsUnrecorded,
+)
 
 from ...conftest import ROOT_KEY
 from .conftest import _live_runtime
@@ -219,8 +229,205 @@ def test_a_change_is_weighed_applied_saved_and_approved_through_the_settings(rec
     rt, settings = recorded
     settings.since()
     rt.update_config(lambda current: current.model_copy(update={"profile": Profile.MAX}))
-    assert settings.since() == ["prepare strict", "prepare", "save", "save_reviewed"]
+    assert settings.since() == ["prepare strict", "prepare", "save_reviewed", "save"]  # recorded as approved first
     assert load_config(rt.config_file).profile == Profile.MAX and rt.reviewed().profile == Profile.MAX
+
+
+def _max(current):
+    return current.model_copy(update={"profile": Profile.MAX})
+
+
+def _hold_the_record(monkeypatch, settings, *, refusals=None, error=lambda: PermissionError("held by another program")):
+    """config.reviewed.json held by another program (an antivirus, OneDrive), whose write Windows refuses: every try
+    refused with ``error``, or the first ``refusals`` only and the next written. The tries, each the settings it was
+    given. The waits between tries are made none, for speed."""
+    tries, write = [], settings.inner.save_reviewed
+
+    def held(config):
+        tries.append(config)
+        if refusals is None or len(tries) <= refusals:
+            raise error()
+        write(config)
+
+    monkeypatch.setattr(settings.inner, "save_reviewed", held)
+    monkeypatch.setattr(runtime_module, "_RECORD_RETRIES", (0.0, 0.0))
+    return tries
+
+
+def test_the_record_waits_between_tries_as_the_design_says():
+    assert runtime_module._RECORD_RETRIES == (0.05, 0.1, 0.2, 0.4, 0.8)  # about two seconds, doubling from 50 ms
+
+
+def test_a_refusal_for_the_record_keeps_its_words_when_copied():
+    assert str(copy.copy(SettingsUnrecorded())) == UNRECORDED_SETTINGS
+
+
+def test_a_change_whose_record_is_held_does_not_apply(recorded, monkeypatch, caplog):
+    """config.reviewed.json held by another program as you save: nothing changes, neither the settings in force nor
+    config.yaml, so that a restart never weighs config.yaml against a record behind the settings in force. The log
+    names the file, so that its words lead to the troubleshooting page."""
+    rt, settings = recorded
+    before, version = rt.config, rt.built.engine.rules_version
+    tries = _hold_the_record(monkeypatch, settings)
+    settings.since()
+    with pytest.raises(SettingsUnrecorded) as raised:
+        rt.update_config(_max)
+    assert str(raised.value) == UNRECORDED_SETTINGS and isinstance(raised.value.__cause__, PermissionError)
+    asked = settings.since()
+    assert len(tries) == len(runtime_module._RECORD_RETRIES) + 1 == asked.count("save_reviewed") == 3
+    assert "save" not in asked  # config.yaml never written
+    assert rt.config is before and rt.built.engine.rules_version == version  # nothing of it put in force
+    assert load_config(rt.config_file).profile == before.profile and rt.reviewed().profile == before.profile
+    said = [r.getMessage() for r in caplog.records if r.name == "latet.runtime" and r.levelno == logging.WARNING]
+    assert said == [
+        "config.reviewed.json could not be written, so the settings could not be recorded as approved: nothing "
+        "changed (PermissionError)"
+    ]
+
+
+def test_a_record_refused_for_another_reason_is_tried_once(recorded, monkeypatch):
+    """Only a file held by another program frees itself in a moment: a full disk refuses the change at once."""
+    rt, settings = recorded
+    before = rt.config
+    tries = _hold_the_record(monkeypatch, settings, error=lambda: OSError(errno.ENOSPC, "no room"))
+    with pytest.raises(SettingsUnrecorded) as raised:
+        rt.update_config(_max)
+    assert len(tries) == 1 and raised.value.__cause__.errno == errno.ENOSPC
+    assert rt.config is before
+
+
+def test_a_record_freed_within_the_retries_applies_the_change(recorded, monkeypatch):
+    rt, settings = recorded
+    tries = _hold_the_record(monkeypatch, settings, refusals=2)
+    settings.since()
+    rt.update_config(_max)
+    # Tried three times, written once: never again after config.yaml.
+    assert len(tries) == 3
+    assert settings.since() == ["prepare strict", "prepare", "save_reviewed", "save_reviewed", "save_reviewed", "save"]
+    assert rt.config.profile == Profile.MAX and load_config(rt.config_file).profile == Profile.MAX
+    assert rt.reviewed().profile == Profile.MAX
+
+
+def test_an_apply_that_saves_nothing_is_refused_too(recorded, monkeypatch):
+    """As a reload applies config.yaml, which holds them already: what runs is recorded as approved all the same."""
+    rt, settings = recorded
+    start = rt.config
+    _hold_the_record(monkeypatch, settings)
+    with pytest.raises(SettingsUnrecorded):
+        rt.update_config(_max, save=False)
+    assert rt.config is start and rt.reviewed() == start
+
+
+def test_held_back_settings_keep_what_you_approved_when_the_record_is_held(recorded, monkeypatch, caplog):
+    """A repository seen since the start whose latet.yaml the settings the daemon started on lower (``_held_back``):
+    what you approved runs again, recorded already, so a record held is only said; the settings the daemon started
+    on, which lower nothing now, are refused for their record, and nothing is raised out of the projects' callback."""
+    rt, settings = recorded
+    approved = rt.config
+    found = approved.model_copy(update={"terms": [TermConfig(value="Mercury Labs", type="CLIENT")]})
+    rt.apply_config(found, save=False)
+    rt.projects.before = approved
+    _hold_the_record(monkeypatch, settings)
+    rt._held_back()
+    assert rt.config == approved
+    said = [r.getMessage() for r in caplog.records if r.name == "latet.runtime" and r.levelno == logging.WARNING]
+    assert "the settings you approved run: the others could not be recorded as approved (SettingsUnrecorded)" in said
+    assert "Mercury" not in caplog.text
+
+
+def test_a_floor_applied_again_with_the_record_held_only_logs(recorded, monkeypatch, caplog):
+    """The settings in force applied again as a new floor is heard (``floor_changed``, from the edition's watcher): the
+    record holds them already, so a record held is said in the log, never raised."""
+    rt, settings = recorded
+    before = rt.config
+    _hold_the_record(monkeypatch, settings)
+    rt.floor_changed()
+    assert rt.config is before
+    said = [r.getMessage() for r in caplog.records if r.name == "latet.runtime" and r.levelno == logging.WARNING]
+    assert said == ["could not remember the settings in use: PermissionError"]
+
+
+@pytest.mark.parametrize("approved_before", [False, True], ids=["first-start", "start-over-the-record"])
+def test_a_start_while_the_record_is_held_runs_its_settings_and_only_logs(
+    tmp_path, monkeypatch, caplog, approved_before
+):
+    """The start records settings the record holds already, or the first ones, with nothing to weigh them against: a
+    record held as the daemon starts (OneDrive, an antivirus) is said in the log, tried once and never raised, and the
+    daemon runs its settings."""
+    save_config(Config(identity=IdentityConfig(enabled=False), history="metadata"), tmp_path / "config.yaml")
+    if approved_before:
+        _over_recording_settings(tmp_path)[0].close()
+    backends = local_backends(tmp_path / "data", tmp_path / "config.yaml", ROOT_KEY)
+    settings = RecordingSettings(backends.settings)
+    tries = _hold_the_record(monkeypatch, settings)
+    rt = make_runtime(data=tmp_path / "data", config_file=tmp_path / "config.yaml", root_key=ROOT_KEY,
+                      backends=replace(backends, settings=settings), edition=Community())  # fmt: skip
+    try:
+        assert rt.config.history == "metadata" and len(tries) == 1
+        said = [r.getMessage() for r in caplog.records if r.name == "latet.runtime" and r.levelno == logging.WARNING]
+        assert "could not remember the settings in use: PermissionError" in said
+    finally:
+        rt.close()
+
+
+# How a change refused for its record is answered, whatever made it (503, with ``Retry-After: 1``): the dashboard words
+# the reason in its reader's language, a command prints the words.
+UNRECORDED = {"error": UNRECORDED_SETTINGS, "reason": "settings_unrecorded"}
+
+
+def test_a_dashboard_save_while_the_record_is_held_is_refused_with_its_reason(recorded, monkeypatch):
+    """Nothing of the save is in force or in config.yaml, and the page is told why: the same save may be made again
+    in a moment."""
+    rt, settings = recorded
+    before = rt.config.retention_days
+    with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283", raise_server_exceptions=False) as client:
+        code = rt.gateway.dashboard.issue_code()
+        assert client.get(f"/_latet/ui/login?code={code}", follow_redirects=False).status_code == 303
+        _hold_the_record(monkeypatch, settings)
+        saved = client.put("/_latet/api/v1/config", json={"retention_days": 30}, headers={"x-latet-ui": "1"})
+    assert saved.status_code == 503 and saved.headers["retry-after"] == "1" and saved.json() == UNRECORDED
+    assert rt.config.retention_days == before == load_config(rt.config_file).retention_days
+
+
+def test_a_reload_whose_record_is_held_answers_its_reason(recorded, monkeypatch):
+    """`latet reload` after config.yaml was edited by hand: nothing of it applies, and the command is told why."""
+    rt, settings = recorded
+    before = rt.config
+    save_config(before.model_copy(update={"profile": Profile.MAX}), rt.config_file)  # it tightens: it would apply
+    _hold_the_record(monkeypatch, settings)
+    assert _reload(rt) == UNRECORDED and rt.config is before
+
+
+def test_an_approval_refused_for_its_record_waits_and_applies_once_it_can_be_written(recorded, monkeypatch):
+    """Approved while config.reviewed.json is held: nothing applies and the change still waits, so that you approve it
+    again once the file is free, and then it applies."""
+    rt, settings = recorded
+    change = rt.propose(rt.config.model_copy(update={"allow_values": ["Maria"]}), "command")
+    assert change is not None
+    decide, token = f"/_latet/admin/changes/{change.id}", {"x-latet-token": rt.gateway.bridge_token}
+    with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283", raise_server_exceptions=False) as client:
+        _hold_the_record(monkeypatch, settings)
+        refused = client.post(decide, json={"action": "approve"}, headers=token)
+        assert refused.status_code == 503 and refused.headers["retry-after"] == "1" and refused.json() == UNRECORDED
+        assert change.id in rt.mediator.approvals.changes and rt.config.allow_values == []
+        monkeypatch.undo()  # the file free again
+        approved = client.post(decide, json={"action": "approve"}, headers=token)
+    assert approved.json() == {"ok": True, "state": "approved"} and rt.config.allow_values == ["Maria"]
+    assert change.id not in rt.mediator.approvals.changes and rt.reviewed().allow_values == ["Maria"]
+
+
+def test_a_destination_added_while_the_record_is_held_answers_its_reason(recorded, monkeypatch):
+    """`latet claude` adds the destination its agent's settings name: the command is told why, never a server error,
+    and the destination is not in use."""
+    rt, settings = recorded
+    before = rt.config.upstreams
+    wanted = {"destinations": [{"url": "https://llm.acme.com", "agent": "claude"}]}
+    token = {"x-latet-token": rt.gateway.bridge_token}
+    with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283", raise_server_exceptions=False) as client:
+        _hold_the_record(monkeypatch, settings)
+        answer = client.post("/_latet/admin/destinations", json=wanted, headers=token)
+    assert answer.status_code == 503 and answer.headers["retry-after"] == "1" and answer.json() == UNRECORDED
+    assert rt.config.upstreams == before
 
 
 def test_a_reload_reads_config_yaml_through_the_settings(recorded):
@@ -845,3 +1052,30 @@ def test_destinations_added_while_a_change_waits_are_saved_through_the_settings(
     assert settings.since() == ["reviewed", "prepare strict", "prepare", "save_reviewed", "reviewed", "save"]
     saved = load_config(rt.config_file)  # config.yaml holds what waits for you, with the destination in it
     assert saved.allow_values == ["Maria"] and [d.name for d in saved.upstreams] == [name]
+
+
+def test_a_change_asked_again_with_destinations_waits_when_its_record_is_held(recorded, monkeypatch, caplog):
+    """A change waits that lowers nothing against the settings in force any more (a command made them hold what it
+    asks); an agent's wrapper adds a destination, which is recorded and in use, and the change, asked again with it,
+    would apply (``add_destinations``). Its record held, it does not: it still waits, and the names are answered."""
+    rt, settings = recorded
+    save_config(rt.config.model_copy(update={"allow_values": ["Maria"]}), rt.config_file)
+    assert not _reload(rt)["applied"]
+    [waiting] = rt.mediator.approvals.pending_changes()
+    rt.update_config(lambda current: current.model_copy(update={"allow_values": ["Maria"]}))
+    tries, write = [], settings.inner.save_reviewed
+
+    def held_after_the_destination(config):  # the destination's record written, then the file held
+        tries.append(config)
+        if len(tries) > 1:
+            raise PermissionError("held by another program")
+        write(config)
+
+    monkeypatch.setattr(settings.inner, "save_reviewed", held_after_the_destination)
+    monkeypatch.setattr(runtime_module, "_RECORD_RETRIES", (0.0, 0.0))
+    [name] = rt.add_destinations([("https://llm.acme.com", "claude")])
+    assert len(tries) == 1 + len(runtime_module._RECORD_RETRIES) + 1  # the destination's, then the change's tries
+    assert [change["id"] for change in rt.mediator.approvals.pending_changes()] == [waiting["id"]]
+    assert [d.name for d in rt.config.upstreams] == [name] and rt.reviewed() == rt.config
+    said = [r.getMessage() for r in caplog.records if r.name == "latet.runtime" and r.levelno == logging.WARNING]
+    assert any("SettingsUnrecorded" in line for line in said)

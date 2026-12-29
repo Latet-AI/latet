@@ -184,6 +184,7 @@ class _ProtectedHold:
         "_held",
         "_issuer",
         "_launch_id",
+        "_left",
         "_next_refresh",
         "_physical",
         "_stop",
@@ -204,6 +205,7 @@ class _ProtectedHold:
         self._stop, self._closed = asyncio.Event(), asyncio.Event()
         self._held: Completion | None = None
         self._next_refresh = 0.0
+        self._left = False  # ended by its instance's stop (``leave``): its launch stays live for another instance
 
     @property
     def generation(self) -> int:
@@ -255,6 +257,17 @@ class _ProtectedHold:
     def stop(self) -> None:
         self._stop.set()
 
+    def leave(self) -> None:
+        """Its instance stops while its client stays: the hold ends here, and its drain leaves the launch live in the
+        store, as an instance that ends without a word leaves it. Its wrapper asks again, reaches another instance
+        through the load balancer (or this one, started again), and recovers it there before its deadline; a launch
+        ended here was refused on every instance. A hold stopped already (its client left, its launch ended) ends its
+        launch as it would have, and a stop after this one (the client leaving as the answer ends, the instance's
+        launch controls stopping) does not end it."""
+        if not self._stop.is_set():
+            self._left = True
+        self._stop.set()
+
     async def _settled(self) -> OpenOutcome | None:
         while self._ticket.pending:
             try:
@@ -273,6 +286,9 @@ class _ProtectedHold:
         uncertain = outcome is not None and outcome.uncertain
         operation = prior.ticket if prior is not None else None
         if self._held is None and operation is None and not uncertain:
+            self._ticket.outcome = None
+            return
+        if self._left and operation is None and not uncertain:  # nothing in doubt: left live for the next instance
             self._ticket.outcome = None
             return
         generation = self.generation if self._held is not None and operation is None else None

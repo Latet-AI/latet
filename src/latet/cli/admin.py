@@ -174,6 +174,13 @@ def _reloaded() -> dict | None:
     return answer
 
 
+# A reload refused because config.reviewed.json could not be written (``settings_unrecorded``), in the CLI's own words.
+_UNRECORDED = (
+    "Latet could not write config.reviewed.json, where it keeps the settings you approved (another program, such as an "
+    "antivirus or OneDrive, may be holding it): nothing applied; reload again in a moment"
+)
+
+
 def _refusal(answer: dict) -> str:
     """Why the daemon refused a reload, as the CLI says it, which an agent that ran the command reads and sends on: the
     daemon's own words for settings it cannot read (400), which name places and never what the file holds; for any
@@ -190,6 +197,8 @@ def _refusal(answer: dict) -> str:
             "permission), and the change could lower their protection: nothing applied; reload again once they can "
             "be read"
         )
+    if status == 503 and answer.get("reason") == "settings_unrecorded":  # the CLI's own words, never the answer's
+        return _UNRECORDED
     if isinstance(status, int) and status >= 500:
         return f"it answered {status}: its daemon.log says where it failed"
     return f"it answered {status}" if isinstance(status, int) else "it answered with an error"

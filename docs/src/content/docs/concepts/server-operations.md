@@ -322,8 +322,14 @@ The default request body limit is 32 MiB. `requests_in_flight` defaults to 16 pe
 on an instance, with separate allowances for destination, dashboard, bridge and applications API
 requests.
 Long polls and streams have their own bounds. A capacity refusal is a reason to inspect
-load and limits, not to disable protection. Shutdown gives an instance 30 seconds to
-finish; long-running streams may be cut, so clients must handle disconnection.
+load and limits, not to disable protection. An instance that stops first takes no new
+connection, then ends at once what stays open as long as its client does: a dashboard's stream,
+the Live Reviewer's wait for your decision, the connections an agent started through Latet keeps
+open. Each client connects again, through the load balancer, to another instance, which takes
+over the agent's launch key and its AWS session. An answer from a model under way is given 30
+seconds to finish and is cut after that, so clients must still handle disconnection. With no other
+instance, an agent keeps its launch key only if an instance serves it again within 40 seconds of
+the stop; after that, its requests are refused until it is started again.
 
 An instance does most of its work on one processor core. A machine with more cores serves more
 through several workers on Linux ([below](#several-instances-on-one-machine)), and a server serves
@@ -517,7 +523,8 @@ latet server migrate --check
 ```
 
 - **The tables stay the same:** replace the instances one at a time behind the load balancer. A
-  stopped instance finishes its requests within 30 seconds.
+  stopped instance gives an answer from a model under way 30 seconds to finish, and its agents and
+  dashboards carry on with the other instances.
 - **The tables change:** stop every instance, run `latet server migrate` once with the new version,
   then start the instances with it. `latet server migrate` refuses while an instance is alive (one of
   0.10 for 30 seconds after it stops), and an instance does not start on tables of another version.
@@ -679,8 +686,9 @@ instances on N machines would, and the load balancer stays as it is. In the Comp
   entry of the server's services; for a host service, put `net.ipv4.tcp_migrate_req = 1` in a file
   under `/etc/sysctl.d/` and load it with `sysctl --system`. It is not set by default: on an older
   kernel, Docker refuses to start a container that sets it.
-- **Stopping:** a stop signal reaches every worker, and each has 30 seconds to finish what is under
-  way, as a single instance has.
+- **Stopping:** a stop signal reaches every worker, and each stops as a single instance does: what
+  stays open as long as its client does ends at once, and an answer from a model under way has 30
+  seconds to finish.
 - **Windows:** several workers need Linux or the container image. On Windows `latet server run`
   refuses more than one: a socket there serves one process, and the only event loop that could share
   it ends a worker past 512 connections. Run one instance on each Windows machine behind the load

@@ -32,7 +32,9 @@ seguridad. Después, reinicia Codex (o la aplicación Codex Desktop).
   así y explican por qué, ya que esa línea no lo pasaría por Latet. Hasta que lo actualices,
   `latet codex` le pasa a Codex la dirección en `OPENAI_BASE_URL`, la única variable que lee Codex, en
   lugar de la que defina tu shell. `latet codex` no inicia un Codex que tenga un proveedor propio
-  (consulta más abajo): ese Codex esquivaría Latet.
+  (consulta más abajo): ese Codex esquivaría Latet. Latet trata igual un Codex cuya versión no
+  puede leer (`codex --version` falla o no responde), ya que podría ser así de antiguo, y
+  `latet codex` le pasa además la opción que leen las versiones más recientes.
 - Si más adelante cambias entre el inicio de sesión con ChatGPT y una clave de API, vuelve a ejecutar
   `latet agents apply codex`, para que la dirección coincida.
 

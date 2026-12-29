@@ -840,8 +840,10 @@ class SettingsStore(Protocol):
         ...
 
     def save_reviewed(self, config: Config) -> None:
-        """Keep ``config`` as the settings approved last. Raises ``OSError`` when it cannot: the runtime says so in its
-        log and goes on with them."""
+        """Keep ``config`` as the settings approved last. Raises ``OSError`` when it cannot. On a computer it is written
+        before the change it records applies, and the change is refused (``SettingsUnrecorded``) when it cannot be.
+        For settings it holds already, applied again, and on a server for a space's settings once kept, the runtime says
+        so in its log and goes on with them."""
         ...
 
     def move_to_ask(self) -> bool:

@@ -16,6 +16,85 @@ Lo que viene después está en la [hoja de ruta](../roadmap/): un rechazo claro 
 las herramientas MCP enmascaradas antes de que Claude Code las lea, un instalador firmado para
 Windows, tus propios modelos de nombres, más agentes, y la documentación en más idiomas.
 
+## 0.19.7 (2026-12-29)
+
+Latet 0.19.7 corrige una nueva aplicación que deshacía Claude Code por una dirección que Latet
+rechaza, un cambio aplicado aunque Latet no podía registrarlo como aprobado, puntos de conexión de
+VPC de otros servicios rechazados como Bedrock, un Codex cuya versión no se puede leer tomado por
+uno reciente, y el daemon y una instancia de servidor lentos en detenerse con agentes conectados.
+Las notas sobre los agentes, adónde van sus peticiones y las comprobaciones en Agentes protegidos
+ahora están en el idioma del panel.
+
+- **Volver a aplicar Latet a Claude Code ya no lo deshace por una dirección que Latet rechaza.**
+  Si habías cambiado a mano la dirección en el `settings.json` de Claude Code después de que Latet
+  escribiera la suya, `latet agents apply claude` y `latet upgrade` comprobaban la dirección que
+  Latet había sustituido, no la tuya. Con una dirección que Latet rechaza (`http` simple hacia un
+  servidor en internet), desinstalaban el plugin y luego decían que Claude Code se había quedado
+  como estaba, mientras sus peticiones iban directamente a esa dirección. Ahora rechazan antes de
+  deshacer nada, y una dirección tuya que Latet acepta ya no se rechaza por la que había
+  sustituido.
+- **Un cambio que Latet no puede registrar como aprobado ya no se aplica.** Cuando
+  `config.reviewed.json` no se podía escribir (bloqueado por otro programa, como un antivirus o
+  OneDrive), Latet solo lo decía en su registro, y evaluaba el cambio siguiente respecto a la
+  versión anterior de ese archivo: deshacer lo que acababas de aprobar se aplicaba sin preguntar, y
+  también un `config.yaml` devuelto a su estado anterior mientras Latet estaba detenido. Ahora
+  Latet escribe primero ese archivo y lo vuelve a intentar durante unos dos segundos; si sigue
+  bloqueado, no se aplica nada, el panel y el comando dicen por qué, y un cambio que apruebas sigue
+  esperándote.
+- **Solo un punto de conexión de VPC de un servicio de Amazon Bedrock se rechaza como Bedrock.**
+  Con tu inicio de sesión de AWS, un `ANTHROPIC_BEDROCK_BASE_URL` en cualquier punto de conexión de
+  VPC (`….vpce.amazonaws.com`) se rechazaba como Amazon Bedrock a través de un punto de conexión de
+  VPC, y Latet no iniciaba Claude Code, también con PrivateLink hacia la pasarela de tu empresa o
+  con el punto de conexión de una API privada de API Gateway. Ahora solo se rechazan los puntos de
+  conexión de los servicios de Bedrock (el runtime,
+  `vpce-….bedrock-runtime.<region>.vpce.amazonaws.com`, y los demás como `bedrock-agent-runtime`,
+  incluidos los zonales y los FIPS); un punto de conexión de otro servicio es un destino como
+  cualquier dirección de empresa ([puntos de conexión de
+  empresa](../agents/company-endpoints/#dónde-latet-no-puede-ponerse-delante)).
+- **Un Codex cuya versión no se puede leer ya no se toma por uno reciente.** Cuando
+  `codex --version` fallaba o no respondía a tiempo, Latet trataba Codex como la 0.115 o una versión
+  posterior. Con un Codex anterior, `latet codex` le pasaba entonces la dirección solo en una opción
+  que un Codex así ignora, de modo que sus peticiones esquivaban Latet, y `latet agents apply codex`
+  escribía en `config.toml` una dirección que nunca lee. Ahora `latet codex` le pasa también la
+  dirección en `OPENAI_BASE_URL`, la única que lee un Codex anterior, y no lo inicia si tiene un
+  proveedor propio; `latet agents apply codex` y `latet global-install` lo dejan tal como está y,
+  como `latet doctor`, te dicen que compruebes que `codex --version` funciona
+  ([Codex](../agents/codex/)).
+- **El daemon se detiene en el acto aunque haya un agente o un panel conectados.** Con un agente
+  iniciado a través de Latet (como `latet claude`) en marcha, un panel abierto o Claude Code
+  esperando tu decisión en el Revisor en directo, detener el daemon (con `latet stop`, por ejemplo)
+  esperaba tres segundos a esas conexiones, que siguen abiertas mientras duran, luego las cortaba y
+  escribía dos errores en su registro, uno con una traza de llamadas ("Exception in ASGI
+  application"). Ahora terminan en cuanto el daemon deja de aceptar conexiones nuevas, y la espera
+  de tu decisión recibe como respuesta que sigue pendiente: el daemon se detiene en el acto sin
+  registrar ningún error, y los agentes y los paneles se vuelven a conectar al daemon que arranca
+  después, como antes. Una respuesta de un modelo aún en curso tiene tres segundos para terminar,
+  como antes, y la que dura más se sigue cortando con esos dos errores.
+- **Una instancia de un servidor Latet se detiene en el acto aunque haya agentes o paneles
+  conectados.** Detener una instancia (para sustituirla en una actualización, por ejemplo) esperaba
+  sus 30 segundos a los flujos de los paneles y a las conexiones que los agentes iniciados a través
+  de Latet mantienen abiertas, y luego las cortaba, con errores y trazas de llamadas en su registro.
+  Para un agente cortado así, la clave de lanzamiento terminaba en todas las instancias, así que
+  cada una de sus peticiones se rechazaba hasta que se volvía a iniciar, y `latet claude` perdía la
+  sesión AWS que había entregado. Esas conexiones, y la espera de tu decisión por parte de Claude
+  Code en el Revisor en directo, terminan ahora en cuanto la instancia deja de aceptar conexiones
+  nuevas, y sus clientes se vuelven a conectar a través del equilibrador de carga a otra instancia,
+  que retoma la clave de lanzamiento del agente y su sesión AWS, que `latet claude` vuelve a
+  mantener allí para que siga terminando con él. Un texto que apruebas justo cuando la instancia se
+  detiene llega ahora a Claude Code a través de la instancia siguiente; antes podía perderse, y
+  Claude Code lo retenía. Una respuesta de un modelo aún en curso tiene 30 segundos para terminar,
+  como antes ([Operación del
+  servidor](../concepts/server-operations/#actualizar-y-añadir-instancias)).
+- **Las notas sobre los agentes, adónde van sus peticiones y las comprobaciones en Agentes
+  protegidos están en el idioma del panel.** Las notas junto a cada agente (un Codex anterior, Codex
+  Desktop u OpenCode Desktop encontrado, una dirección en este equipo que Latet deja como está, y
+  las demás), adónde van las peticiones de cada agente o por qué Latet no puede ponerse delante, y
+  las comprobaciones encima de la tabla estaban en inglés, fuera cual fuera el idioma elegido para
+  el panel. Ahora están en su idioma, con los comandos que citan sin cambios y aún disponibles para
+  copiar, cada uno una sola vez; el comando que actualiza un Codex anterior y el que añade una
+  dirección en este equipo como destino ahora también se pueden copiar. `latet doctor` y
+  `latet agents status` las siguen diciendo en inglés.
+
 ## 0.19.6 (2026-12-27)
 
 Latet 0.19.6 corrige una importación rechazada entera: una regla de campo que reduciría la

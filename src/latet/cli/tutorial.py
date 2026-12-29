@@ -229,7 +229,7 @@ def _announcer(port: int, print_url: bool) -> Callable[[str], None]:
         if not opened:
             typer.echo(link)
             typer.echo("The link works once, for two minutes.", err=True)
-        typer.echo(f"Tutorial at http://127.0.0.1:{port} — Ctrl+C ends it")
+        typer.echo(f"Tutorial at http://127.0.0.1:{port} (Ctrl+C ends it)")
 
     return announce
 

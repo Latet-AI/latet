@@ -543,6 +543,26 @@ async def test_a_launchs_hold_is_its_own_process_and_no_others(launch_bridge):
     assert bridge.launch_keys.verify(opened["key"], "computer").code == "pending"  # neither refusal took a hold
 
 
+async def test_a_hold_asked_for_as_the_daemon_stops_is_acknowledged_and_ends_at_once(launch_bridge):
+    """A hold the daemon answers once it has begun to stop and no longer listens (its request came just before): it is
+    acknowledged, and ends at once, as every hold does then. Its wrapper asks again, finds no daemon listening, and asks
+    the daemon that starts next. Refused, a wrapper that was starting its agent gave the launch up, and the agent ran
+    without its key for the rest of its session."""
+    import asyncio
+
+    client, mediator, folder = launch_bridge
+    await _registered_launch_folder_is_reachable(client, mediator, folder)
+    headers = {"x-latet-token": BRIDGE_KEY}
+    opened = (await client.post("/_latet/engine/v1/launches", headers=headers, json={"folder": str(folder)})).json()
+    application = client._transport.app
+    application.state.stopping = asyncio.Event()
+    application.state.stopping.set()
+    hold = f"/_latet/engine/v1/launches/{opened['launch_id']}/hold?generation=0"
+    held = await asyncio.wait_for(client.get(hold, headers=headers), 5)  # its answer ends at once
+    assert held.status_code == 200
+    assert [json.loads(line) for line in held.text.splitlines()] == [{"held": True, "generation": 1}]
+
+
 async def test_launch_open_refuses_an_arbitrary_resolved_folder_and_keeps_prepare_compatible(launch_bridge, tmp_path):
     client, _, _ = launch_bridge
     headers = {"x-latet-token": BRIDGE_KEY}
@@ -554,7 +574,7 @@ async def test_launch_open_refuses_an_arbitrary_resolved_folder_and_keeps_prepar
     assert prepared.status_code == 200 and set(prepared.json()) == {"epoch", "retirement"}
 
 
-@pytest.mark.parametrize("ending", ["cancel", "disconnect", "explicit-end"])
+@pytest.mark.parametrize("ending", ["cancel", "disconnect", "explicit-end", "daemon-stops"])
 async def test_actual_held_launch_connection_acknowledges_and_cleanup_releases(launch_bridge, ending):
     import asyncio
 
@@ -566,6 +586,7 @@ async def test_actual_held_launch_connection_acknowledges_and_cleanup_releases(l
         )
     ).json()
     application = client._transport.app
+    application.state.stopping = asyncio.Event()  # as the daemon's app has it (``latet.gateway.stopping``)
     bridge = next(route.endpoint.__self__ for route in application.routes if route.path.endswith("/launches/prepare"))
     local_launches = bridge.launch_keys
     acknowledged = asyncio.Event()
@@ -609,6 +630,8 @@ async def test_actual_held_launch_connection_acknowledges_and_cleanup_releases(l
         else:
             if ending == "disconnect":
                 disconnect.set()
+            elif ending == "daemon-stops":  # the hold's answer ends at once: the stop does not wait for it
+                application.state.stopping.set()
             else:
                 response = await client.post(
                     f"/_latet/engine/v1/launches/{opened['launch_id']}/end",
@@ -617,6 +640,7 @@ async def test_actual_held_launch_connection_acknowledges_and_cleanup_releases(l
                 )
                 assert response.status_code == 200 and response.json() == {"ended": True}
             await asyncio.wait_for(task, 3)
+            assert messages[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
     finally:
         if not task.done():
             task.cancel()

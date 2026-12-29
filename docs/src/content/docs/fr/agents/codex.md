@@ -35,7 +35,9 @@ Redémarrez ensuite Codex (ou l'application Codex Desktop).
   ferait pas passer par Latet. Tant que vous ne l'avez pas mis à jour, `latet codex` donne à Codex
   l'adresse dans `OPENAI_BASE_URL`, la seule variable que Codex lit, à la place de celle que définit
   votre shell. `latet codex` ne lance pas un Codex qui a un fournisseur à lui (voir plus bas) : ce
-  Codex contournerait Latet.
+  Codex contournerait Latet. Latet traite de la même façon un Codex dont il ne peut pas lire la
+  version (`codex --version` échoue ou ne répond pas), puisque ce Codex pourrait être aussi ancien,
+  et `latet codex` lui donne en plus l'option que lisent les versions plus récentes.
 - Si plus tard vous passez de la connexion ChatGPT à une clé d'API, ou l'inverse, relancez
   `latet agents apply codex` pour que l'adresse corresponde.
 

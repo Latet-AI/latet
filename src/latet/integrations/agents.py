@@ -33,6 +33,7 @@ from latet.integrations.base import (
     restore,
     save_records,
 )
+from latet.integrations.notes import Note
 from latet.integrations.routes import (
     BASE_VARS,
     ROUTE_VARS,
@@ -55,6 +56,8 @@ if TYPE_CHECKING:
 # Kept with the route in the record, so that `revert` keeps a value you set since: the certificates Claude Code is
 # given for a server whose self-signed certificate this computer pinned.
 _CERTIFICATES = "NODE_EXTRA_CA_CERTS"
+# What updates Codex, as its notes say it.
+_CODEX_UPDATE = "npm i -g @openai/codex"
 
 
 class RouteProblem(RuntimeError):
@@ -82,6 +85,8 @@ def register_destination(url: str, agent: str, config: Config) -> str:
         if wrappers.server_base() is not None:  # the server keeps the identity's destinations, never this computer
             said = f"the Latet server did not add {url} ({exc.status or 'no answer'}: {exc})"
             raise RouteProblem(said) from None
+        if exc.status == 503:  # not recorded as approved (config.reviewed.json held): the daemon's words say why
+            raise RouteProblem(f"Latet did not add {url}: {exc}") from None
         if exc.status not in (None, 404):  # None: no daemon runs; 404: an older one, without the route
             raise RouteProblem(
                 f"what answers on port {config.port} refused to add {url} ({exc.status}: {exc}): is it the "
@@ -317,7 +322,8 @@ class ClaudeCode:
         return result
 
     def original_env(self, *, _settings: dict[str, str] | None = None) -> dict[str, str]:
-        """Your settings' route variables as they were before Latet wrote its own."""
+        """Your settings' route variables as the undo would leave them: Latet's own out, what they replaced back, and
+        a value you changed since kept (``merge.claude_unmerge``, as ``revert`` uses it)."""
         record = load_records().get(self.id)
         current = settings_env(self.settings_path()) if _settings is None else _settings
         if record is None:
@@ -325,10 +331,11 @@ class ClaudeCode:
         previous = record.data.get("previous")
         if previous is None:  # an install older than this: its backup holds the values it replaced
             saved = record.files[0].backup if record.files else None
-            return _backup_env(Path(saved)) if saved else {}
-        out = {k: v for k, v in current.items() if k not in record.data.get("env", [])}
-        out.update({k: v for k, v in previous.items() if v is not None and k in ROUTE_VARS})
-        return out
+            previous = _backup_env(Path(saved)) if saved else {}
+        text = json.dumps({"env": current})
+        left = json.loads(merge.claude_unmerge(text, record.data.get("env", []), previous, record.data.get("written")))
+        env = left.get("env") or {}
+        return {k: str(v) for k, v in env.items() if k in ROUTE_VARS}
 
     def route(
         self,
@@ -586,21 +593,32 @@ class Codex:
         )
         version = wrappers.codex_version() if exe else None
         if version is not None and version < (0, 115, 0):
-            info.notes.append("Codex older than 0.115 ignores openai_base_url: update it (npm i -g @openai/codex).")
+            info.notes.append(Note("codex-outdated", version="0.115", command=_CODEX_UPDATE))
+        elif exe and version is None:  # treated as one that may be that old (``outdated``)
+            info.notes.append(
+                Note("codex-version-unknown", check="codex --version", version="0.115", command=_CODEX_UPDATE)
+            )
         desktop = Path(os.environ.get("LOCALAPPDATA", "")) / "OpenAI" / "Codex"
         if os.name == "nt" and desktop.exists():
-            info.notes.append("Codex Desktop found: it reads the same config.toml.")
+            info.notes.append(Note("codex-desktop"))
         return info
 
     def outdated(self) -> str | None:
-        """Why `codex` does not read the addresses Latet would write in its files: a Codex older than 0.115
-        reads only OPENAI_BASE_URL. None when it reads them, or when no Codex says its version."""
+        """Why `codex` does not read the addresses Latet would write in its files, or may not: a Codex older than
+        0.115 reads only OPENAI_BASE_URL, and one whose version cannot be read may be that old. None when it reads
+        them, or when no `codex` is installed (Codex Desktop reads the same files)."""
         version = wrappers.codex_version()
+        if version is None and shutil.which("codex") is not None:
+            return (
+                "`codex --version` gave no version, and a Codex older than 0.115 ignores openai_base_url in "
+                "config.toml: check that `codex --version` works and try again, or update Codex "
+                f"(`{_CODEX_UPDATE}`)"
+            )
         if version is None or version >= (0, 115, 0):
             return None
         return (
             f"Codex {'.'.join(map(str, version))} ignores openai_base_url in config.toml: update it "
-            "(npm i -g @openai/codex), or start it with `latet codex`"
+            f"(`{_CODEX_UPDATE}`), or start it with `latet codex`"
         )
 
     def original_texts(self) -> dict[str, str]:
@@ -745,13 +763,8 @@ class OpenCode:
         version = _version("opencode") if exe else ("desktop app" if app else None)
         info = AgentInfo(self.id, self.name, exe is not None or app is not None, version, str(self.config_path()))
         if app is not None:
-            info.notes.append(
-                "OpenCode Desktop reads this configuration: `latet agents apply opencode` routes it once the app is "
-                "restarted; `latet opencode` starts the command-line OpenCode only."
-            )
-        info.notes.append(
-            "API-key providers only: OpenCode's ChatGPT sign-in plugin cannot be routed (on the roadmap)."
-        )
+            info.notes.append(Note("opencode-desktop", apply="latet agents apply opencode", start="latet opencode"))
+        info.notes.append(Note("opencode-api-keys-only"))
         return info
 
     def apply(self, config: Config | None = None) -> Record:
@@ -806,7 +819,7 @@ class GeminiRoute:
 
     summary: str = ""
     problem: str | None = None
-    notes: list[str] = field(default_factory=list)
+    notes: list[Note] = field(default_factory=list)
 
 
 class GeminiCli:
@@ -833,18 +846,13 @@ class GeminiCli:
 
     def route(self, config: Config | None = None) -> GeminiRoute:
         chosen, where = wrappers.gemini_choice()
-        if chosen in wrappers.GEMINI_THROUGH_LATET:
-            how = {"gemini-api-key": "an API key", "vertex-ai": "Vertex AI", "gateway": "a gateway"}[chosen]
-            return GeminiRoute(f"{how}: Latet goes in front of it when it is started with `latet gemini`")
+        if chosen in wrappers.GEMINI_THROUGH_LATET:  # each way its own words, in the dashboard's languages
+            how = {"gemini-api-key": "gemini-api-key", "vertex-ai": "gemini-vertex", "gateway": "gemini-gateway"}
+            return GeminiRoute(Note(how[chosen]))
         if chosen is None:
-            note = (
-                "no way of reaching its model is chosen in its settings yet: `latet gemini` offers an API key; a run "
-                "with -p needs security.auth.selectedType set first"
-            )
-            return GeminiRoute("Latet goes in front of it when it is started with `latet gemini`", notes=[note])
-        return GeminiRoute(
-            problem=f"it is signed in with Google ({chosen}, in {where}), an endpoint Latet does not read"
-        )
+            note = Note("gemini-auth-unchosen", command="latet gemini")
+            return GeminiRoute(Note("gemini-unchosen"), notes=[note])
+        return GeminiRoute(problem=Note("gemini-google", chosen=chosen, where=str(where)))
 
 
 ALL = {"claude": ClaudeCode(), "codex": Codex(), "opencode": OpenCode()}

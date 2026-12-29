@@ -125,20 +125,25 @@ def test_legacy_record_without_previous_still_reconstructs_prior_environment(com
 
     backup = computer / "prior-settings.json"
     backup.write_text('{"env":{"ANTHROPIC_BASE_URL":"https://prior.example.test"}}', "utf-8")
+    settings = ClaudeCode().settings_path()  # Latet's address in it, and a variable you added since
+    settings.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    settings.write_text('{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:5283","AWS_PROFILE":"work"}}', "utf-8")
     raw = json.dumps(
         _row(
             files=[
                 {
-                    "path": str(ClaudeCode().settings_path()),
+                    "path": str(settings),
                     "backup": str(backup),
                     "sha_before": None,
                     "sha_after": None,
                 }
-            ]
+            ],
+            data={"env": ["ANTHROPIC_BASE_URL"]},  # an install's record before it kept "previous"
         )
     ).encode()
     _manifest(raw)
-    assert ClaudeCode().original_env() == {"ANTHROPIC_BASE_URL": "https://prior.example.test"}
+    # As the undo leaves the settings: the value Latet replaced back, from the backup, and yours kept.
+    assert ClaudeCode().original_env() == {"ANTHROPIC_BASE_URL": "https://prior.example.test", "AWS_PROFILE": "work"}
 
 
 def test_directory_in_place_of_manifest_is_a_controlled_refusal(computer):

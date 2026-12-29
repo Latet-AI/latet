@@ -12,7 +12,7 @@ import { changeOrigin, decidersText, moreDeciders, othersDecide } from '../lib/a
 import { useApprovals } from '../lib/approvals-context'
 import { formatRelative } from '../lib/format'
 import { useMe } from '../lib/me'
-import { refusedWords } from '../lib/refused'
+import { refusedWords, unrecorded } from '../lib/refused'
 import { useFormat } from '../lib/useFormat'
 import { FloorRefused } from '../ee/components/Locked'
 import { floorRefusal } from '../ee/lib/policy'
@@ -85,7 +85,8 @@ function ChangeCard({ change, now }: { change: SettingsChange; now: number }) {
         setFloor(below)
       } else if (refused !== null) {
         // Settled on the server and its settings not kept: none of it applies, and it is asked again once they are read.
-        removeChange(change.id)
+        // On a computer, an approval config.reviewed.json could not record was not settled: the change stays, waiting.
+        if (!unrecorded(err)) removeChange(change.id)
         toast.show(refused, 'fail')
       } else if (err instanceof ApiError && err.status === 409) {
         removeChange(change.id)

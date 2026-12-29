@@ -166,12 +166,15 @@ and on the internet always go through Latet.
   so and does not start Claude Code. Your IT can set that address to Latet, as below.
 - **Amazon Bedrock's Mantle API** (`CLAUDE_CODE_USE_MANTLE`): not one Latet reads. Use Bedrock's
   Invoke API (`CLAUDE_CODE_USE_BEDROCK`) or your company's gateway.
-- **Amazon Bedrock through a VPC endpoint** (an `ANTHROPIC_BEDROCK_BASE_URL` on
-  `vpce-….vpce.amazonaws.com`): not supported. Latet would have to sign for that endpoint, and
-  Amazon refuses a signature made for Latet's address. Latet says so and does not start Claude Code:
-  use Bedrock's public address, or your company's gateway. With a Bedrock API key
-  (`AWS_BEARER_TOKEN_BEDROCK`) nothing has to be signed, and the endpoint is a destination like any
-  company address.
+- **Amazon Bedrock through a VPC endpoint** (an `ANTHROPIC_BEDROCK_BASE_URL` on an endpoint of any
+  Amazon Bedrock service: its runtime, `vpce-….bedrock-runtime.<region>.vpce.amazonaws.com`, or
+  another such as `bedrock`, `bedrock-agent-runtime` or `bedrock-mantle`, zonal and FIPS ones
+  included): not supported. Latet would have to sign for that endpoint, and Amazon refuses a
+  signature made for Latet's address. Latet says so and does not start Claude Code: use Bedrock's
+  public address, or your company's gateway. With a Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`)
+  nothing has to be signed, and the endpoint is a destination like any company address. A VPC
+  endpoint of another service, such as PrivateLink to your company's gateway or a private API
+  Gateway endpoint, is not Bedrock: it is a destination like any company address.
 - **Amazon Bedrock's FIPS address** (an `ANTHROPIC_BEDROCK_BASE_URL` on
   `bedrock-runtime-fips.us-east-1.amazonaws.com`): not supported. Latet can only send to the
   standard address, which is not a FIPS endpoint, so it says so and does not start Claude Code, rather

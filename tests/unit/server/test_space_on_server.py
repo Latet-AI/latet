@@ -634,6 +634,22 @@ def test_a_reapplication_asks_a_change_again_when_the_settings_in_use_moved_unde
         assert rt.decide_change(change.id, True) == "approved" and rt.config.terms == []
 
 
+def test_a_space_whose_snapshot_was_not_written_weighs_against_what_its_store_keeps(space, monkeypatch):
+    """On a server an approval counts once kept with its record, and another instance's kept since wins: a snapshot this
+    instance could not write leaves the space reading its store, never what it applied (as a computer remembers it)."""
+    rt, settings = space
+
+    def refused(_config):
+        raise OSError("the database did not answer")
+
+    monkeypatch.setattr(settings, "save_reviewed", refused)
+    mine = rt.config.model_copy(update={"terms": [*rt.config.terms, TermConfig(value="Mercury Labs", type="CLIENT")]})
+    rt.apply_config(mine, save=True)  # in use, its snapshot not kept
+    other = mine.model_copy(update={"terms": [*mine.terms, ATLAS]})
+    settings.approved = other  # as another instance kept it
+    assert rt.reviewed() is other
+
+
 def test_her_edits_of_items_of_her_own_apply_while_a_change_waits(space):
     """A field rule, a term and a destination of her own, changed under the same name while an administrator's
     loosening waits: her changes apply at once and are approved; what waits still waits, and a shared item keeps the
