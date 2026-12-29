@@ -18,7 +18,7 @@ La commande ouvre le tutoriel dans votre navigateur, sur le menu des chapitres, 
 que vous y mettiez fin. Le terminal indique où il se trouve et comment y mettre fin :
 
 ```text
-Tutorial at http://127.0.0.1:52817 — Ctrl+C ends it
+Tutorial at http://127.0.0.1:52817 (Ctrl+C ends it)
 ```
 
 | Commande | Ce qu'elle fait |

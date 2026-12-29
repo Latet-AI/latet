@@ -17,6 +17,85 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.19.7 (2026-12-29)
+
+Latet 0.19.7 behebt ein erneutes Anwenden, das Claude Code für eine von Latet abgelehnte Adresse
+rückgängig machte, eine Änderung, die angewendet wurde, obwohl Latet sie nicht als freigegeben
+festhalten konnte, VPC-Endpunkte anderer Dienste, die als Bedrock abgelehnt wurden, ein Codex mit
+unlesbarer Version, das als aktuell galt, und den Daemon und eine Serverinstanz, die mit verbundenen
+Agenten nur langsam anhielten. Die Hinweise zu den Agenten, das Ziel ihrer Anfragen und die
+Prüfungen unter Geschützte Agenten stehen jetzt in der Sprache des Dashboards.
+
+- **Ein erneutes Anwenden macht Claude Code nicht mehr rückgängig, wenn Latet die Adresse
+  ablehnt.** Hatten Sie die Adresse in der `settings.json` von Claude Code von Hand geändert,
+  nachdem Latet seine eigene eingetragen hatte, prüften `latet agents apply claude` und
+  `latet upgrade` die Adresse, die Latet ersetzt hatte, nicht Ihre. Bei einer Adresse, die Latet
+  ablehnt (einfaches `http` zu einem Server im Internet), deinstallierten sie das Plugin und
+  meldeten dann, Claude Code sei unverändert geblieben, während seine Anfragen direkt an diese
+  Adresse gingen. Jetzt lehnen sie ab, bevor sie etwas rückgängig machen, und eine Adresse von
+  Ihnen, die Latet annimmt, wird nicht mehr wegen der ersetzten abgelehnt.
+- **Eine Änderung, die Latet nicht als freigegeben festhalten kann, wird nicht mehr angewendet.**
+  Konnte `config.reviewed.json` nicht geschrieben werden (von einem anderen Programm gesperrt, etwa
+  einem Virenscanner oder OneDrive), meldete Latet das nur in seinem Log und wog die nächste
+  Änderung gegen den älteren Stand ab: Was Sie gerade freigegeben hatten, rückgängig zu machen,
+  wurde ohne Rückfrage angewendet, ebenso eine `config.yaml`, die zurückgesetzt wurde, während
+  Latet nicht lief. Jetzt schreibt Latet `config.reviewed.json` zuerst und versucht es etwa zwei
+  Sekunden lang erneut; bleibt die Datei gesperrt, wird nichts angewendet, das Dashboard und der
+  Befehl nennen den Grund, und eine Änderung, die Sie freigeben, wartet weiter auf Sie.
+- **Nur ein VPC-Endpunkt eines Dienstes von Amazon Bedrock wird als Bedrock abgelehnt.** Mit
+  Ihrer AWS-Anmeldung wurde eine `ANTHROPIC_BEDROCK_BASE_URL` auf einem beliebigen VPC-Endpunkt
+  (`….vpce.amazonaws.com`) als Amazon Bedrock über einen VPC-Endpunkt abgelehnt, und Latet startete
+  Claude Code nicht, auch bei PrivateLink zum Gateway Ihres Unternehmens oder beim Endpunkt einer
+  privaten API von API Gateway. Jetzt werden nur die Endpunkte der Dienste von Bedrock abgelehnt
+  (der Runtime, `vpce-….bedrock-runtime.<region>.vpce.amazonaws.com`, und der anderen wie
+  `bedrock-agent-runtime`, auch zonale und FIPS-Endpunkte); der Endpunkt eines anderen Dienstes ist
+  ein Ziel wie jede Adresse eines Unternehmens
+  ([Unternehmens-Endpunkte](../agents/company-endpoints/#wo-sich-latet-nicht-davorschalten-kann)).
+- **Ein Codex, dessen Version Latet nicht lesen kann, gilt nicht mehr als aktuell.** Wenn
+  `codex --version` fehlschlug oder nicht rechtzeitig antwortete, behandelte Latet Codex wie Version
+  0.115 oder neuer. Bei einem älteren Codex gab `latet codex` die Adresse dann nur in einer Option
+  weiter, die ein solches Codex ignoriert, sodass seine Anfragen an Latet vorbeiliefen, und
+  `latet agents apply codex` schrieb in `config.toml` eine Adresse, die es nie liest. Jetzt übergibt
+  `latet codex` ihm die Adresse zusätzlich in `OPENAI_BASE_URL`, der einzigen, die ein älteres Codex
+  liest, und startet es mit einem eigenen Anbieter nicht; `latet agents apply codex` und
+  `latet global-install` lassen es, wie es ist, und raten wie `latet doctor` zu prüfen, ob
+  `codex --version` funktioniert ([Codex](../agents/codex/)).
+- **Der Daemon hält sofort an, auch wenn ein Agent oder ein Dashboard verbunden ist.** Lief ein
+  über Latet gestarteter Agent (etwa `latet claude`), war ein Dashboard geöffnet oder wartete
+  Claude Code auf Ihre Entscheidung im Live-Prüfer, wartete das Anhalten des Daemons (zum Beispiel
+  mit `latet stop`) drei Sekunden auf diese Verbindungen, die offen bleiben, solange sie dauern,
+  trennte sie dann und schrieb zwei Fehler in sein Log, einen davon mit einem Traceback
+  ("Exception in ASGI application"). Jetzt enden sie, sobald der Daemon keine neuen Verbindungen
+  mehr annimmt, und das Warten auf Ihre Entscheidung erhält die Antwort, dass sie noch aussteht:
+  Der Daemon hält sofort an und protokolliert keinen Fehler, und Agenten und Dashboards verbinden
+  sich wie bisher wieder mit dem Daemon, der als Nächstes startet. Eine Antwort eines Modells, die
+  noch läuft, hat wie bisher drei Sekunden, um fertig zu werden, und eine, die länger dauert, wird
+  weiterhin mit diesen zwei Fehlern getrennt.
+- **Eine Instanz eines Latet-Servers hält sofort an, auch wenn Agenten oder Dashboards verbunden
+  sind.** Das Anhalten einer Instanz (etwa um sie bei einem Update zu ersetzen) wartete ihre 30
+  Sekunden auf die Streams der Dashboards und auf die Verbindungen, die über Latet gestartete
+  Agenten offen halten, und trennte sie dann, mit Fehlern und Tracebacks in ihrem Log. Bei einem so
+  getrennten Agenten endete der Startschlüssel auf jeder Instanz, sodass jede seiner Anfragen
+  abgelehnt wurde, bis er neu gestartet wurde, und `latet claude` verlor die übergebene AWS-Sitzung.
+  Diese Verbindungen und das Warten von Claude Code auf Ihre Entscheidung im Live-Prüfer enden
+  jetzt, sobald die Instanz keine neuen Verbindungen mehr annimmt, und ihre Clients verbinden sich
+  über den Lastverteiler wieder mit einer anderen Instanz, die den Startschlüssel des Agenten und
+  seine AWS-Sitzung übernimmt; `latet claude` hält die Sitzung dort wieder, sodass sie weiterhin mit
+  ihm endet. Ein Text, den Sie genau beim Anhalten der Instanz freigeben, erreicht Claude Code jetzt
+  über die nächste Instanz; bisher konnte er verloren gehen, und Claude Code hielt ihn zurück. Eine
+  Antwort eines Modells, die noch läuft, hat wie bisher 30 Sekunden, um fertig zu werden
+  ([Serverbetrieb](../concepts/server-operations/#aktualisieren-und-instanzen-hinzufügen)).
+- **Die Hinweise zu den Agenten, das Ziel ihrer Anfragen und die Prüfungen unter Geschützte Agenten
+  stehen in der Sprache des Dashboards.** Die Hinweise neben jedem Agenten (ein älteres Codex,
+  gefundenes Codex Desktop oder OpenCode Desktop, eine Adresse auf diesem Rechner, bei der Latet
+  nicht eingreift, und die übrigen), wohin die Anfragen jedes Agenten gehen oder warum Latet ihm
+  nicht vorgeschaltet werden kann, und die Prüfungen über der Tabelle standen auf Englisch, gleich
+  welche Sprache im Dashboard eingestellt war. Jetzt stehen sie in seiner Sprache, die Befehle
+  darin unverändert und weiterhin zum Kopieren angeboten, jeder nur einmal; der Befehl, der ein
+  älteres Codex aktualisiert, und der, der eine Adresse auf diesem Rechner als Ziel hinzufügt,
+  werden jetzt ebenfalls zum Kopieren angeboten. `latet doctor` und `latet agents status` geben sie
+  wie bisher auf Englisch aus.
+
 ## 0.19.6 (2026-12-27)
 
 Latet 0.19.6 behebt einen Import, der ganz abgelehnt wurde: Eine Feldregel, die den Schutz

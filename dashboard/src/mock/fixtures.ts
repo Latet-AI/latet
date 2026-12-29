@@ -1518,10 +1518,38 @@ export const initialConfig: ConfigView = {
 
 export const integrations: Integrations = {
   checks: [
-    { status: 'ok', title: 'Daemon', detail: 'running on 127.0.0.1:5283, masking' },
-    { status: 'ok', title: 'Port', detail: '5283 is usable' },
-    { status: 'ok', title: 'Masking self-test', detail: '3 values masked and restored (balanced profile)' },
-    { status: 'warn', title: 'Start at login', detail: 'not installed: `latet service install`' },
+    {
+      status: 'ok',
+      title: 'Daemon',
+      detail: 'running on 127.0.0.1:5283, masking',
+      title_coded: { code: 'check-daemon', params: {}, text: 'Daemon' },
+      detail_coded: { code: 'daemon-running', params: { port: '5283' }, text: 'running on 127.0.0.1:5283, masking' },
+    },
+    {
+      status: 'ok',
+      title: 'Port',
+      detail: '5283, in use by Latet',
+      title_coded: { code: 'check-port', params: {}, text: 'Port' },
+      detail_coded: { code: 'port-latet', params: { port: '5283' }, text: '5283, in use by Latet' },
+    },
+    {
+      status: 'ok',
+      title: 'Masking self-test',
+      detail: '3 values masked and restored (balanced profile)',
+      title_coded: { code: 'check-masking', params: {}, text: 'Masking self-test' },
+      detail_coded: {
+        code: 'engine-ok',
+        params: { count: '3', profile: { code: 'profile-balanced', params: {}, text: 'balanced' } },
+        text: '3 values masked and restored (balanced profile)',
+      },
+    },
+    {
+      status: 'warn',
+      title: 'Start at login',
+      detail: 'not installed: `latet service install`',
+      title_coded: { code: 'check-autostart', params: {}, text: 'Start at login' },
+      detail_coded: { code: 'autostart-missing', params: {}, text: 'not installed: `latet service install`' },
+    },
   ],
   agents: [
     {
@@ -1531,7 +1559,19 @@ export const integrations: Integrations = {
       version: '2.1.4',
       status: 'applied',
       notes: [],
-      route: { summary: "your company's gateway llm.acme.com: Latet goes in front of it", problem: null, notes: [] },
+      notes_coded: [],
+      route: {
+        summary: "your company's gateway llm.acme.com: Latet goes in front of it",
+        problem: null,
+        summary_coded: {
+          code: 'route-gateway',
+          params: { host: 'llm.acme.com' },
+          text: "your company's gateway llm.acme.com: Latet goes in front of it",
+        },
+        problem_coded: null,
+        notes: [],
+        notes_coded: [],
+      },
     },
     {
       id: 'codex',
@@ -1540,7 +1580,19 @@ export const integrations: Integrations = {
       version: '0.118.0',
       status: 'partial',
       notes: ['Codex Desktop found: it reads the same config.toml.'],
-      route: { summary: 'provider azure (acme.openai.azure.com): Latet goes in front of it', problem: null, notes: [] },
+      notes_coded: [{ code: 'codex-desktop', params: {}, text: 'Codex Desktop found: it reads the same config.toml.' }],
+      route: {
+        summary: 'provider azure (acme.openai.azure.com): Latet goes in front of it',
+        problem: null,
+        summary_coded: {
+          code: 'codex-provider',
+          params: { provider: 'azure', host: 'acme.openai.azure.com' },
+          text: 'provider azure (acme.openai.azure.com): Latet goes in front of it',
+        },
+        problem_coded: null,
+        notes: [],
+        notes_coded: [],
+      },
     },
     {
       id: 'opencode',
@@ -1549,6 +1601,13 @@ export const integrations: Integrations = {
       version: null,
       status: 'not installed',
       notes: ["API-key providers only: OpenCode's ChatGPT sign-in plugin cannot be routed (on the roadmap)."],
+      notes_coded: [
+        {
+          code: 'opencode-api-keys-only',
+          params: {},
+          text: "API-key providers only: OpenCode's ChatGPT sign-in plugin cannot be routed (on the roadmap).",
+        },
+      ],
     },
   ],
   destinations: [

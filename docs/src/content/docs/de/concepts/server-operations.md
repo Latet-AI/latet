@@ -345,9 +345,16 @@ Server der vorgeschriebene Kontrollpunkt des Unternehmens ist.
 Das Standardlimit für den Body einer Anfrage beträgt 32 MiB. `requests_in_flight` ist
 standardmäßig 16 je Identität auf einer Instanz, mit getrennten Kontingenten für Anfragen an Ziele,
 an das Dashboard, an die Bridge und an die API für Anwendungen. Long Polling und Streams haben eigene Grenzen. Prüfen
-Sie bei Kapazitätsablehnungen Last und Grenzen, statt den Schutz abzuschalten. Beim
-Herunterfahren bleiben einer Instanz 30 Sekunden zum Abschluss. Lange Streams können
-abbrechen; Clients müssen Verbindungsabbrüche behandeln.
+Sie bei Kapazitätsablehnungen Last und Grenzen, statt den Schutz abzuschalten. Eine Instanz, die
+anhält, nimmt zuerst keine neuen Verbindungen mehr an und beendet dann sofort, was offen bleibt,
+solange sein Client bleibt: den Stream eines Dashboards, das Warten auf Ihre Entscheidung im
+Live-Prüfer, die Verbindungen, die ein über Latet gestarteter Agent offen hält. Jeder Client
+verbindet sich über den Lastverteiler wieder mit einer anderen Instanz, die den Startschlüssel
+des Agenten und seine AWS-Sitzung übernimmt. Eine laufende Antwort eines Modells hat 30 Sekunden,
+um fertig zu werden, und wird danach getrennt; Clients müssen Verbindungsabbrüche also weiterhin
+behandeln. Ohne eine andere Instanz behält ein Agent seinen Startschlüssel nur, wenn ihn innerhalb
+von 40 Sekunden nach dem Anhalten wieder eine Instanz bedient; danach werden seine Anfragen
+abgelehnt, bis er neu gestartet wird.
 
 Eine Instanz erledigt den größten Teil ihrer Arbeit auf einem einzigen Prozessorkern. Eine Maschine
 mit mehr Kernen leistet mit mehreren Workern unter Linux mehr ([unten](#mehrere-instanzen-auf-einer-maschine)),
@@ -568,7 +575,8 @@ latet server migrate --check
 ```
 
 - **Die Tabellen bleiben gleich:** Ersetzen Sie die Instanzen hinter dem Lastverteiler nacheinander.
-  Eine angehaltene Instanz beendet ihre Anfragen innerhalb von 30 Sekunden.
+  Eine angehaltene Instanz gibt einer laufenden Antwort eines Modells 30 Sekunden, um fertig zu
+  werden, und ihre Agenten und Dashboards arbeiten mit den anderen Instanzen weiter.
 - **Die Tabellen ändern sich:** Halten Sie alle Instanzen an, führen Sie `latet server migrate` einmal
   mit der neuen Version aus und starten Sie die Instanzen dann mit ihr. `latet server migrate` lehnt ab,
   solange eine Instanz läuft (eine von 0.10 noch 30 Sekunden nach ihrem Stopp), und eine Instanz
@@ -753,8 +761,9 @@ Worker für jeden Kern, den die Maschine dem Server gibt.
   `net.ipv4.tcp_migrate_req = 1` in eine Datei unter `/etc/sysctl.d/` und laden sie mit
   `sysctl --system`. Es ist nicht standardmäßig gesetzt: Auf einem älteren Kernel startet Docker
   einen Container, der es setzt, nicht.
-- **Anhalten:** Ein Stoppsignal erreicht jeden Worker, und jeder hat 30 Sekunden, um laufende Arbeit zu
-  beenden, wie eine einzelne Instanz.
+- **Anhalten:** Ein Stoppsignal erreicht jeden Worker, und jeder hält an wie eine einzelne Instanz:
+  Was offen bleibt, solange sein Client bleibt, endet sofort, und eine laufende Antwort eines
+  Modells hat 30 Sekunden, um fertig zu werden.
 - **Windows:** Mehrere Worker brauchen Linux oder das Container-Image. Unter Windows lehnt
   `latet server run` mehr als einen ab: Dort bedient ein Socket nur einen Prozess, und die einzige
   Ereignisschleife, die ihn teilen könnte, beendet einen Worker ab 512 Verbindungen. Starten Sie eine

@@ -229,6 +229,25 @@ async def test_integrations_shows_the_sandbox_and_looks_at_no_agent_of_this_comp
             ("tutorial-agent", "Tutorial Agent", True)
         ]
         assert view["destinations"] == [] and [c["status"] for c in view["checks"]] == ["ok"]
+        # Its note in English, and with its code, which the dashboard words in the reader's language.
+        [agent] = view["agents"]
+        assert agent["notes"] == ["The tutorial's pretend agent: it works in the sandbox only."]
+        assert agent["notes_coded"] == [{"code": "tutorial-agent", "params": {}, "text": agent["notes"][0]}]
+        assert agent["route"]["notes"] == agent["route"]["notes_coded"] == []
+        # Its check and its route the same way: in English as before, and coded.
+        [check] = view["checks"]
+        detail = f"the tutorial's sandbox, on 127.0.0.1:{PORT}: nothing leaves this computer"
+        assert (check["title"], check["detail"]) == ("Daemon", detail)
+        assert check["title_coded"] == {"code": "check-daemon", "params": {}, "text": "Daemon"}
+        assert check["detail_coded"] == {"code": "daemon-tutorial", "params": {"port": str(PORT)}, "text": detail}
+        route = agent["route"]
+        assert (route["summary"], route["problem"]) == ("Latet, then Tutorial Model, the pretend model", None)
+        assert route["problem_coded"] is None
+        assert route["summary_coded"] == {
+            "code": "route-tutorial",
+            "params": {"model": "Tutorial Model"},
+            "text": route["summary"],
+        }
 
 
 async def test_the_sign_in_cookie_is_the_sandbox_s_own(tmp_path, monkeypatch):

@@ -138,6 +138,12 @@ class HeldLaunch(Protocol):
 
     def stop(self) -> None: ...
 
+    def leave(self) -> None:
+        """The hold ends because the server that serves it stops, while its client stays: a launch kept in a store that
+        other servers share (a Latet server's instances) is left live there, for the one its client reaches next; any
+        other ends as with ``stop``."""
+        ...
+
     async def drain(self) -> None: ...
 
     def close(self) -> None: ...
@@ -226,6 +232,11 @@ class Hold:
         owner = self._owner
         if owner is not None:
             owner._stop(self)
+
+    def leave(self) -> None:
+        """A daemon that stops: its launches live in its memory, which goes with it, and the daemon that starts next
+        recovers them (its wrapper finds no daemon until then). Nothing is left behind: as ``stop``."""
+        self.stop()
 
 
 class LocalLaunchKeys:

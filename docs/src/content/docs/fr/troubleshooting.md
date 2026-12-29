@@ -324,6 +324,18 @@ de la vérification finale, et aucune approbation ne peut le laisser passer. Pou
 passent une fois vérifiées, comme avant la 0.16.0, indiquez `unknown_members: check`, une modification
 qui attend votre approbation.
 
+### Une modification est refusée : config.reviewed.json ne peut pas être écrit
+
+Latet garde les réglages que vous avez approuvés en dernier dans `config.reviewed.json`, dans son
+dossier de données, et l'écrit avant qu'une modification ne prenne effet. Quand un autre programme
+tient le fichier ouvert (un antivirus qui l'analyse, OneDrive qui synchronise le dossier), Latet
+réessaie pendant environ deux secondes ; si le fichier est toujours occupé, la modification ne
+prend pas effet. Le tableau de bord et la commande vous le disent, et une modification que vous
+avez approuvée continue de vous attendre. Une commande qui modifie `config.yaml`, comme
+`latet rules add`, y a déjà enregistré la modification : `latet reload` l'applique dès que
+`config.reviewed.json` est libre. Réessayez dans un instant ; si cela arrive à chaque fois, ajoutez
+le dossier de données de Latet aux exclusions du programme qui tient le fichier ouvert.
+
 ### Le mode auto dit que son relecteur est temporairement indisponible
 
 En mode auto, Claude Code demande à un modèle relecteur si chaque action est sûre. Quand Latet
@@ -600,6 +612,8 @@ n'autorise pas. Utilisez l'un d'eux dans l'URL de base.
   avec `latet codex`, qui lui passe l'adresse dans `OPENAI_BASE_URL`, la seule qu'il lit. Si Codex a
   son propre fournisseur (Azure, la passerelle de votre entreprise), `latet codex` ne le démarre pas,
   et indique de mettre Codex à jour.
+- Si Latet indique que `codex --version` n'a donné aucune version, vérifiez que la commande en
+  affiche une : d'ici là, Latet traite Codex comme s'il pouvait être antérieur à la 0.115.
 - Lancez `latet agents status` : Codex devrait afficher `applied`, et sa route.
 - Si vous avez changé de mode de connexion entre ChatGPT et une clé d'API, ou ajouté un fournisseur,
   relancez `latet agents apply codex`.

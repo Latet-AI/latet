@@ -32,7 +32,9 @@ Codex (or the Codex Desktop app) afterwards.
   Codex as it is and say why, since that line would not route it. Until you update it, `latet codex` hands
   Codex the address in `OPENAI_BASE_URL`, the only variable that Codex reads, in place of the one your
   shell sets. `latet codex` does not start a Codex that has a provider of its own (see below): that
-  Codex would go round Latet.
+  Codex would go round Latet. Latet treats a Codex whose version it cannot read (`codex --version`
+  fails or does not answer) the same way, since it may be that old, and `latet codex` also gives it
+  the option that newer versions read.
 - If you switch between ChatGPT sign-in and an API key later, run `latet agents apply codex`
   again, so the address matches.
 

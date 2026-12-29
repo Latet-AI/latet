@@ -15,6 +15,7 @@ const REFUSED_SAVES: Record<string, string> = {
   settings_too_many_projects: tk('errors.settingsTooManyProjects'), // more projects than it keeps for one person (409)
   settings_drops_shared: tk('errors.settingsDropsShared'), // it would remove items set for everyone: `dropped` counts them (409)
   settings_unavailable: tk('errors.settingsUnavailable'), // the server's store did not answer (503)
+  settings_unrecorded: tk('errors.settingsUnrecorded'), // config.reviewed.json could not be written (503)
   settings_change_waits: tk('errors.settingsChangeWaits'), // a change to your settings waits for your decision (409)
   // Latet Enterprise: it lowers protection and someone else decides on it, so it waits for them (409, with `pending`)
   settings_waiting_for_others: tk('errors.settingsWaitingForOthers'),
@@ -108,6 +109,13 @@ function droppedItems(t: Translate, body: unknown): string {
  * nothing was saved, and the page reads them again. */
 export function stale(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && reasonOf(error.body) === 'settings_stale'
+}
+
+/** Whether a change was refused because config.reviewed.json, the record of the settings you approved, could not be
+ * written on this computer (503, `settings_unrecorded`): nothing changed, and an approval of a change that waits was
+ * not settled, so the change still waits for you. */
+export function unrecorded(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 503 && reasonOf(error.body) === 'settings_unrecorded'
 }
 
 /** After a refused save: when it was refused because your settings changed since the page read them, each of `reads`

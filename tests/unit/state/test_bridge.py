@@ -12,6 +12,7 @@ import psycopg
 import pytest
 import redis
 from starlette.applications import Starlette
+from starlette.requests import Request
 
 from latet.bridge.api import Bridge, a_store_not_answering
 from latet.config import Config, IdentityConfig, LiveReview
@@ -655,6 +656,52 @@ async def test_a_task_cancelled_while_its_call_waits_is_no_failure(live, plugin,
     assert task.cancelled() and plugin.bridge._answering == set()
     failures = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert [r.getMessage() for r in failures if r.name == "latet.bridge.api" or "callback" in r.getMessage()] == []
+
+
+async def test_a_poll_the_daemon_holds_as_it_stops_is_answered_still_pending_at_once(live, monkeypatch):
+    """A poll is held up to 20 s while you have not decided: a daemon that stops (``latet.gateway.stopping``) does not
+    wait for it, nor cut it after its graceful timeout with a traceback in its log. It answers it as a poll whose time is
+    up, and keeps the answer for the plugin's next poll. The dashboard open then is still counted as watching, though
+    its stream ends on the same stop: the plugin does not tell you to open a dashboard you have open."""
+    monkeypatch.setattr("latet.bridge.api.HOLD", 10.0)
+    async with Plugin(live) as plugin:
+        app = Starlette(routes=plugin.bridge.routes())
+        app.state.stopping = asyncio.Event()  # the daemon's, as its lifespan sets it
+        await plugin.client.aclose()
+        plugin.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:5283", trust_env=False
+        )
+        scope = {"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b"", "app": app}
+        dashboard_left, shown = asyncio.Event(), []
+
+        async def receive():  # the dashboard stays open
+            await dashboard_left.wait()
+            return {"type": "http.disconnect"}
+
+        async def show(message):
+            shown.append(message)
+
+        stream = await live.gateway.dashboard.approvals_stream(Request(scope, receive))
+        watching = asyncio.create_task(stream(scope, receive, show))
+        try:
+            pending = await plugin.mask()
+            poll = asyncio.create_task(plugin.wait(pending))
+            await asyncio.sleep(0.2)
+            assert not poll.done() and live.mediator.approvals.viewers == 1  # held, with the dashboard watching
+            app.state.stopping.set()
+            answered = await asyncio.wait_for(poll, 2)
+            assert answered.status_code == 200 and answered.json() == {"pending": pending, "viewers": 1}
+            await asyncio.wait_for(watching, 2)  # the dashboard's stream ended too, and it no longer counts
+            assert live.mediator.approvals.viewers == 0
+        finally:
+            dashboard_left.set()
+            watching.cancel()
+            await asyncio.gather(watching, return_exceptions=True)
+        assert [b["id"] for b in await live.mediator.approvals.pending()] == [pending]  # it still waits for you
+        app.state.stopping.clear()  # the plugin asks again (here, of a daemon that goes on)
+        assert await live.mediator.approvals.decide(pending, True)
+        [item] = (await asyncio.wait_for(plugin.wait(pending), 5)).json()["items"]
+    assert EMAIL not in item["text"] and "Orion" in item["text"]
 
 
 async def test_a_value_you_mask_is_learned_when_you_decide_whether_or_not_the_plugin_asks_again(live, plugin):

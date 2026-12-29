@@ -81,6 +81,7 @@ from latet.gateway.parts_service import chosen_parts
 from latet.gateway.profile_ids import profile_label
 from latet.gateway.recorder import original_range, reconstruct, replacement_dicts, restored_source
 from latet.gateway.request_audit import MAX_SNAPSHOT_BYTES, RequestAudit, SnapshotWork
+from latet.gateway.stopping import app_stopping
 from latet.http_inputs import bounded_body, same_etag
 from latet.logline import Paced, described
 from latet.projects import (
@@ -125,7 +126,13 @@ from latet.server.shared import (
     pinned_reviewer,
     reviewer_key_named,
 )
-from latet.state.local import CODE_TTL, SESSION_TTL, LocalSignIns  # noqa: F401 - CODE_TTL: its old name here
+from latet.state.local import (
+    CODE_TTL,  # noqa: F401 - its old name here
+    SESSION_TTL,
+    UNRECORDED_SETTINGS,
+    LocalSignIns,
+    SettingsUnrecorded,
+)
 from latet.vision.codec import media_of
 from latet.waiting import shielded
 
@@ -361,8 +368,29 @@ class _SseResponse(StreamingResponse):
                 self.done()
 
 
-def _sse(queue: asyncio.Queue[Any], done: Callable[[], None]) -> StreamingResponse:
-    """Server-sent events from ``queue``: an exchange summary, or an ``(event, payload)`` pair."""
+_QUIET, _STOPPING = object(), object()  # what a dashboard's stream waits for, when no event comes
+
+
+async def _next_event(queue: asyncio.Queue[Any], stopping: asyncio.Event | None) -> Any:
+    """The next item of a dashboard's ``queue``: ``_QUIET`` when none comes in 15 seconds, ``_STOPPING`` once the app
+    is stopping (``stopping``, ``latet.gateway.stopping``; None: never)."""
+    getting = asyncio.ensure_future(queue.get())
+    waits = {getting}
+    if stopping is not None:
+        waits.add(asyncio.ensure_future(stopping.wait()))
+    try:
+        await asyncio.wait(waits, timeout=15, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for waiting in waits:
+            waiting.cancel()  # an item taken is still the result of its get; one not taken stays in the queue
+    if getting.done() and not getting.cancelled():
+        return getting.result()
+    return _STOPPING if stopping is not None and stopping.is_set() else _QUIET
+
+
+def _sse(queue: asyncio.Queue[Any], done: Callable[[], None], stopping: asyncio.Event | None) -> StreamingResponse:
+    """Server-sent events from ``queue``: an exchange summary, or an ``(event, payload)`` pair. They end, as an answer
+    ends, when the app is stopping (``stopping``): a stop does not wait for a dashboard, which connects again later."""
     closed = False
 
     def finish() -> None:
@@ -374,10 +402,8 @@ def _sse(queue: asyncio.Queue[Any], done: Callable[[], None]) -> StreamingRespon
     async def events() -> AsyncGenerator[bytes, None]:
         try:
             yield b"retry: 3000\n\n"
-            while True:
-                try:
-                    summary = await asyncio.wait_for(queue.get(), timeout=15)
-                except TimeoutError:
+            while (summary := await _next_event(queue, stopping)) is not _STOPPING:
+                if summary is _QUIET:
                     yield b": keepalive\n\n"
                     continue
                 event, payload = summary if isinstance(summary, tuple) else ("exchange", summary)
@@ -1392,6 +1418,8 @@ class Dashboard:
             await asyncio.to_thread(self.rt.update_config, reloaded, save=False)
         except RepositoriesUnchecked:
             return _unchecked()
+        except SettingsUnrecorded as exc:  # not recorded as approved: nothing of the file applied
+            return self._unkept(exc)
         except BelowFloor as refused:  # below what the company set: nothing applied, nothing waits
             return _below_floor(refused)
         except FloorUnavailable as exc:
@@ -1475,7 +1503,9 @@ class Dashboard:
                 state = self.rt.decide_change(change_id, action == "approve", stopped_by=stopped_by)
             except SharedItemsError as exc:  # on a server, more than it keeps for one identity: none of it runs
                 return _refused_items(exc)
-            except OSError as exc:  # on a server, settings their store did not keep: none of them run
+            except OSError as exc:
+                # On a server, settings their store did not keep: none of them run. On a computer, an approval that
+                # could not be recorded as approved (``SettingsUnrecorded``): nothing applied, it still waits.
                 return self._unkept(exc)
             except BelowFloor as refused:  # below what the company set since it was asked for: rejected
                 return _below_floor(refused)
@@ -1749,6 +1779,8 @@ class Dashboard:
         except ValidationError as exc:
             reason = exc.errors(include_url=False, include_context=False, include_input=False)[0]["msg"]
             return _error(f"not an address Latet can send to: {reason}", 400)
+        except SettingsUnrecorded as exc:  # not recorded as approved: none of them in use
+            return self._unkept(exc)
         return JSONResponse({"names": names})
 
     def _no_computer(self) -> Response | None:
@@ -2727,8 +2759,16 @@ class Dashboard:
         none of it running (``Runtime.apply_config``): 409 when another instance wrote them since (they are read again:
         make the change anew), 413 when they weigh more than a server keeps for one identity, 503 with
         ``Retry-After: 1`` when the store does not answer. ``reason`` says which, for the dashboard's words; the store's
-        own words, which name the identity and the driver's error, are said in the log by the error's type alone. A
-        computer's raises it again (an error of the dashboard, 500), as before."""
+        own words, which name the identity and the driver's error, are said in the log by the error's type alone.
+
+        On a computer, settings that could not be recorded as approved (``SettingsUnrecorded``: config.reviewed.json
+        held by another program past the retries, a full disk), nothing of them running nor written: 503 with
+        ``Retry-After: 1`` and ``settings_unrecorded``, said in the log already. A computer's other refusals are raised
+        again (an error of the dashboard, 500), as before."""
+        if isinstance(exc, SettingsUnrecorded):  # nothing changed: the same change may be made again
+            unrecorded = _refused_save(UNRECORDED_SETTINGS, 503, "settings_unrecorded")
+            unrecorded.headers["retry-after"] = "1"
+            return unrecorded
         if self.rt.gateway.on_server is None:
             raise exc
         if isinstance(exc, SettingsStale):
@@ -3430,18 +3470,20 @@ class Dashboard:
     def _integrations(self) -> dict[str, Any]:
         from latet.doctor.checks import OK, WARN, Check, check_engine, check_port
         from latet.integrations.agents import ALL, WRAPPED, ClaudeCode, Codex, GeminiCli
+        from latet.integrations.notes import Note, coded, coded_message
+        from latet.integrations.routes import CodexRoute
         from latet.service import autostart
 
         port = self.rt.gateway.port
-        checks = [Check(OK, "Daemon", f"running on 127.0.0.1:{port}, masking")]
+        checks = [Check(OK, Note("check-daemon"), Note("daemon-running", port=str(port)))]
         for group in (check_port, check_engine):
             try:
                 checks += group()
-            except Exception as exc:
+            except Exception as exc:  # said in English alone: no code
                 checks.append(Check(WARN, group.__name__.removeprefix("check_").title(), repr(exc)))
         installed = autostart.installed()
-        detail = "installed" if installed else "not installed: `latet service install`"
-        checks.append(Check(OK if installed else WARN, "Start at login", detail))
+        detail = Note("autostart-installed" if installed else "autostart-missing")
+        checks.append(Check(OK if installed else WARN, Note("check-autostart"), detail))
         now = time.time()
         if self._agents is None or now - self._agents[0] > 60:
             agents = []
@@ -3453,7 +3495,10 @@ class Dashboard:
                     "installed": info.installed,
                     "version": info.version,
                     "status": agent.status() if info.installed else "not installed",
+                    # Each note in English, and with its code and parameters, which the dashboard words in the
+                    # reader's language (one that knows no code shows the English).
                     "notes": info.notes,
+                    "notes_coded": coded(info.notes),
                     "route": None,
                 }
                 if info.installed and isinstance(agent, GeminiCli):  # how it reaches its model, from its settings
@@ -3461,19 +3506,25 @@ class Dashboard:
                     entry["route"] = {
                         "summary": gemini.summary or None,
                         "problem": gemini.problem,
+                        "summary_coded": coded_message(gemini.summary),
+                        "problem_coded": coded_message(gemini.problem),
                         "notes": gemini.notes,
+                        "notes_coded": coded(gemini.notes),
                     }
                 if info.installed and isinstance(agent, (ClaudeCode, Codex)):
                     try:  # where it goes: Anthropic, a company's gateway, Bedrock... or why Latet cannot go in front
-                        if isinstance(agent, ClaudeCode):
-                            claude = agent.route(self.rt.config)
-                            notes = [claude.note] if claude.note else []
-                            entry["route"] = {"summary": claude.summary, "problem": claude.problem, "notes": notes}
-                        else:
-                            codex = agent.route(self.rt.config)
-                            entry["route"] = {"summary": codex.summary, "problem": codex.problem, "notes": codex.notes}
-                    except Exception as exc:  # a settings file that cannot be read: said, not a 500
-                        entry["route"] = {"summary": None, "problem": repr(exc), "notes": []}
+                        route = agent.route(self.rt.config)
+                        notes = route.notes if isinstance(route, CodexRoute) else [route.note] if route.note else []
+                        # Each in English, and with its code and parameters, which the dashboard words in the reader's
+                        # language (none for an empty summary).
+                        said = {"summary": route.summary, "problem": route.problem}
+                        coded_said = {f"{key}_coded": coded_message(value) for key, value in said.items()}
+                        entry["route"] = {**said, **coded_said, "notes": notes, "notes_coded": coded(notes)}
+                    except Exception as exc:  # a settings file that cannot be read: said, not a 500, in English
+                        problem = repr(exc)
+                        said = {"summary": None, "problem": problem, "summary_coded": None}
+                        said["problem_coded"] = coded_message(problem)  # code None: shown in English
+                        entry["route"] = {**said, "notes": [], "notes_coded": []}
                 agents.append(entry)
             self._agents = (now, agents)
         # Destinations: where they go, which agent's settings named them, when last used, whether an
@@ -3491,23 +3542,34 @@ class Dashboard:
             }
             for d in configured
         ]
-        return {"checks": [vars(c) for c in checks], "agents": self._agents[1], "destinations": destinations}
+        # Each check's title and detail in English, and with its code and parameters (`title_coded`, `detail_coded`).
+        coded_checks = [{**vars(c), "title_coded": coded_message(c.title), "detail_coded": coded_message(c.detail)}
+                        for c in checks]  # fmt: skip
+        return {"checks": coded_checks, "agents": self._agents[1], "destinations": destinations}
 
     def _server_integrations(self) -> dict[str, Any]:
         """An identity's space on a Latet server: no program of the server is run or read; its destinations."""
+        from latet.integrations.notes import Note, coded_message
+
         shared = self._shared()
         names = {(d.name, d.url) for d in shared.upstreams} if shared is not None else set()
         configured = tuple(self.rt.config.upstreams)
         used = self.rt.exchanges.last_used(tuple(d.name for d in configured)) if self.rt.exchanges is not None else {}
         on = self.rt.gateway.on_server
-        who = self.rt.identity.name if self.rt.identity is not None else "you"
-        check = {"status": "ok", "title": "Server", "detail": f"masking for {who} at {on.url if on else ''}"}
+        url = on.url if on else ""
+        if self.rt.identity is not None:  # whose space: a name as it is, or "you", words of their own
+            detail = Note("server-masking-for", who=self.rt.identity.name, url=url)
+        else:
+            detail = Note("server-masking-you", url=url)
+        title = Note("check-server")
+        check = {"status": "ok", "title": title, "detail": detail}
+        coded_check = {"title_coded": coded_message(title), "detail_coded": coded_message(detail)}
         destinations = [
             {"name": d.name, "url": d.url, "agent": d.agent, "last_used": used.get(d.name),
              "in_use": d.name in self.rt.wrapped, "shared": (d.name, d.url) in names}
             for d in configured
         ]  # fmt: skip
-        return {"checks": [check], "agents": [], "destinations": destinations}
+        return {"checks": [{**check, **coded_check}], "agents": [], "destinations": destinations}
 
     def _in_use(self) -> set[str]:
         """The destinations an agent still uses: its settings point at them (Claude Code's, your organization's
@@ -3607,7 +3669,7 @@ class Dashboard:
             return _error("recording is off", 404)
         broadcaster = recorder.broadcaster
         queue = broadcaster.subscribe()
-        return _sse(queue, lambda: broadcaster.unsubscribe(queue))
+        return _sse(queue, lambda: broadcaster.unsubscribe(queue), app_stopping(request.scope))
 
     # --- the Live Reviewer ------------------------------------------------------------------------
 
@@ -3620,7 +3682,7 @@ class Dashboard:
         works with the history off; each open stream counts as a dashboard watching."""
         approvals = self.rt.mediator.approvals
         queue = await approvals.watch()
-        return _sse(queue, lambda: approvals.unwatch(queue))
+        return _sse(queue, lambda: approvals.unwatch(queue), app_stopping(request.scope))
 
     async def decide(self, request: Request) -> Response:
         """``{action: "approve" | "reject", masks?: [{item, start, end, category}], images?: [{item,

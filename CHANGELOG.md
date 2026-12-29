@@ -9,6 +9,8 @@ lists the releases, each linked to its entry there. Each release's packages are 
 
 What comes next is on the [roadmap](https://docs.latet.ai/roadmap/).
 
+## [0.19.7] - 2026-12-29
+
 ## [0.19.6] - 2026-12-27
 
 ## [0.19.5] - 2026-12-25
@@ -79,6 +81,7 @@ What comes next is on the [roadmap](https://docs.latet.ai/roadmap/).
 
 ## [0.9.0] - 2026-10-22
 
+[0.19.7]: https://docs.latet.ai/changelog/#0197-2026-12-29
 [0.19.6]: https://docs.latet.ai/changelog/#0196-2026-12-27
 [0.19.5]: https://docs.latet.ai/changelog/#0195-2026-12-25
 [0.19.4]: https://docs.latet.ai/changelog/#0194-2026-12-24

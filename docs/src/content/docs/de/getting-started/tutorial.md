@@ -18,7 +18,7 @@ Der Befehl öffnet das Tutorial in Ihrem Browser, im Kapitelmenü, und läuft, b
 Terminal nennt die Adresse des Tutorials und dass Strg+C es beendet:
 
 ```text
-Tutorial at http://127.0.0.1:52817 — Ctrl+C ends it
+Tutorial at http://127.0.0.1:52817 (Ctrl+C ends it)
 ```
 
 | Befehl | Was er tut |

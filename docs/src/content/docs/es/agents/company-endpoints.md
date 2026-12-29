@@ -173,12 +173,17 @@ de internet siempre pasan por Latet.
   como se muestra más abajo.
 - **La API Mantle de Amazon Bedrock** (`CLAUDE_CODE_USE_MANTLE`): Latet no la lee. Usa la API
   Invoke de Bedrock (`CLAUDE_CODE_USE_BEDROCK`) o la pasarela de tu empresa.
-- **Amazon Bedrock a través de un punto de conexión de VPC** (un `ANTHROPIC_BEDROCK_BASE_URL` en
-  `vpce-….vpce.amazonaws.com`): no se admite. Latet tendría que firmar para ese punto de
-  conexión, y Amazon rechaza una firma hecha para la dirección de Latet. Latet lo dice y no inicia
-  Claude Code: usa la dirección pública de Bedrock, o la pasarela de tu empresa. Con una clave
-  de API de Bedrock (`AWS_BEARER_TOKEN_BEDROCK`) no hay que firmar nada, y el punto de conexión es un
-  destino como cualquier dirección de empresa.
+- **Amazon Bedrock a través de un punto de conexión de VPC** (un `ANTHROPIC_BEDROCK_BASE_URL` en un
+  punto de conexión de cualquier servicio de Amazon Bedrock: el runtime,
+  `vpce-….bedrock-runtime.<region>.vpce.amazonaws.com`, u otro como `bedrock`,
+  `bedrock-agent-runtime` o `bedrock-mantle`, incluidos los zonales y los FIPS): no se admite.
+  Latet tendría que firmar para ese punto de conexión, y Amazon rechaza una firma hecha para la
+  dirección de Latet. Latet lo dice y no inicia Claude Code: usa la dirección pública de Bedrock, o
+  la pasarela de tu empresa. Con una clave de API de Bedrock (`AWS_BEARER_TOKEN_BEDROCK`) no hay que
+  firmar nada, y el punto de conexión es un destino como cualquier dirección de empresa. Un punto de
+  conexión de VPC de otro servicio, como PrivateLink hacia la pasarela de tu empresa o el punto de
+  conexión de una API privada de API Gateway, no es Bedrock: es un destino como cualquier dirección
+  de empresa.
 - **La dirección FIPS de Amazon Bedrock** (un `ANTHROPIC_BEDROCK_BASE_URL` en
   `bedrock-runtime-fips.us-east-1.amazonaws.com`): no se admite. Latet solo puede enviar a la
   dirección estándar, que no es un punto de conexión FIPS, así que lo dice y no inicia Claude Code, en

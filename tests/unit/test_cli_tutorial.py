@@ -356,13 +356,13 @@ def test_the_link_is_printed_with_print_url_and_opened_in_the_browser_otherwise(
     monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
 
     printed = invoke("--print-url")
-    banner = f"Tutorial at http://127.0.0.1:{run.calls[0].port} — Ctrl+C ends it"
+    banner = f"Tutorial at http://127.0.0.1:{run.calls[0].port} (Ctrl+C ends it)"
     assert opened == [] and link in printed.output and banner in printed.output
     assert "works once" in printed.output
     assert printed.output.index(link) < printed.output.index(banner)
 
     opening = invoke()
-    banner = f"Tutorial at http://127.0.0.1:{run.calls[1].port} — Ctrl+C ends it"
+    banner = f"Tutorial at http://127.0.0.1:{run.calls[1].port} (Ctrl+C ends it)"
     assert opened == [link] and link not in opening.output and banner in opening.output
 
     monkeypatch.setattr(webbrowser, "open", lambda url: False)  # no browser to open: the link is printed instead

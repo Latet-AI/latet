@@ -18,6 +18,87 @@ auto, les outils MCP masqués avant que Claude Code ne les lise, un programme d'
 pour Windows, vos propres modèles de noms, d'autres agents, et la documentation dans d'autres
 langues.
 
+## 0.19.7 (2026-12-29)
+
+Latet 0.19.7 corrige une réapplication qui défaisait Claude Code pour une adresse que Latet refuse,
+une modification appliquée alors que Latet ne pouvait pas l'enregistrer comme approuvée, des points
+de terminaison VPC d'autres services refusés comme Bedrock, un Codex dont la version ne peut pas
+être lue pris pour un Codex récent, et le daemon et une instance de serveur lents à s'arrêter avec
+des agents connectés. Les remarques sur les agents, la destination de leurs requêtes et les
+vérifications dans Agents protégés sont maintenant dans la langue du tableau de bord.
+
+- **Réappliquer Latet à Claude Code ne le défait plus pour une adresse que Latet refuse.** Si vous
+  aviez changé à la main l'adresse dans le `settings.json` de Claude Code après que Latet y avait
+  écrit la sienne, `latet agents apply claude` et `latet upgrade` vérifiaient l'adresse que Latet
+  avait remplacée, et non la vôtre. Avec une adresse que Latet refuse (du `http` simple vers un
+  serveur sur internet), ils désinstallaient le plugin, puis disaient que Claude Code était resté
+  tel quel, alors que ses requêtes partaient directement vers cette adresse. Ils refusent désormais
+  avant de défaire quoi que ce soit, et une adresse à vous que Latet accepte n'est plus refusée à
+  cause de celle qu'il avait remplacée.
+- **Une modification que Latet ne peut pas enregistrer comme approuvée ne s'applique plus.** Quand
+  `config.reviewed.json` ne pouvait pas être écrit (bloqué par un autre programme, comme un
+  antivirus ou OneDrive), Latet ne le disait que dans son journal, et évaluait la modification
+  suivante par rapport à l'ancien enregistrement : défaire ce que vous veniez d'approuver
+  s'appliquait sans demander, tout comme un `config.yaml` remis dans son état précédent pendant que
+  Latet était arrêté. Latet écrit désormais d'abord l'enregistrement et réessaie pendant environ
+  deux secondes ; si le fichier reste bloqué, rien ne s'applique, le tableau de bord et la commande
+  disent pourquoi, et une modification que vous approuvez continue de vous attendre.
+- **Seul un point de terminaison VPC d'un service d'Amazon Bedrock est refusé comme Bedrock.**
+  Avec votre connexion AWS, un `ANTHROPIC_BEDROCK_BASE_URL` sur n'importe quel point de terminaison
+  VPC (`….vpce.amazonaws.com`) était refusé comme Amazon Bedrock via un point de terminaison VPC, et
+  Latet ne lançait pas Claude Code, y compris avec PrivateLink vers la passerelle de votre
+  entreprise ou le point de terminaison d'une API privée d'API Gateway. Désormais, seuls les points
+  de terminaison des services de Bedrock sont refusés (le runtime,
+  `vpce-….bedrock-runtime.<region>.vpce.amazonaws.com`, et les autres comme
+  `bedrock-agent-runtime`, zonaux et FIPS compris) ; un point de terminaison d'un autre service est
+  une destination comme toute adresse d'entreprise ([points de terminaison
+  d'entreprise](../agents/company-endpoints/#là-où-latet-ne-peut-pas-se-placer-devant)).
+- **Un Codex dont la version ne peut pas être lue n'est plus pris pour un Codex récent.** Quand
+  `codex --version` échouait ou ne répondait pas à temps, Latet traitait Codex comme une version
+  0.115 ou ultérieure. Avec un Codex antérieur, `latet codex` ne lui donnait alors l'adresse que
+  dans une option qu'un tel Codex ignore, si bien que ses requêtes contournaient Latet, et
+  `latet agents apply codex` écrivait dans `config.toml` une adresse qu'il ne lit jamais. Désormais,
+  `latet codex` lui passe aussi l'adresse dans `OPENAI_BASE_URL`, la seule que lit un Codex
+  antérieur, et ne le lance pas s'il a un fournisseur à lui ; `latet agents apply codex` et
+  `latet global-install` le laissent inchangé et, comme `latet doctor`, indiquent de vérifier que
+  `codex --version` fonctionne ([Codex](../agents/codex/)).
+- **Le daemon s'arrête aussitôt, même avec un agent ou un tableau de bord connecté.** Quand un
+  agent lancé par Latet (comme `latet claude`) tournait, qu'un tableau de bord était ouvert ou que
+  Claude Code attendait votre décision dans le Relecteur en direct, arrêter le daemon (avec
+  `latet stop`, par exemple) attendait trois secondes ces connexions, qui restent ouvertes tant
+  qu'elles durent, puis les coupait et écrivait deux erreurs dans son journal, dont une avec une
+  trace d'appels ("Exception in ASGI application"). Elles se terminent désormais dès que le daemon
+  n'accepte plus de nouvelle connexion, et l'attente de votre décision reçoit pour réponse qu'elle
+  est toujours en suspens : le daemon s'arrête aussitôt sans écrire d'erreur, et les agents et les
+  tableaux de bord se reconnectent au daemon qui démarre ensuite, comme avant. Une réponse d'un
+  modèle encore en cours a trois secondes pour se terminer, comme avant, et celle qui dure plus
+  longtemps est toujours coupée avec ces deux erreurs.
+- **Une instance d'un serveur Latet s'arrête aussitôt, même avec des agents ou des tableaux de bord
+  connectés.** Arrêter une instance (pour la remplacer lors d'une mise à jour, par exemple)
+  attendait ses 30 secondes les flux des tableaux de bord et les connexions que les agents lancés
+  par Latet gardent ouvertes, puis les coupait, avec des erreurs et des traces d'appels dans son
+  journal. Pour un agent coupé ainsi, la clé de lancement prenait fin sur toutes les instances : ses
+  requêtes étaient refusées jusqu'à ce qu'il soit relancé, et `latet claude` perdait la session AWS
+  qu'il avait transmise. Ces connexions, et l'attente de votre décision par Claude Code dans le
+  Relecteur en direct, se terminent désormais dès que l'instance n'accepte plus de nouvelle
+  connexion, et leurs clients se reconnectent par le répartiteur de charge à une autre instance, qui
+  reprend la clé de lancement de l'agent et sa session AWS, que `latet claude` y tient de nouveau
+  pour qu'elle se termine toujours avec lui. Un texte que vous approuvez au moment où l'instance
+  s'arrête parvient désormais à Claude Code par l'instance suivante ; il pouvait se perdre
+  auparavant, et Claude Code le retenait. Une réponse d'un modèle encore en cours a 30 secondes pour
+  se terminer, comme avant ([Exploitation du
+  serveur](../concepts/server-operations/#mettre-à-jour-et-ajouter-des-instances)).
+- **Les remarques sur les agents, la destination de leurs requêtes et les vérifications dans Agents
+  protégés sont dans la langue du tableau de bord.** Les remarques à côté de chaque agent (un Codex
+  antérieur, Codex Desktop ou OpenCode Desktop trouvé, une adresse sur cette machine à laquelle
+  Latet ne touche pas, et les autres), la destination des requêtes de chaque agent ou la raison
+  pour laquelle Latet ne peut pas se placer devant, et les vérifications au-dessus du tableau
+  étaient en anglais, quelle que soit la langue choisie pour le tableau de bord. Elles sont
+  désormais dans sa langue, les commandes qu'elles citent inchangées et toujours proposées à la
+  copie, chacune une seule fois ; la commande qui met à jour un Codex antérieur et celle qui ajoute
+  une adresse sur cette machine comme destination sont désormais proposées à la copie elles aussi.
+  `latet doctor` et `latet agents status` les disent en anglais, comme avant.
+
 ## 0.19.6 (2026-12-27)
 
 Latet 0.19.6 corrige une importation refusée en entier : une règle de champ qui réduirait la

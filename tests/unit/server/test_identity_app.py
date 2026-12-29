@@ -807,6 +807,25 @@ def test_integrations_run_no_program_of_the_server(space, monkeypatch):
     assert [(d["name"], d["shared"]) for d in view["destinations"]] == [("llm", True)]
 
 
+def test_the_server_check_is_coded_for_the_dashboard_beside_its_english(space, monkeypatch):
+    """Whose space it masks for: the identity's name a parameter as it is; "you", English words, a code of its own."""
+    rt, _ = space
+    monkeypatch.setattr("latet.integrations.agents.ALL", {})
+    with _client(rt) as c:
+        [check] = c.get(f"{API}/integrations").json()["checks"]
+        monkeypatch.setattr(rt, "identity", None)
+        [anyone] = c.get(f"{API}/integrations").json()["checks"]
+    assert check["detail"] == f"masking for {EMILY.name} at {URL}"
+    assert check["title_coded"] == {"code": "check-server", "params": {}, "text": "Server"}
+    assert check["detail_coded"] == {
+        "code": "server-masking-for",
+        "params": {"who": EMILY.name, "url": URL},
+        "text": check["detail"],
+    }
+    assert anyone["detail"] == f"masking for you at {URL}"
+    assert anyone["detail_coded"] == {"code": "server-masking-you", "params": {"url": URL}, "text": anyone["detail"]}
+
+
 def test_the_servers_os_user_name_is_never_interned_and_the_computers_is_when_the_space_wants_a_surrogate(
     space, monkeypatch
 ):

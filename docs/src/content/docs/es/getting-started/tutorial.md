@@ -18,7 +18,7 @@ Abre el tutorial en tu navegador, en el menú de capítulos, y se ejecuta hasta 
 terminal indica dónde está:
 
 ```text
-Tutorial at http://127.0.0.1:52817 — Ctrl+C ends it
+Tutorial at http://127.0.0.1:52817 (Ctrl+C ends it)
 ```
 
 | Comando | Qué hace |

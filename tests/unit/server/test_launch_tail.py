@@ -1,6 +1,7 @@
 """Finite actual STORE invocation-tail and failure ownership checks."""
 
 import asyncio
+import json
 import threading
 import time
 from concurrent.futures import Future
@@ -9,9 +10,11 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
+from starlette.applications import Starlette
 
+from latet.bridge.api import _LaunchHold
 from latet.server import launch_mutations, machines
-from latet.server.launch_binding import BindingCodec
+from latet.server.launch_binding import BindingCodec, RemoteResult, WireResult
 from latet.server.launch_controls import LaunchHoldAdmission
 from latet.server.launch_lifecycle import _ProtectedHold, _result
 from latet.server.launch_mutations import (
@@ -368,4 +371,82 @@ async def test_sweep_never_started_restores_previous_then_gated_phase_settles(mo
     finally:
         release.set()
         await _join(work)
+        await ledger.drain()
+
+
+class _HoldAuthority:
+    """A server's launch authority, as far as one hold asks it: its HOLD set at the next generation, and each terminal
+    control kept (``terminals``), each ending the launch it names in the store, for every instance."""
+
+    def __init__(self) -> None:
+        self.terminals: list[tuple[str, bytes, int | None]] = []
+
+    def reserve_hold(self, issuer, launch_id, generation, codec):
+        return SimpleNamespace(generation=generation)
+
+    def submit(self, publication):
+        receipt = SimpleNamespace(address=SimpleNamespace(generation=publication.generation + 1))
+        return SimpleNamespace(settled=True, receipt=receipt, wire=WireResult(RemoteResult.SET))
+
+    def terminal_control(self, issuer, launch_id, **options):
+        self.terminals.append((issuer, launch_id, options["generation"]))
+        return TerminalTarget(b"l" * 32, options["generation"], False, False)
+
+
+@pytest.mark.parametrize("ending", ["client leaves", "instance stops"])
+async def test_a_hold_its_instance_stops_leaves_its_launch_live_for_the_next_instance(ending):
+    # A hold whose client leaves ends its launch in the store: its wrapper is gone. A hold whose instance stops ends its
+    # answer at once (``latet.gateway.stopping``) and leaves the launch live there, as an instance that ends without a
+    # word does: its wrapper asks again, reaches another instance (or this one, started again) and recovers it before
+    # its deadline. Ended there, the launch was refused on every instance, and so was each request of its agent.
+    ledger = LaunchMutations()
+    base = ledger.retained_bytes
+    ticket = _ticket(ledger)
+    holds = LaunchHoldAdmission()
+    physical = holds.reserve()
+    assert physical is not None and physical.adopt()
+    authority = _HoldAuthority()
+    lease = _ProtectedHold(
+        cast(LaunchAuthority, authority), BindingCodec(b"r" * 32), _ISSUER, _TARGET, ticket, physical
+    )
+    ticket.driver = lease
+    app = Starlette()
+    app.state.stopping = asyncio.Event()  # the instance's, which every space's app is given
+    left, acknowledged, sent = asyncio.Event(), asyncio.Event(), []
+
+    async def receive():
+        await left.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+        if message.get("more_body"):
+            acknowledged.set()
+
+    response = _LaunchHold(lease)
+    task = None
+    try:
+        async with asyncio.timeout(10):
+            await lease.ready(0)
+            task = asyncio.create_task(response({"type": "http", "app": app}, receive, send))
+            await acknowledged.wait()
+            assert json.loads(sent[1]["body"]) == {"held": True, "generation": 1}
+            if ending == "client leaves":
+                left.set()
+            else:
+                app.state.stopping.set()
+            await task
+            assert sent[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
+            assert response.drain_task is not None and response.drain_task.done()
+            ticket.end_ingress()  # the request is over, as the gate ends it
+            assert authority.terminals == ([] if ending == "instance stops" else [(_ISSUER, _TARGET, 1)])
+            assert holds.count == 0 and ledger.retained_bytes == base
+    finally:
+        left.set()
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if response.drain_task is not None:
+            await asyncio.wait_for(asyncio.shield(response.drain_task), 3)
+        lease.close()
         await ledger.drain()

@@ -196,3 +196,166 @@ def test_the_protected_agents_page_knows_gemini_cli(runtime, monkeypatch):
         "wrapper",
     )
     assert "latet gemini" in gemini["route"]["summary"]
+
+
+def test_the_protected_agents_page_gets_each_note_s_code_and_parameters_beside_its_english(
+    runtime, monkeypatch, tmp_path
+):
+    """An agent's notes and its route's, in English as before (`notes`, for a dashboard that knows no code), and with
+    their codes and parameters (`notes_coded`), which the dashboard words in the reader's language."""
+    from latet.integrations.agents import ClaudeCode, Codex
+    from latet.integrations.base import AgentInfo
+    from latet.integrations.routes import ClaudeRoute, CodexRoute, local_note
+
+    from .test_dashboard_e2e import API, _login
+
+    local = "localhost:4000, on this computer: left as it is"
+    monkeypatch.setattr(ClaudeCode, "detect", lambda self: AgentInfo("claude", "Claude Code", True, "2.1.4"))
+    monkeypatch.setattr(ClaudeCode, "status", lambda self, **_: "applied")
+    monkeypatch.setattr(
+        ClaudeCode,
+        "route",
+        lambda self, *_, **__: ClaudeRoute("local", {}, local, note=local_note("http://localhost:4000")),
+    )
+    monkeypatch.setattr(Codex, "status", lambda self: "applied")
+    ollama = CodexRoute(summary="OpenAI: Latet goes in front of it", notes=[local_note("http://localhost:11434/v1")])
+    monkeypatch.setattr(Codex, "route", lambda self, *_, **__: ollama)
+    monkeypatch.setattr("latet.integrations.agents.ALL", {"claude": ClaudeCode(), "codex": Codex()})
+    monkeypatch.setattr("latet.integrations.agents.shutil.which", lambda name: f"C:/bin/{name}.cmd")
+    monkeypatch.setattr("latet.integrations.agents._version", lambda exe: "0.64.0")
+    monkeypatch.setattr("latet.wrappers.codex_version", lambda exe="codex": (0, 110, 0))
+    monkeypatch.setattr("latet.wrappers.gemini_choice", lambda cwd=None: (None, None))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))  # no Codex Desktop
+    with TestClient(create_app(runtime.gateway), base_url="http://127.0.0.1:5283") as client:
+        _login(client, runtime)
+        view = client.get(f"{API}/integrations").json()
+    agents = {agent["id"]: agent for agent in view["agents"]}
+    claude, codex, gemini = agents["claude"], agents["codex"], agents["gemini"]
+    [old] = [note for note in codex["notes"] if "0.115" in note]
+    assert old == "Codex older than 0.115 ignores openai_base_url: update it (`npm i -g @openai/codex`)."
+    assert {"code": "codex-outdated", "params": {"version": "0.115", "command": "npm i -g @openai/codex"},
+            "text": old} in codex["notes_coded"]  # fmt: skip
+    assert [note["text"] for note in codex["notes_coded"]] == codex["notes"]
+    for route, host, url in ((claude["route"], "localhost:4000", "http://localhost:4000"),
+                             (codex["route"], "localhost:11434", "http://localhost:11434/v1")):  # fmt: skip
+        [proxy] = route["notes"]
+        command = f'latet config add upstreams "{{name: local-proxy, url: {url}}}"'
+        assert route["notes_coded"] == [
+            {"code": "local-address", "params": {"host": host, "command": command}, "text": proxy}
+        ]
+    assert claude["notes"] == claude["notes_coded"] == []
+    [unchosen] = gemini["route"]["notes"]
+    assert gemini["route"]["notes_coded"] == [
+        {"code": "gemini-auth-unchosen", "params": {"command": "latet gemini"}, "text": unchosen}
+    ]
+
+
+def test_the_protected_agents_page_gets_each_route_and_check_coded_beside_its_english(runtime, monkeypatch):
+    """The route column and the health checks, in English as before (for a dashboard that knows no code), and with
+    their codes and parameters (`summary_coded`, `problem_coded`, `title_coded`, `detail_coded`), a message named in
+    another nested as its own. What is not a coded message (a route that could not be read, a check group that raised)
+    has code null and is shown in English; an empty summary has none."""
+    from latet.doctor import checks
+    from latet.integrations.agents import ClaudeCode, Codex
+    from latet.integrations.base import AgentInfo
+    from latet.integrations.notes import Note
+    from latet.integrations.routes import CodexRoute
+    from latet.service import autostart
+
+    from .test_dashboard_e2e import API, _login
+
+    def unread(self, *_, **__):
+        raise ValueError("settings.json cannot be read")
+
+    def check_engine():  # a group that raises: its check is named after it
+        raise RuntimeError("no engine")
+
+    port = Note("port-latet", port="5283")
+    monkeypatch.setattr(checks, "check_port", lambda: [checks.Check(checks.OK, Note("check-port"), port)])
+    monkeypatch.setattr(checks, "check_engine", check_engine)
+    monkeypatch.setattr(autostart, "installed", lambda: False)
+    refused = Note("route-refused", var="openai_base_url", host="llm.acme.com", reason=Note("destination-http"))
+    problem = Note("codex-in-file", name="config.toml", problem=refused)
+    monkeypatch.setattr(ClaudeCode, "detect", lambda self: AgentInfo("claude", "Claude Code", True, "2.1.4"))
+    monkeypatch.setattr(ClaudeCode, "status", lambda self, **_: "applied")
+    monkeypatch.setattr(ClaudeCode, "route", unread)
+    monkeypatch.setattr(Codex, "detect", lambda self: AgentInfo("codex", "Codex", True, "0.118.0"))
+    monkeypatch.setattr(Codex, "status", lambda self: "not applied")
+    monkeypatch.setattr(Codex, "route", lambda self, *_, **__: CodexRoute(problem=problem))
+    monkeypatch.setattr("latet.integrations.agents.ALL", {"claude": ClaudeCode(), "codex": Codex()})
+    monkeypatch.setattr("latet.integrations.agents.shutil.which", lambda name: f"C:/bin/{name}.cmd")
+    monkeypatch.setattr("latet.integrations.agents._version", lambda exe: "0.64.0")
+    monkeypatch.setattr("latet.wrappers.gemini_choice", lambda cwd=None: ("gemini-api-key", "settings.json"))
+    with TestClient(create_app(runtime.gateway), base_url="http://127.0.0.1:5283") as client:
+        _login(client, runtime)
+        view = client.get(f"{API}/integrations").json()
+    said = {check["title"]: check for check in view["checks"]}
+    daemon, engine, login = said["Daemon"], said["Engine"], said["Start at login"]
+    assert daemon["detail"] == f"running on 127.0.0.1:{runtime.gateway.port}, masking"
+    assert (daemon["title_coded"], daemon["detail_coded"]) == (
+        {"code": "check-daemon", "params": {}, "text": "Daemon"},
+        {"code": "daemon-running", "params": {"port": str(runtime.gateway.port)}, "text": daemon["detail"]},
+    )
+    assert said["Port"]["title_coded"] == {"code": "check-port", "params": {}, "text": "Port"}
+    assert said["Port"]["detail_coded"] == {"code": "port-latet", "params": {"port": "5283"}, "text": str(port)}
+    assert engine["detail"] == repr(RuntimeError("no engine"))
+    assert (engine["title_coded"], engine["detail_coded"]) == (
+        {"code": None, "params": {}, "text": "Engine"},
+        {"code": None, "params": {}, "text": engine["detail"]},
+    )
+    assert login["detail"] == "not installed: `latet service install`"
+    assert (login["title_coded"]["code"], login["detail_coded"]) == (
+        "check-autostart",
+        {"code": "autostart-missing", "params": {}, "text": login["detail"]},
+    )
+    agents = {agent["id"]: agent for agent in view["agents"]}
+    claude, codex, gemini = agents["claude"]["route"], agents["codex"]["route"], agents["gemini"]["route"]
+    assert claude["problem"] == repr(ValueError("settings.json cannot be read")) and claude["summary"] is None
+    assert (claude["summary_coded"], claude["problem_coded"]) == (
+        None,
+        {"code": None, "params": {}, "text": claude["problem"]},
+    )
+    assert codex["problem"] == str(problem) and codex["summary"] == "" and codex["summary_coded"] is None
+    assert codex["problem_coded"] == {
+        "code": "codex-in-file",
+        "params": {
+            "name": "config.toml",
+            "problem": {
+                "code": "route-refused",
+                "params": {
+                    "var": "openai_base_url",
+                    "host": "llm.acme.com",
+                    "reason": {"code": "destination-http", "params": {}, "text": str(Note("destination-http"))},
+                },
+                "text": str(refused),
+            },
+        },
+        "text": str(problem),
+    }
+    assert gemini["summary_coded"] == {"code": "gemini-api-key", "params": {}, "text": gemini["summary"]}
+    assert gemini["problem"] is None and gemini["problem_coded"] is None
+
+
+def test_start_at_login_installed_is_coded_for_the_dashboard_beside_its_english(runtime, monkeypatch):
+    from latet.doctor import checks
+    from latet.integrations.notes import Note
+    from latet.service import autostart
+
+    from .test_dashboard_e2e import API, _login
+
+    port = Note("port-latet", port="5283")
+    monkeypatch.setattr(checks, "check_port", lambda: [checks.Check(checks.OK, Note("check-port"), port)])
+    monkeypatch.setattr(checks, "check_engine", lambda: [])
+    monkeypatch.setattr(autostart, "installed", lambda: True)
+    monkeypatch.setattr("latet.integrations.agents.ALL", {})
+    monkeypatch.setattr("latet.wrappers.gemini_choice", lambda cwd=None: ("gemini-api-key", "settings.json"))
+    monkeypatch.setattr("latet.integrations.agents.shutil.which", lambda name: None)
+    with TestClient(create_app(runtime.gateway), base_url="http://127.0.0.1:5283") as client:
+        _login(client, runtime)
+        view = client.get(f"{API}/integrations").json()
+    [login] = [check for check in view["checks"] if check["title"] == "Start at login"]
+    assert (login["status"], login["detail"]) == ("ok", "installed")
+    assert (login["title_coded"], login["detail_coded"]) == (
+        {"code": "check-autostart", "params": {}, "text": "Start at login"},
+        {"code": "autostart-installed", "params": {}, "text": "installed"},
+    )

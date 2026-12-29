@@ -328,6 +328,19 @@ abschließenden Prüfung, und keine Freigabe kann es durchlassen. Damit Neues na
 durchgeht, wie vor 0.16.0, setzen Sie `unknown_members: check`, eine Änderung, die auf Ihre Freigabe
 wartet.
 
+### Eine Änderung wird abgelehnt: config.reviewed.json lässt sich nicht schreiben
+
+Latet bewahrt die Einstellungen, die Sie zuletzt freigegeben haben, in `config.reviewed.json` im
+Datenordner auf und schreibt diese Datei, bevor eine Änderung wirksam wird. Hält ein anderes
+Programm die Datei geöffnet (ein Virenscanner, der sie prüft, oder OneDrive, das den Ordner
+synchronisiert), versucht Latet es etwa zwei Sekunden lang erneut; ist die Datei dann noch belegt,
+wird die Änderung nicht wirksam. Das Dashboard und der Befehl melden das, und eine Änderung, die
+Sie freigegeben haben, wartet weiter auf Sie. Ein Befehl, der `config.yaml` bearbeitet, etwa
+`latet rules add`, hat die Änderung dort bereits gespeichert: `latet reload` macht sie wirksam,
+sobald `config.reviewed.json` wieder frei ist. Versuchen Sie es gleich noch einmal; geschieht es
+jedes Mal, fügen Sie den Datenordner von Latet zu den Ausnahmen des Programms hinzu, das die Datei
+geöffnet hält.
+
 ### Der Auto-Modus meldet, sein Prüfer sei vorübergehend nicht verfügbar
 
 Im Auto-Modus fragt Claude Code ein Prüfmodell, ob jede Aktion sicher ist. Wenn Latet diese Prüfung
@@ -604,6 +617,8 @@ Daemon lässt ihn nicht zu. Verwenden Sie einen davon in der Base-URL.
   starten Sie Codex mit `latet codex`, der ihm die Adresse in `OPENAI_BASE_URL` übergibt: Nur diese
   liest es. Hat Codex einen eigenen Anbieter (Azure, das Gateway Ihres Unternehmens), startet
   `latet codex` es nicht und rät, Codex zu aktualisieren.
+- Meldet Latet, dass `codex --version` keine Version ausgegeben hat, prüfen Sie, ob der Befehl eine
+  ausgibt: Bis dahin behandelt Latet Codex so, als könnte es älter als 0.115 sein.
 - Führen Sie `latet agents status` aus: Codex sollte `applied` (eingerichtet) und seine Route
   anzeigen.
 - Wenn Sie zwischen der Anmeldung über ChatGPT und einem API-Schlüssel gewechselt oder einen Anbieter

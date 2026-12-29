@@ -32,7 +32,10 @@ Il resto del file, commenti compresi, resta com'era, e prima viene fatto un back
   genere com'è e dicono perché, dato che quella riga non lo farebbe passare da Latet. Finché non lo
   aggiorni, `latet codex` passa a Codex l'indirizzo in `OPENAI_BASE_URL`, l'unica variabile che Codex
   legge, al posto di quello impostato dalla tua shell. `latet codex` non avvia un Codex che ha un
-  provider proprio (vedi sotto): quel Codex aggirerebbe Latet.
+  provider proprio (vedi sotto): quel Codex aggirerebbe Latet. Latet tratta allo stesso modo un
+  Codex di cui non riesce a leggere la versione (`codex --version` non funziona o non risponde),
+  perché potrebbe essere così vecchio, e `latet codex` gli passa anche l'opzione che leggono le
+  versioni più recenti.
 - Se in seguito passi dall'accesso con ChatGPT alla chiave API, o viceversa, esegui di nuovo
   `latet agents apply codex`, così l'indirizzo corrisponde.
 

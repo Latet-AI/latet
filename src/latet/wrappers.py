@@ -584,8 +584,8 @@ def claude_settings_file(
 
 
 class CodexTooOld(Exception):
-    """A Codex older than 0.115 cannot take the route (its own providers', or no address to give it): why, and
-    what to do."""
+    """A Codex older than 0.115, or one whose version cannot be read, cannot take the route (its own providers', or
+    no address to give it): why, and what to do."""
 
 
 def codex_session_profile(
@@ -715,25 +715,34 @@ def codex_argv(
     connected computer's, `codex_session_profile`), and the variables to start it with. A Codex older than
     0.115 reads only OPENAI_BASE_URL: it gets its OpenAI provider's address there, the override's or ``openai``
     (where that provider goes when nothing moves it), over one your shell sets. With a provider of its own to
-    route, or no address to give it, it does not start, since it would go round Latet. Latet's profile goes where
-    Codex reads it: right after a subcommand that takes one, else where yours was, else in front (the interactive
-    session); a subcommand that takes none, or a profile Latet cannot read, raises CodexArgs."""
+    route, or no address to give it, it does not start, since it would go round Latet. A Codex whose version cannot
+    be read may be such a Codex: it gets both the `-c` options and OPENAI_BASE_URL (from 0.115 the option wins, and
+    from 0.119 the variable is no longer read), under the same refusals; not with ``profile_file``, a profile an
+    older Codex does not find, so it does not start. Latet's profile goes where Codex reads it: right after a
+    subcommand that takes one, else where yours was, else in front (the interactive session); a subcommand that
+    takes none, or a profile Latet cannot read, raises CodexArgs."""
     version = codex_version(exe)
-    if version is not None and version < (0, 115, 0):
-        found = ".".join(map(str, version))
+    old = version is not None and version < (0, 115, 0)
+    env: dict[str, str] = {}
+    if old or (version is None and profile_file is None):
+        subject = (
+            f"Codex {'.'.join(map(str, version))} is older than 0.115 and"
+            if version is not None
+            else "`codex --version` gave no version, and a Codex older than 0.115"
+        )
+        fix = "update it" if old else "check that `codex --version` works, or update Codex"
+        fix += " (npm i -g @openai/codex)"
         providers = [key for key in overrides if key != "openai_base_url"]
         if providers:
             names = ", ".join(key.removeprefix("model_providers.").removesuffix(".base_url") for key in providers)
-            raise CodexTooOld(
-                f"Codex {found} is older than 0.115 and cannot take the route for its own providers ({names}): "
-                "update it (npm i -g @openai/codex)"
-            )
+            raise CodexTooOld(f"{subject} cannot take the route for its own providers ({names}): {fix}")
         if not (address := overrides.get("openai_base_url") or openai):
-            raise CodexTooOld(
-                f"Codex {found} is older than 0.115 and reads only OPENAI_BASE_URL, and Latet has no address to "
-                "give it: update it (npm i -g @openai/codex)"
-            )
-        return [exe, *args], {"OPENAI_BASE_URL": address}
+            raise CodexTooOld(f"{subject} reads only OPENAI_BASE_URL, and Latet has no address to give it: {fix}")
+        if old:
+            return [exe, *args], {"OPENAI_BASE_URL": address}
+        # Only here, never to a Codex that reads the option: Codex hands its variables to every command it runs.
+        # This path is this computer's daemon alone (a connected computer has a profile file), so no route key.
+        env = {"OPENAI_BASE_URL": address}
     if profile_file is not None:
         check_codex_session(args)
         _, rest, where = codex_profile(args)
@@ -744,7 +753,7 @@ def codex_argv(
         return [exe, *rest[:place], *latet, *rest[place:]], {}
     codex_profile(args)  # a profile Latet cannot read is never left for Codex to read otherwise
     settings = [item for key, value in overrides.items() for item in ("-c", f'{key}="{value}"')]
-    return [exe, *settings, *args], {}
+    return [exe, *settings, *args], env
 
 
 class DaemonError(Exception):
@@ -873,20 +882,26 @@ def aws_session(credentials: AwsCredentials, config: Config | None = None) -> st
     return session
 
 
-def hold_aws_session(session: str, config: Config | None = None) -> threading.Thread | None:
-    """Keep a session at the daemon, or at the identity's space on a server (over HTTPS, with the certificate this
-    computer pinned), for as long as this process lives: a thread holds a request open to it and reads until it ends.
-    The daemon drops the session when that connection closes, which the operating system does for a process that is
-    killed too. None when nothing holds it (an older daemon has no such request, an id or a connection that cannot be
-    used): the session then lasts until `drop_aws_session`, or until the daemon restarts."""
+# The hold of an AWS session opened again after it ends (``hold_aws_session``): first after this many seconds, then
+# twice as long each time it cannot be opened, up to ``AWS_HOLD_MOST``, as the launch's monitor asks again
+# (``launch_session.run_owned``); given up once it could not be opened for ``AWS_HOLD_FAILING`` (a server forgets a
+# session an hour after its last use: past that, nothing is left to hold).
+AWS_HOLD_AGAIN = 1.0
+AWS_HOLD_MOST = 5.0
+AWS_HOLD_FAILING = 3600.0
+_AWS_HOLDS: dict[str, threading.Event] = {}  # the sessions this process holds, each set once it was dropped
+_AWS_HOLDS_LOCK = threading.Lock()
+
+
+def _aws_hold_open(session: str, config: Config) -> tuple[Any, Any] | int | None:
+    """The hold's request sent: its connection and its answer once the daemon (or the identity's space on a server, over
+    HTTPS with the certificate this computer pinned) holds the session; the status of any other answer; None when no
+    answer came (nothing listens, a connection that cannot be used)."""
     import http.client
     from urllib.parse import urlsplit
 
     from latet.server.connection import NotConnected
 
-    if not _SESSION.fullmatch(session):
-        return None
-    config = config or load_config()
     try:
         base = urlsplit(base_url(config))
         path = f"{base.path.rstrip('/')}/_latet/engine/v1/aws-sessions/{session}/hold"
@@ -907,16 +922,70 @@ def hold_aws_session(session: str, config: Config | None = None) -> threading.Th
         return None
     if answer.status != 200 or conn.sock is None:
         conn.close()
-        return None
+        return answer.status if answer.status != 200 else None
     conn.sock.settimeout(None)  # held until it ends: a pause (a laptop asleep) must not end it
+    return conn, answer
+
+
+def _aws_held(conn: Any, answer: Any) -> None:
+    """Until the hold's answer ends: the daemon went away, or ended it."""
+    import http.client
+
+    try:
+        with contextlib.suppress(OSError, http.client.HTTPException):
+            while answer.read(1):
+                pass
+    finally:
+        conn.close()
+
+
+def hold_aws_session(session: str, config: Config | None = None) -> threading.Thread | None:
+    """Keep a session at the daemon, or at the identity's space on a server (over HTTPS, with the certificate this
+    computer pinned), for as long as this process lives: a thread holds a request open to it and reads until it ends.
+    The daemon drops the session when that connection closes, which the operating system does for a process that is
+    killed too. None when nothing holds it (an older daemon has no such request, an id or a connection that cannot be
+    used): the session then lasts until `drop_aws_session`, until the daemon restarts, or on a server until an hour
+    after its last use.
+
+    A hold that ends while this process lives is opened again (``AWS_HOLD_AGAIN``): a server's instance that stops ends
+    its holds and keeps their sessions, and the hold opened again reaches another instance, or the one started again.
+    It is not opened again once `drop_aws_session` ran, nor after an answer that says it cannot be held (no such
+    session: a daemon that stopped dropped it, and the daemon that started next has none; or its credentials ended),
+    nor once it could not be opened for ``AWS_HOLD_FAILING``. An answer of a server that is busy or being replaced (a
+    5xx, 408, 429) is asked again."""
+    if not _SESSION.fullmatch(session):
+        return None
+    config = config or load_config()
+    opened = _aws_hold_open(session, config)
+    if not isinstance(opened, tuple):
+        return None
+    dropped = threading.Event()
+    with _AWS_HOLDS_LOCK:
+        _AWS_HOLDS[session] = dropped
 
     def hold() -> None:
+        held = opened
         try:
-            with contextlib.suppress(OSError, http.client.HTTPException):  # the daemon went away, or ended it
-                while answer.read(1):
-                    pass
+            while True:
+                _aws_held(*held)
+                delay, failing = AWS_HOLD_AGAIN, None
+                while True:
+                    if dropped.wait(delay):
+                        return
+                    again = _aws_hold_open(session, config)
+                    if isinstance(again, tuple):
+                        held = again
+                        break
+                    if again is not None and again < 500 and again not in (408, 429):
+                        return  # it cannot be held there: no such session, or the token is refused
+                    failing = time.monotonic() if failing is None else failing
+                    if time.monotonic() - failing >= AWS_HOLD_FAILING:
+                        return
+                    delay = min(AWS_HOLD_MOST, delay * 2)
         finally:
-            conn.close()
+            with _AWS_HOLDS_LOCK:
+                if _AWS_HOLDS.get(session) is dropped:
+                    del _AWS_HOLDS[session]
 
     thread = threading.Thread(target=hold, name="latet-aws-hold", daemon=True)
     thread.start()
@@ -924,6 +993,10 @@ def hold_aws_session(session: str, config: Config | None = None) -> threading.Th
 
 
 def drop_aws_session(session: str, config: Config | None = None) -> None:
+    with _AWS_HOLDS_LOCK:
+        dropped = _AWS_HOLDS.get(session)
+    if dropped is not None:
+        dropped.set()  # its hold, when it ends, is not opened again
     with contextlib.suppress(DaemonError):  # the daemon restarted since: nothing left to drop
         _daemon_call(f"/_latet/engine/v1/aws-sessions/{session}", None, config, method="DELETE")
 

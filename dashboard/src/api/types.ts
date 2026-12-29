@@ -869,6 +869,9 @@ export interface Check {
   status: CheckStatus
   title: string
   detail: string
+  /** The title and the detail with their codes (a daemon older than them gives none; null for an empty detail). */
+  title_coded?: AgentNote | null
+  detail_coded?: AgentNote | null
 }
 
 /** Where an agent's requests go, as its settings say: Anthropic, a company's gateway, Bedrock... */
@@ -876,7 +879,21 @@ export interface AgentRoute {
   summary: string | null
   /** Why Latet cannot go in front of it, when it cannot. */
   problem: string | null
+  /** The summary and the problem with their codes (a daemon older than them gives none; null when there is none). */
+  summary_coded?: AgentNote | null
+  problem_coded?: AgentNote | null
   notes: string[]
+  /** The same notes with their codes (a daemon older than them gives none). */
+  notes_coded?: AgentNote[]
+}
+
+/** A note on an agent or its route, a route's summary or problem, a check's title or detail: the daemon's English, and
+ * the code and parameters (a command, an address, a version, another message) the page words it with in your language
+ * (`lib/agentNotes.ts`); `code` null: the English alone. */
+export interface AgentNote {
+  code: string | null
+  params: Record<string, string | AgentNote>
+  text: string
 }
 
 export interface AgentIntegration {
@@ -886,6 +903,8 @@ export interface AgentIntegration {
   version: string | null
   status: string // "applied" | "partial" | "not applied" | "wrapper" (through Latet when run with its command)
   notes: string[]
+  /** The same notes with their codes (a daemon older than them gives none). */
+  notes_coded?: AgentNote[]
   route?: AgentRoute | null
 }
 

@@ -2,7 +2,17 @@ import { describe, expect, it } from 'vitest'
 import { ApiError } from '../api/client'
 import type { ProjectNotice } from '../api/types'
 import i18n, { LANGUAGES } from '../i18n'
-import { companySignInNeeded, detailReason, detailValues, noticeReason, refusedSave, refusedWords, stale, whenStale } from './refused'
+import {
+  companySignInNeeded,
+  detailReason,
+  detailValues,
+  noticeReason,
+  refusedSave,
+  refusedWords,
+  stale,
+  unrecorded,
+  whenStale,
+} from './refused'
 
 const answered = (status: number, reason: string, more: Record<string, unknown> = {}) =>
   new ApiError(status, 'the server words it in English', [], { error: 'the server words it in English', reason, ...more })
@@ -54,6 +64,14 @@ describe('refusedSave', () => {
       unavailable: 'errors.repoFileUnavailable',
     })
     await inEveryLanguage([...Object.values(said), 'projects.repo.unreadable'])
+  })
+
+  it('says that a computer changed nothing while config.reviewed.json could not be written, in each language', async () => {
+    // Another program (an antivirus, OneDrive) held the record of the settings you approved: the change did not apply.
+    const held = answered(503, 'settings_unrecorded')
+    expect(refusedSave(held)).toBe('errors.settingsUnrecorded')
+    expect(refusedWords(i18n.t.bind(i18n), held)).toBe(i18n.t('errors.settingsUnrecorded'))
+    await inEveryLanguage([refusedSave(held)])
   })
 
   it('says that a save which lowers protection waits for whoever decides on it, in each language', async () => {
@@ -123,6 +141,17 @@ describe('stale', () => {
     expect(stale(answered(409, 'settings_change_waits'))).toBe(false)
     expect(stale(answered(413, 'settings_stale'))).toBe(false)
     expect(stale(new ApiError(409, 'settings_stale'))).toBe(false)
+  })
+})
+
+describe('unrecorded', () => {
+  it('knows a change refused because config.reviewed.json could not be written, which still waits when it was approved', () => {
+    expect(unrecorded(answered(503, 'settings_unrecorded'))).toBe(true)
+    // A server's store that did not answer settled the approval first: that change no longer waits.
+    expect(unrecorded(answered(503, 'settings_unavailable'))).toBe(false)
+    expect(unrecorded(answered(409, 'settings_unrecorded'))).toBe(false)
+    expect(unrecorded(new ApiError(503, 'settings_unrecorded'))).toBe(false)
+    expect(unrecorded(new Error('settings_unrecorded'))).toBe(false)
   })
 })
 

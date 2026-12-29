@@ -293,6 +293,16 @@ Something a detector finds in what is new refuses the request in every mode, wit
 words, and no approval can let it through. To have new things pass once checked, as before 0.16.0,
 set `unknown_members: check`, a change that waits for your approval.
 
+### A change is refused: config.reviewed.json cannot be written
+
+Latet keeps the settings you approved last in `config.reviewed.json`, in its data folder, and
+writes it before a change applies. When another program holds the file (an antivirus scanning it,
+OneDrive syncing the folder), Latet tries again for about two seconds; if the file is still held,
+the change does not apply. The dashboard and the command say so, and a change you approved keeps
+waiting for you. A command that edits `config.yaml`, such as `latet rules add`, has saved the
+change there already: `latet reload` applies it once `config.reviewed.json` is free. Try again in a
+moment; if it happens every time, exclude Latet's data folder from the program that holds it.
+
 ### Auto mode says its reviewer is temporarily unavailable
 
 In auto mode, Claude Code asks a reviewer model whether each action is safe. When Latet stops
@@ -549,6 +559,8 @@ the base URL.
   `latet agents apply codex` leaves such a Codex as it is. Until then, start it with `latet codex`,
   which hands it the address in `OPENAI_BASE_URL`, the only one it reads. With a provider of its own
   (Azure, your company's gateway), `latet codex` does not start it, and says to update Codex.
+- If Latet says that `codex --version` gave no version, check that the command prints one: until
+  it does, Latet treats Codex as one that may be older than 0.115.
 - Run `latet agents status`: Codex should show `applied`, and its route.
 - If you switched between ChatGPT sign-in and an API key, or added a provider, run
   `latet agents apply codex` again.

@@ -471,6 +471,7 @@ class ValkeyApprovals:
         self._decisions: dict[str, asyncio.Future[Decision]] = {}  # the waits for a decision here, by batch
         self._answers: dict[str, asyncio.Future[dict[str, Any] | None]] = {}  # the plugin's polls open here, by batch
         self._polling: dict[str, int] = {}  # how many of them, by batch
+        self._wakes: dict[str, set[asyncio.Event]] = {}  # each of them woken when its answer may have come, by batch
         self._claims: dict[str, float] = {}  # when a wait first saw another instance's claim, since the place was empty
         self._keeper: asyncio.Task[None] | None = None
         self._turn = asyncio.Lock()  # held while this identity's work is in the queues' thread (``_in_turn``)
@@ -960,6 +961,10 @@ class ValkeyApprovals:
         return kept == 1  # as given: never the error kept in its place (2), nor nothing kept (0)
 
     async def answer(self, batch_id: str, hold: float) -> dict[str, Any] | None:
+        """The plugin's answer for ``batch_id`` once given, None when none came within ``hold`` seconds (or the space
+        closed). It is taken out of Valkey by a poll as it runs, never by the wake-up (``heard``): a poll ended before
+        it ran again (its instance stopping, its space ending) took nothing, and the plugin's next poll, here or on
+        another instance, finds it. Taken, it is shared by every poll on the batch open here, each returning it."""
         if not self.bus.client.exists(self._key("answer", batch_id)):
             raise KeyError(batch_id)
         self._count(batch_id, 1)  # a poll: the batch is alive
@@ -967,12 +972,27 @@ class ValkeyApprovals:
         future = self._answers.get(batch_id)
         if future is None:
             future = self._answers[batch_id] = asyncio.get_running_loop().create_future()
+        woken = asyncio.Event()
+        self._wakes.setdefault(batch_id, set()).add(woken)
         try:
             self._answered(batch_id)  # given already, maybe
-            return await asyncio.wait_for(shielded(future), hold)
+            async with asyncio.timeout(hold):
+                while not future.done():
+                    await woken.wait()
+                    woken.clear()
+                    try:
+                        self._answered(batch_id)
+                    except Exception as exc:  # as when the wake-up took it: the plugin's next poll asks again
+                        self._trouble(f"Valkey did not answer ({type(exc).__name__}); it tries again")
+            return future.result()
         except TimeoutError:
             return None
         finally:
+            wakes = self._wakes.get(batch_id)
+            if wakes is not None:
+                wakes.discard(woken)
+                if not wakes:
+                    del self._wakes[batch_id]
             self._polling[batch_id] -= 1
             if not self._polling[batch_id]:  # nobody asks here any more: an answer given later is another poll's
                 del self._polling[batch_id]
@@ -980,6 +1000,8 @@ class ValkeyApprovals:
             self._count(batch_id, -1)
 
     def _answered(self, batch_id: str) -> None:
+        """The answer taken out of Valkey, if given, for the polls open here: only ever from a poll's own task, which
+        returns it before anything else runs (nothing awaited between the take and the return)."""
         future = self._answers.get(batch_id)
         if future is None or future.done():
             return
@@ -994,6 +1016,12 @@ class ValkeyApprovals:
             live.UNREADABLE.met("answer")
             return
         future.set_result(answer)
+        self._wake(batch_id)  # the other polls open here on the batch return it too
+
+    def _wake(self, batch_id: str) -> None:
+        """Each poll open here on ``batch_id`` runs again, to take its answer (``_answered``) or to return it."""
+        for woken in self._wakes.get(batch_id, ()):
+            woken.set()
 
     def heard(self, message: Mapping[str, Any]) -> None:
         """A message of the identity's ``approvals:<id>`` channel: a decision or an answer someone here waits for. It
@@ -1002,7 +1030,7 @@ class ValkeyApprovals:
             if isinstance(decided := message.get("decided"), str):
                 self._decided(decided)
             if isinstance(answered := message.get("answered"), str):
-                self._answered(answered)
+                self._wake(answered)  # the poll takes it as it runs: one ended first leaves it for the next
         except Exception as exc:
             self._trouble(f"Valkey did not answer ({type(exc).__name__}); it tries again")
 
@@ -1066,6 +1094,8 @@ class ValkeyApprovals:
         for answer in self._answers.values():
             if not answer.done():
                 answer.set_result(None)
+        for batch_id in list(self._wakes):
+            self._wake(batch_id)
         self._held.clear()
 
     def _keep_going(self) -> None:

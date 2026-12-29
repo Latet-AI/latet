@@ -98,6 +98,7 @@ from latet.config import data_dir
 from latet.edition import Community, Edition, server_edition
 from latet.engine.detectors.latet import starts_a_secret
 from latet.floor import FloorUnavailable, unavailable
+from latet.gateway import stopping as gateway_stopping
 from latet.gateway.coverage import EnvelopeRefused, preflight_scope
 from latet.gateway.launch_ingress import valid_launch_scope
 from latet.gateway.launch_keys import RecoveryFence, canonical_launch_key
@@ -230,6 +231,9 @@ class Server:
     data: Path = field(default_factory=data_dir)  # the instance's models
     reviewer_key: str | None = field(default=None, repr=False)  # read once; never an identity's setting
     listening: asyncio.Event = field(default_factory=asyncio.Event)  # Valkey's messages are heard
+    # Set once the uvicorn server that runs this instance has begun to stop and takes no new connection, for every
+    # space's app (``watch_stopping``); None outside the app's lifespan, which makes it.
+    stopping: asyncio.Event | None = field(init=False, default=None, repr=False)
     # Its number among the workers of `latet server run --workers` (Task 10), which its beat says; None: it runs alone.
     worker: int | None = None
     # Who hears its beat on this machine (a worker's supervisor: ``workers.worker_main``), handed what the beat says in
@@ -1786,6 +1790,20 @@ def _apps_body_limit(settings: ServerSettings) -> int:
     return min(settings.apps_request_mb, settings.max_request_mb) * 1024 * 1024
 
 
+def watch_stopping(server: Server, app: Starlette) -> asyncio.Task[None] | None:
+    """The instance's stop, as every space's app sees it (``Spaces._started`` hands it over): ``server.stopping`` made
+    anew, and set once the uvicorn server that runs the instance (``app.state.server``, which
+    ``cli.main.uvicorn_server`` tells the app) has begun to stop and takes no new connection, as a daemon's
+    (``latet.gateway.stopping``). The long answers of its spaces end then, and the stop's graceful timeout
+    (``instance.GRACEFUL_SECONDS``) is left to the answers of providers under way. The task that watches, None where no
+    uvicorn server was told (a test's app: the event is never set)."""
+    server.stopping = asyncio.Event()
+    uvicorn = getattr(app.state, "server", None)
+    if uvicorn is None:
+        return None
+    return asyncio.create_task(gateway_stopping.watch(uvicorn, server.stopping), name="latet-stopping")
+
+
 def create_server_app(server: Server) -> Starlette:
     """An instance's ASGI app (`latet server run` serves it, behind E0c's ``Operations``): ``RequestLog`` (outermost: it
     writes each request's line), ``AnswerHeaders``, ``BodyLimit`` with the settings' ``max_request_mb`` (and
@@ -1925,12 +1943,14 @@ def create_server_app(server: Server) -> Starlette:
         return response
 
     @asynccontextmanager
-    async def lifespan(_: Starlette) -> AsyncIterator[None]:
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
         server.listening = asyncio.Event()
         tasks = [
             asyncio.create_task(listen(server), name="latet-listen"),
             asyncio.create_task(beat(server, readiness.ready), name="latet-beat"),
         ]
+        if (watching := watch_stopping(server, app)) is not None:
+            tasks.append(watching)
         try:
             try:
                 await asyncio.wait_for(server.listening.wait(), STARTUP_SECONDS)
@@ -1961,6 +1981,7 @@ def create_server_app(server: Server) -> Starlette:
                 await asyncio.get_running_loop().run_in_executor(_BEATING, _gone, server)
             await server.spaces.close()
             await server.launch_mutations.drain()
+            server.stopping = None
 
     return Starlette(
         routes=[

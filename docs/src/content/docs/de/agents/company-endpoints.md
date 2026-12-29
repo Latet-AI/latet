@@ -182,12 +182,17 @@ lokalen Netzwerk und im Internet laufen immer über Latet.
 - **Die Mantle API von Amazon Bedrock** (`CLAUDE_CODE_USE_MANTLE`): Latet liest sie nicht.
   Verwenden Sie die Invoke API von Bedrock (`CLAUDE_CODE_USE_BEDROCK`) oder das Gateway Ihres
   Unternehmens.
-- **Amazon Bedrock über einen VPC-Endpunkt** (eine `ANTHROPIC_BEDROCK_BASE_URL` auf
-  `vpce-….vpce.amazonaws.com`): nicht unterstützt. Latet müsste für diesen Endpunkt signieren,
-  und Amazon lehnt eine Signatur ab, die für die Adresse von Latet erstellt wurde. Latet sagt das und
-  startet Claude Code nicht: Verwenden Sie die öffentliche Adresse von Bedrock oder das Gateway Ihres
-  Unternehmens. Mit einem API-Schlüssel für Bedrock (`AWS_BEARER_TOKEN_BEDROCK`) muss nichts
-  signiert werden, und der Endpunkt ist ein Ziel wie jede Adresse eines Unternehmens.
+- **Amazon Bedrock über einen VPC-Endpunkt** (eine `ANTHROPIC_BEDROCK_BASE_URL` auf einem Endpunkt
+  eines beliebigen Dienstes von Amazon Bedrock: der Runtime,
+  `vpce-….bedrock-runtime.<region>.vpce.amazonaws.com`, oder eines anderen wie `bedrock`,
+  `bedrock-agent-runtime` oder `bedrock-mantle`, auch zonale und FIPS-Endpunkte): nicht
+  unterstützt. Latet müsste für diesen Endpunkt signieren, und Amazon lehnt eine Signatur ab, die
+  für die Adresse von Latet erstellt wurde. Latet sagt das und startet Claude Code nicht: Verwenden
+  Sie die öffentliche Adresse von Bedrock oder das Gateway Ihres Unternehmens. Mit einem
+  API-Schlüssel für Bedrock (`AWS_BEARER_TOKEN_BEDROCK`) muss nichts signiert werden, und der
+  Endpunkt ist ein Ziel wie jede Adresse eines Unternehmens. Ein VPC-Endpunkt eines anderen
+  Dienstes, etwa PrivateLink zum Gateway Ihres Unternehmens oder der Endpunkt einer privaten API
+  von API Gateway, ist nicht Bedrock: Er ist ein Ziel wie jede Adresse eines Unternehmens.
 - **Die FIPS-Adresse von Amazon Bedrock** (eine `ANTHROPIC_BEDROCK_BASE_URL` auf
   `bedrock-runtime-fips.us-east-1.amazonaws.com`): nicht unterstützt. Latet kann nur an die
   Standardadresse senden, die kein FIPS-Endpunkt ist, also sagt es das und startet Claude Code nicht,

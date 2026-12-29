@@ -23,7 +23,9 @@ from latet.doctor import checks
 from latet.integrations import agents as agents_module
 from latet.integrations.agents import ClaudeCode, ClaudeOptions, Codex
 from latet.integrations.base import FileEdit, Record, load_records, save_records
+from latet.integrations.notes import coded_message
 from latet.integrations.routes import ROUTE_VARS
+from latet.state.local import UNRECORDED_SETTINGS
 from latet.storage.folders import private_folder_problem
 
 LATET = "http://127.0.0.1:5283"
@@ -202,9 +204,82 @@ def test_a_codex_that_ignores_config_toml_is_left_as_it_is(home, monkeypatch):
         Codex().apply(load_config(), chatgpt=False)
     said = str(refused.value)
     assert said.startswith("Codex 0.110.0 ignores openai_base_url in config.toml: update it")
-    assert "npm i -g @openai/codex" in said and "`latet codex`" in said
+    assert "`npm i -g @openai/codex`" in said and "`latet codex`" in said
     assert config_toml.read_text("utf-8") == AZURE and "codex" not in load_records()
     assert load_config().upstreams == []  # no destination for a route it would not take
+
+
+def test_a_codex_whose_version_cannot_be_read_is_left_as_it_is(home, monkeypatch):
+    config_toml = home / "codex" / "config.toml"
+    config_toml.write_text(AZURE, "utf-8")
+    monkeypatch.setattr("shutil.which", lambda name, *args, **kwargs: f"/usr/bin/{name}")
+    monkeypatch.setattr(wrappers, "codex_version", lambda exe="codex": None)  # `codex --version` failed
+    with pytest.raises(agents_module.RouteProblem) as refused:
+        Codex().apply(load_config(), chatgpt=False)
+    said = str(refused.value)
+    assert said.startswith("`codex --version` gave no version, and a Codex older than 0.115 ignores openai_base_url")
+    assert "check that `codex --version` works" in said and "`npm i -g @openai/codex`" in said
+    assert config_toml.read_text("utf-8") == AZURE and "codex" not in load_records()
+    assert load_config().upstreams == []  # no destination for a route it may not take
+
+
+@pytest.mark.parametrize(
+    ("version", "said"),
+    [
+        ((0, 110, 0), "Codex older than 0.115 ignores openai_base_url: update it (`npm i -g @openai/codex`)."),
+        (
+            None,
+            "`codex --version` gave no version, and a Codex older than 0.115 ignores openai_base_url: check that "
+            "`codex --version` works, or update Codex (`npm i -g @openai/codex`).",
+        ),
+    ],
+    ids=["older", "cannot-be-read"],
+)
+def test_the_doctor_warns_about_a_codex_that_may_ignore_config_toml(home, monkeypatch, version, said):
+    # `agents apply`, `global-install` and `latet codex` treat a Codex whose version cannot be read as one that may be
+    # older than 0.115: the doctor warns about it too, as it does about an older one.
+    monkeypatch.setattr("shutil.which", lambda name, *args, **kwargs: f"/usr/bin/{name}" if name == "codex" else None)
+    monkeypatch.setattr(agents_module, "_version", lambda exe: None)
+    monkeypatch.setattr(wrappers, "codex_version", lambda exe="codex": version)
+    monkeypatch.setattr(wrappers, "codex_uses_chatgpt", lambda exe="codex": False)
+    monkeypatch.setattr(
+        ClaudeCode, "detect", lambda self: agents_module.AgentInfo("claude", "Claude Code", False, None)
+    )
+    warned = [c for c in checks.check_agents() if c.title == "Codex" and "0.115" in c.detail]
+    assert [(c.status, c.detail) for c in warned] == [(checks.WARN, said)]
+
+
+_UPDATE = "npm i -g @openai/codex"
+
+
+@pytest.mark.parametrize(
+    ("version", "code", "params"),
+    [
+        ((0, 110, 0), "codex-outdated", {"version": "0.115", "command": _UPDATE}),
+        (None, "codex-version-unknown", {"check": "codex --version", "version": "0.115", "command": _UPDATE}),
+    ],
+    ids=["older", "cannot-be-read"],
+)
+def test_the_note_on_a_codex_that_may_ignore_config_toml_has_its_code_for_the_dashboard(
+    home, tmp_path, monkeypatch, version, code, params
+):
+    """The dashboard words the note in the reader's language from its code and parameters; its English is the doctor's
+    (the test above), unchanged."""
+    monkeypatch.setattr("shutil.which", lambda name, *args, **kwargs: f"/usr/bin/{name}" if name == "codex" else None)
+    monkeypatch.setattr(agents_module, "_version", lambda exe: None)
+    monkeypatch.setattr(wrappers, "codex_version", lambda exe="codex": version)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))  # no Codex Desktop
+    [note] = Codex().detect().notes
+    assert (getattr(note, "code", None), getattr(note, "params", None)) == (code, params)
+
+
+def test_codex_s_files_are_still_written_for_good_when_no_codex_is_installed(home, monkeypatch):
+    config_toml = home / "codex" / "config.toml"
+    config_toml.write_text(AZURE, "utf-8")
+    monkeypatch.setattr("shutil.which", lambda name, *args, **kwargs: None)  # Codex Desktop reads the same file
+    monkeypatch.setattr(wrappers, "codex_version", lambda exe="codex": None)
+    Codex().apply(load_config(), chatgpt=False)
+    assert f'openai_base_url = "{LATET}/openai/v1"' in config_toml.read_text("utf-8") and "codex" in load_records()
 
 
 def test_agents_apply_and_global_install_say_a_codex_that_ignores_config_toml_is_left_as_it_is(home, monkeypatch):
@@ -402,6 +477,33 @@ def test_an_address_on_the_internet_over_http_is_said_never_a_crash(home):
     assert load_config().upstreams == []
 
 
+def test_the_route_the_page_shows_is_coded_through_each_agent_as_it_reads_its_files(home):
+    """What `GET /integrations` gives: the summary of a gateway Latet stands in front of, and an address refused
+    because it is plain http, the destination's reason a message of its own inside it (in Codex's file around both)."""
+    (home / "claude" / "settings.json").write_text(json.dumps(COMPANY), "utf-8")
+    ClaudeCode().apply(ClaudeOptions(), load_config())
+    summary = coded_message(ClaudeCode().route(load_config()).summary)
+    assert summary == {
+        "code": "route-gateway",
+        "params": {"host": "llm.acme.com"},
+        "text": "your company's gateway llm.acme.com: Latet goes in front of it",
+    }
+    ClaudeCode().revert()
+    plain = {"env": {"ANTHROPIC_BASE_URL": "http://llm.corp.acme.com"}}
+    (home / "claude" / "settings.json").write_text(json.dumps(plain), "utf-8")
+    (home / "codex" / "config.toml").write_text(AZURE.replace("https://acme.openai.azure", "http://acme.corp"), "utf-8")
+    claude = coded_message(ClaudeCode().route(load_config()).problem)
+    codex = coded_message(Codex().route(load_config(), chatgpt=False).problem)
+    assert claude is not None and codex is not None
+    assert claude["code"] == "route-refused"
+    assert claude["params"]["var"] == "ANTHROPIC_BASE_URL" and claude["params"]["host"] == "llm.corp.acme.com"
+    assert claude["params"]["reason"]["code"] == "destination-http"
+    assert codex["code"] == "codex-in-file" and codex["params"]["name"] == "config.toml"
+    inside = codex["params"]["problem"]
+    assert inside["code"] == "route-refused" and inside["params"]["reason"]["code"] == "destination-http"
+    assert codex["text"] == f"in Codex's config.toml, {inside['text']}"
+
+
 def test_a_profile_s_address_for_openai_is_changed_in_its_file(home):
     (home / "codex" / "config.toml").write_text("", "utf-8")
     work = 'openai_base_url = "https://gw.acme.com/v1"\n'
@@ -474,6 +576,20 @@ def test_agents_apply_says_a_refusal_in_plain_words_and_leaves_the_agent_as_it_i
     assert result.exit_code == 0, result.output
     assert "Claude Code: left as it is (what answers on port 5283 refused to add https://llm.acme.com" in result.output
     assert "(401: unauthorized)" in result.output and "`latet doctor`" in result.output
+    assert _settings(home) == COMPANY and not (home / "config.yaml").exists()
+
+
+def test_agents_apply_says_the_daemons_words_when_it_cannot_record_the_destination(home, monkeypatch):
+    """The daemon refuses with 503 while config.reviewed.json is held (``settings_unrecorded``): its words say why and
+    what to do, never a hint that another program may answer on the port."""
+    (home / "claude" / "settings.json").write_text(json.dumps(COMPANY), "utf-8")
+    body = json.dumps({"error": UNRECORDED_SETTINGS, "reason": "settings_unrecorded"}).encode()
+    _daemon_replies(monkeypatch, (503, body))
+    result = CliRunner().invoke(app, ["agents", "apply", "claude"])
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())
+    assert f"Claude Code: left as it is (Latet did not add https://llm.acme.com: {UNRECORDED_SETTINGS})" in said
+    assert "`latet doctor`" not in said and "port 5283" not in said
     assert _settings(home) == COMPANY and not (home / "config.yaml").exists()
 
 
@@ -576,6 +692,42 @@ def test_a_re_apply_follows_the_address_you_set_since_not_the_one_it_installed(h
     ClaudeCode().apply(ClaudeOptions(), load_config())
     assert _settings(home)["env"]["ANTHROPIC_BASE_URL"] == f"{LATET}/llm-other-com"
     assert sorted(d.name for d in load_config().upstreams) == ["llm-acme-com", "llm-other-com"]
+
+
+def test_a_re_apply_after_a_hand_edit_to_a_refused_address_leaves_claude_code_as_it_was(home, monkeypatch):
+    settings = home / "claude" / "settings.json"
+    settings.write_text(json.dumps(COMPANY), "utf-8")
+    ClaudeCode().apply(ClaudeOptions(), load_config())
+    moved = _settings(home)
+    moved["env"]["ANTHROPIC_BASE_URL"] = "http://llm.other.com"  # by hand, over Latet's: plain http, refused
+    settings.write_text(json.dumps(moved), "utf-8")
+    edited, record = settings.read_bytes(), load_records()["claude"]
+    ran: list[tuple[str, ...]] = []  # what the claude CLI was asked: an undo uninstalls the plugin
+    monkeypatch.setattr("shutil.which", lambda name, *args, **kwargs: f"/usr/bin/{name}")
+    monkeypatch.setattr(ClaudeCode, "_claude", lambda self, *args: ran.append(args) or {"outcome": "ok"})
+    with pytest.raises(agents_module.RouteProblem, match="https"):
+        ClaudeCode().apply(ClaudeOptions(), load_config())
+    assert settings.read_bytes() == edited and load_records()["claude"] == record  # not undone
+    assert ran == []  # the plugin stays: it stops the prompts that would go to llm.other.com
+
+
+def test_a_re_apply_is_not_refused_for_the_address_it_installed_once_you_set_another(home, monkeypatch):
+    settings = home / "claude" / "settings.json"
+    settings.write_text(json.dumps(COMPANY), "utf-8")
+    ClaudeCode().apply(ClaudeOptions(), load_config())
+    moved = _settings(home)
+    moved["env"]["ANTHROPIC_BASE_URL"] = "https://llm.other.com"  # you moved to another gateway
+    settings.write_text(json.dumps(moved), "utf-8")
+
+    def daemon(url, agent, config=None):  # it refuses the old gateway now, and adds the one you use
+        if "llm.acme.com" in url:
+            raise wrappers.DaemonError("not a destination of this space", 403)
+        raise wrappers.DaemonError("the daemon did not answer")
+
+    monkeypatch.setattr(wrappers, "destination_for", daemon)
+    ClaudeCode().apply(ClaudeOptions(), load_config())
+    assert _settings(home)["env"]["ANTHROPIC_BASE_URL"] == f"{LATET}/llm-other-com"
+    assert load_records()["claude"].data["previous"]["ANTHROPIC_BASE_URL"] == "https://llm.other.com"
 
 
 def test_an_older_daemon_without_the_route_still_gets_the_address_in_config_yaml(home, monkeypatch):

@@ -12,12 +12,13 @@ from pydantic import ValidationError
 
 from latet import runtime as runtime_module
 from latet.api import rest
-from latet.config import Config, IdentityConfig, Profile, TermConfig, load_config
+from latet.config import Config, Destination, IdentityConfig, Profile, TermConfig, load_config, save_config
 from latet.edition import Community
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, Vault, derive_keys
 from latet.floor import TermsUnavailable
 from latet.runtime import make_runtime
+from latet.state.local import SettingsUnrecorded
 from latet.storage.backup import RESTORE_JOURNAL
 from latet.storage.db import Store
 
@@ -85,6 +86,35 @@ def test_the_destinations_a_wrapper_registered_are_kept_in_use(rt):
     with pytest.raises(ValidationError):  # one address in the batch cannot be used: nothing of it is kept
         rt.add_destinations([("https://gw.acme.com", "codex"), ("not an address", "codex")])
     assert rt.wrapped == {name} and [d.name for d in rt.config.upstreams] == [name]
+
+
+def test_a_move_whose_record_could_not_be_written_does_not_apply(tmp_path, monkeypatch):
+    """config.reviewed.json held by another program (an indexer, an antivirus) when a move applies: the move is
+    refused with nothing changed, so that the record is never behind the settings in force, after a restart too."""
+    acme = Destination(name="acme", url="https://llm.acme.com")
+    config = Config(identity=IdentityConfig(enabled=False), ner="off", upstreams=[acme])
+    save_config(config, tmp_path / "config.yaml")
+    rt = make_runtime(config, data=tmp_path / "data", config_file=tmp_path / "config.yaml")
+    try:
+        rt.apply_config(config, save=True)
+        moved = config.model_copy(update={"upstreams": [Destination(name="acme", url="https://llm2.acme.com")]})
+
+        def held(_config):
+            raise PermissionError("config.reviewed.json is held by another program")
+
+        monkeypatch.setattr(rt.settings, "save_reviewed", held)
+        monkeypatch.setattr(runtime_module, "_RECORD_RETRIES", (0.0, 0.0))
+        with pytest.raises(SettingsUnrecorded):
+            rt.apply_config(moved, save=True)
+        acme_at = [("acme", "https://llm.acme.com")]
+        assert [(d.name, d.url) for d in rt.config.upstreams] == acme_at
+        assert [(d.name, d.url) for d in load_config(rt.config_file).upstreams] == acme_at
+        assert rt.reviewed() == config
+        monkeypatch.undo()  # the file free again: the move applies
+        rt.apply_config(moved, save=True)
+        assert rt.settings.reviewed() == rt.reviewed() == moved
+    finally:
+        rt.close()
 
 
 def test_a_root_key_given_is_used_and_none_is_looked_up(tmp_path, monkeypatch):
@@ -184,11 +214,14 @@ def test_a_runtime_watches_the_editions_floor_and_applies_its_settings_again_whe
     rt = make_runtime(config, data=tmp_path / "data", config_file=tmp_path / "config.yaml", edition=edition)
     applied = []
     monkeypatch.setattr(
-        rt, "apply_config", lambda config, save=True, as_is=False: applied.append((config, save, as_is))
+        rt,
+        "apply_config",
+        lambda config, save=True, as_is=False, recorded=False: applied.append((config, save, as_is, recorded)),
     )
     [changed] = edition.watchers
     changed()  # the floor changed: a server's policy heard (E2)
-    assert applied == [(rt.config, False, True)]  # as they apply: nothing waiting for approval laid over again (F4)
+    # As they apply: nothing waiting for approval laid over again (F4); recorded as approved already.
+    assert applied == [(rt.config, False, True, True)]
     rt.close()
     assert edition.watchers == [] and edition.closed == 0  # it stopped watching; the edition is not its own
 

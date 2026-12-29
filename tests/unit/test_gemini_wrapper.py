@@ -135,6 +135,51 @@ def test_the_route_says_each_case(gemini_home):
     assert route.problem is None and any("selectedType" in note for note in route.notes)
 
 
+def test_the_note_on_no_choice_has_its_code_for_the_dashboard_and_the_same_english(gemini_home):
+    _choose(gemini_home, None)
+    [note] = GeminiCli().route().notes
+    assert note == (
+        "no way of reaching its model is chosen in its settings yet: `latet gemini` offers an API key; a run with -p "
+        "needs security.auth.selectedType set first"
+    )
+    assert (getattr(note, "code", None), getattr(note, "params", None)) == (
+        "gemini-auth-unchosen",
+        {"command": "latet gemini"},
+    )
+
+
+@pytest.mark.parametrize(
+    ("selected", "code", "english"),
+    [
+        (
+            "gemini-api-key",
+            "gemini-api-key",
+            "an API key: Latet goes in front of it when it is started with `latet gemini`",
+        ),
+        ("vertex-ai", "gemini-vertex", "Vertex AI: Latet goes in front of it when it is started with `latet gemini`"),
+        ("gateway", "gemini-gateway", "a gateway: Latet goes in front of it when it is started with `latet gemini`"),
+        (None, "gemini-unchosen", "Latet goes in front of it when it is started with `latet gemini`"),
+    ],
+)
+def test_the_route_s_summary_has_its_code_for_the_dashboard_and_the_same_english(gemini_home, selected, code, english):
+    """Each way of reaching its model its own code: no English word ("an API key", "a gateway") is a parameter."""
+    _choose(gemini_home, selected)
+    summary = GeminiCli().route().summary
+    assert summary == english
+    assert (getattr(summary, "code", None), getattr(summary, "params", None)) == (code, {})
+
+
+def test_the_route_s_problem_has_its_code_for_the_dashboard_and_the_same_english(gemini_home):
+    _choose(gemini_home, "oauth-personal")
+    _, where = wrappers.gemini_choice()
+    problem = GeminiCli().route().problem
+    assert problem == f"it is signed in with Google (oauth-personal, in {where}), an endpoint Latet does not read"
+    assert (getattr(problem, "code", None), getattr(problem, "params", None)) == (
+        "gemini-google",
+        {"chosen": "oauth-personal", "where": where},
+    )
+
+
 def test_gemini_cli_is_not_one_of_the_agents_latet_edits():
     assert "gemini" not in agents.ALL and isinstance(agents.WRAPPED["gemini"], GeminiCli)
     assert GeminiCli().status() == "wrapper"

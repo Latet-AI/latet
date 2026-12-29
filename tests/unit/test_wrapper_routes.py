@@ -13,6 +13,7 @@ from latet import wrappers
 from latet.cli.main import app
 from latet.config import Config
 from latet.integrations.routes import ROUTE_VARS
+from latet.state.local import UNRECORDED_SETTINGS
 
 LATET = "http://127.0.0.1:5283"
 REAL_RUN = wrappers.run  # `launched` records what would start in its place
@@ -151,6 +152,52 @@ def test_what_latet_cannot_stand_in_front_of_does_not_start(launched, monkeypatc
     assert result.exit_code == 2 and "Mantle" in result.output and runs == []
 
 
+AZURE_CODEX = (
+    'model_provider = "azure"\n[model_providers.azure]\nname = "Azure"\n'
+    'base_url = "https://acme.openai.azure.com/openai/v1"\nenv_key = "AZURE_OPENAI_API_KEY"\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("args", "who"), [(["claude"], "Claude Code"), (["codex", "exec", "hi"], "Codex")], ids=["claude", "codex"]
+)
+@pytest.mark.parametrize("words", [UNRECORDED_SETTINGS, "the daemon did not answer."], ids=["unended", "ended"])
+def test_a_destination_the_daemon_refuses_is_said_in_one_sentence(launched, monkeypatch, args, who, words):
+    """The daemon refuses the destination of the agent's address (503 while config.reviewed.json is held): its words
+    end in one period, never none and never two, and the agent does not start."""
+    runs, _, tmp_path = launched
+    claude_settings = {"env": {"ANTHROPIC_BASE_URL": "https://llm.acme.com"}}
+    (tmp_path / "claude" / "settings.json").write_text(json.dumps(claude_settings), "utf-8")
+    (tmp_path / "codex" / "config.toml").write_text(AZURE_CODEX, "utf-8")
+
+    def refused(url, agent, config=None, **_kwargs):
+        raise wrappers.DaemonError(words, 503)
+
+    monkeypatch.setattr(wrappers, "destination_for", refused)
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2 and runs == []
+    said = " ".join(result.output.split())
+    assert f"Latet could not set {who}'s route: {words.removesuffix('.')}." in said and ".." not in said
+
+
+@pytest.mark.parametrize("words", [UNRECORDED_SETTINGS, "the daemon did not answer."], ids=["unended", "ended"])
+def test_a_user_names_fake_the_daemon_refuses_is_said_in_one_sentence(launched, monkeypatch, words):
+    """The daemon does not give the user name's fake: its words end in one period, never none and never two, and
+    Claude Code does not start."""
+    runs, _, tmp_path = launched
+    (tmp_path / "config.yaml").write_text("auto_mode_review:\n  user_name: surrogate\n", "utf-8")
+
+    def refused(config=None, **_kwargs):
+        raise wrappers.DaemonError(words, 503)
+
+    monkeypatch.setattr(wrappers, "user_name_surrogate", refused)
+    result = CliRunner().invoke(app, ["claude"])
+    assert result.exit_code == 2 and runs == []
+    said = " ".join(result.output.split())
+    assert f"Latet cannot give Claude Code your user name's fake: {words.removesuffix('.')}." in said
+    assert ".." not in said
+
+
 def test_an_address_on_this_computer_is_left_alone_and_said(launched, monkeypatch):
     runs, added, _ = launched
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://localhost:4000")
@@ -269,6 +316,60 @@ def test_a_codex_too_old_for_config_toml_gets_an_address_on_this_computer_where_
     assert "latet config add upstreams" in result.output
     with pytest.raises(wrappers.CodexTooOld, match="OPENAI_BASE_URL"):
         wrappers.codex_argv(["exec"], {})  # no address to give it: it would go to OpenAI
+
+
+def test_a_codex_that_reads_openai_base_url_is_not_handed_the_variable(launched):
+    runs, _, _ = launched  # 0.161: the option beats the variable from 0.115, and from 0.119 Codex no longer reads it
+    assert CliRunner().invoke(app, ["codex", "exec", "hi"]).exit_code == 0
+    [run] = runs
+    assert run["argv"] == ["codex", "-c", f'openai_base_url="{LATET}/openai/v1"', "exec", "hi"]
+    assert "OPENAI_BASE_URL" not in run["env"]
+
+
+@pytest.mark.parametrize(
+    ("chatgpt", "address"),
+    [(False, f"{LATET}/openai/v1"), (True, f"{LATET}/backend-api/codex")],
+    ids=["api-key", "chatgpt"],
+)
+def test_a_codex_whose_version_cannot_be_read_gets_the_address_where_old_and_new_read_it(
+    launched, monkeypatch, chatgpt, address
+):
+    runs, _, _ = launched
+    monkeypatch.setattr(wrappers, "codex_version", lambda exe="codex": None)  # `codex --version` failed
+    monkeypatch.setattr(wrappers, "codex_uses_chatgpt", lambda exe="codex": chatgpt)
+    result = CliRunner().invoke(app, ["codex", "exec", "hi"])
+    assert result.exit_code == 0, result.output
+    [run] = runs
+    assert run["argv"] == ["codex", "-c", f'openai_base_url="{address}"', "exec", "hi"]  # what 0.115 and later read
+    assert run["env"] == {"OPENAI_BASE_URL": address}  # what an older one reads, the only one
+
+
+def test_a_codex_whose_version_cannot_be_read_does_not_start_with_a_provider_of_its_own(launched, monkeypatch):
+    runs, _, tmp_path = launched
+    monkeypatch.setattr(wrappers, "codex_version", lambda exe="codex": None)
+    acme = '[model_providers.acme]\nname = "Acme"\nbase_url = "https://gw.acme.com/v1"\n'
+    (tmp_path / "codex" / "config.toml").write_text(acme, "utf-8")
+    result = CliRunner().invoke(app, ["codex", "exec", "hi"])
+    assert result.exit_code == 2 and runs == []  # an older Codex would drop the option and go to Acme round Latet
+    assert "codex --version" in result.output and "0.115" in result.output and "acme" in result.output
+    assert "goes in front of it" not in result.output  # no summary that says the opposite
+    with pytest.raises(wrappers.CodexTooOld, match="codex --version"):
+        wrappers.codex_argv(["exec"], {})  # no address to give an older one either
+
+
+def test_a_codex_whose_version_cannot_be_read_takes_latet_s_profile_file_as_before(launched, monkeypatch):
+    runs, _, tmp_path = launched
+    monkeypatch.setattr(wrappers, "codex_version", lambda exe="codex": None)
+    (tmp_path / "codex" / "config.toml").write_text(
+        'model_provider = "azure"\n[model_providers.azure]\nname = "Azure"\n'
+        'base_url = "https://acme.openai.azure.com/openai/v1"\nenv_key = "AZURE_OPENAI_API_KEY"\n',
+        "utf-8",
+    )
+    result = CliRunner().invoke(app, ["codex", "exec", "hi"])
+    assert result.exit_code == 0, result.output
+    [run] = runs  # a Codex older than 0.115 finds no such profile and does not start: nothing goes round Latet
+    assert run["profile_text"] is not None and "OPENAI_BASE_URL" not in run["env"]
+    assert tomllib.loads(run["profile_text"])["model_providers"]["azure"]["base_url"] == f"{LATET}/acme"
 
 
 @pytest.mark.parametrize("capacity", [False, True])

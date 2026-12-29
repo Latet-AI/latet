@@ -24,6 +24,7 @@ from latet.config import Config, Destination
 from latet.gateway.aws import credentials_end, profile_tag
 from latet.gateway.cloud import PROFILE_NAME, REGION_NAME
 from latet.gateway.sigv4 import AwsCredentials
+from latet.integrations.notes import ROUTES, Note
 
 log = logging.getLogger(__name__)
 
@@ -77,8 +78,19 @@ _CLOUD_SWITCHES = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_
 # spaces, control characters, a backslash.
 _UNSAFE = re.compile(r"[\x00-\x20\x7f\\]")
 _HERE = ("127.0.0.1", "localhost", "::1")
+# Why `Destination` refuses an address, by its words: each a message of its own, worded in the reader's language.
+_REFUSALS = {
+    ROUTES[code]: code
+    for code in ("destination-spaces", "destination-scheme", "destination-credentials", "destination-query",
+                 "destination-http")
+}  # fmt: skip
 # Amazon's own address for Bedrock's runtime, as Claude Code may write it out: the standard host or the FIPS one.
 _BEDROCK_RUNTIME = re.compile(r"bedrock-runtime(-fips)?\.([a-z0-9-]+)\.amazonaws\.com")
+# An interface VPC endpoint of any Bedrock service (its runtime, its control plane `bedrock`, `bedrock-agent-runtime`,
+# `bedrock-mantle` and every other `bedrock-...`), Regional or zonal, standard or FIPS
+# (vpce-<id>[-<zone>].bedrock[-<name>][-fips].<region>.vpce.amazonaws.com): an endpoint of another service, such as
+# PrivateLink to a company's gateway (vpce-svc-...) or a private API Gateway (execute-api), is not Bedrock.
+_BEDROCK_VPCE = re.compile(r"vpce-[a-z0-9-]+\.bedrock(?:-[a-z0-9]+)*\.([a-z0-9-]+)\.vpce\.amazonaws\.com")
 
 
 def _on(value: str | None) -> bool:
@@ -101,16 +113,17 @@ def _parts(url: object) -> SplitResult | None:
 
 
 def _host(url: object) -> str:
-    """The host of an address (and its port), for what Latet says: never a user or password in it."""
+    """The host of an address (and its port), for what Latet says: never a user or password in it. One that cannot
+    be read is said in words, a message of its own (the dashboard words it in the reader's language)."""
     if not isinstance(url, str) or _UNSAFE.search(url):
-        return "an address that cannot be read"
+        return Note("host-unreadable")
     try:
         parts = urlsplit(url)
         host, port = parts.hostname, parts.port
     except ValueError:
-        return "an address that cannot be read"
+        return Note("host-unreadable")
     if not host:
-        return "an address that cannot be read"
+        return Note("host-unreadable")
     return f"{host}:{port}" if port else host
 
 
@@ -153,17 +166,18 @@ def this_machine(url: str) -> bool:
 
 def _unroutable(url: str, var: str) -> str | None:
     """Why Latet cannot stand in front of an address, or None: one it cannot read as Claude Code and
-    Codex do, or one it would not forward to (http on the internet)."""
+    Codex do, or one it would not forward to (http on the internet). A reason of `Destination`'s is a message of its
+    own; for one Latet has no code for yet, the whole problem is said in English alone (no code), never English
+    inside the words of another language."""
     if _parts(url) is None:
-        return (
-            f"{var} ({_host(url)}) is not an address Latet can read the way your agent does: write it as "
-            "https://host/path, without spaces, backslashes, user or password"
-        )
+        return Note("route-unreadable", var=var, host=_host(url))
     try:
         Destination(name="check", url=url)
     except ValidationError as exc:
         said = str(exc.errors()[0].get("msg", "")).removeprefix("Value error, ")
-        return f"{var} sends to {_host(url)}, and {said}"
+        if (code := _REFUSALS.get(said)) is None:
+            return str(Note("route-refused", var=var, host=_host(url), reason=said))
+        return Note("route-refused", var=var, host=_host(url), reason=Note(code))
     return None
 
 
@@ -171,16 +185,21 @@ def _both(names: Sequence[str]) -> str:
     return ", ".join(names[:-1]) + f" and {names[-1]}"
 
 
+def _clouds(names: Sequence[str]) -> Note:
+    """The clouds switched on at once (two or three of `_CLOUD_SWITCHES`): each count its own words."""
+    said = dict(zip(("first", "second", "third"), names, strict=False))
+    return Note("clouds-two" if len(names) == 2 else "clouds-three", **said)
+
+
 def _declared(url: str, config: Config) -> bool:
     return any(d.url == url.rstrip("/") for d in config.upstreams)
 
 
-def local_note(url: str) -> str:
-    return (
-        f"{_host(url)} is on this computer, so Latet leaves it alone; if it is a proxy to the cloud "
-        f'(such as LiteLLM), add it as a destination: latet config add upstreams "{{name: local-proxy, url: '
-        f'{url.rstrip("/")}}}"'
-    )
+def local_note(url: str) -> Note:
+    """Said of an address on this computer, which Latet leaves alone: how to add it as a destination, when it is a proxy
+    to the cloud."""
+    command = f'latet config add upstreams "{{name: local-proxy, url: {url.rstrip("/")}}}"'
+    return Note("local-address", host=_host(url), command=command)
 
 
 def settings_env(path: Path) -> dict[str, str]:
@@ -234,7 +253,7 @@ class ClaudeRoute:
     env: dict[str, str] = field(default_factory=dict)  # Claude Code's variables for it (none: as it is)
     summary: str = ""
     problem: str | None = None  # blocked: why, and what to do
-    note: str | None = None
+    note: Note | None = None
     source: str | None = None  # where its address was read
 
 
@@ -264,37 +283,33 @@ def detect_claude(
         if is_latet(url, config.port, server):
             anthropic = f"{urlsplit(latet).path.rstrip('/')}/anthropic"
             kind = "anthropic" if urlsplit(url).path.rstrip("/") == anthropic else "gateway"
-            return ClaudeRoute(kind, {var: url}, "already through Latet", source=source_of(var))
+            return ClaudeRoute(kind, {var: url}, Note("route-already-latet"), source=source_of(var))
         if this_machine(url) and server is not None:  # a proxy here would send around the server
-            problem = f"{var} sends to {_host(url)}, on this computer: with Latet on a server, Claude Code's requests "
-            problem += "go through the server; remove it from your settings, or `latet disconnect`"
+            problem = Note("claude-local-on-server", var=var, host=_host(url))
             return ClaudeRoute("blocked", problem=problem, source=source_of(var))
         if this_machine(url) and not _declared(url, config):
-            return ClaudeRoute("local", {}, f"{_host(url)}, on this computer: left as it is", note=local_note(url))
-        summary = f"your company's gateway {_host(url)}: Latet goes in front of it"
+            return ClaudeRoute("local", {}, Note("route-local", host=_host(url)), note=local_note(url))
+        summary = Note("route-gateway", host=_host(url))
         return ClaudeRoute("gateway", {var: f"{latet}/{destination(url)}"}, summary, source=source_of(var))
 
     def amazon(base: str) -> ClaudeRoute | None:
         """Amazon's own addresses for Bedrock, written out while Latet must sign. As a gateway they would get
         Claude Code's signature, made for Latet's address, and Amazon refuses it: the public one is signed by
-        Latet as if none were written; a FIPS address and a VPC endpoint are refused, as Latet cannot sign for
-        them (it would send the first to the standard address). None: any other address."""
+        Latet as if none were written; a FIPS address and a VPC endpoint of any Bedrock service are refused, as
+        Latet cannot sign for them (it would send the first to the standard address). None: any other address, a
+        VPC endpoint of another service included."""
         if (runtime := _bedrock_runtime(base)) is not None:
             region, fips = runtime
             if not fips:
                 # its region wins over AWS_REGION: the address is where the requests go
                 return _bedrock({**env, "AWS_REGION": region}, latet, token, session, server is not None)
-            problem = (
-                f"Amazon Bedrock's FIPS address {_host(base)} is not supported yet, because Latet would send to the "
-                "standard address, which is not a FIPS endpoint: use a Bedrock API key (AWS_BEARER_TOKEN_BEDROCK) or "
-                "your company's gateway, or Bedrock's standard address if you do not need FIPS"
-            )
-        elif (parts := _parts(base)) is not None and (parts.hostname or "").endswith(".vpce.amazonaws.com"):
-            problem = (
-                f"Amazon Bedrock through the VPC endpoint {_host(base)} is not supported yet, because Latet would "
-                "have to sign for that endpoint: use Bedrock's public address, a Bedrock API key "
-                "(AWS_BEARER_TOKEN_BEDROCK) or your company's gateway"
-            )
+            problem = Note("bedrock-fips", host=_host(base))
+        elif (
+            (parts := _parts(base)) is not None
+            and (found := _BEDROCK_VPCE.fullmatch(parts.hostname or "")) is not None
+            and REGION_NAME.fullmatch(found[1])
+        ):
+            problem = Note("bedrock-vpc-endpoint", host=_host(base))
         else:
             return None
         return ClaudeRoute("blocked", problem=problem, source=source_of("ANTHROPIC_BEDROCK_BASE_URL"))
@@ -303,22 +318,12 @@ def detect_claude(
         url = managed.get(var)
         if url and not is_latet(url, config.port, server):
             return ClaudeRoute(
-                "blocked",
-                problem=f"your organization's managed settings send Claude Code to {_host(url)} ({var}) and nothing "
-                "overrides them, so Latet cannot go in front: ask your IT to point it at Latet (Company "
-                "endpoints, in the documentation)",
-                source="managed settings",
+                "blocked", problem=Note("claude-managed", host=_host(url), var=var), source="managed settings"
             )
     if _on(env.get("CLAUDE_CODE_USE_MANTLE")):
-        return ClaudeRoute(
-            "blocked",
-            problem="Amazon Bedrock's Mantle API is not one Latet reads yet: use Bedrock's Invoke API "
-            "(CLAUDE_CODE_USE_BEDROCK) or your company's gateway",
-        )
+        return ClaudeRoute("blocked", problem=Note("bedrock-mantle"))
     if len(clouds := [name for name in _CLOUD_SWITCHES if _on(env.get(name))]) > 1:
-        return ClaudeRoute(
-            "blocked", problem=f"{_both(clouds)} are on, and Latet cannot tell which one Claude Code uses: keep one"
-        )
+        return ClaudeRoute("blocked", problem=_clouds(clouds))
     if _on(env.get("CLAUDE_CODE_USE_BEDROCK")):
         if base := env.get("ANTHROPIC_BEDROCK_BASE_URL"):
             if _latet_signs(env) and (route := amazon(base)) is not None:
@@ -328,7 +333,7 @@ def detect_claude(
     if _on(env.get("CLAUDE_CODE_USE_VERTEX")):
         if base := env.get("ANTHROPIC_VERTEX_BASE_URL"):
             return through(base, "ANTHROPIC_VERTEX_BASE_URL")
-        summary = "Google Vertex, with your Google login: Latet goes in front of it"
+        summary = Note("route-vertex")
         return ClaudeRoute("vertex", {"ANTHROPIC_VERTEX_BASE_URL": f"{latet}/vertex/v1"}, summary)
     if _on(env.get("CLAUDE_CODE_USE_FOUNDRY")):
         resource = env.get("ANTHROPIC_FOUNDRY_RESOURCE")
@@ -336,22 +341,16 @@ def detect_claude(
             resource and f"https://{resource}.services.ai.azure.com/anthropic"
         )
         if not url:
-            return ClaudeRoute(
-                "blocked",
-                problem="Microsoft Foundry is on, with neither ANTHROPIC_FOUNDRY_RESOURCE nor "
-                "ANTHROPIC_FOUNDRY_BASE_URL",
-            )
+            return ClaudeRoute("blocked", problem=Note("foundry-unnamed"))
         route = through(url, "ANTHROPIC_FOUNDRY_BASE_URL")
         if route.kind == "gateway" and not is_latet(url, config.port, server):
-            route.kind, route.summary = "foundry", f"Microsoft Foundry {_host(url)}: Latet goes in front of it"
+            route.kind, route.summary = "foundry", Note("route-foundry", host=_host(url))
         return route
     if base := env.get("ANTHROPIC_BASE_URL"):
         parts = _parts(base)
         if parts is None or parts.hostname != "api.anthropic.com":
             return through(base, "ANTHROPIC_BASE_URL")  # not Anthropic's own address, written out
-    return ClaudeRoute(
-        "anthropic", {"ANTHROPIC_BASE_URL": f"{latet}/anthropic"}, "Anthropic: Latet goes in front of it"
-    )
+    return ClaudeRoute("anthropic", {"ANTHROPIC_BASE_URL": f"{latet}/anthropic"}, Note("route-anthropic"))
 
 
 def _latet_signs(env: Mapping[str, str]) -> bool:
@@ -382,28 +381,16 @@ def _bedrock(
     the shell's credentials `latet claude` hands it, never with an AWS profile (the server's own)."""
     region = env.get("AWS_REGION") or env.get("AWS_DEFAULT_REGION") or "us-east-1"  # as Claude Code falls back
     if not REGION_NAME.fullmatch(region):
-        return ClaudeRoute("blocked", problem=f"{region} is not an AWS region Latet can route")
-    route, where = f"{latet}/bedrock/{region}", f"Amazon Bedrock ({region})"
+        return ClaudeRoute("blocked", problem=Note("bedrock-region", region=region))
+    route = f"{latet}/bedrock/{region}"
     if not _latet_signs(env):
-        return ClaudeRoute(
-            "bedrock", {"ANTHROPIC_BEDROCK_BASE_URL": route}, f"{where}, with its API key: Latet goes in front of it"
-        )
+        return ClaudeRoute("bedrock", {"ANTHROPIC_BEDROCK_BASE_URL": route}, Note("route-bedrock-key", region=region))
     unsigned = {"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "1"}  # Claude Code's signature would be for Latet's address
     if env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"):
         if session is None and on_server:
-            return ClaudeRoute(
-                "blocked",
-                problem="your AWS credentials are only in this shell's variables: start Claude Code with `latet "
-                "claude`, which hands this shell's AWS credentials to the Latet server for that session, or use a "
-                "Bedrock API key (AWS_BEARER_TOKEN_BEDROCK)",
-            )
+            return ClaudeRoute("blocked", problem=Note("bedrock-shell-server"))
         if session is None:
-            return ClaudeRoute(
-                "blocked",
-                problem="your AWS credentials are only in this shell's variables, which Latet cannot read once "
-                "it closes: name an AWS profile (AWS_PROFILE) to install it for good, or start Claude Code with "
-                "`latet claude`",
-            )
+            return ClaudeRoute("blocked", problem=Note("bedrock-shell-only"))
         credentials = AwsCredentials(
             env["AWS_ACCESS_KEY_ID"],
             env["AWS_SECRET_ACCESS_KEY"],
@@ -411,27 +398,18 @@ def _bedrock(
             credentials_end(env.get("AWS_SESSION_EXPIRATION"), env.get("AWS_CREDENTIAL_EXPIRATION")),
         )
         base = f"{route}/session/{session(credentials)}"
-        summary = f"{where}, signed by Latet with this shell's AWS credentials"
-        if on_server:
-            summary = (
-                f"{where}: the Latet server signs with this shell's AWS credentials, which `latet claude` hands it for "
-                "this session (kept sealed in its Valkey, ended when Claude Code ends, an hour after their last use at "
-                "most); temporary credentials (a role, SSO, aws-vault) or a Bedrock API key keep it from holding "
-                "long-lived keys"
-            )
+        summary = Note("route-bedrock-server" if on_server else "route-bedrock-shell", region=region)
         return ClaudeRoute("bedrock", {"ANTHROPIC_BEDROCK_BASE_URL": base, **unsigned}, summary)
     if on_server:
-        problem = "with Latet on a server, Latet signs Amazon Bedrock's requests only with the AWS credentials of this "
-        problem += "shell (`latet claude`), or passes a Bedrock API key (AWS_BEARER_TOKEN_BEDROCK): "
-        return ClaudeRoute("blocked", problem=problem + "never with an AWS profile, which would be the server's")
+        return ClaudeRoute("blocked", problem=Note("bedrock-profile-server"))
     profile = env.get("AWS_PROFILE") or "default"
     if not PROFILE_NAME.fullmatch(profile):
-        return ClaudeRoute("blocked", problem=f"the AWS profile name {profile!r} has characters Latet cannot route")
+        return ClaudeRoute("blocked", problem=Note("bedrock-profile-name", profile=repr(profile)))
     base = f"{route}/profile/{profile}/{profile_tag(token, profile)}"
     return ClaudeRoute(
         "bedrock",
         {"ANTHROPIC_BEDROCK_BASE_URL": base, **unsigned},
-        f"{where}, signed by Latet with AWS profile {profile}",
+        Note("route-bedrock-profile", region=region, profile=profile),
     )
 
 
@@ -449,7 +427,7 @@ class CodexRoute:
     # in OPENAI_BASE_URL, the only address it reads.
     openai: str | None = None
     summary: str = ""
-    notes: list[str] = field(default_factory=list)
+    notes: list[Note] = field(default_factory=list)
     problem: str | None = None
 
 
@@ -505,7 +483,7 @@ def detect_codex(
         try:
             documents[name] = tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:
-            return CodexRoute(problem=f"Codex's {name} cannot be read ({exc}): fix it, then try again")
+            return CodexRoute(problem=Note("codex-unreadable", name=name, error=str(exc)))
     chosen_file = f"{profile}.config.toml" if profile else None
     reads = ["config.toml", *([chosen_file] if chosen_file in documents else [])]
     files = reads if session else list(documents)
@@ -513,12 +491,10 @@ def detect_codex(
     for name, addresses in written.items():
         for key, url in addresses.items():
             if server is not None and this_machine(url) and not is_latet(url, config.port, server):
-                return CodexRoute(
-                    problem=f"{key} in Codex's {name} sends to {_host(url)}, on this computer: with Latet on a server, "
-                    "Codex's requests go through the server; remove it, or `latet disconnect`"
-                )
+                return CodexRoute(problem=Note("codex-local-on-server", key=key, name=name, host=_host(url)))
             if not is_latet(url, config.port, server) and not this_machine(url) and (problem := _unroutable(url, key)):
-                return CodexRoute(problem=f"in Codex's {name}, {problem}")
+                said = Note("codex-in-file", name=name, problem=problem)  # a problem with no code: English alone
+                return CodexRoute(problem=said if isinstance(problem, Note) else str(said))
     route = CodexRoute()
     default = f"{latet}/backend-api/codex" if chatgpt else f"{latet}/openai/v1"
     seen: dict[str, str | None] = {}
@@ -558,12 +534,11 @@ def detect_codex(
     key = f"model_providers.{provider}.base_url"
     if (url := merged.get(key)) is not None:
         local = key not in route.overrides and not is_latet(url, config.port, server)
-        said = ", on this computer: left as it is" if local else ": Latet goes in front of it"
-        route.summary = f"provider {provider} ({_host(url)}){said}"
+        route.summary = Note("codex-provider-local" if local else "codex-provider", provider=provider, host=_host(url))
     elif provider == "openai" and route.openai and not is_latet(route.openai, config.port, server):
-        route.summary = f"{_host(route.openai)}, on this computer: left as it is"
+        route.summary = Note("route-local", host=_host(route.openai))
     else:
-        route.summary = "OpenAI: Latet goes in front of it"
+        route.summary = Note("route-openai")
     return route
 
 
@@ -592,7 +567,7 @@ class CopilotRoute:
 
     base: str | None = None  # COPILOT_PROVIDER_BASE_URL for the session; None: the one given is left as it is
     summary: str = ""
-    notes: list[str] = field(default_factory=list)
+    notes: list[Note] = field(default_factory=list)
     problem: str | None = None
 
 

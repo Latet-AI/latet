@@ -87,6 +87,7 @@ from latet.state.local import (  # noqa: F401 - REVIEWED_FILE: its old name
     LocalParts,
     LocalRepositories,
     LocalSettings,
+    SettingsUnrecorded,
     local_backends,
 )
 from latet.state.protocols import HistoryStore, IdentityRef, KeyVaultStore, SettingsStore, StateBackends, VaultStore
@@ -115,6 +116,9 @@ _MEDIATOR_SETTINGS = (
     "leftovers",
 )  # fmt: skip
 _GATEWAY_SETTINGS = ("personal_names", "destinations", "request_resources", "request_exceptions")
+# The seconds waited before each new try of a record another program holds (``Runtime._record_first``): about two in
+# all, doubling from 50 ms, the time an antivirus or OneDrive holds a file it reads. Read at each record.
+_RECORD_RETRIES: tuple[float, ...] = (0.05, 0.1, 0.2, 0.4, 0.8)
 
 
 @dataclass(frozen=True, slots=True)
@@ -719,7 +723,7 @@ class Runtime:
             reasons = [*reasons, PROVIDER_NAME]
         return reasons
 
-    def apply_config(self, config: Config, save: bool = True, *, as_is: bool = False) -> int:
+    def apply_config(self, config: Config, save: bool = True, *, as_is: bool = False, recorded: bool = False) -> int:
         """Switch to new rules at once; sessions and the vault are kept. Returns the rules version. ``as_is``: settings
         already made as they apply (on a server, those its spaces compose: laid over the shared settings again, an item
         the shared settings add would come back where the composition left it out).
@@ -727,7 +731,16 @@ class Runtime:
         On a server, settings their store refuses to keep (another instance wrote them since, they weigh too much, the
         store does not answer: an OSError; or what they hold, a SettingsRefused) never run: what ran before runs again,
         as it ran, before the refusal is raised (the store has the space read what it holds when another instance's
-        write refused them). A computer runs them, as before, keeping the history's retention as it was.
+        write refused them); they are recorded as approved once kept, as before.
+
+        On a computer they are recorded as approved (config.reviewed.json) first, before anything of them is in force
+        and before config.yaml (``_record_first``): a record that cannot be written raises SettingsUnrecorded, nothing
+        changed and nothing written, whether they are saved or not (a reload's too), so that a restart never weighs
+        config.yaml against a record behind the settings in force. ``recorded``: settings the record holds already
+        (those you approved, run again; the settings in force, applied again), recorded again only after, a failure
+        only said in the log. A config.yaml that then cannot be written leaves them running, the history's retention as
+        it was, and the record ahead of config.yaml, as an apply that raises midway does: that can only make the next
+        start ask more, never less.
 
         Settings that raise before they are all in place (their image models cannot be read, the reviewer's
         certificate, a route), on either machine, never run half applied: what ran before runs again, the very
@@ -754,6 +767,9 @@ class Runtime:
             identity = resolve_identity(effective, detect=self.identity is None)
             # The rules' masker alone: the engine, its conversations and the final check stay the ones that run.
             masker, recognizers = build_masker(effective, self.built.vault, identity, extra=self.extra)
+            records_first = self.identity is None and not recorded
+            if records_first:  # recorded as approved before anything changes: refused, nothing changed nor written
+                self._record_first(config)
             engine = self.built.engine
             was = self._in_force()  # what runs, as it is before the first change: put back so if these raise midway
             # From its first change of state to its last move, no request's authority is valid (``Engine.applying``):
@@ -830,7 +846,8 @@ class Runtime:
                     # Settings weighed as they applied (against those you approved and the repositories seen), and
                     # kept as approved: the ones from before the start are weighed against no longer.
                     self.projects.before = None
-                self._reviewed(config)
+                if not records_first:  # a server's once kept, as ever; a computer's recorded first
+                    self._reviewed(config)
                 self.warm_up()
                 if shorter and self.recorder is not None:
                     # Last, once the settings are kept (the save can fail): what is older than the new retention goes.
@@ -1039,9 +1056,10 @@ class Runtime:
     def floor_changed(self) -> None:
         """The edition's floor changed (a server's policy heard: E2): the settings in use are applied again, at once, as
         they apply (``as_is``: on a server a composition laid over the shared settings again would apply what waits for
-        approval), which raises them to the new floor."""
+        approval), which raises them to the new floor. Recorded as approved already: a record that cannot be written is
+        only said in the log."""
         with self._lock:
-            self.apply_config(self.config, save=False, as_is=True)
+            self.apply_config(self.config, save=False, as_is=True, recorded=True)
 
     def _held(self) -> tuple[Config, Config] | None:
         """The settings kept and those in use, when those are a composition over which a save is laid back on these: a
@@ -1077,8 +1095,32 @@ class Runtime:
 
     # --- changes that lower protection ------------------------------------------------------------
 
+    def _record_first(self, config: Config) -> None:
+        """On a computer, before ``config`` applies: record it as approved (config.reviewed.json), so that the record is
+        never behind the settings in force and a restart weighs config.yaml against what you approved last. A write
+        refused because another program holds the file (``PermissionError``, as Windows refuses it) is tried again after
+        each wait of ``_RECORD_RETRIES``; past them, or refused for another reason (a full disk), it is said in the log
+        by the error's type and ``SettingsUnrecorded`` is raised: nothing of ``config`` applies."""
+        for wait in (*_RECORD_RETRIES, None):
+            try:
+                self.settings.save_reviewed(config)
+                return
+            except OSError as exc:
+                if isinstance(exc, PermissionError) and wait is not None:
+                    time.sleep(wait)
+                    continue
+                log.warning(
+                    "config.reviewed.json could not be written, so the settings could not be recorded as approved: "
+                    "nothing changed (%s)",
+                    described(exc),
+                )
+                raise SettingsUnrecorded() from exc
+
     def _reviewed(self, config: Config) -> None:
-        """Remember ``config`` as approved: what the daemon runs is, as it runs it."""
+        """Remember ``config`` as approved: what the daemon runs is, as it runs it. Only said in the log when it cannot
+        be: on a computer these are settings the record holds already (the start's, those you approved run again); a
+        server's space keeps reading its store, where the approval counts only once kept with its record, and another
+        instance's kept since wins."""
         try:
             self.settings.save_reviewed(config)
         except OSError as exc:
@@ -1180,7 +1222,9 @@ class Runtime:
         its lock, maybe twice: once is enough. Told on the thread of a conversation (the engine's, the bridge's), it
         reads no repository there (R24 M4): the change is weighed in the start's snapshot of the repositories remembered
         (``start_scan``) with this run's projects as they are now, the repository just reached among them. Were it not
-        complete, what you approved runs, and the settings it started on wait for a reload."""
+        complete, what you approved runs, and the settings it started on wait for a reload. What you approved is
+        recorded already (a record that cannot be written again is only said). The settings it started on, when they
+        lower nothing and apply, are recorded first: refused for their record, what you approved keeps running."""
         projects = self.projects
         if projects is None or projects.before is None:
             return
@@ -1191,7 +1235,7 @@ class Runtime:
                 return
             found = self.config
             try:
-                self.apply_config(approved, save=False)  # config.yaml holds what waits for you
+                self.apply_config(approved, save=False, recorded=True)  # config.yaml holds what waits for you
             except Exception as exc:  # the repository stays worked out under them; told again at its next build
                 log.error("could not run the settings you approved: %s", described(exc))
                 return
@@ -1207,7 +1251,13 @@ class Runtime:
                 )
                 return
             if change is None:  # the repository's file changed meanwhile: they lower nothing
-                self.apply_config(found, save=False)
+                try:
+                    self.apply_config(found, save=False)
+                except SettingsUnrecorded as exc:  # nothing of them applied: what you approved runs
+                    log.warning(
+                        "the settings you approved run: the others could not be recorded as approved (%s)",
+                        type(exc).__name__,
+                    )
 
     def add_destinations(
         self, wanted: list[tuple[str, Literal["claude", "codex"] | None]], *, judged: Collection[str] | None = None
@@ -1288,7 +1338,15 @@ class Runtime:
                 if aside:
                     self.settings.save(again)  # config.yaml holds what waits for you
             else:  # it lowers nothing against the settings in use now: it applies, as a reload would
-                self.apply_config(again, save=True)
+                try:
+                    self.apply_config(again, save=True)
+                except SettingsUnrecorded as exc:
+                    # Nothing of it applied: the destinations are in use, and the change waiting stays as it is.
+                    log.warning(
+                        "a change waiting was not applied: it could not be recorded as approved (%s)",
+                        type(exc).__name__,
+                    )
+                    return names
                 self.mediator.approvals.settle_change(waiting.id, "superseded")
             return names
 
@@ -1301,7 +1359,8 @@ class Runtime:
         else decides on it, and you may undo it, not approve it; ``by``: who decided, when it was not you.
         ``stopped_by``: in an API key's space, the person working there (E3's ``latet.acting``), never weighed to
         approve: when they undo a change they did not make, it is rejected by them in how it ended alone (the record,
-        the event: the whole-branch review's m1); whoever made it withdraws it."""
+        the event: the whole-branch review's m1); whoever made it withdraws it. On a computer, an approval that cannot
+        be recorded as approved raises SettingsUnrecorded, nothing settled nor changed: the change still waits."""
         with self._lock:  # no other change between the check and the apply
             approvals = self.mediator.approvals
             change = approvals.changes.get(change_id)
@@ -1317,19 +1376,31 @@ class Runtime:
             if approve and change.base != digest(self.config):
                 approvals.settle_change(change_id, "stale", by)
                 return "stale"
+
+            def stamp() -> tuple[Config, IdentityRef | None, Config]:
+                """The settings approved last, the decider and the settings the approval applies: the exceptions it
+                adds, widens, renews or makes permanent are approved now, stamped by Latet (D3), with who approved them
+                (the decider) when the company's security team or an API key's other controllers decided."""
+                base = self.reviewed() or self.config
+                decider = by if by is not None and change.decides in ("security", "controllers") else None
+                return base, decider, self._stamped(base, change.config, decider, change.decides, decided=True)
+
+            # On a computer recorded as approved before it is settled (``_record_first``): a record that cannot be
+            # written refuses the approval (SettingsUnrecorded), nothing settled nor changed, and it still waits for
+            # you. On a server worked out once it is settled, as ever: its claim among instances comes first.
+            computer = self.identity is None
+            approval = stamp() if approve and computer else None
+            if approval is not None:
+                self._record_first(approval[2])
             # Who undid it in an API key's space, when they did not make it (m1): named, never weighed to approve.
             theirs = (change.asked_by, self.identity.id if self.identity is not None else None)
             stopper = stopped_by if not approve and by is None and stopped_by not in theirs else None
             if approvals.settle_change(change_id, "approved" if approve else "rejected", by, stopper) is None:
                 return approvals.settled.get(change_id, "gone")
             if approve:
-                # The exceptions it adds, widens, renews or makes permanent are approved now: stamped by Latet (D3),
-                # with who approved them when the company's security team or an API key's other controllers decided.
-                base = self.reviewed() or self.config
-                decider = by if by is not None and change.decides in ("security", "controllers") else None
-                stamped = self._stamped(base, change.config, decider, change.decides, decided=True)
+                base, decider, stamped = approval if approval is not None else stamp()
                 try:
-                    self.apply_config(stamped, save=True)
+                    self.apply_config(stamped, save=True, recorded=computer)
                 except (OSError, SharedItemsError):
                     if by is not None:
                         # Ended approved (the claim among instances comes first), and its save then refused: another

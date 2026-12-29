@@ -14,7 +14,7 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from itertools import chain
@@ -23,9 +23,9 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
-from starlette.types import Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 
 from latet import __version__
 from latet.bridge.launch_controls import LocalLaunchControls
@@ -51,6 +51,7 @@ from latet.gateway.outcome import TOOL_INPUT_PATH, Observation, ObservedText, ob
 from latet.gateway.recorder import Outcome, Recorder
 from latet.gateway.request_audit import RequestAudit, emit_advisory
 from latet.gateway.sigv4 import AwsCredentials
+from latet.gateway.stopping import app_stopping
 from latet.integrations.routes import check_claude_route
 from latet.logline import Paced, described
 from latet.protocols.base import ImageRef, bounded_source
@@ -278,23 +279,95 @@ HISTORY_REASON = (
 )
 
 
-class _Released(StreamingResponse):
-    """Release a held session when its client leaves or it expires, retaining it when only its server space ends."""
+class _AwsHold(Response):
+    """An AWS session held for as long as its request stays open (``Bridge.hold_aws_session``): a newline now, and one
+    every ``SESSION_BEAT`` seconds while its credentials last. It watches its connection itself, as ``_LaunchHold``
+    does: ``receive`` says ``http.disconnect`` once the client is gone, whatever version of ASGI the server says it
+    speaks (Starlette's ``StreamingResponse`` listens for it only below 2.4, and a server may take a send to a client
+    gone without a word). Its answer ends when the credentials do, when the client leaves, or when the app is stopping
+    (``latet.gateway.stopping``); the session is dropped then, and retained when only its server space ends it
+    (``Space.end_long`` cancels it, and closes what it was sending), or when the app that stops is a server's instance
+    (``shared``: its sessions live in Valkey, and the instance the agent's requests reach next signs with it)."""
 
-    def __init__(self, content: AsyncIterator[bytes], release: Callable[[], object], media_type: str) -> None:
-        super().__init__(content, media_type=media_type)
-        self.release = release
+    def __init__(self, aws: AwsCredentialStore, session: str, *, shared: bool = False) -> None:
+        super().__init__(media_type="text/plain")
+        self.raw_headers = [(b"content-type", b"text/plain; charset=utf-8")]  # no length: it is sent as it goes
+        self.aws, self.session, self.shared = aws, session, shared
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        tasks: list[asyncio.Task[Any]] = []
+        left = False  # ended by the app's stop alone, its client staying
+
+        async def sent(message: Message) -> bool:
+            """Whether ``message`` went: a send to a client gone fails (an OSError, under ASGI 2.4), and it left."""
+            try:
+                await send(message)
+            except OSError:
+                return False
+            return True
+
         try:
-            await super().__call__(scope, receive, send)
+            if not await sent({"type": "http.response.start", "status": 200, "headers": self.raw_headers}):
+                return
+
+            async def beats() -> None:
+                while self.aws.has_session(self.session):  # a failure of its store is no client leaving: it goes out
+                    if not await sent({"type": "http.response.body", "body": b"\n", "more_body": True}):
+                        return
+                    await asyncio.sleep(SESSION_BEAT)
+
+            async def gone() -> None:
+                while (await receive())["type"] != "http.disconnect":
+                    pass
+
+            tasks = [asyncio.create_task(beats()), asyncio.create_task(gone())]
+            if (stopping := app_stopping(scope)) is not None:
+                tasks.append(asyncio.create_task(_until_stopping(stopping)))
+            await _first_done(tasks)
+            left = len(tasks) > 2 and tasks[2].done() and not tasks[0].done() and not tasks[1].done()
+            await _settled(tasks)
+            if not tasks[0].cancelled() and (error := tasks[0].exception()) is not None:
+                raise error
+            await sent({"type": "http.response.body", "body": b"", "more_body": False})
         finally:
-            if not scope.get("latet.space_ended", False):
-                self.release()
+            await _settled(tasks)  # cancelled: the space ended, or the server gave up waiting
+            if not scope.get("latet.space_ended", False) and not (left and self.shared):
+                self.aws.drop_session(self.session)
+
+
+async def _settled(tasks: list[asyncio.Task[Any]]) -> None:
+    """``tasks`` cancelled, and each one ended, whatever it ended with."""
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _unless_stopping[T](work: Coroutine[Any, Any, T], stopping: asyncio.Event | None) -> T | None:
+    """What ``work`` gives, or None once the app is stopping first (``latet.gateway.stopping``): ``work`` is cancelled
+    then. What it raises is raised here."""
+    if stopping is None:
+        return await work
+    tasks = [asyncio.create_task(work), asyncio.create_task(_until_stopping(stopping))]
+    try:
+        await _first_done(tasks)
+    finally:
+        await _settled(tasks)  # the one still going cancelled
+    return None if tasks[0].cancelled() else tasks[0].result()
+
+
+async def _until_stopping(stopping: asyncio.Event) -> None:
+    """Until the app is stopping (``latet.gateway.stopping``): a hold ends then, and the stop does not wait for it.
+    Cancelled, it ends without retaining a cancellation traceback, as ``_launch_hold_wait``."""
+    try:
+        await stopping.wait()
+    except asyncio.CancelledError:
+        return
 
 
 class _LaunchHold(Response):
-    """A key-free physical hold. Its response owns the lease through actual ASGI detach."""
+    """A key-free physical hold. Its response owns the lease through actual ASGI detach. It ends, as when its launch
+    does, when the app is stopping (``latet.gateway.stopping``): the stop does not wait for it, and the lease is left
+    (``HeldLaunch.leave``), its client staying: a server's instance leaves the launch live for the next one."""
 
     def __init__(self, lease: HeldLaunch) -> None:
         super().__init__(media_type="application/x-ndjson")
@@ -316,7 +389,11 @@ class _LaunchHold(Response):
                 self.lease.stop()
 
             tasks = [asyncio.create_task(disconnected()), asyncio.create_task(_launch_hold_wait(self.lease))]
+            if (stopping := app_stopping(scope)) is not None:
+                tasks.append(asyncio.create_task(_until_stopping(stopping)))
             await _first_done(tasks)
+            if len(tasks) > 2 and tasks[2].done() and not tasks[0].done() and not tasks[1].done():
+                self.lease.leave()  # before the answer ends: its client leaves then, and must not end the launch
             await send({"type": "http.response.body", "body": b"", "more_body": False})
         except LaunchRefused:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
@@ -663,13 +740,7 @@ class Bridge:
         aws, session = self.aws, request.path_params["id"]
         if aws is None or not aws.has_session(session):
             return JSONResponse({"error": "no such session"}, status_code=404)
-
-        async def beats() -> AsyncIterator[bytes]:
-            while aws.has_session(session):
-                yield b"\n"
-                await asyncio.sleep(SESSION_BEAT)
-
-        return _Released(beats(), lambda: aws.drop_session(session), "text/plain")
+        return _AwsHold(aws, session, shared=self.on_server is not None)
 
     async def ping(self, request: Request) -> Response:
         if not self._authorized(request):
@@ -883,11 +954,12 @@ class Bridge:
         return sorted(set(types)), reason
 
     async def wait(self, request: Request) -> Response:
-        """``{id}`` → ``{pending, viewers}`` while you have not decided (held up to 20 s), then what
-        ``mask`` answers: the items as you approved them, or each withheld when you stopped them. Any process that
-        serves you answers it: the answer is worked out where the call waits, and handed over by the queue. Refused,
-        as ``mask`` is, while Latet's settings are being applied past the wait for them or could not be put back; an
-        answer worked out under settings half applied is refused where it is worked out (``_answer``)."""
+        """``{id}`` → ``{pending, viewers}`` while you have not decided (held up to 20 s, or until the daemon is
+        stopping: ``latet.gateway.stopping``), then what ``mask`` answers: the items as you approved them, or each
+        withheld when you stopped them. Any process that serves you answers it: the answer is worked out where the call
+        waits, and handed over by the queue. Refused, as ``mask`` is, while Latet's settings are being applied past the
+        wait for them or could not be put back; an answer worked out under settings half applied is refused where it is
+        worked out (``_answer``)."""
         data, error = await self._guard(request)
         if error is not None:
             return error
@@ -896,15 +968,21 @@ class Bridge:
             return self._settings_changed()
         batch_id = str(data.get("id"))
         approvals = self.mediator.approvals
+        stopping, watching = app_stopping(request.scope), approvals.viewers
         try:
-            answer = await approvals.answer(batch_id, HOLD)
+            answer = await _unless_stopping(approvals.answer(batch_id, HOLD), stopping)
         except KeyError:
             return JSONResponse({"error": "nothing waits with this id"}, status_code=404)
         except MaskingError as exc:  # as ``mask`` answers it
             log.error("bridge masking failed: %s", exc)
             return JSONResponse({"error": f"masking failed: {exc}"}, status_code=500)
         if answer is None:
-            return JSONResponse({"pending": batch_id, "viewers": approvals.viewers})
+            viewers = approvals.viewers
+            if stopping is not None and stopping.is_set():
+                # The dashboards' streams end on the same stop, and may have left already: those watching when the
+                # poll came still count, or the plugin would tell you to open a dashboard you have open.
+                viewers = max(watching, viewers)
+            return JSONResponse({"pending": batch_id, "viewers": viewers})
         if "error" in answer:
             status = 503 if answer["error"] == SETTINGS_CHANGED else 500
             return JSONResponse({"error": answer["error"]}, status_code=status)

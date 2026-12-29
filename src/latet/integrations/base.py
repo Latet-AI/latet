@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from latet.config import data_dir, write_atomic
+from latet.integrations.notes import Note
 from latet.storage import folders
 
 RECORD_BYTES = 16 * 1024 * 1024
@@ -246,7 +247,7 @@ class AgentInfo:
     installed: bool
     version: str | None = None
     config: str | None = None
-    notes: list[str] = field(default_factory=list)
+    notes: list[Note] = field(default_factory=list)  # each with its code, for the dashboard
 
 
 def manifest_path() -> Path:

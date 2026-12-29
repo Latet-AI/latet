@@ -7,6 +7,7 @@ from typer.testing import CliRunner
 
 from latet import wrappers
 from latet.cli.main import app
+from latet.state.local import UNRECORDED_SETTINGS
 
 from .test_wrapper_routes import launched  # noqa: F401 - the fixture
 
@@ -105,6 +106,21 @@ def test_a_provider_latet_cannot_go_in_front_of_does_not_start(copilot, monkeypa
     result = _start(monkeypatch, variables)
     assert result.exit_code == 2 and runs == [] and added == []
     assert said in result.output
+
+
+@pytest.mark.parametrize("words", [UNRECORDED_SETTINGS, "the daemon did not answer."], ids=["unended", "ended"])
+def test_a_destination_the_daemon_refuses_is_said_in_one_sentence(copilot, monkeypatch, words):
+    runs, _, _ = copilot
+
+    def refused(url, agent, config=None, **_kwargs):
+        raise wrappers.DaemonError(words, 503)
+
+    monkeypatch.setattr(wrappers, "destination_for", refused)
+    variables = {"COPILOT_PROVIDER_TYPE": "openai", "COPILOT_PROVIDER_BASE_URL": "https://llm.acme.com/v1"}
+    result = _start(monkeypatch, variables)
+    assert result.exit_code == 2 and runs == []
+    said = " ".join(result.output.split())
+    assert f"Latet could not set Copilot CLI's route: {words.removesuffix('.')}." in said and ".." not in said
 
 
 def test_latet_run_copilot_is_latet_copilot(copilot, monkeypatch):

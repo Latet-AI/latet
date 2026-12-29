@@ -6,6 +6,7 @@ import contextlib
 import datetime
 import json
 import os
+import re
 import stat
 import sys
 import urllib.error
@@ -16,18 +17,21 @@ from typing import TYPE_CHECKING, Any
 
 from latet.config import data_dir, load_config
 from latet.gateway.aws import cli_folders, find_aws_cli
+from latet.integrations.notes import CHECKS, Note
 
 if TYPE_CHECKING:
     from latet.integrations.agents import ClaudeCode
     from latet.server.connection import _PreparedConnection
 
 OK, WARN, FAIL = "ok", "warn", "fail"
+# Windows' own range that holds a port, as `PortState.reason` says it.
+_HELD = re.compile(r"reserved by Windows \((\d+)-(\d+)\)")
 
 
 @dataclass
 class Check:
     status: str
-    title: str
+    title: str  # the port's, the masking self-test's and the dashboard's own checks: a `Note`, with its code
     detail: str = ""
 
 
@@ -345,39 +349,42 @@ def check_daemon() -> list[Check]:
     return out
 
 
+def _port_reason(reason: str) -> Note | None:
+    """Why the port cannot be used, as a message of its own (`PortState.reason`), Windows' range by its numbers; None
+    for a reason this Latet does not know."""
+    if (held := _HELD.fullmatch(reason)) is not None:
+        return Note("port-reserved", start=held[1], end=held[2])
+    code = {"in use by another program": "port-in-use", "not allowed": "port-not-allowed"}.get(reason)
+    return Note(code) if code is not None else None
+
+
 def check_port() -> list[Check]:
     from latet.service import ports
 
     state = ports.probe(load_config().port)
+    title, port = Note("check-port"), str(state.port)
     if state.usable:
-        said = f"{state.port}, in use by Latet" if state.reason == "latet" else f"{state.port} is free"
+        latet = state.reason == "latet"
         if ports.reservation(state.port) == "at-risk":
-            return [
-                Check(
-                    WARN,
-                    "Port",
-                    f"{said}, and Windows may take it when it starts: `latet reserve-port` reserves it for Latet",
-                )
-            ]
-        return [Check(OK, "Port", said)]
+            return [Check(WARN, title, Note("port-latet-at-risk" if latet else "port-free-at-risk", port=port))]
+        return [Check(OK, title, Note("port-latet" if latet else "port-free", port=port))]
     if state.reason.startswith("reserved by Windows") and os.environ.get("LATET_PORT"):
-        return [  # `latet reserve-port` never moves a port that LATET_PORT sets
-            Check(
-                FAIL,
-                "Port",
-                f"{state.port} is {state.reason}, and the port comes from LATET_PORT: set LATET_PORT to a port Windows "
-                "does not hold",
-            )
-        ]
-    if state.reason.startswith("reserved by Windows"):
-        return [
-            Check(
-                FAIL,
-                "Port",
-                f"{state.port} is {state.reason}: `latet reserve-port` moves Latet to a free port and reserves it",
-            )
-        ]
-    return [Check(FAIL, "Port", f"{state.port} is {state.reason}: `latet global-install` moves Latet to a free port")]
+        code = "port-held-by-env"  # `latet reserve-port` never moves a port that LATET_PORT sets
+    elif state.reason.startswith("reserved by Windows"):
+        code = "port-held"
+    else:
+        code = "port-unusable"
+    reason = _port_reason(state.reason)
+    said = Note(code, port=port, reason=reason or state.reason)
+    # A reason it does not know: its English alone, never English words as a parameter of a message in another language.
+    return [Check(FAIL, title, said if reason is not None else str(said))]
+
+
+def _profile(profile: str) -> str:
+    """A masking profile as a message of its own, which the dashboard names as its Rules page does; one Latet has no
+    code for, as it is."""
+    code = f"profile-{profile}"
+    return Note(code) if code in CHECKS else str(profile)
 
 
 def check_engine() -> list[Check]:
@@ -396,15 +403,13 @@ def check_engine() -> list[Check]:
     masked = built.masker.mask(canary, SlotKind.TOOL_RESULT)
     leaked = [v for v in (token, "jane.doe@example-corp.it", "IT60X0542811101000000123456") if v in masked.text]
     restored, _ = restore_text(masked.text, restores_for(vault.entities()))
+    title = Note("check-masking")
     if leaked:
-        return [Check(FAIL, "Masking self-test", f"{len(leaked)} canary value(s) not masked")]
+        return [Check(FAIL, title, Note("engine-leaked", count=str(len(leaked))))]
     if restored != canary:
-        return [Check(FAIL, "Masking self-test", "restore did not give back the original")]
-    return [
-        Check(
-            OK, "Masking self-test", f"{len(masked.replacements)} values masked and restored ({config.profile} profile)"
-        )
-    ]
+        return [Check(FAIL, title, Note("engine-restore-failed"))]
+    said = Note("engine-ok", count=str(len(masked.replacements)), profile=_profile(config.profile))
+    return [Check(OK, title, said)]
 
 
 def check_agents() -> list[Check]:
