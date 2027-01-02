@@ -14,7 +14,8 @@ from latet.config import Config, IdentityConfig, load_config
 from latet.engine.types import SlotKind
 from latet.gateway import recorder as recorder_module
 from latet.gateway.app import create_app
-from latet.gateway.mediate import VERIFY, Prepared
+from latet.gateway.mediate import VERIFY
+from latet.gateway.prepared import Prepared
 from latet.gateway.recorder import Broadcaster, Outcome, Recorder
 from latet.protocols.base import SlotRef
 from latet.runtime import make_runtime
@@ -22,7 +23,7 @@ from latet.state import LocalJobLock, LocalSentBlocks
 from latet.storage.exchanges import ExchangeRecord, ExchangeStore
 
 from ...conftest import ROOT_KEY
-from .conftest import _until
+from ...waiting import until_async
 
 
 def _history(path, ages_in_days):
@@ -289,7 +290,7 @@ async def test_asking_for_the_prune_when_it_is_due_goes_on_after_a_failure(aged,
     monkeypatch.setattr(recorder_module, "_PRUNE_RETRY", 0.01)  # a minute, in use
     task = asyncio.ensure_future(aged.recorder.prune_when_due())
     try:
-        await _until(lambda: len(asked) >= 3)
+        await until_async(lambda: len(asked) >= 3, seconds=5)
     finally:
         task.cancel()
     said = [r.getMessage() for r in caplog.records if r.name == "latet.gateway.recorder"]
@@ -326,7 +327,7 @@ async def test_a_daemon_that_records_nothing_prunes_its_history_when_the_interva
     _past_its_retention(aged)  # nothing is recorded: no exchange comes to carry the prune
     app = create_app(aged.gateway)
     async with app.router.lifespan_context(app):
-        await _until(lambda: "100d" not in _kept(aged))
+        await until_async(lambda: "100d" not in _kept(aged), seconds=5)
     assert _kept(aged) == ["3d", "10d", "30d"]
 
 

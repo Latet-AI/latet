@@ -36,8 +36,8 @@ from latet.gateway.app import OnServer, create_app
 from latet.gateway.capture import Capture, Exchange
 from latet.gateway.coverage import envelope_of
 from latet.gateway.forward import Forwarder
-from latet.gateway.mediate import Prepared
 from latet.gateway.outcome import NotSendable, Observation, ResponsePlan
+from latet.gateway.prepared import Prepared
 from latet.gateway.recorder import Outcome, Recorder, RecordSnapshot
 from latet.gateway.request_policy import current
 from latet.gateway.request_transport import SendRefusal
@@ -613,7 +613,7 @@ def test_websocket_paths_use_the_final_masked_keys(tmp_path, refused):
 @PEOPLE
 async def test_worker_record_index_failure_drops_only_the_record(person, tmp_path, monkeypatch, caplog):
     """Recording allocation in Prepared must not turn a send into a failure or change ownership of its real hold."""
-    from latet.gateway import mediate as mediate_module
+    from latet.gateway import prepared as prepared_module
 
     mediator, vault = _mediator(person)
     recorder, store = _bare_recorder(tmp_path)
@@ -635,7 +635,7 @@ async def test_worker_record_index_failure_drops_only_the_record(person, tmp_pat
     caplog.set_level(logging.ERROR, logger="latet")
     try:
         with monkeypatch.context() as patch:
-            patch.setattr(mediate_module, "record_positions", unavailable)
+            patch.setattr(prepared_module, "record_positions", unavailable)
             answered = await forwarder.handle(_request(_chat(f"write to {EMAIL}")))
         assert answered.status_code == 200 and len(provider.sent) == 1
         assert _held(vault) == 0 and len(releases) == 1
@@ -655,7 +655,7 @@ async def test_worker_record_index_failure_drops_only_the_record(person, tmp_pat
 @PEOPLE
 async def test_worker_logical_record_failure_keeps_the_original_refusal(person, tmp_path, monkeypatch, caplog):
     """An edited WS refusal needs logical recording JSON; failure to allocate it must lose only that record."""
-    from latet.gateway import mediate as mediate_module
+    from latet.gateway import prepared as prepared_module
 
     mediator, vault = _mediator(person)
     recorder, store = _bare_recorder(tmp_path)
@@ -667,7 +667,7 @@ async def test_worker_logical_record_failure_keeps_the_original_refusal(person, 
             {"type": "local_shell_call_output", "call_id": _CALL_ID, "output": '{"card":4111111111111111}'},
         ],
     }
-    dumps = mediate_module.dumps_compact
+    dumps = prepared_module.dumps_compact
 
     def unavailable(value: Any) -> str:
         if sys._getframe(1).f_code.co_name in {"refresh_recording", "_refresh_recording"}:
@@ -679,7 +679,7 @@ async def test_worker_logical_record_failure_keeps_the_original_refusal(person, 
     arena = None
     try:
         with monkeypatch.context() as patch:
-            patch.setattr(mediate_module, "dumps_compact", unavailable)
+            patch.setattr(prepared_module, "dumps_compact", unavailable)
             session = await mediator.run(mediator.engine.session, "ws-record-failure")
             payload, arena = await mediator.run_held(mediator.mask_ws_frame, json.dumps(frame), session)
         assert arena is not None and arena.block_reason and arena.lease is not None

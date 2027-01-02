@@ -7,7 +7,6 @@ session decides: never the bridge's token, a launch key, a page of another site,
 
 from __future__ import annotations
 
-import base64
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
@@ -26,7 +25,6 @@ from latet.gateway.launch_keys import Binding
 from latet.gateway.new_parts import NewPart
 from latet.gateway.profile_ids import PROFILE_IDS, WS_SUFFIX, YOUR_AGENT, profile_label
 
-from ..conftest import ROOT_KEY
 from .test_exceptions_api import _closed, _daemon, _provider
 from .test_mediate_new_parts import CODEX_PATH, _effort
 from .test_request_codex_body import CODEX_HEADERS
@@ -37,15 +35,6 @@ OURS = {"x-latet-ui": "1", "sec-fetch-site": "same-origin"}
 CHATGPT_AT = Destination("chatgpt", "https://chatgpt.com:443")
 CODEX_PROFILE = "chatgpt.codex.responses.1"
 ASK = Config(identity=IdentityConfig(enabled=False), ner="off", unknown_members="ask")
-
-
-@pytest.fixture
-def files(tmp_path, monkeypatch):
-    """A computer's daemon in folders of its own, as ``test_exceptions_api``'s."""
-    monkeypatch.setenv("LATET_ROOT_KEY", base64.b64encode(ROOT_KEY).decode())
-    monkeypatch.setenv("LATET_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setenv("LATET_CONFIG", str(tmp_path / "config.yaml"))
-    return tmp_path
 
 
 def _value(shown: str, place: str = "/reasoning/effort") -> NewPart:
@@ -91,11 +80,11 @@ def _waiting(response: Any) -> bool:
 # --- listing and deciding ------------------------------------------------------------------------------------------
 
 
-def test_the_person_lists_and_approves_a_card(files):
+def test_the_person_lists_and_approves_a_card(daemon_files):
     """A Codex request with a new reasoning effort waits and opens a card; the dashboard lists it with what it shows,
     and approving it makes the approval that lets the same request through, to the provider."""
     provider = _provider()
-    rt, client = _daemon(files, ASK, provider)
+    rt, client = _daemon(daemon_files, ASK, provider)
     try:
         assert _waiting(client.post(CODEX_PATH, content=_effort("ultra"), headers=CODEX_HEADERS))
         assert provider.sent == []
@@ -145,8 +134,8 @@ def test_the_person_lists_and_approves_a_card(files):
         _closed(rt, client)
 
 
-def test_a_card_is_approved_part_by_part(files):
-    rt, client = _daemon(files, ASK)
+def test_a_card_is_approved_part_by_part(daemon_files):
+    rt, client = _daemon(daemon_files, ASK)
     try:
         card = _opened(rt, client, _value("ultra"), _value("dense", "/reasoning/summary"))
         [view] = _listed(client)["cards"]
@@ -166,10 +155,10 @@ def test_a_card_is_approved_part_by_part(files):
 # --- who may decide ------------------------------------------------------------------------------------------------
 
 
-def test_the_bridge_token_alone_cannot_decide(files):
+def test_the_bridge_token_alone_cannot_decide(daemon_files):
     """The CLI's token (an agent at the computer can read it) opens no session: 401; and no route under
     ``/_latet/admin/`` decides a card."""
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         card = _opened(rt, client, _value("ultra"))
         token = {"x-latet-token": str(rt.gateway.bridge_token)}
@@ -188,10 +177,10 @@ def test_the_bridge_token_alone_cannot_decide(files):
         _closed(rt, client)
 
 
-def test_a_launch_key_is_not_a_session(files):
+def test_a_launch_key_is_not_a_session(daemon_files):
     """The key a `latet <agent>` launch hands its agent's environment opens nothing of the dashboard: as its header,
     as a cookie, or before the path; the card still waits."""
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         card = _opened(rt, client, _value("ultra"))
         owner = rt.launch_keys
@@ -213,8 +202,8 @@ def test_a_launch_key_is_not_a_session(files):
         _closed(rt, client)
 
 
-def test_without_the_ui_header_403(files):
-    rt, client = _daemon(files, ASK)
+def test_without_the_ui_header_403(daemon_files):
+    rt, client = _daemon(daemon_files, ASK)
     try:
         card = _opened(rt, client, _value("ultra"))
         site = {"sec-fetch-site": "same-origin"}
@@ -231,11 +220,11 @@ def test_without_the_ui_header_403(files):
 
 
 @pytest.mark.parametrize("site", ["cross-site", "same-site", "none"])
-def test_cross_site_403(files, site):
+def test_cross_site_403(daemon_files, site):
     """A deciding call comes from the dashboard's own pages (``Sec-Fetch-Site: same-origin``) or from a client that
     says nothing of where it comes from: another site's page, a page of the same site on another port and a link
     opened from outside the page (``none``) decide nothing, as Latet Enterprise's deciders' routes."""
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         card = _opened(rt, client, _value("ultra"))
         headers = {**UI, "sec-fetch-site": site}
@@ -257,10 +246,10 @@ def test_cross_site_403(files, site):
 # --- what is shown -------------------------------------------------------------------------------------------------
 
 
-def test_history_off_shows_no_value(files):
+def test_history_off_shows_no_value(daemon_files):
     """With the history off, a card, a refused part and an approval show kinds and places only: no value, shape or
     example, and no length either (Ruling R31: a short word's length nearly gives it away)."""
-    rt, client = _daemon(files, ASK.model_copy(update={"history": "off"}))
+    rt, client = _daemon(daemon_files, ASK.model_copy(update={"history": "off"}))
     try:
         key = "pcx_" + "0f" * 16
         cache = NewPart("cache-key", "/prompt_cache_key", "", "string", "pcx_<hex:32>", len(key), "cache key")
@@ -291,10 +280,10 @@ def test_history_off_shows_no_value(files):
         _closed(rt, client)
 
 
-def test_a_part_says_its_leaf(files):
+def test_a_part_says_its_leaf(daemon_files):
     """Each part names its leaf's JSON kind, so that the dashboard says "a number, checked" of a number it does not
     show, and shows a field that is an empty object or array (Ruling R15) as a new field with no value."""
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         number = NewPart("member", "/metadata/retries", "", "number", None, 2, "member")
         empty = NewPart("member", "/metadata/tags", "", "object", None, 2, "member")
@@ -306,8 +295,8 @@ def test_a_part_says_its_leaf(files):
         _closed(rt, client)
 
 
-def test_with_history_on_an_id_shows_your_example(files):
-    rt, client = _daemon(files, ASK)
+def test_with_history_on_an_id_shows_your_example(daemon_files):
+    rt, client = _daemon(daemon_files, ASK)
     try:
         key = "pcx_" + "0f" * 16
         cache = NewPart("cache-key", "/prompt_cache_key", "", "string", "pcx_<hex:32>", len(key), "cache key")
@@ -319,11 +308,11 @@ def test_with_history_on_an_id_shows_your_example(files):
         _closed(rt, client)
 
 
-def test_a_part_a_detector_now_stops_is_not_shown(files):
+def test_a_part_a_detector_now_stops_is_not_shown(daemon_files):
     """Review Focus 5: a value the vault learnt after its card opened is read again when the card is shown, and taken
     off it; a card left with nothing to show is not listed, and approving it approves nothing. A refused part's
     value a detector now stops is not listed either, nor asked about again (Ruling R31)."""
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         both = _opened(rt, client, _value("acmefusion"), _value("dense", "/reasoning/summary"))
         alone = _opened(rt, client, _value("acmefusion", "/text/verbosity"))
@@ -350,8 +339,8 @@ def test_a_part_a_detector_now_stops_is_not_shown(files):
 # --- refused parts, approvals ---------------------------------------------------------------------------------------
 
 
-def test_refuse_then_ask_again_once(files):
-    rt, client = _daemon(files, ASK)
+def test_refuse_then_ask_again_once(daemon_files):
+    rt, client = _daemon(daemon_files, ASK)
     try:
         assert _waiting(client.post(CODEX_PATH, content=_effort("ultra"), headers=CODEX_HEADERS))
         [card] = _listed(client)["cards"]
@@ -391,8 +380,8 @@ def test_refuse_then_ask_again_once(files):
         _closed(rt, client)
 
 
-def test_revoke_and_renew(files):
-    rt, client = _daemon(files, ASK)
+def test_revoke_and_renew(daemon_files):
+    rt, client = _daemon(daemon_files, ASK)
     clock = {"now": datetime.now(UTC)}
     rt.exception_clock = lambda: clock["now"]
     try:
@@ -424,8 +413,8 @@ def test_revoke_and_renew(files):
         _closed(rt, client)
 
 
-def test_an_approval_past_its_end_is_listed_as_ended(files):
-    rt, client = _daemon(files, ASK)
+def test_an_approval_past_its_end_is_listed_as_ended(daemon_files):
+    rt, client = _daemon(daemon_files, ASK)
     clock = {"now": datetime.now(UTC)}
     rt.exception_clock = lambda: clock["now"]
     try:
@@ -442,10 +431,10 @@ def test_an_approval_past_its_end_is_listed_as_ended(files):
         _closed(rt, client)
 
 
-def test_a_failure_after_the_write_is_never_called_a_wrong_request(files):
+def test_a_failure_after_the_write_is_never_called_a_wrong_request(daemon_files):
     """Ruling R31: a ``ValueError`` once a decision or a renewal was written (the approvals read again, here) is the
     daemon's failure, a 500, never the 400 of parts that are not the card's nor the 409 of an approval not renewed."""
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         approved = _opened(rt, client, _value("ultra"))
         assert client.post(f"{API}/new-parts/{approved}", json={"action": "approve"}, headers=OURS).status_code == 200
@@ -464,11 +453,11 @@ def test_a_failure_after_the_write_is_never_called_a_wrong_request(files):
         _closed(rt, client)
 
 
-def test_a_company_approval_is_refused_for_you_alone_and_another_s_is_not_yours(files):
+def test_a_company_approval_is_refused_for_you_alone_and_another_s_is_not_yours(daemon_files):
     """What Latet Enterprise's security team approves for everyone (kept by the same backend, Task 14) is listed with
     its value only where your own requests met it; Revoke refuses it for you alone, and it is not yours to renew. An
     approval of another person's is neither listed nor yours to revoke."""
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         now = rt.exception_clock()
         made = {
@@ -508,11 +497,11 @@ def test_a_company_approval_is_refused_for_you_alone_and_another_s_is_not_yours(
         _closed(rt, client)
 
 
-def test_a_company_approval_of_a_new_field_shows_its_place_only_to_its_requesters(files):
+def test_a_company_approval_of_a_new_field_shows_its_place_only_to_its_requesters(daemon_files):
     """Ruling R49 (5): a new field's place is the name a client chose (``/x_codename``), which nobody outside a
     company sign-in sees: a company approval of one lists no place to a person whose requests did not meet it (the
     dashboard says "a new field", with its holder), its place to one whose did, and a value's place to everyone."""
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         now = rt.exception_clock()
         field = NewPart("member", "/x_codename", "", "string", "orion", 5, "member")
@@ -534,10 +523,10 @@ def test_a_company_approval_of_a_new_field_shows_its_place_only_to_its_requester
         _closed(rt, client)
 
 
-def test_full_answers_409(files, monkeypatch):
+def test_full_answers_409(daemon_files, monkeypatch):
     """Past the approvals a person may hold at once, a card's approval is refused whole, and the card still waits."""
     monkeypatch.setattr(approved_parts, "IDENTITY_APPROVALS_MOST", 1)
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         first = _opened(rt, client, _value("ultra"))
         assert client.post(f"{API}/new-parts/{first}", json={"action": "approve"}, headers=OURS).status_code == 200
@@ -567,11 +556,11 @@ def test_every_profile_has_a_label_of_latets_own():
 # --- the dashboard's badge -------------------------------------------------------------------------------------------
 
 
-def test_the_badge_counts_the_cards_that_wait_for_you(files, monkeypatch):
+def test_the_badge_counts_the_cards_that_wait_for_you(daemon_files, monkeypatch):
     """``GET /new-parts/count``: how many cards wait for your own decision, the menu's badge, read as often as the menu
     is shown: from the cards as kept, no detector run (``recheck`` is never called), nothing of a card; behind the
     dashboard's sign-in as every route."""
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         assert client.get(f"{API}/new-parts/count").json() == {"waiting": 0}
         first = _opened(rt, client, _value("ultra"))
@@ -594,9 +583,9 @@ def test_the_badge_counts_the_cards_that_wait_for_you(files, monkeypatch):
         _closed(rt, client)
 
 
-def test_the_badge_counts_no_card_that_waits_for_someone_else(files, monkeypatch):
+def test_the_badge_counts_no_card_that_waits_for_someone_else(daemon_files, monkeypatch):
     """A card that waits for the security team (central approvals) is not yours to decide: the badge leaves it out."""
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         _opened(rt, client, _value("ultra"))
         monkeypatch.setattr(rt.new_parts, "routing", lambda _requester: "security")
@@ -608,9 +597,9 @@ def test_the_badge_counts_no_card_that_waits_for_someone_else(files, monkeypatch
 # --- what `latet doctor` reads ---------------------------------------------------------------------------------------
 
 
-def test_the_daemon_s_health_counts_the_cards_that_wait(files):
+def test_the_daemon_s_health_counts_the_cards_that_wait(daemon_files):
     """A count alone, as the Live Reviewer's batches are counted there: nothing of a card."""
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         assert client.get("/_latet/health").json()["new_parts"] == {"waiting": 0}
         _opened(rt, client, _value("ultra"))
@@ -622,7 +611,7 @@ def test_the_daemon_s_health_counts_the_cards_that_wait(files):
 
 
 @pytest.mark.parametrize(("answer", "cards"), [({"new_parts": {"waiting": 3}}, 3), ({}, None)])
-def test_the_daemon_s_status_reads_the_count(files, answer, cards):
+def test_the_daemon_s_status_reads_the_count(daemon_files, answer, cards):
     import json
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -631,7 +620,7 @@ def test_the_daemon_s_status_reads_the_count(files, answer, cards):
 
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
-            body = json.dumps({"version": "test", "masking": True, **answer}).encode()
+            body = json.dumps({"name": "latet", "version": "test", "masking": True, **answer}).encode()
             self.send_response(200)
             self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(body)))

@@ -25,8 +25,9 @@ import zstandard
 from starlette.testclient import TestClient
 
 from latet.bridge.apps import _UNDER_THE_SETTINGS
+from latet.engine.masker import ExtraValue
 from latet.engine.vault import MaskingError
-from latet.gateway import forward, outcome, request_policy, request_profiles, request_transport
+from latet.gateway import forward, mediate, outcome, request_policy, request_profiles, request_transport
 from latet.gateway import request_audit as request_audit_module
 from latet.gateway.app import GatewayConfig, create_app
 from latet.gateway.aws import AwsError, profile_tag
@@ -34,6 +35,7 @@ from latet.gateway.cloud import BedrockUpstream
 from latet.gateway.coverage import EnvelopeRefused, envelope_of, frame_envelope, inventory
 from latet.gateway.mediate import Mediator
 from latet.gateway.outcome import Attempted, Block, Forward, NotAttempted, NotSendable, Pass
+from latet.gateway.prepared import DeciderApproval, Prepared
 from latet.gateway.request_transport import AuthorizedRequest, BuiltRequest, SendRefusal, validate_send
 from latet.gateway.routes import Upstream
 from latet.gateway.sigv4 import AwsCredentials
@@ -945,13 +947,14 @@ def test_a_request_whose_settings_change_between_its_decision_and_its_send_is_re
     )
     with twin.client as client:
         assert client.post(CHAT, content=body, headers=HEADERS).status_code == 400
-    assert turns[-1].decision.code == "settings-changed"
+    assert turns[-1].decision.code == "settings-changed" and turns[-1].decision.reason == forward._SETTINGS_MOVED
     assert answered.status_code == 400, answered.text
     words = answered.json()["error"]["message"]
     assert SETTINGS_MOVED in words and "send it again" in words and "as it was decided" not in words
     assert "Nothing was sent" in words
     assert gateway.transport.sent == [] and gateway.counts() == (0, 0)
     assert turn.decision.code == "settings-changed" and turn.execution == NotAttempted("settings-changed")
+    assert turn.decision.reason == forward._SETTINGS_MOVED  # the words an event's summary reads its stop by
     assert turn.refusal == request_audit_module.reason_code("settings-changed") == 19
     [record] = recorder.finished
     assert record.block_code == "settings-changed" and record.history_code == 28 and record.forwarded is None
@@ -980,9 +983,49 @@ def test_a_request_whose_settings_change_before_aws_second_attempt_is_refused_as
     assert len(gateway.transport.sent) == 1 and aws.reads == 2 and gateway.provider.answers[0].closed
     turn = turns[-1]
     assert turn.decision.code == "settings-changed" and turn.execution == Attempted(1, 403)
+    assert turn.decision.reason == forward._SETTINGS_MOVED
     assert turn.refusal == request_audit_module.reason_code("settings-changed")
     [record] = recorder.finished
     assert record.history_code == 28 and record.block_code is None and record.forwarded is not None
+    # Recorded with the error an event's summary reads its stop by: settings-changed, never the transport's "stale".
+    assert record.error == "settings-changed"
+
+
+@pytest.mark.parametrize(
+    ("refused", "status", "words"),
+    [
+        ("coverage-limit", 422, "request envelope refused (coverage-limit)"),
+        ("opaque-expired", 400, "opaque evidence expired; send the request again"),
+    ],
+)
+def test_aws_second_attempt_the_transport_refuses_is_recorded_with_the_transports_own_code(
+    turns, monkeypatch, refused, status, words
+):
+    """The transport refuses AWS's second attempt, the first reached Bedrock and was answered ExpiredToken: no second
+    attempt, the refusal's words its own, and the first attempt's record stands (it left), with the error the transport
+    refused by (``coverage-limit``, ``opaque-expired``: what an event's summary reads its stop by), never the refusal's
+    decision code (``evidence``) nor the AWS login's."""
+    real_validate = request_transport.validate_send
+
+    def validating(decision: Any, arena: Any, envelope: Any, policy: Any, attempt: int, **kwargs: Any) -> Any:
+        if attempt == 2:
+            return SendRefusal(refused)
+        return real_validate(decision, arena, envelope, policy, attempt, **kwargs)
+
+    monkeypatch.setattr(request_transport, "validate_send", validating)
+    recorder = _Recorder()
+    gateway = _bedrock(_mediator(), _Aws(), recorder=recorder)
+    with gateway.client as client:
+        answered = client.post(_route(), content=_invoke(HELLO), headers={"content-type": "application/json"})
+    assert answered.status_code == status, answered.text
+    message = answered.json()["message"]
+    assert words in message and "No further attempt was sent" in message and "Nothing was sent" not in message
+    assert len(gateway.transport.sent) == 1 and gateway.provider.answers[0].closed
+    turn = turns[-1]
+    assert turn.decision.reason == words and turn.execution == Attempted(1, 403)
+    [record] = recorder.finished
+    assert record.error == refused and record.history_code == 28
+    assert record.block_code is None and record.forwarded is not None
 
 
 # --- a request taken and sent while a save is applied (minors after 0.11, item 23) ------------------------------------
@@ -3553,3 +3596,38 @@ async def test_a_client_gone_while_a_sent_request_s_approval_is_kept_has_the_pro
             await client.post(CHAT, content=_chat("hello"), headers=HEADERS)
     [answer] = gateway.provider.answers
     assert answer.closed, "the provider's answer was left open"
+
+
+def test_a_request_as_read_sent_and_relayed_prints_nothing_it_carries():
+    """``_Http`` (a request as ``Forwarder._handle`` read it: its unmasked body, its headers), ``_Send`` (the body
+    and headers it is sent with, the client's own key among them where Latet does not sign) and ``_StreamRelay`` (its
+    preparation, with what was masked in it) print as their type alone: a log line or an error that formats one shows
+    none of what it carries."""
+    secret = "sk-planted-0123456789abcdef"
+    carried = {
+        "request": secret,
+        "body": f'{{"content": "{secret}"}}'.encode(),
+        "lowered": {"authorization": f"Bearer {secret}"},
+        "headers": [("authorization", f"Bearer {secret}")],
+        "prepared": secret,
+    }
+    for kind in (forward._Http, forward._Send, forward._StreamRelay):
+        made = kind(**{f.name: carried.get(f.name) for f in dataclasses.fields(kind)})
+        assert secret not in repr(made) and secret not in str(made), kind.__name__
+
+
+def test_a_request_as_prepared_prints_nothing_it_carries():
+    """``_Request`` (a request over HTTP as ``Mediator._prepare`` read it: its body, its headers, its texts),
+    ``_Scoped`` (its conversation and project, with the echo check that holds its body), ``Masked``, ``ReviewItem`` and
+    ``LiveItem`` (a text as the client sent it, and as it leaves), ``ExtraValue`` (a value the reviewer or you found),
+    ``DeciderApproval`` (the texts as its request carries them) and ``Prepared`` (where Latet only checks a request,
+    the client's body as it came and its parsed JSON; the items above) print as their type alone."""
+    secret = "sk-planted-0123456789abcdef"
+    kinds = (mediate._Request, mediate._Scoped, mediate.Masked, mediate.ReviewItem, mediate.LiveItem, ExtraValue)
+    for kind in (*kinds, DeciderApproval):
+        made = kind(**{f.name: secret for f in dataclasses.fields(kind)})
+        assert secret not in repr(made) and secret not in str(made), kind.__name__
+    prepared = Prepared(mediate.VERIFY, "anthropic", f'{{"content": "{secret}"}}'.encode(), document={"c": secret})
+    for f in dataclasses.fields(Prepared):
+        setattr(prepared, f.name, secret)
+    assert secret not in repr(prepared) and secret not in str(prepared)

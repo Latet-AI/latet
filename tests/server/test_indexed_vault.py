@@ -23,7 +23,8 @@ from latet.engine.anchors import words_in
 from latet.engine.lookup import LookupBudget, LookupLimitExceeded
 from latet.engine.loose import loose_key
 from latet.engine.masker import Masker, MaskReport
-from latet.engine.pipeline import Engine, Session
+from latet.engine.pipeline import Engine
+from latet.engine.session import Session
 from latet.engine.stored import StoredVault, word_of
 from latet.engine.types import EntityClass
 from latet.engine.vault import Vault, fake_reading
@@ -39,7 +40,8 @@ from latet.server.master import root_key
 from ..conftest import ROOT_KEY
 from ..unit.test_call_joined import _mediator_over
 from ..unit.test_interior_lookup import DATA, MINIMAL, TOKEN, masker, positions, round_trips
-from .support import captured_logs, listening, until
+from ..waiting import until_async
+from .support import captured_logs, listening
 from .test_key_vault import APPS_API, _bearer, _calling, _masked, _working
 from .test_print_index import LAURA, MARCO
 from .test_vault_loose import (
@@ -747,7 +749,7 @@ async def test_an_instance_that_found_the_prints_being_made_elsewhere_uses_its_i
             mine = await first.spaces.runtime(identity)
             assert await asyncio.to_thread(entered.wait, 5), "the first instance never made the prints"
             theirs = await second.spaces.runtime(identity)
-            await until(lambda: not second.spaces._index_tasks, seconds=10)  # its build over: the lease was taken
+            await until_async(lambda: not second.spaces._index_tasks)  # its build over: the lease was taken
             assert not theirs.store.index.ready and not theirs.store.prints_complete()
             assert await _masked(client, secret, ["Customer Number00000"], "data") == ["Alternate Client00000"]
             release.set()
@@ -986,7 +988,7 @@ async def test_an_index_not_used_and_used_again_is_said_once_each_way_and_never_
             build = PrintIndex.build
             monkeypatch.setattr(PrintIndex, "build", failed)  # its first build again fails too
             await server.check()
-            await until(lambda: not server.spaces._index_tasks, seconds=10)
+            await until_async(lambda: not server.spaces._index_tasks)
             assert not runtime.store.index.ready
             monkeypatch.setattr(PrintIndex, "build", build)
             await server.check()  # not due yet: nothing built
@@ -1029,10 +1031,10 @@ async def test_an_index_refused_for_its_size_is_not_built_again_while_its_space_
     with captured_logs() as logs:
         async with _calling(server) as client:
             runtime = await server.spaces.runtime(identity)
-            await until(lambda: not server.spaces._index_tasks, seconds=10)
+            await until_async(lambda: not server.spaces._index_tasks)
             for _ in range(3):  # three beats' checks, each with the space's index due
                 await server.check()
-                await until(lambda: not server.spaces._index_tasks, seconds=10)
+                await until_async(lambda: not server.spaces._index_tasks)
             if refused == "size":
                 assert len(builds) == 1 and not runtime.store.index.ready
             else:
@@ -1041,7 +1043,7 @@ async def test_an_index_refused_for_its_size_is_not_built_again_while_its_space_
             if refused == "size":
                 await server.spaces.drop(identity.id)
                 again = await server.spaces.runtime(identity)
-                await until(lambda: not server.spaces._index_tasks, seconds=10)
+                await until_async(lambda: not server.spaces._index_tasks)
                 assert again is not runtime and len(builds) == 2  # a new space tries once again
     lines = [line for line in logs.getvalue().splitlines() if "vault index" in line and identity.id in line]
     off = [line for line in lines if "is not used" in line]
@@ -1074,7 +1076,7 @@ async def test_indexes_lost_together_are_all_built_again_without_waiting_a_beat_
             await asyncio.to_thread(runtime.store.current)
             assert not runtime.store.index.ready
         await server.check()  # one beat's
-        await until(lambda: all(runtime.store.index.ready for runtime in runtimes), seconds=BEAT_SECONDS / 2)
+        await until_async(lambda: all(runtime.store.index.ready for runtime in runtimes), seconds=BEAT_SECONDS / 2)
 
 
 async def test_an_index_lost_right_after_each_build_is_built_again_at_the_pace_of_a_failed_one(server, monkeypatch):
@@ -2893,10 +2895,12 @@ async def test_index_becomes_ready_when_the_backfill_ends(server, monkeypatch):
         async with listening(server):
             runtime = await server.spaces.runtime(key)
             store = runtime.store
-            await until(lambda: store.index is not None and store.index.ready, 15)
+            await until_async(lambda: store.index is not None and store.index.ready, seconds=15)
             assert not store.index.loose_ready and not store.loose_ready
             gate.set()
-            await until(lambda: store.loose_ready and store.index is not None and store.index.loose_ready, 15)
+            await until_async(
+                lambda: store.loose_ready and store.index is not None and store.index.loose_ready, seconds=15
+            )
             assert store.index.ready and FULL in store.loose_rows([FULL])
     finally:
         gate.set()

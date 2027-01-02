@@ -218,7 +218,7 @@ def test_amended_final_covered_text_is_checked_before_proof(tmp_path: Path, prot
 async def test_ws_admitted_metadata_and_frame_precede_capture(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    profile = _Profile(client_frames=1, provider_frames=3, asgi_sends=6, owners=1, engine_jobs=10)
+    profile = _Profile(client_frames=1, provider_frames=3, asgi_sends=6, owners=0, engine_jobs=10, refusals=1)
     directory = tmp_path / "capture"
     handshake = asyncio.Event()
     frame_result = asyncio.Event()
@@ -291,6 +291,8 @@ async def test_ws_admitted_metadata_and_frame_precede_capture(
                 await hold.drain()
                 hold.close()
     capture = _capture_text(directory)
+    rows = [(row["block_reason"], row["status"]) for row in json.loads(history)[0]]
+    code = "envelope-sensitive" if case == "protected-handshake" else "refused"
     # D5: Latet off in the launch's project refuses the socket before it connects, whatever it would carry.
     checks = {
         "no guarded connect for an off project": fixture.wire.opens == 0,
@@ -298,6 +300,9 @@ async def test_ws_admitted_metadata_and_frame_precede_capture(
         "nothing reaches the provider": fixture.wire.sent_types == [],
         "protected spelling absent from actual sinks": not _contains_shape(capture) and not _contains_shape(history),
         "fixed handshake refusal": fixture.client.close_codes() == [1008],
+        "one row, the handshake's refusal, and no turn's": (
+            rows == [(code, 400)] and fixture.history_jobs == fixture.refused == 1 and fixture.owners == 0
+        ),
     }
     assert all(checks.values()), checks
 

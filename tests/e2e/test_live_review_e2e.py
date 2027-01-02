@@ -12,6 +12,7 @@ from starlette.testclient import TestClient
 from latet.config import Config, IdentityConfig, LiveReview
 from latet.gateway.app import create_app
 from latet.gateway.routes import Upstream
+from latet.protocols.codec import DecodedTooLarge, too_large_words
 from latet.runtime import make_runtime
 
 from ..conftest import ROOT_KEY
@@ -116,6 +117,23 @@ def test_a_request_waits_and_leaves_with_what_you_masked(client, upstream):
     assert again.status_code == 200 and CODENAME not in upstream.all_received()
 
 
+def test_a_request_your_masks_make_larger_than_the_size_bound_is_refused_for_its_size(client, runtime, upstream):
+    before = upstream.all_received()
+    with _sending(client) as pool:
+        sent = pool.submit(_chat, client)
+        [batch] = _waiting(client)
+        runtime.mediator.body_limit = 64  # it fit as it came; written anew with your mask, it does not
+        mask = _mask_of(batch["items"][0], CODENAME, "confidential")
+        r = client.post(
+            f"{API}/approvals/{batch['id']}", json={"action": "approve", "masks": [mask]}, headers=UI_HEADERS
+        )
+        assert r.status_code == 200
+        response = sent.result(timeout=10)
+    assert response.status_code == 413
+    assert too_large_words(DecodedTooLarge(64)) in response.json()["error"]["message"]
+    assert upstream.all_received() == before
+
+
 def test_a_request_you_stop_is_not_sent(client, upstream):
     before = upstream.all_received()
     with _sending(client) as pool:
@@ -148,6 +166,38 @@ def test_approve_all_and_clean_texts(tmp_path, monkeypatch, upstream):
                 assert sent.result(timeout=10).status_code == 200
     finally:
         rt.close()
+
+
+def test_approve_all_with_a_body_it_cannot_read_approves_nothing(client):
+    with _sending(client) as pool:
+        sent = pool.submit(_chat, client)
+        [batch] = _waiting(client)
+        truncated = b'{"project": "p1"'
+        headers = {**UI_HEADERS, "content-type": "application/json"}
+        r = client.post(f"{API}/approvals/approve-all", content=truncated, headers=headers)
+        assert r.status_code == 400
+        assert [b["id"] for b in client.get(f"{API}/approvals").json()["batches"]] == [batch["id"]]
+        assert not sent.done()
+
+
+def test_approve_all_approves_what_the_page_showed_and_nothing_that_came_since(client, runtime):
+    def asked(text):
+        token = {"x-latet-token": runtime.gateway.bridge_token}
+        items = {"session": "live-1", "items": [{"text": text, "kind": "user_text"}]}
+        return client.post("/_latet/engine/v1/mask", json=items, headers=token).json()["pending"]
+
+    def approve(body):
+        return client.post(f"{API}/approvals/approve-all", json=body, headers=UI_HEADERS)
+
+    shown, since = asked(PROMPT), asked(f"and one more about {CODENAME}")
+    for malformed in (None, shown, {shown: True}, [shown, 1]):  # never read as no ids, which approves every one
+        assert approve({"ids": malformed}).status_code == 400
+    assert [batch["id"] for batch in _waiting(client, 2)] == [shown, since]
+    # An id that is not waiting here says nothing of itself: the count is of those approved alone.
+    assert approve({"ids": [shown, "0" * 32]}).json() == {"approved": 1}
+    assert [batch["id"] for batch in _waiting(client)] == [since]
+    assert approve({"ids": [shown]}).json() == {"approved": 0}
+    assert approve({}).json() == {"approved": 1}
 
 
 def test_the_plugin_polls_until_you_decide(client, runtime):

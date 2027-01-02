@@ -34,8 +34,10 @@ from latet.config import (
     write_private_where_allowed,
     write_settings_file,
 )
+from latet.engine.cache import LRU
 from latet.engine.detectors.terms import TERM_LONGEST
-from latet.engine.pipeline import KNOWN_LINES, LRU, ForgottenLately, Session
+from latet.engine.pipeline import KNOWN_LINES, ForgottenLately
+from latet.engine.session import Session
 from latet.fileio import own_file  # the list below is read by it; ``projects`` reads a project's file by it
 from latet.logline import described
 from latet.protection import SETTINGS_REVISION, move_to_ask, moves_a_value
@@ -115,8 +117,7 @@ class LocalConversations:
             return
         self.forgotten_lately.add(gone)  # first: a text of the model remembered after this names none of them
         for session in self._sessions.values():
-            if not gone.isdisjoint(session.typed):
-                session.typed = session.typed - gone  # replaced whole, never changed in place
+            session.drop_typed(gone)
 
         def named(ids: tuple[str, ...]) -> bool:
             return not gone.isdisjoint(ids)
@@ -243,6 +244,7 @@ class LocalApprovals:
         # The images of the batches waiting, painted again with their previews (``replace``): by batch, then by item.
         self._painted: dict[str, dict[int, tuple[str, str]]] = {}
         self._viewers = 0
+        self._viewers_lock = threading.Lock()
 
     def open(self, change: Change) -> tuple[Change, list[str]]:
         """One settings proposal, under the runtime's lock; a kept proposal is never announced again."""
@@ -379,8 +381,9 @@ class LocalApprovals:
         return answer
 
     def viewers(self, delta: int = 0) -> int:
-        self._viewers = max(self._viewers + delta, 0)
-        return self._viewers
+        with self._viewers_lock:  # dashboards count themselves in and out in worker threads
+            self._viewers = max(self._viewers + delta, 0)
+            return self._viewers
 
     def _forget_answered(self) -> None:
         """Answers nobody asks for any more: those of a batch that no longer waits, given or not (whoever should give
@@ -417,43 +420,51 @@ class LocalSignIns:
         self._clock = clock
         self._codes: dict[str, tuple[str, float]] = {}  # sha256(code) → subject, until when
         self._sessions: dict[str, tuple[str, float]] = {}  # sha256(session id) → subject, until when
+        # One change at a time: a sign-out (in a worker thread) between a request's read of its session and the end it
+        # writes back would be undone.
+        self._lock = threading.Lock()
 
     def issue_code(self, subject: str) -> str:
-        now = self._clock()
-        self._codes = {k: v for k, v in self._codes.items() if v[1] > now}
-        code = secrets.token_urlsafe(24)
-        self._codes[_hash(code)] = (subject, now + CODE_TTL)
-        return code
+        with self._lock:
+            now = self._clock()
+            self._codes = {k: v for k, v in self._codes.items() if v[1] > now}
+            code = secrets.token_urlsafe(24)
+            self._codes[_hash(code)] = (subject, now + CODE_TTL)
+            return code
 
     def redeem(self, code: str) -> str | None:
-        found = self._codes.pop(_hash(code), None) if code else None
-        return found[0] if found is not None and found[1] >= self._clock() else None
+        with self._lock:
+            found = self._codes.pop(_hash(code), None) if code else None
+            return found[0] if found is not None and found[1] >= self._clock() else None
 
     def open(self, subject: str, *, via: str = "code") -> str:  # a computer's sessions are all its own
-        now = self._clock()
-        # Those past their end that nobody presented again (`subject_of` drops the ones presented) go here.
-        self._sessions = {k: v for k, v in self._sessions.items() if v[1] >= now}
-        sid = secrets.token_urlsafe(32)
-        self._sessions[_hash(sid)] = (subject, now + SESSION_TTL)
-        return sid
+        with self._lock:
+            now = self._clock()
+            # Those past their end that nobody presented again (`subject_of` drops the ones presented) go here.
+            self._sessions = {k: v for k, v in self._sessions.items() if v[1] >= now}
+            sid = secrets.token_urlsafe(32)
+            self._sessions[_hash(sid)] = (subject, now + SESSION_TTL)
+            return sid
 
     def subject_of(self, sid: str) -> str | None:
         if not sid:
             return None
-        key, now = _hash(sid), self._clock()
-        found = self._sessions.get(key)
-        if found is None or found[1] < now:
-            self._sessions.pop(key, None)
-            return None
-        self._sessions[key] = (found[0], now + SESSION_TTL)  # sliding
-        return found[0]
+        with self._lock:
+            key, now = _hash(sid), self._clock()
+            found = self._sessions.get(key)
+            if found is None or found[1] < now:
+                self._sessions.pop(key, None)
+                return None
+            self._sessions[key] = (found[0], now + SESSION_TTL)  # sliding
+            return found[0]
 
     def end(self, sid: str | None = None, subject: str | None = None) -> None:
-        if sid:
-            self._sessions.pop(_hash(sid), None)
-        if subject is not None:
-            self._sessions = {k: v for k, v in self._sessions.items() if v[0] != subject}
-            self._codes = {k: v for k, v in self._codes.items() if v[0] != subject}
+        with self._lock:
+            if sid:
+                self._sessions.pop(_hash(sid), None)
+            if subject is not None:
+                self._sessions = {k: v for k, v in self._sessions.items() if v[0] != subject}
+                self._codes = {k: v for k, v in self._codes.items() if v[0] != subject}
 
 
 # The last settings you approved: a change that lowers protection against them waits for you.

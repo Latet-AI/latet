@@ -10,7 +10,10 @@ import time
 from latet.ee.listener import Listener
 from latet.ee.server import REFRESH_SECONDS, Counted
 
+from ..waiting import until
 from .licenses import Clock
+
+LATE = "it did not happen in time"
 
 
 class FakeBus:
@@ -38,13 +41,6 @@ class FakeBus:
         self._loop.call_soon_threadsafe(self._queue.put_nowait, (channel, message))
 
 
-def _until(condition, seconds=5.0):
-    deadline = time.monotonic() + seconds
-    while not condition():
-        assert time.monotonic() < deadline, "it did not happen in time"
-        time.sleep(0.01)
-
-
 def test_a_message_reaches_its_channels_handler_with_the_prefix_or_without():
     bus, heard = FakeBus(), []
     listener = Listener(bus, {"ee:license": heard.append, "identities": lambda m: heard.append(("identities", m))})
@@ -52,7 +48,7 @@ def test_a_message_reaches_its_channels_handler_with_the_prefix_or_without():
     try:
         bus.send("ee:license", {"change": "license.installed"})
         bus.send("latet:identities", {"id": "u_7f3a2b9c1d"})
-        _until(lambda: len(heard) == 2)
+        until(lambda: len(heard) == 2, seconds=5.0, what=LATE)
         assert heard == [{"change": "license.installed"}, ("identities", {"id": "u_7f3a2b9c1d"})]
         assert bus.channels == ("ee:license", "identities")
     finally:
@@ -72,7 +68,7 @@ def test_a_handler_that_fails_does_not_stop_the_next_message():
     try:
         bus.send("ee:settings", {"broken": True})
         bus.send("ee:settings", {"section": "demo"})
-        _until(lambda: heard == [{"section": "demo"}])
+        until(lambda: heard == [{"section": "demo"}], seconds=5.0, what=LATE)
     finally:
         listener.stop()
 
@@ -83,7 +79,7 @@ def test_a_connection_that_drops_is_listened_to_again():
     listener.start()
     try:
         bus.send("ee:license", {"change": "license.removed"})
-        _until(lambda: heard == [{"change": "license.removed"}])
+        until(lambda: heard == [{"change": "license.removed"}], seconds=5.0, what=LATE)
     finally:
         listener.stop()
 
@@ -116,7 +112,7 @@ def test_a_cancellation_that_is_no_stop_is_said_and_listened_through(caplog):
         listener.start()
         try:
             bus.send("ee:license", {"change": "license.installed"})
-            _until(lambda: heard == [{"change": "license.installed"}])
+            until(lambda: heard == [{"change": "license.installed"}], seconds=5.0, what=LATE)
             assert listener.alive()
         finally:
             listener.stop()
@@ -158,7 +154,7 @@ def test_what_is_not_heard_and_a_handler_that_fails_are_logged_by_their_type_alo
         try:
             bus.send("ee:settings", {"broken": True})
             bus.send("ee:settings", {"section": "demo"})
-            _until(lambda: heard == [{"section": "demo"}])
+            until(lambda: heard == [{"section": "demo"}], seconds=5.0, what=LATE)
         finally:
             listener.stop()
     said = [(record.getMessage(), record.exc_info) for record in caplog.records]

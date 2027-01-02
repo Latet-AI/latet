@@ -9,13 +9,14 @@ the person's text does not change. A conversation that does not send its history
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any
 
 import pytest
 
 from latet.bridge.api import Bridge
 from latet.config import Config, IdentityConfig, Profile
-from latet.engine.types import EntityClass
+from latet.engine.types import EntityClass, SlotKind
 from latet.gateway.mediate import Mediator
 
 from ..conftest import ROOT_KEY
@@ -149,15 +150,44 @@ def test_a_forget_drops_a_typed_id_on_a_computer(tmp_path):
         session = engine.session("session-id:one")
         code, amount, other = learnt
         assert session.typed == {amount.id, other.id}
-        assert any(code.id in read.of for read in engine._step_reads.values())
+        assert any(code.id in read.of for read in engine.last_step._step_reads.values())
         rt.forget(code.id)
-        assert not any(code.id in read.of for read in engine._step_reads.values())
+        assert not any(code.id in read.of for read in engine.last_step._step_reads.values())
         assert session.typed == {amount.id, other.id}
-        assert any(amount.id in kept[1] for kept in engine._typed_reads.values())
+        assert any(amount.id in kept[1] for kept in engine.last_step._typed_reads.values())
         rt.forget(amount.id)
         assert session.typed == {other.id}
-        assert not any(amount.id in kept[1] for kept in engine._typed_reads.values())
+        assert not any(amount.id in kept[1] for kept in engine.last_step._typed_reads.values())
         rt.forget_all([other.id])
         assert session.typed == frozenset()
     finally:
         rt.close()
+
+
+def test_a_forget_as_a_request_keeps_what_the_person_typed_loses_neither():
+    """A Forget takes an entry out of the ids a conversation's person typed in clear as a request of the conversation,
+    in another thread, keeps those its person typed now: the entry stays out, and the request's own are kept."""
+    mediator = _paying()
+    engine = mediator.engine
+    other = engine.vault.intern("DATA", EntityClass.STRUCT, OTHER, rule="strict:data")
+    assert engine.vault.mark([other.id]) == [other.id]
+    _prepare(mediator, "chat", _asked(f"Pay {AMOUNT}."))
+    session = engine.session("session-id:one")
+    amount = engine.vault.by_original(AMOUNT)
+    assert amount is not None and session.typed == {amount.id}
+    kept = threading.Event()
+    slots = [(f"Then pay {OTHER}.", SlotKind.USER_TEXT, False)]
+    request = threading.Thread(target=lambda: (mediator.typed_before(session, slots), kept.set()))
+
+    class Typed(frozenset):
+        """The conversation's typed ids, whose Forget lets the request run as it takes the entry out of them."""
+
+        def __sub__(self, gone):
+            request.start()
+            kept.wait(0.5)  # done at once, unless the Forget's change holds the conversation meanwhile
+            return frozenset(self) - gone
+
+    session.typed = Typed(session.typed)
+    engine.conversations.forgotten([amount.id])
+    request.join()
+    assert session.typed == {other.id}

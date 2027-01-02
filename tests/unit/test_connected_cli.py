@@ -6,7 +6,6 @@ command/option is never mistaken for a security RED. All server traffic uses the
 
 import json
 from io import BytesIO
-from types import SimpleNamespace
 
 import pytest
 from starlette.responses import JSONResponse, Response
@@ -16,8 +15,10 @@ from latet.doctor import checks
 from latet.server import connection as connections
 from latet.server.client import ServerClient
 from latet.server.tokens import route_key
+from latet.service.daemon import Status
 
 from .conftest import connect_to, run_cli
+from .connection_support import save_connection
 from .fake_latet_server import EMILY
 
 
@@ -141,7 +142,7 @@ def test_connected_diagnostic_escapes_terminal_controls(connected, safe_doctor, 
     controls = "\x1b\x85" + chr(0x2028) + chr(0x2029) + chr(0x202E)
     connection = connections.load_connection()
     assert connection is not None
-    connections.save_connection(connection.model_copy(update={"user_name": "cached" + controls}))
+    save_connection(connection.model_copy(update={"user_name": "cached" + controls}))
     connected.answers["whoami"] = JSONResponse({**EMILY, "name": "name" + controls, "version": "v" + controls})
     done = run_cli(command)
     _controlled(done)
@@ -183,7 +184,6 @@ def test_failed_folder_trust_precedes_every_sensitive_consumer(connected, safe_d
         connections, "connection_folder_problem", lambda: "unsafe connection folder; use a private folder"
     )
     monkeypatch.setattr(connections, "load_server_token", forbidden("token"))
-    monkeypatch.setattr(connections, "server_certificate_file", forbidden("certificate"))
     monkeypatch.setattr(connections, "_server_pem", forbidden("certificate-snapshot"))
     monkeypatch.setattr(certificate, "load", forbidden("certificate-content"))
     monkeypatch.setattr(base, "load_records", forbidden("records"))
@@ -358,7 +358,7 @@ def test_dashboard_open_success_acknowledges_without_code(connected, monkeypatch
 
 
 def test_local_status_keeps_existing_behavior(computer, quiet, monkeypatch):
-    monkeypatch.setattr("latet.service.daemon.status", lambda: SimpleNamespace(running=False))
+    monkeypatch.setattr("latet.service.daemon.status", lambda: Status(False))
     done = run_cli("status")
     assert done.exit_code == 3 and done.output.strip() == "not running"
 

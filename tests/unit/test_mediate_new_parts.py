@@ -31,8 +31,9 @@ from latet.engine.vault import Vault
 from latet.gateway import forward, mediate, model_ids, new_parts, outcome, request_profiles
 from latet.gateway.app import GatewayConfig, create_app
 from latet.gateway.coverage import EnvelopeProof, EnvelopeRefused, envelope_of, inventory
-from latet.gateway.mediate import Mediator, Prepared
+from latet.gateway.mediate import Mediator
 from latet.gateway.new_parts import NewPart
+from latet.gateway.prepared import Prepared
 from latet.gateway.profile_ids import PROFILE_IDS, WS_SUFFIX, YOUR_AGENT, agent_label
 from latet.gateway.recorder import Recorder
 from latet.gateway.request_audit import RequestAudit
@@ -294,7 +295,8 @@ def test_an_envelope_s_new_model_is_recorded_by_its_category_alone_from_its_prep
 def test_a_bodyless_call_reads_its_project_s_way():
     """A call with no body is decided under its project's way too, once its launch names the project: a project's
     ``refuse`` refuses its envelope's new model as ``envelope-new-model``, never as waiting."""
-    from latet.engine.pipeline import RequestScope, Scope, request_scope
+    from latet.engine.pipeline import RequestScope, request_scope
+    from latet.engine.session import Scope
 
     mediator = _mediator("check")
     try:
@@ -329,7 +331,8 @@ def test_a_bodyless_call_s_new_model_is_read_by_its_project_s_rules():
     project's own that finds the name refuses it as the envelope's finding, never leaving it to wait for a card. The
     same call with no launch is read by the global rules, which do not find it, and waits."""
     from latet.config import TermConfig
-    from latet.engine.pipeline import RequestScope, Scope, request_scope
+    from latet.engine.pipeline import RequestScope, request_scope
+    from latet.engine.session import Scope
 
     mediator = _mediator("check")
     try:
@@ -372,7 +375,7 @@ def test_a_project_s_refuse_after_a_final_check_run_again_refuses_the_envelope_s
     """A project moved to ``refuse`` while its request waited for a reviewer: its final check, run again under the
     stricter way, leaves the new model its envelope's admission read under ``check``; its decision refuses it as its
     admission refuses one under ``refuse``, never sending it."""
-    from latet.engine.pipeline import Scope
+    from latet.engine.session import Scope
 
     mediator = _mediator("check")
     try:

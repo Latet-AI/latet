@@ -62,10 +62,6 @@ class RecordingMetrics:
         self.counts["dropped", output] += n
         self.labels.add(output)
 
-    def queued(self, output, n):
-        self.counts["queued", output] = n
-        self.labels.add(output)
-
 
 HEAD = "c" * 64  # an entry's hash, as E0b's keyed chain gives one: 64 hexadecimal digits
 

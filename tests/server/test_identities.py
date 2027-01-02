@@ -7,7 +7,6 @@ import contextlib
 import logging
 import re
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
@@ -32,6 +31,7 @@ from latet.server.identities import (
 from latet.server.tokens import TOKEN_PREFIX, route_key, secret_hash
 from latet.state import IdentityRef
 
+from ..waiting import until
 from .conftest import CREDENTIALS_KEY, dump, identity_in
 
 pytestmark = pytest.mark.server
@@ -577,14 +577,6 @@ def test_holds_reads_the_memory_under_its_lock(identities):
 # --- a person disabled while a computer enrols gets no token ----------------------------------------------------------
 
 
-def _until(check, seconds=10):
-    """Wait until ``check()`` is true, looking every few milliseconds, for ``seconds`` at most."""
-    deadline = time.monotonic() + seconds
-    while not check():
-        assert time.monotonic() < deadline, "it did not come"
-        time.sleep(0.005)
-
-
 def _said(caplog):
     """What the identities' module said in the log, line by line."""
     return [r.getMessage() for r in caplog.records if r.name == identities_module.__name__]
@@ -605,7 +597,9 @@ def test_a_person_disabled_while_a_computer_enrols_gets_no_token(identities, db)
             disabling.execute("UPDATE identities SET disabled = TRUE WHERE id = %s", (emily.id,))
             pid = disabling.execute("SELECT pg_backend_pid()").fetchone()[0]
             enrolling = pool.submit(identities.enrol, code, "laptop")
-            _until(lambda: enrolling.done() or _blocked_by(db, pid))  # it runs through, or it waits for her row
+            until(
+                lambda: enrolling.done() or _blocked_by(db, pid), what="it did not come"
+            )  # it runs through, or it waits for her row
         assert enrolling.result(10) is None  # the disabling is committed: the computer saw Emily disabled
     finally:
         pool.shutdown()
@@ -766,7 +760,7 @@ def test_an_identity_shows_neither_its_name_nor_its_email_nor_its_external_id_wh
 @pytest.mark.parametrize("source", ["local", "scim", "oidc"])
 def test_a_source_is_one_of_three_and_is_kept(identities, source):
     person, _ = identities.add_person("Emily Carter", source=source, external_id="ec-1")
-    assert person.source == source and identities.by_external("ec-1").id == person.id
+    assert person.source == source and identities.current(person.id).external_id == "ec-1"
 
 
 @pytest.mark.parametrize("source", ["ldap", "", "Local", "scim ", f"oidc{chr(10)}", f"{ESC}scim"])
@@ -786,8 +780,7 @@ def test_the_database_refuses_a_source_that_is_not_one_of_the_three(db):
 def test_an_external_id_is_kept_as_it_was_given(identities):
     exact = f" Ec-1 {chr(0xE9)}{ZWJ}{ZWNJ} "  # spaces at its ends, an accent, a joiner and a non-joiner
     person, _ = identities.add_person("Emily Carter", source="scim", external_id=exact)
-    assert person.external_id == exact and identities.by_external(exact).id == person.id
-    assert identities.by_external(exact.strip()) is None  # it must match the provider's byte for byte
+    assert person.external_id == exact and identities.current(person.id).external_id == exact  # byte for byte
     longest, _ = identities.add_person("Daniel Okafor", source="oidc", external_id="e" * EXTERNAL_ID_LENGTH)
     assert longest.external_id == "e" * EXTERNAL_ID_LENGTH
 

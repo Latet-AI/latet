@@ -30,7 +30,7 @@ import socket
 import stat
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 
@@ -40,7 +40,9 @@ from latet.cli.main import app
 from latet.storage import upgrade_copies
 
 if TYPE_CHECKING:
+    from latet.integrations.base import Record
     from latet.server.client import ServerError
+    from latet.server.connection import Connection, KeptToken
 
 # A one-time code: `latet_code_` and 32 of these (a server makes them so now; an earlier one's are the 32 alone), and it
 # reads 128 at most.
@@ -391,8 +393,13 @@ def _connected(address: str, pinned: str | None, code: str) -> None:
     typer.echo(f"Connected to {address} as {printable(who['name'])}; this computer's token and key are in {kept}.")
     _send_identity(address, token, key, pinned)
     if daemon.status().running:  # nothing uses it while this computer is connected
-        if daemon.stop():
+        stopped = daemon.stop()
+        if stopped:
             typer.echo("The Latet daemon of this computer is stopped: your agents go to the server now.")
+        elif stopped.refused:
+            typer.secho(
+                "What answers on Latet's port refused this data folder's token: nothing was stopped.", fg="yellow"
+            )
         else:
             typer.secho("The Latet daemon of this computer is still running: `latet stop` stops it.", fg="yellow")
     refreshed = _refresh("now through the server")
@@ -552,7 +559,6 @@ def disconnect(
     from latet.cli.agent import at_your_terminal
     from latet.config import data_dir
     from latet.logline import described
-    from latet.server.client import printable
     from latet.server.connection import (
         NotConnected,
         connection_dir,
@@ -571,12 +577,79 @@ def disconnect(
     copies, unread = token_copies(data_dir())  # the keyring's copy whatever LATET_KEYRING says, as it is removed
     noted = os.path.lexists(connection_dir() / _NOTE)
     if connection is None and not unreadable and not copies and unread is None and not noted:
-        # Nothing of a connection here: none was ever made, or the last disconnect finished (R1, no admission).
+        # Nothing of a connection here: none was ever made, or the last disconnect finished.
         typer.echo("This computer is not connected to a Latet server.")
         return
-    # A folder others may change (T5.7) is trusted for nothing past the connection: no record, backup or note of it.
+    # A folder others may change is trusted for nothing past the connection: no record, backup or note of it.
     unsafe = connection_folder_problem()
     earlier = _note() if unsafe is None else {}  # a run that stopped: what it kept (never read from an unsafe folder)
+    named = _show_disconnect(connection, unreadable, copies)
+    asked = at_your_terminal()  # at a terminal of yours it asks, --yes or not
+    if not asked and not yes:
+        _refuse("Nothing changed: run it in a terminal of your own, or add --yes in a script of yours.")
+    if asked and not typer.confirm(f"Disconnect this computer from {named}?", default=False):
+        typer.echo("Nothing changed.")
+        raise typer.Exit(1)
+
+    # 1. The token revoked, each copy with its own record's server.
+    before = _revoked_before(earlier)  # the copies an earlier run that stopped revoked, each by its digest
+    revocation = _revoke_copies(copies, unread, connection, before, unsafe)
+    # 2. Every agent put back while the connection is still known; one that cannot be is cleaned value by value. A
+    # backup the revert leaves that still holds one of the server's values stops it first: nothing is put back.
+    tokens, routes, spaces, cleaned = _what_to_clean(connection, copies, unsafe)
+    again, failed = _put_agents_back(
+        tokens=tokens,
+        routes=routes,
+        spaces=spaces,
+        cleaned=cleaned,
+        unsafe=unsafe,
+        revoked_digests=revocation.revoked_now | before,
+    )
+    yours = "Your other agents" if failed else "Your agents"  # those that could not be put back were said
+    # 3. What Latet wrote for the connection on its own: removed, or cleaned of it.
+    from latet.integrations.base import RecordsUnavailable
+
+    try:
+        _forget_files(cleaned, unsafe=unsafe is not None)
+    except RecordsUnavailable as exc:
+        _refuse(f"{exc} The connection is retained; clean the old data folder explicitly. {_UNTIL}", 1)
+    # 4. Nothing of the server left, or the connection is kept so that this can be run again.
+    if left := _still_holding(tokens, routes, spaces, unsafe=unsafe is not None):
+        for path, what in left:
+            typer.secho(f"{path} still holds {what}: remove it there, then `latet disconnect` again.", fg="yellow")
+        typer.secho(
+            f"The connection is kept until then. Use a new data folder of your own and remove the old one. {_UNTIL}"
+            if unsafe is not None
+            else f"This computer stays connected until then. {yours} are put back as they were, and "
+            f"`latet disconnect` applies them again to this computer's Latet once it finishes. {_UNTIL}",
+            fg="red",
+        )
+        raise typer.Exit(1)
+    # 5. Only then the token's record and the connection forgotten.
+    remains = remove_server_token(data_dir())
+    try:
+        forget_connection()
+    except OSError as exc:
+        _refuse(
+            f"{connection_path()} could not be removed ({exc.strerror or described(exc)}): remove it, then `latet "
+            f"disconnect` again. {yours} are back to their own settings and not applied again: until it finishes, "
+            "they go to their providers without Latet.",
+            1,
+        )
+    # 6. The agents applied again, each on its own, to this computer's Latet; one that cannot be stays without Latet.
+    applied = _apply_again(again, failed)
+    if unsafe is None:
+        _forget_note()  # only now: a run stopped before here takes the agents up again
+    _say_disconnected(named, revocation, remains, unsafe)
+    if remains or failed or not applied:
+        raise typer.Exit(1)
+
+
+def _show_disconnect(connection: Connection | None, unreadable: bool, copies: list[KeptToken]) -> str:
+    """What `latet disconnect` changes back, a row each, before it asks; the servers it disconnects from, named."""
+    from latet.server.client import printable
+    from latet.server.connection import connection_path
+
     servers: list[str] = [connection.url] if connection else []
     named = ", ".join(dict.fromkeys([*servers, *(kept.url for kept in copies)])) or "its Latet server"
     rows = [
@@ -596,17 +669,26 @@ def disconnect(
         rows,
         "`latet connect` connects it again, with a new code from an administrator.",
     )
-    asked = at_your_terminal()  # at a terminal of yours it asks, --yes or not
-    if not asked and not yes:
-        _refuse("Nothing changed: run it in a terminal of your own, or add --yes in a script of yours.")
-    if asked and not typer.confirm(f"Disconnect this computer from {named}?", default=False):
-        typer.echo("Nothing changed.")
-        raise typer.Exit(1)
+    return named
 
-    # 1. The token revoked, each copy with its own record's server.
+
+@dataclass(frozen=True, slots=True)
+class _Revocation:
+    """What `latet disconnect` revoked (``_revoke_copies``): whether every copy of this computer's token was, whether
+    any was, and the digests of those revoked in this run (``_digest``)."""
+
+    all_revoked: bool
+    any_revoked: bool
+    revoked_now: set[str]
+
+
+def _revoke_copies(
+    copies: list[KeptToken], unread: str | None, connection: Connection | None, before: set[str], unsafe: str | None
+) -> _Revocation:
+    """Every copy of this computer's token revoked, each by its own record's server, and each that was not said.
+    ``before``: the digests of those a run that stopped revoked (``_revoked_before``)."""
     revoked = True
     any_revoked = False
-    before = _revoked_before(earlier)  # the copies an earlier run that stopped revoked, each by its digest (C-M3)
     revoked_now: set[str] = set()
     for kept in {copy.token: copy for copy in copies}.values():
         done, why = _revoked(kept.url, kept.token, kept.fingerprint)
@@ -629,7 +711,16 @@ def disconnect(
         revoked = False
         said = f"{connection.url} was not asked to revoke this computer's token, which is not here to send"
         typer.secho(f"{said}: {_admin_revokes(connection.user)}.", fg="yellow")
-    # 2. Every agent put back while the connection is still known; one that cannot be is cleaned value by value.
+    return _Revocation(all_revoked=revoked, any_revoked=any_revoked, revoked_now=revoked_now)
+
+
+def _what_to_clean(
+    connection: Connection | None, copies: list[KeptToken], unsafe: str | None
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    """The server's values no file holds once this computer is disconnected: its tokens, the route keys of its
+    space, the addresses of the spaces at its address (where no token was read), and all of those with the
+    connection's own folder (``cleaned``)."""
+    from latet.server.connection import connection_dir
     from latet.server.tokens import route_key
 
     urls = list(dict.fromkeys([*([connection.url] if connection else []), *(kept.url for kept in copies)]))
@@ -641,14 +732,35 @@ def disconnect(
             raw = _read_regular(ClaudeCode().settings_path()) or b""
             tokens += [match.decode() for match in _A_TOKEN_BYTES.findall(raw)]
     routes = [route_key(token) for token in tokens]  # what no file holds once this computer is disconnected, with them
-    # This server's values alone (C-M5): its token and the route key of its space when a copy was read; else any
-    # personal token, and the spaces at this server's address (a person's own API-key space elsewhere is theirs).
+    # This server's values alone: its token and the route key of its space when a copy was read; else any personal
+    # token, and the spaces at this server's address (a person's own API-key space elsewhere is theirs).
     spaces = [] if tokens else [f"{url}/u/" for url in urls]
     cleaned = [*tokens, *routes, *spaces, str(connection_dir())]  # nor an agent's value
+    return tokens, routes, spaces, cleaned
+
+
+def _put_agents_back(
+    *,
+    tokens: list[str],
+    routes: list[str],
+    spaces: list[str],
+    cleaned: list[str],
+    unsafe: str | None,
+    revoked_digests: set[str],
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Every agent put back while the connection is still known, the agents to apply again kept in the connection's
+    note first (with the digests of the copies revoked, ``revoked_digests``); in a data folder others may change,
+    every agent's own files cleaned of the server's values instead. The agents to apply again, and those that could
+    not be put back. Nothing is put back where a backup the revert leaves holds one of the server's values: said, and
+    the command stops."""
+    from latet.config import data_dir
+    from latet.server.client import printable
+    from latet.server.connection import connection_dir
+
     if unsafe is None and (early := _backups_holding(tokens, routes, spaces)):
-        for path, what in early:  # a backup the revert leaves: found before anything is put back (C-I6)
+        for path, what in early:  # a backup the revert leaves: found before anything is put back
             typer.secho(f"{path} still holds {what}: remove it there, then `latet disconnect` again.", fg="yellow")
-        _agents_to_apply_again(revoked=revoked_now | before)
+        _agents_to_apply_again(revoked=revoked_digests)
         typer.secho(
             "Nothing was put back: this computer stays connected, and your agents go to the server until "
             "`latet disconnect` finishes.",
@@ -656,7 +768,7 @@ def disconnect(
         )
         raise typer.Exit(1)
     if unsafe is None:
-        again = _agents_to_apply_again(revoked=revoked_now | before)
+        again = _agents_to_apply_again(revoked=revoked_digests)
         failed = _put_back(cleaned)
     else:  # nothing put back from records others may have written: the agents' own files cleaned, value by value
         again, failed = {}, _clean_every_agent(cleaned)
@@ -671,40 +783,12 @@ def disconnect(
             f"{printable(str(connection_dir()))}.",
             fg="yellow",
         )
-    # 3. What Latet wrote for the connection on its own: removed, or cleaned of it.
-    from latet.integrations.base import RecordsUnavailable
+    return again, failed
 
-    try:
-        _forget_files(cleaned, unsafe=unsafe is not None)
-    except RecordsUnavailable as exc:
-        _refuse(f"{exc} The connection is retained; clean the old data folder explicitly. {_UNTIL}", 1)
-    # 4. Nothing of the server left, or the connection is kept so that this can be run again.
-    if left := _still_holding(tokens, routes, spaces, unsafe=unsafe is not None):
-        for path, what in left:
-            typer.secho(f"{path} still holds {what}: remove it there, then `latet disconnect` again.", fg="yellow")
-        typer.secho(
-            f"The connection is kept until then. Use a new data folder of your own and remove the old one. {_UNTIL}"
-            if unsafe is not None
-            else "This computer stays connected until then. Your agents are put back as they were, and "
-            f"`latet disconnect` applies them again to this computer's Latet once it finishes. {_UNTIL}",
-            fg="red",
-        )
-        raise typer.Exit(1)
-    # 5. Only then the token's record and the connection forgotten.
-    remains = remove_server_token(data_dir())
-    try:
-        forget_connection()
-    except OSError as exc:
-        _refuse(
-            f"{connection_path()} could not be removed ({exc.strerror or described(exc)}): remove it, then `latet "
-            "disconnect` again. Your agents are back to their own settings and not applied again: until it finishes, "
-            "they go to their providers without Latet.",
-            1,
-        )
-    # 6. The agents applied again, each on its own, to this computer's Latet; one that cannot be stays without Latet.
-    applied = _apply_again(again)
-    if unsafe is None:
-        _forget_note()  # only now: a run stopped before here takes the agents up again
+
+def _say_disconnected(named: str, revocation: _Revocation, remains: list[str], unsafe: str | None) -> None:
+    """What `latet disconnect` says once the connection is forgotten: what may still hold the server's values, the
+    copies of the token not revoked or not removed, and the servers it disconnected from."""
     if unsafe is not None:
         typer.secho(
             "Latet's data folder is open to others: nothing of it was trusted. Your agents' files were "
@@ -718,13 +802,13 @@ def disconnect(
         "logs and transcripts, and a shell profile that kept what `latet env` printed, may hold the address of your "
         "space."
     )
-    if not revoked:
+    if not revocation.all_revoked:
         typer.secho(
             "The server did not revoke the token in every copy: "
             + (
                 "no token was revoked in this run; an unrevoked copy may remain valid until an administrator "
                 "revokes it."
-                if not any_revoked
+                if not revocation.any_revoked
                 else "a copy not revoked may remain valid until an administrator revokes it."
             ),
             fg="yellow",
@@ -732,8 +816,6 @@ def disconnect(
     for place in remains:
         typer.secho(f"A copy of this computer's token remains in {place}: remove it there.", fg="yellow")
     typer.echo(f"Disconnected from {named}.")
-    if remains or failed or not applied:
-        raise typer.Exit(1)
 
 
 # A personal token of a Latet server, by its shape (`latet_pat_` and 43 more): known even when no copy of this
@@ -880,8 +962,8 @@ def _put_back(cleaned: list[str]) -> list[str]:
     """Every agent that has a record put back as it was, each on its own; one whose revert fails cleaned of the
     server's values one by one (``_clean``), and said, naming its files. When Latet's records cannot be read, every
     agent's files are cleaned that way. The names of the agents that could not be put back."""
-    from latet.integrations.agents import ALL
-    from latet.logline import described
+    from latet.cli.admin import _not_applied
+    from latet.integrations.agents import ALL, ClaudeCode, SettingsUnread
 
     records = _records()
     failed = []
@@ -899,11 +981,16 @@ def _put_back(cleaned: list[str]) -> list[str]:
         except Exception as exc:  # its own tool gone, a file of its own that cannot be read: cleaned all the same
             changed = _clean(agent, cleaned, records.get(agent_id))
             failed.append(agent.name)
-            said = f"{agent.name} could not be put back as it was ({described(exc)}): "
+            no, undo = _not_applied(agent, exc), f"`latet agents revert {agent_id}`"
+            said = f"{agent.name} could not be put back as it was ({no.why})"
             if changed:
-                typer.secho(f"{said}the server's values were taken out of {', '.join(changed)}.", fg="yellow")
+                said += f": the server's values were taken out of {', '.join(changed)}"
+            if isinstance(agent, ClaudeCode):  # a file it cannot read stops its undo before the plugin is touched
+                stays = "is" if isinstance(exc, SettingsUnread) else "may be"
+                then = f"Latet's plugin {stays} still in it: once that is corrected, {undo} takes it out."
             else:
-                typer.secho(f"{said}nothing of the server's was found to take out of its files.", fg="yellow")
+                then = f"Once that is corrected, {undo} puts it back."
+            typer.secho(f"{said}. {then}{no.back}", fg="yellow")
     return failed
 
 
@@ -913,6 +1000,7 @@ def _clean(agent: Any, cleaned: list[str], record: Any, *, anywhere: bool = Fals
     the record kept one. The files changed."""
     from latet.integrations import jsonc
     from latet.integrations.agents import ClaudeCode, Codex, OpenCode
+    from latet.integrations.base import write_agent_file
     from latet.integrations.merge import OPENCODE_PROVIDERS
 
     data = getattr(record, "data", None) or {}
@@ -929,7 +1017,7 @@ def _clean(agent: Any, cleaned: list[str], record: Any, *, anywhere: bool = Fals
                 if isinstance(previous.get(key), str) and not _holds(previous[key], cleaned, anywhere):
                     env[key] = previous[key]
             if hit:
-                path.write_bytes((json.dumps(settings, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+                write_agent_file(path, (json.dumps(settings, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
                 changed.append(str(path))
     elif isinstance(agent, Codex):
         import tomlkit
@@ -951,7 +1039,7 @@ def _clean(agent: Any, cleaned: list[str], record: Any, *, anywhere: bool = Fals
                         if isinstance(previous.get(written), str) and not _holds(previous[written], cleaned, anywhere):
                             table[key] = previous[written]
                 if hit:
-                    path.write_bytes(tomlkit.dumps(document).encode("utf-8"))
+                    write_agent_file(path, tomlkit.dumps(document).encode("utf-8"))
                     changed.append(str(path))
     elif isinstance(agent, OpenCode):
         path = agent.config_path()
@@ -963,7 +1051,7 @@ def _clean(agent: Any, cleaned: list[str], record: Any, *, anywhere: bool = Fals
                 if isinstance(url, str) and _holds(url, cleaned, anywhere):
                     text = jsonc.remove_path(text, ["provider", provider, "options", "baseURL"])
             if text != before:
-                path.write_bytes(text.encode("utf-8"))
+                write_agent_file(path, text.encode("utf-8"))
                 changed.append(str(path))
     return changed
 
@@ -1222,27 +1310,32 @@ def _read_regular(path: Path) -> bytes | None:
         return file.read(_READ_MOST)
 
 
-def _apply_again(again: dict[str, dict[str, Any]]) -> bool:
-    """The agents put back, applied again to this computer's Latet, each on its own: one that cannot be stays with its
-    own settings, without Latet, and is said. Whether all were."""
+def _apply_again(again: dict[str, dict[str, Any]], not_back: list[str]) -> bool:
+    """The agents of ``again``, applied again to this computer's Latet, each on its own: one that cannot be is said, and
+    stays with its own settings, without Latet, unless it could not be put back (``not_back``: their names). Whether
+    all were."""
+    from latet.cli.admin import NotApplied, apply_agents
     from latet.config import load_config
-    from latet.integrations.agents import ALL, ClaudeCode, ClaudeOptions, RouteProblem
-    from latet.logline import described
+    from latet.integrations.agents import ALL, ClaudeCode, ClaudeOptions
 
-    every = True
-    for agent_id, choices in again.items():
-        agent = ALL[agent_id]
-        try:
-            if isinstance(agent, ClaudeCode):
-                known = {k: v for k, v in choices.items() if k in ClaudeOptions.__dataclass_fields__}
-                agent.apply(ClaudeOptions(**known), load_config())
-            else:
-                agent.apply()
-        except Exception as exc:  # its own tool gone, a route Latet cannot stand in front of: it stays without Latet
-            every = False
-            why = str(exc) if isinstance(exc, RouteProblem) else described(exc)
-            said = f"{agent.name} is back to its own settings, without Latet ({why}): `latet agents apply {agent_id}` "
-            typer.secho(said + "applies it again.", fg="yellow")
-            continue
-        typer.echo(f"{agent.name}: back to the Latet of this computer")
-    return every
+    def as_chosen(claude: ClaudeCode) -> Record:
+        known = {k: v for k, v in again[claude.id].items() if k in ClaudeOptions.__dataclass_fields__}
+        return claude.apply(ClaudeOptions(**known), load_config())
+
+    def failed(no: NotApplied) -> None:
+        stays = "is not applied again to this computer's Latet"
+        if no.agent.name not in not_back:
+            stays = "is back to its own settings, without Latet"
+        typer.secho(
+            f"{no.agent.name} {stays} ({no.why}): `latet agents apply {no.agent.id}` applies it again.{no.back}",
+            fg="yellow",
+        )
+
+    _, not_applied = apply_agents(
+        [ALL[agent_id] for agent_id in again],
+        as_chosen,
+        said=lambda agent: typer.echo(f"{agent.name}: back to the Latet of this computer"),
+        failed=failed,
+        left=False,
+    )
+    return not not_applied

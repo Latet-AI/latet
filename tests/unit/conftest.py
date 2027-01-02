@@ -1,17 +1,20 @@
-"""Fixtures of the unit tests that meet a Latet server as a computer does (tests/unit/fake_latet_server.py)."""
+"""Fixtures of the unit tests that meet a Latet server as a computer does (tests/unit/fake_latet_server.py), and the
+ones several unit test modules share."""
 
+import base64
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import keyring.core
 import pytest
 from keyring.backend import KeyringBackend
-from keyring.errors import PasswordDeleteError
+from keyring.errors import KeyringLocked, PasswordDeleteError
 
 from latet.cli.agent import MARKERS, PREFIXES
 from latet.config import IdentityConfig
+from latet.service.daemon import Status
 
+from ..conftest import ROOT_KEY
 from .fake_latet_server import FakeLatetServer
 
 LAPTOP = IdentityConfig(
@@ -51,6 +54,21 @@ class MemoryKeyring(KeyringBackend):
     def delete_password(self, service, username):
         if self.kept.pop((service, username), None) is None:
             raise PasswordDeleteError(username)
+
+
+class LockedKeyring(KeyringBackend):
+    """A keyring that does not answer: a login keyring not unlocked yet, a session without D-Bus."""
+
+    priority = -10
+
+    def get_password(self, service, username):
+        raise KeyringLocked("the keyring is locked")
+
+    def set_password(self, service, username, password):
+        raise KeyringLocked("the keyring is locked")
+
+    def delete_password(self, service, username):
+        raise KeyringLocked("the keyring is locked")
 
 
 @pytest.fixture
@@ -112,10 +130,42 @@ def quiet(monkeypatch):
     agent around (the one these tests may run in): `latet connect` and `latet disconnect` refuse to run in one."""
     monkeypatch.setattr("latet.cli.admin.refresh_applied", lambda skip=None: [])
     monkeypatch.setattr("latet.config.detect_identity", lambda: LAPTOP)
-    monkeypatch.setattr("latet.service.daemon.status", lambda port=None: SimpleNamespace(running=False))
+    monkeypatch.setattr("latet.service.daemon.status", lambda port=None: Status(False))
     for name in list(os.environ):
         if name in _AGENT_VARIABLES or name.startswith(tuple(PREFIXES)):
             monkeypatch.delenv(name)
+
+
+@pytest.fixture
+def daemon_files(tmp_path, monkeypatch):
+    """A computer's daemon in folders of its own, as ``test_exceptions_api``'s."""
+    monkeypatch.setenv("LATET_ROOT_KEY", base64.b64encode(ROOT_KEY).decode())
+    monkeypatch.setenv("LATET_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("LATET_CONFIG", str(tmp_path / "config.yaml"))
+    return tmp_path
+
+
+GOOGLE_VARS = (
+    "GOOGLE_GENAI_USE_GCA",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GEMINI_DEFAULT_AUTH_TYPE",
+    "GEMINI_CLI_HOME",
+    "GEMINI_CLI_AUTH_OVERRIDE",
+)
+
+
+@pytest.fixture
+def gemini_home(tmp_path, monkeypatch):
+    """Gemini CLI's folder, here; and none of this shell's Google variables."""
+    for name in GOOGLE_VARS:
+        monkeypatch.delenv(name, raising=False)
+    home = tmp_path / "gemini-home"
+    (home / ".gemini").mkdir(parents=True)
+    monkeypatch.setenv("GEMINI_CLI_HOME", str(home))
+    monkeypatch.setenv("GEMINI_CLI_SYSTEM_SETTINGS_PATH", str(tmp_path / "system" / "settings.json"))
+    monkeypatch.setenv("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", str(tmp_path / "system" / "system-defaults.json"))
+    monkeypatch.chdir(tmp_path)  # a folder with no .gemini of its own
+    return home
 
 
 def run_cli(*args, input=None):

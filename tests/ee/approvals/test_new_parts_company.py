@@ -38,11 +38,11 @@ from latet.server.tokens import route_key
 from ...server.test_new_parts_space import provider
 from ...unit.test_mediate_new_parts import CODEX_PATH, _effort
 from ...unit.test_request_codex_body import CODEX_HEADERS, codex_body
-from ...unit.test_request_outcomes import _Client, _until
+from ...unit.test_request_outcomes import _Client
 from ...unit.test_request_ws_new_parts import _frame
+from ...waiting import until_async
 from ..events.servers import company_session
 from ..people.server_support import ADMIN_EE, API, BY_HAND, SERVER_TESTS, UI, add_person, as_admin
-from .test_routes import company  # noqa: F401 - the fixture: Emily asks, Mark and Daniel are security, Alice audits
 
 pytestmark = SERVER_TESTS
 PROFILE = "chatgpt.codex.responses.1"
@@ -163,11 +163,11 @@ async def _blocked(server, identity_id: str, destination: Destination, own: bool
 # --- the tests -----------------------------------------------------------------------------------------------------
 
 
-def test_one_security_approval_lets_every_person_and_key_through(company, monkeypatch):  # noqa: F811
+def test_one_security_approval_lets_every_person_and_key_through(company_of_four, monkeypatch):
     """Emily's, Bob's and an API key's requests carry the same new value to ChatGPT's backend: one company card, met
     by three, which Mark sees by kind, place and counts alone; his approval lets all three through, and the
     administration log names it by kind and place, never its value."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     sent = provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     hers, his = machine(cluster, emily), machine(cluster, bob)
@@ -202,11 +202,11 @@ def test_one_security_approval_lets_every_person_and_key_through(company, monkey
     assert listed(cluster, mark) == []
 
 
-def test_the_company_s_cards_count_in_the_hour_every_instance_shares(company, monkeypatch):  # noqa: F811
+def test_the_company_s_cards_count_in_the_hour_every_instance_shares(company_of_four, monkeypatch):
     """M6 under central approvals: Emily's new cards are the company's, opened in its book, and count in the one hour
     every instance shares in Valkey (``rate:new-cards:<keyed hash of her id>``), as her own cards do: twelve opened
     through the other instance in the hour, this one opens no card of hers, though it opened none and none waits."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     monkeypatch.setattr(space_parts, "HOUR_DEADLINE", 5.0)  # a slow runner's count still answers: never uncounted
     for _ in range(12):  # the other instance's, from her first new card
         assert cluster.servers[1].bus.take(f"new-cards:{emily.id}", 12, 3600)
@@ -214,10 +214,10 @@ def test_the_company_s_cards_count_in_the_hour_every_instance_shares(company, mo
     assert listed(cluster, mark) == []
 
 
-def test_a_person_s_own_destination_is_approved_for_that_person_alone(company):  # noqa: F811
+def test_a_person_s_own_destination_is_approved_for_that_person_alone(company_of_four):
     """A card of a destination of Emily's own goes to the security team as hers: its approval lets her through there,
     and nobody else, even at the same destination."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     own = Destination("relay", "https://relay.example.test:443")
     assert on_a(cluster, _blocked, cluster.server, emily.id, own, True)[0] == "waiting"
@@ -234,10 +234,10 @@ def test_a_person_s_own_destination_is_approved_for_that_person_alone(company): 
     assert (entry.actor, entry.target, entry.details["scope"]) == (mark.id, emily.id, "identity")
 
 
-def test_the_same_name_at_another_origin_is_not_covered(company, monkeypatch):  # noqa: F811
+def test_the_same_name_at_another_origin_is_not_covered(company_of_four, monkeypatch):
     """The company's approval names ChatGPT's backend by its name and its origin together: the same name at another
     address is another destination, and a destination of one's own of that very name and origin takes none."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     token = machine(cluster, emily)
     asking(cluster, emily)
@@ -249,8 +249,8 @@ def test_the_same_name_at_another_origin_is_not_covered(company, monkeypatch):  
     assert on_a(cluster, _admitted, cluster.server, emily.id, CHATGPT, True).missing == (EFFORT,)
 
 
-def test_a_security_member_who_alone_met_it_may_not_approve(company, monkeypatch):  # noqa: F811
-    cluster, _, mark, daniel, _ = company
+def test_a_security_member_who_alone_met_it_may_not_approve(company_of_four, monkeypatch):
+    cluster, _, mark, daniel, _ = company_of_four
     provider(monkeypatch)
     token = machine(cluster, mark)
     asking(cluster, mark)
@@ -266,9 +266,9 @@ def test_a_security_member_who_alone_met_it_may_not_approve(company, monkeypatch
     assert codex(cluster, token).status_code == 200
 
 
-def test_a_decider_among_requesters_may_approve_with_two_others(company, monkeypatch):  # noqa: F811
+def test_a_decider_among_requesters_may_approve_with_two_others(company_of_four, monkeypatch):
     """Mark met it with Emily alone: he may not approve it; once Bob meets it too, two others did, and he may."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     tokens = {person.id: machine(cluster, person) for person in (mark, emily, bob)}
@@ -284,9 +284,9 @@ def test_a_decider_among_requesters_may_approve_with_two_others(company, monkeyp
     assert decide(cluster, mark, card["id"]).status_code == 200
 
 
-def test_a_key_the_decider_controls_does_not_count(company, monkeypatch):  # noqa: F811
+def test_a_key_the_decider_controls_does_not_count(company_of_four, monkeypatch):
     """Mark controls the Billing CI key: with it and Emily, one other met the part, not two; Bob makes two."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     key, secret = a_key(cluster)
@@ -309,10 +309,10 @@ def test_a_key_the_decider_controls_does_not_count(company, monkeypatch):  # noq
     assert may_approve("x", tally, frozenset({"k"}), people)
 
 
-def test_nobody_may_says_so_on_the_card(company, monkeypatch):  # noqa: F811
+def test_nobody_may_says_so_on_the_card(company_of_four, monkeypatch):
     """Mark and Daniel, the whole security team, each met the part, and nobody else did: none of them may approve it,
     and the card says so."""
-    cluster, _, mark, daniel, _ = company
+    cluster, _, mark, daniel, _ = company_of_four
     provider(monkeypatch)
     for person in (mark, daniel):
         token = machine(cluster, person)
@@ -324,10 +324,10 @@ def test_nobody_may_says_so_on_the_card(company, monkeypatch):  # noqa: F811
     assert decide(cluster, daniel, card["id"]).json()["code"] == "requesters"
 
 
-def test_a_person_s_own_approval_grants_nothing_while_security_decides(company, monkeypatch):  # noqa: F811
+def test_a_person_s_own_approval_grants_nothing_while_security_decides(company_of_four, monkeypatch):
     """Emily approved her own card while each person decided: once the security team decides, it grants her nothing
     (her request waits for the security team), and it counts again once each person decides again."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     sent = provider(monkeypatch)
     token = machine(cluster, emily)
     _who_decides(cluster, "self")
@@ -355,10 +355,10 @@ def _who_decides(cluster, changes: str) -> None:
         server.edition.refresh()
 
 
-def test_central_approvals_off_keeps_company_approvals_and_drops_pending_cards(company, monkeypatch):  # noqa: F811
+def test_central_approvals_off_keeps_company_approvals_and_drops_pending_cards(company_of_four, monkeypatch):
     """Turned off with the license valid: the company's approvals keep applying, the cards that wait for the security
     team are dropped, and each person's next request opens a card of their own."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     hers, his = machine(cluster, emily), machine(cluster, bob)
@@ -377,10 +377,10 @@ def test_central_approvals_off_keeps_company_approvals_and_drops_pending_cards(c
     assert (card["scope_kind"], card["waiting_for"]) == ("identity", "you")
 
 
-def test_a_person_may_refuse_a_company_approval_for_themselves(company, monkeypatch):  # noqa: F811
+def test_a_person_may_refuse_a_company_approval_for_themselves(company_of_four, monkeypatch):
     """Emily refuses the company's approval for herself: her requests ask again, Bob's still pass; and the security
     team's approval of her new card admits her again (it is not taken as made already)."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     hers, his = machine(cluster, emily), machine(cluster, bob)
@@ -403,10 +403,10 @@ def test_a_person_may_refuse_a_company_approval_for_themselves(company, monkeypa
     assert codex(cluster, hers).status_code == 200
 
 
-def test_only_the_security_role_revokes_for_everyone(company, monkeypatch):  # noqa: F811
+def test_only_the_security_role_revokes_for_everyone(company_of_four, monkeypatch):
     """Alice, an auditor, and Emily revoke nothing for everyone; Emily's own delete refuses it for her alone; Mark's
     revoke stops it for everyone, in the administration log, by kind and place."""
-    cluster, emily, mark, _, alice = company
+    cluster, emily, mark, _, alice = company_of_four
     provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     hers, his = machine(cluster, emily), machine(cluster, bob)
@@ -475,7 +475,7 @@ async def _sockets(mediators: list[Any], relays: list[dict[str, Any]]) -> AsyncI
             client.socket.scope["extensions"] = {"websocket.http.response": {}}
             client.socket.scope["path"], client.socket.scope["raw_path"] = CODEX_PATH, CODEX_PATH.encode()
             task = asyncio.create_task(ws.relay(client.socket, routes, Capture(None), mediator, **relay))
-            await _until(lambda client=client, task=task: bool(client.sent) or task.done(), seconds=4)
+            await until_async(lambda client=client, task=task: bool(client.sent) or task.done(), seconds=4)
             cases.append((client, task))
         try:
             yield [_Case(client, task, sent) for client, task in cases]
@@ -493,7 +493,7 @@ class _Case:
     async def frame(self, value: str) -> dict[str, Any]:
         before = len(self.client.sent)
         self.client.incoming.put_nowait({"type": "websocket.receive", "text": value})
-        await _until(lambda: len(self.client.sent) > before or self.task.done(), seconds=5)
+        await until_async(lambda: len(self.client.sent) > before or self.task.done(), seconds=5)
         message = self.client.sent[before:][0]
         return json.loads(message["text"]) if message["type"] == "websocket.send" else message
 
@@ -532,11 +532,11 @@ def _revoke_one(cluster, mark) -> None:
     assert cluster.a.delete(f"{NEW_PARTS}/approved/{approval['id']}", headers=UI).status_code == 200
 
 
-def test_a_company_revoke_reaches_the_next_frame_of_every_space(company, monkeypatch):  # noqa: F811
+def test_a_company_revoke_reaches_the_next_frame_of_every_space(company_of_four, monkeypatch):
     """Emily's and Bob's spaces each relay a connection whose frames the company's approval let through: once Mark
     revokes it, each space's content epoch has moved and each connection that used it ends at its next frame; the
     other instance reads it at its next judging."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     for person in (emily, bob):
@@ -554,11 +554,11 @@ def test_a_company_revoke_reaches_the_next_frame_of_every_space(company, monkeyp
     assert cluster.b.portal.call(on_b)
 
 
-def test_a_company_revoke_on_one_instance_reaches_the_next_frame_on_another(company, monkeypatch):  # noqa: F811
+def test_a_company_revoke_on_one_instance_reaches_the_next_frame_on_another(company_of_four, monkeypatch):
     """Bob's space on the second instance relays a connection whose frame opened the company's card: Mark approves it
     and revokes it through the first instance, and the connection ends at its next frame there, which reads the
     company's version with the database's clock (R39 h)."""
-    cluster, _, mark, _, _ = company
+    cluster, _, mark, _, _ = company_of_four
     provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     asking(cluster, bob)
@@ -586,12 +586,12 @@ def _watched(found: list[str], name: str, work: Callable[..., Any]) -> Callable[
     return call
 
 
-def test_no_routing_nor_license_is_read_on_the_event_loop(company, monkeypatch):  # noqa: F811
+def test_no_routing_nor_license_is_read_on_the_event_loop(company_of_four, monkeypatch):
     """Whom a card goes to (``parts_go_to``: an API key's controllers are read from PostgreSQL) and whether the
     company's approvals apply (``company_parts_apply``: the license's row, which a look may write) are weighed in the
     space's worker thread with each freshness read, never on the event loop: not at a request's admission, its send
     guard, a frame, nor once per listed approval (Important 1 of the review)."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     on_loop: list[str] = []
     for server in cluster.servers:
@@ -621,12 +621,12 @@ def _key_card(cluster, who, key) -> dict[str, Any]:
     return card
 
 
-def test_a_key_with_controllers_sends_its_card_to_them_for_that_key_alone(company, monkeypatch):  # noqa: F811
+def test_a_key_with_controllers_sends_its_card_to_them_for_that_key_alone(company_of_four, monkeypatch):
     """Without central approvals, an API key with controllers sends its card to them: the administration's list leaves
     it out, its controller sees it by kinds and counts and decides it, for that key alone, issuer `controllers`; a person
     who does not control it, the security team included, decides nothing of it; and once central approvals are on
     again its card is the security team's, refused to its controller."""
-    cluster, emily, _, daniel, alice = company
+    cluster, emily, _, daniel, alice = company_of_four
     sent = provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     _who_decides(cluster, "self")
@@ -673,11 +673,11 @@ async def _key_book(server, key_id: str) -> Any:
     return (await server.spaces.runtime(server.identities.get(key_id))).new_parts.cards
 
 
-def test_a_key_s_card_its_controllers_list_ends_30_days_after_it_opened(company, monkeypatch):  # noqa: F811
+def test_a_key_s_card_its_controllers_list_ends_30_days_after_it_opened(company_of_four, monkeypatch):
     """A card past its 30 days, for a key's controllers, whose list reads the key's cards from PostgreSQL past its space
     (``NewPartsApi._keys_cards``): a card the key's book opened 31 days ago is not listed though its row is still there,
     and its controller's decision on it answers 409 ``stale``, approving nothing; a card opened now is listed."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     provider(monkeypatch)
     _who_decides(cluster, "self")
     key, secret = a_key(cluster)
@@ -697,10 +697,10 @@ def test_a_key_s_card_its_controllers_list_ends_30_days_after_it_opened(company,
     assert cluster.server.audit.query(action=APPROVED) == []
 
 
-def test_a_controller_decides_nothing_once_a_trial_ended(company, monkeypatch):  # noqa: F811
+def test_a_controller_decides_nothing_once_a_trial_ended(company_of_four, monkeypatch):
     from ..people.server_support import end_trial, on_trial
 
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     provider(monkeypatch)
     on_trial(cluster)
     _who_decides(cluster, "self")
@@ -714,11 +714,11 @@ def test_a_controller_decides_nothing_once_a_trial_ended(company, monkeypatch): 
     waited(codex(cluster, secret), security=False, controllers=True)
 
 
-def test_nobody_but_the_security_team_decides_a_company_card(company, monkeypatch):  # noqa: F811
+def test_nobody_but_the_security_team_decides_a_company_card(company_of_four, monkeypatch):
     """Emily, whose request opened it, Alice, an auditor, and Bob, an API key's controller, decide nothing of the
     company's card through the deciders' route; nor does Emily through her own dashboard, which hands it to the
     company's, the security team's alone."""
-    cluster, emily, mark, _, alice = company
+    cluster, emily, mark, _, alice = company_of_four
     provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     key, _secret = a_key(cluster)
@@ -741,10 +741,10 @@ def test_nobody_but_the_security_team_decides_a_company_card(company, monkeypatc
 # --- the review's minors (R39) ---------------------------------------------------------------------------------------
 
 
-def test_approve_all_approves_only_the_parts_listed_to_the_decider(company, monkeypatch):  # noqa: F811
+def test_approve_all_approves_only_the_parts_listed_to_the_decider(company_of_four, monkeypatch):
     """R39 (a): a decision with its parts left out approves the parts the deciders' list shows (here a detector now
     stops one of the two), and no other."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     company_parts = cluster.server.edition.new_parts
     original = company_parts._recheck
@@ -767,11 +767,11 @@ def test_approve_all_approves_only_the_parts_listed_to_the_decider(company, monk
     assert (row.part.place, row.part.shown) == ("/reasoning/effort", "ultra")
 
 
-def test_the_requesters_rule_counts_independent_people(company, monkeypatch):  # noqa: F811
+def test_the_requesters_rule_counts_independent_people(company_of_four, monkeypatch):
     """R39 (b): a requesting key counts as the people who control it (where nobody does, together with every other
     such key as one): Emily and a key she controls are one requester beside Mark, and so are two keys of hers; Bob
     makes the second."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     key, secret = a_key(cluster)
@@ -794,11 +794,11 @@ def test_the_requesters_rule_counts_independent_people(company, monkeypatch):  #
     assert not may_approve("m", tally, frozenset(), {**people, "k2": frozenset({"m", "e"})})  # a key he controls too
 
 
-def test_a_company_card_is_not_decided_once_central_approvals_are_off(company, monkeypatch):  # noqa: F811
+def test_a_company_card_is_not_decided_once_central_approvals_are_off(company_of_four, monkeypatch):
     """R39 (d): with the cards no longer going to the security team (who decides changed, here by hand, so that no
     change of the route dropped them), a decision on a company card is refused (403 `not-routed`), and the card that
     still waits is dropped at the next read of the deciders' list."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     hers = machine(cluster, emily)
     asking(cluster, emily)
@@ -815,12 +815,12 @@ def test_a_company_card_is_not_decided_once_central_approvals_are_off(company, m
     waited(codex(cluster, hers), security=False)  # her own card now
 
 
-def test_a_company_approval_is_revoked_for_everyone_once_central_approvals_are_off(company, monkeypatch):  # noqa: F811
+def test_a_company_approval_is_revoked_for_everyone_once_central_approvals_are_off(company_of_four, monkeypatch):
     """Ruling R49 (1): with central approvals turned off and the license valid, the company's approvals keep applying
     until revoked or ended (design §4), so the security team still revokes one for everyone: the routing weighs a
     decision, never a revoke. Emily's request passes on Mark's approval after the change, his revoke answers 200, in
     the administration log, and her next request waits again, on her own card now."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     hers = machine(cluster, emily)
     asking(cluster, emily)
@@ -856,11 +856,13 @@ def _moved_while_rechecked(cluster, monkeypatch, key, move: Callable[[], object]
     monkeypatch.setattr(parts, "_recheck", moving)
 
 
-def test_a_controller_s_decision_is_refused_when_central_approvals_turn_on_during_its_re_check(company, monkeypatch):  # noqa: F811
+def test_a_controller_s_decision_is_refused_when_central_approvals_turn_on_during_its_re_check(
+    company_of_four, monkeypatch
+):
     """L303(2): Emily, who controls the key, approves its card; while its parts are read again, central approvals are
     turned on. Her decision's transaction weighs the key's route as it finds it: 403 `not-yours`, nothing approved nor
     logged, and the key's next request waits for the security team, on the company's card."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     provider(monkeypatch)
     _who_decides(cluster, "self")
     key, secret = a_key(cluster)
@@ -879,11 +881,11 @@ def test_a_controller_s_decision_is_refused_when_central_approvals_turn_on_durin
     waited(codex(cluster, secret))  # the company's card now
 
 
-def test_the_administration_decides_no_key_card_whose_route_moved_during_its_re_check(company, monkeypatch):  # noqa: F811
+def test_the_administration_decides_no_key_card_whose_route_moved_during_its_re_check(company_of_four, monkeypatch):
     """L303(2): the administration approves the card of a key nobody controls; while its parts are read again, Emily is
     granted control of the key. The decision's transaction weighs the key's route as it finds it: 403 `not-yours`,
     nothing approved nor logged, and the card waits for its controller, listed to Emily."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     provider(monkeypatch)
     _who_decides(cluster, "self")
     key, secret = a_key(cluster)
@@ -920,11 +922,11 @@ def _approvals_kept(cluster, key) -> int:
         return conn.execute("SELECT count(*) FROM approved_parts WHERE identity = %s", (key.id,)).fetchone()[0]
 
 
-def test_the_administration_decides_nothing_when_who_controls_the_key_cannot_be_read(company, monkeypatch):  # noqa: F811
+def test_the_administration_decides_nothing_when_who_controls_the_key_cannot_be_read(company_of_four, monkeypatch):
     """L303(2), a read error refuses: the administration approves the card of a key nobody controls, and who controls
     the key cannot be read in the decision's transaction. The write is refused, never routed to the administration for
     want of an answer: no approval kept nor logged, and the card still waits for the administration."""
-    cluster, _, _, _, _ = company
+    cluster, _, _, _, _ = company_of_four
     provider(monkeypatch)
     _who_decides(cluster, "self")
     key, secret = a_key(cluster)
@@ -940,11 +942,11 @@ def test_the_administration_decides_nothing_when_who_controls_the_key_cannot_be_
     waited(codex(cluster, secret), security=False, administration=True)
 
 
-def test_a_controller_decides_nothing_when_who_controls_the_key_cannot_be_read(company, monkeypatch):  # noqa: F811
+def test_a_controller_decides_nothing_when_who_controls_the_key_cannot_be_read(company_of_four, monkeypatch):
     """L303(2), a read error refuses: Emily, who controls the key, approves its card, and who controls the key cannot be
     read where the decision's transaction weighs its route. The write is refused: no approval kept nor logged, and the
     card still waits for its controllers."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     provider(monkeypatch)
     _who_decides(cluster, "self")
     key, secret = a_key(cluster)
@@ -982,12 +984,12 @@ def _nested_connections(server, monkeypatch) -> list[str]:
     return nested
 
 
-def test_no_decision_reads_the_license_while_its_transaction_holds_a_connection(company, monkeypatch):  # noqa: F811
+def test_no_decision_reads_the_license_while_its_transaction_holds_a_connection(company_of_four, monkeypatch):
     """Task 1's fix round: whom a key's card goes to is weighed in the decision's transaction, the license read before
     it (this instance's copy, which reads its row once it is dropped or old). With the copy dropped while each card's
     parts are read again, neither the administration's decision nor a controller's asks for a second connection in a
     thread whose transaction holds one, and both are made."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     provider(monkeypatch)
     _who_decides(cluster, "self")
     lone, lone_secret = a_key(cluster, "Docs CI")  # nobody controls it: the administration's
@@ -1008,11 +1010,11 @@ def test_no_decision_reads_the_license_while_its_transaction_holds_a_connection(
     assert nested == []
 
 
-def test_a_stale_copy_of_the_settings_drops_no_company_card(company, monkeypatch):  # noqa: F811
+def test_a_stale_copy_of_the_settings_drops_no_company_card(company_of_four, monkeypatch):
     """L303(3): central approvals are on, and Emily's request opened the company's card; the instance that serves
     Mark's list holds a copy of the settings older than the database's (central approvals off). Its list drops nothing:
     the drop is decided in its own transaction, after the company's lock, from the settings as stored."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     hers = machine(cluster, emily)
     asking(cluster, emily)
@@ -1030,10 +1032,10 @@ async def _epochs(server, people: list[Any]) -> list[Any]:
     return [(await server.spaces.runtime(server.identities.get(p.id))).mediator._content_epoch.token for p in people]
 
 
-def test_a_narrowing_moves_the_epoch_of_the_spaces_it_reaches(company, monkeypatch):  # noqa: F811
+def test_a_narrowing_moves_the_epoch_of_the_spaces_it_reaches(company_of_four, monkeypatch):
     """R39 (e): a refusal for oneself moves the content epoch of that person's space alone, a revoke of an approval the
     security team made for one person that person's alone, and a revoke of the company's every space's."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     hers, his = machine(cluster, emily), machine(cluster, bob)
@@ -1063,10 +1065,10 @@ def test_a_narrowing_moves_the_epoch_of_the_spaces_it_reaches(company, monkeypat
     assert [a is not b for a, b in zip(after, before, strict=True)] == [True, True]
 
 
-def test_the_re_check_builds_a_space_under_no_decider_s_guard(company, monkeypatch):  # noqa: F811
+def test_the_re_check_builds_a_space_under_no_decider_s_guard(company_of_four, monkeypatch):
     """R39 (f): a part read again in its opener's space, during a decision whose writes are weighed by its decider's
     check, builds and uses that space with no such check: what it writes is never refused, or let through, by it."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     hers = machine(cluster, emily)
     asking(cluster, emily)
@@ -1095,7 +1097,7 @@ async def _started(servers: list[Any]) -> list[Any]:
     return [[(row.id, row.state) for row in one.approved.rows] for one in parts]
 
 
-def test_a_release_s_declaration_ends_a_company_approval_once(company, monkeypatch):  # noqa: F811
+def test_a_release_s_declaration_ends_a_company_approval_once(company_of_four, monkeypatch):
     """The company's approval of `ultra`, made before a release that declares it: both instances start that release at
     once, each in flight before either writes, and it is declared once, in the administration log once, its actor
     Latet itself and no target, by kind and place, never the value. It grants Emily nothing from then on (the release
@@ -1104,7 +1106,7 @@ def test_a_release_s_declaration_ends_a_company_approval_once(company, monkeypat
     from latet.gateway.declared_parts import Declared
     from latet.server.space_parts import SealedParts
 
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     hers = machine(cluster, emily)
     asking(cluster, emily)
@@ -1143,14 +1145,14 @@ def flagged(cluster, token: str, value: str) -> httpx.Response:
     return cluster.a.post(f"/u/{route_key(token)}{CODEX_PATH}", content=body, headers=CODEX_HEADERS)
 
 
-def test_any_text_follows_the_requesters_rule_and_the_licence(company, monkeypatch):  # noqa: F811
+def test_any_text_follows_the_requesters_rule_and_the_licence(company_of_four, monkeypatch):
     """Design §4a: approving any text at a new field of a company card follows the rules every approval of it follows.
     Mark alone met it: he may not approve it as any text either; Daniel may, for everyone, and Emily's and Mark's next
     requests pass with other values there. The security team's list says *any text* with no place, and the log's entry
     says it with no value. Once the trial ends, the company's approval of any text stops applying."""
     from ..people.server_support import end_trial, on_trial
 
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     sent = provider(monkeypatch)
     on_trial(cluster)
     hers, his = machine(cluster, emily), machine(cluster, mark)
@@ -1184,12 +1186,12 @@ def test_any_text_follows_the_requesters_rule_and_the_licence(company, monkeypat
     assert len(sent) == 2
 
 
-def test_any_text_weighs_every_value_the_field_was_met_with(company, monkeypatch):  # noqa: F811
+def test_any_text_weighs_every_value_the_field_was_met_with(company_of_four, monkeypatch):
     """Review I1 (Ruling R50): Mark sent the new field with one value, Emily with another. Her card's part is not his
     by its value, but approving it as any text reaches his value too: the list says he may not, and deciding it so
     answers 403 ``requesters``. Once Bob sends the field too, two other people met it: the list says he may, and his
     approval lets every value of theirs through, the other cards at that field ending with it."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     sent = provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     tokens = {person.id: machine(cluster, person) for person in (mark, emily, bob)}
@@ -1212,12 +1214,12 @@ def test_any_text_weighs_every_value_the_field_was_met_with(company, monkeypatch
 
 
 @pytest.mark.parametrize("path", ["refused", "approved"])
-def test_any_text_counts_the_field_s_refused_records_and_approvals(company, monkeypatch, path):  # noqa: F811
+def test_any_text_counts_the_field_s_refused_records_and_approvals(company_of_four, monkeypatch, path):
     """Review I1, round 2 (Ruling R51): Mark sent the field with one value, Emily with another. Mark's own card is gone
     before he decides Emily's as any text: he refused it himself (path A), or Daniel approved its value (path B). Its
     record, or the approval, still counts him: the list says he may not approve Emily's as any text, and deciding it so
     answers 403 ``requesters``; once Bob sends the field too, two other people met it, and he may."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     tokens = {person.id: machine(cluster, person) for person in (mark, emily, bob)}

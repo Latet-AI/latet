@@ -58,8 +58,8 @@ from latet.gateway.request_policy import (
 )
 
 if TYPE_CHECKING:
-    from latet.engine.pipeline import Session
-    from latet.gateway.mediate import Prepared
+    from latet.engine.session import Session
+    from latet.gateway.prepared import Prepared
     from latet.protocols.rewrite import Checked
 
 _REWRITE = "rewrite"  # mediate.REWRITE: a request Latet rewrote, whose answer it restores
@@ -68,7 +68,6 @@ _REWRITE = "rewrite"  # mediate.REWRITE: a request Latet rewrote, whose answer i
 BLOCK_CODES: frozenset[str] = frozenset(ENVELOPE_STATUSES) | frozenset(
     {
         "refused",  # 0.10's preparation refused it (its ``block_reason``)
-        "too-large",  # its body would decode past a server's max_request_mb (413)
         "masking-failed",  # its masking failed: a vault at its limit, no fake free (400)
         "proof-incomplete",  # a proof that leaves a part of it unaccounted for (Phase 2)
         # Its settings changed after it was prepared (its route or rules moved), and it was not prepared again: never a
@@ -80,16 +79,16 @@ BLOCK_CODES: frozenset[str] = frozenset(ENVELOPE_STATUSES) | frozenset(
         "leftover-held",
         "proof-foreign",  # a proof of another request than its own
         "evidence",  # evidence its rules do not admit
-        # Refused before its content was read (404 or 400, as 0.10 answers), and nothing of it read: no route for its
-        # path, a cloud's call Latet does not read, a signing route this Latet did not make, a destination of the
-        # identity's own the server may not reach.
+        # Refused for where it goes, not for what it carries (404 or 400, as 0.10 answers): no route for its path, a
+        # cloud's call Latet does not read, a signing route this Latet did not make, a destination of the identity's
+        # own the server may not reach.
         "no-route",
         "unread",
         "no-signing-route",
         "egress-refused",
         "credentials",  # the AWS credentials Latet signs with could not be read (a login that ended): 400
-        # A WebSocket's, before its frames are read: its conversation could not be read (closed 1011), or a turn asked
-        # while its identity has as many in flight as it may (an error frame, the socket open).
+        # Its conversation could not be read (503; a WebSocket closed 1011, at its handshake or at a frame), or a turn
+        # asked on a WebSocket while its identity has as many in flight as it may (an error frame, the socket open).
         "conversation-unread",
         "busy",
         "coverage-limit",
@@ -490,9 +489,9 @@ def _parts_held(
 
 
 def _an_arena(arena: object) -> None:
-    """``arena`` is a request's arena (``mediate.Prepared``), or None: what was only observed (a bridge's
+    """``arena`` is a request's arena (``prepared.Prepared``), or None: what was only observed (a bridge's
     ``Observation``), or anything else, is no arena a decision is made of (``TypeError``)."""
-    from latet.gateway.mediate import Prepared  # here: mediate imports this module
+    from latet.gateway.prepared import Prepared  # here: prepared imports the recorder, which imports this module
 
     if arena is not None and not isinstance(arena, Prepared):
         raise TypeError("a decision is made of a request's arena, never of what was only observed")

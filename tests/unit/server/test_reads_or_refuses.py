@@ -21,17 +21,19 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
 from latet.bridge.api import Bridge, _answered
-from latet.config import Config, Destination
+from latet.config import Config, Destination, LiveReview
 from latet.edition import Community
 from latet.engine.build import build
 from latet.engine.types import SlotKind
 from latet.engine.vault import Vault
 from latet.gateway.app import GatewayConfig, OnServer, create_app
+from latet.gateway.approvals import Decision, HumanMask
 from latet.gateway.image_coverage import NO_OCR
 from latet.gateway.mediate import VERIFY, Mediator, _defined
 from latet.gateway.routes import Upstream
 from latet.protocols import openai_chat, openai_responses
 from latet.protocols.base import BodyScan, ImageRef
+from latet.protocols.codec import DecodedTooLarge, too_large_words
 from latet.runtime import make_runtime
 from latet.state import local_backends
 from latet.vision.layout import OcrResult
@@ -471,6 +473,31 @@ def test_a_frame_a_server_does_not_read_is_refused(frame, what):
     assert local is not None and local.block_reason == refused.block_reason
 
 
+LARGE_TURN = json.dumps({"type": "response.create", "model": "m", "input": "the status page is up. " * 100})
+
+
+def test_a_turn_past_the_bound_is_refused_for_its_size_as_over_http():
+    for on_server in (True, False):
+        mediator, session = _session_mediator(on_server=on_server)
+        mediator.body_limit = 1024
+        _, refused = mediator.mask_ws_frame(LARGE_TURN, session)
+        assert refused is not None and refused.block_reason == too_large_words(DecodedTooLarge(1024))
+        assert refused.envelope_refusal == "too-large"
+
+
+def test_a_turn_masking_makes_larger_than_the_bound_is_refused_for_its_size():
+    mediator, session = _session_mediator(on_server=False)
+    turn = json.dumps(
+        {"type": "response.create", "model": "gpt-4.1", "input": "write to a@b.it"}, separators=(",", ":")
+    )
+    sent, _ = mediator.mask_ws_frame(turn, session)
+    assert len(sent.encode()) > len(turn.encode())  # its fake is longer than the address
+    mediator.body_limit = len(turn.encode())  # the turn as it came fits, masked it does not
+    _, refused = mediator.mask_ws_frame(turn, session)
+    assert refused is not None and refused.block_reason == too_large_words(DecodedTooLarge(mediator.body_limit))
+    assert refused.envelope_refusal == "too-large"
+
+
 def test_a_turn_that_gives_a_key_twice_leaves_with_the_copy_masking_read():
     """A turn's key given twice is read with its last copy, as over HTTP (3e09b0aa): the provider gets that key once,
     the value masking read, masked, never the copy Latet did not read; on a server and on a computer alike."""
@@ -581,6 +608,63 @@ def test_a_computers_websocket_sends_what_it_does_not_read_as_it_came():
         upstream.close()
     assert [a["type"] for a in answers] == ["error"] * 3 + ["response.completed"] * 2
     assert upstream.got == [CANCEL, TURN]
+
+
+def test_a_websocket_turn_past_the_bound_is_told_its_size_and_sent_nowhere():
+    upstream = _Answering()
+    built = build(Config(), Vault(ROOT_KEY))
+    mediator = Mediator(built.engine, built.verifier)
+    mediator.body_limit = 1024
+    relay = Upstream("relay", "/relay", f"http://127.0.0.1:{upstream.port}", envelope_expected=FIXTURE_EXPECTED)
+    config = GatewayConfig(port=5283, upstreams=[relay], mediator=mediator)
+    try:
+        with (
+            TestClient(create_app(config), base_url="http://127.0.0.1:5283") as c,
+            c.websocket_connect("/relay/v1/responses", headers={"host": "127.0.0.1:5283"}) as socket,
+        ):
+            socket.send_text(LARGE_TURN)
+            refused = json.loads(socket.receive_text())
+            socket.send_text(TURN)
+            sent = json.loads(socket.receive_text())
+    finally:
+        upstream.close()
+    assert refused["error"]["type"] == "latet_blocked"
+    assert too_large_words(DecodedTooLarge(1024)) in refused["error"]["message"]
+    assert sent["type"] == "response.completed" and upstream.got == [TURN]
+
+
+def test_a_websocket_turn_your_masks_make_larger_than_the_bound_is_told_its_size_and_sent_nowhere(monkeypatch):
+    upstream = _Answering()
+    built = build(Config(), Vault(ROOT_KEY))
+    mediator = Mediator(built.engine, built.verifier)
+    mediator.live_review = LiveReview(enabled=True)
+    decided: list[bool] = []
+
+    async def approved(batch, gone, held=None):
+        if decided:
+            return Decision(True)
+        decided.append(True)
+        mediator.body_limit = 64  # it fit as it came; written anew with your mask, it does not
+        return Decision(True, masks=[HumanMask(0, "Falcon", "person")])
+
+    monkeypatch.setattr(mediator, "await_decision", approved)
+    relay = Upstream("relay", "/relay", f"http://127.0.0.1:{upstream.port}", envelope_expected=FIXTURE_EXPECTED)
+    config = GatewayConfig(port=5283, upstreams=[relay], mediator=mediator)
+    try:
+        with (
+            TestClient(create_app(config), base_url="http://127.0.0.1:5283") as c,
+            c.websocket_connect("/relay/v1/responses", headers={"host": "127.0.0.1:5283"}) as socket,
+        ):
+            socket.send_text(json.dumps({"type": "response.create", "model": "m", "input": "write to the Falcon team"}))
+            refused = json.loads(socket.receive_text())
+            mediator.body_limit = 32 << 20
+            socket.send_text(TURN)
+            sent = json.loads(socket.receive_text())
+    finally:
+        upstream.close()
+    assert refused["error"]["type"] == "latet_blocked"
+    assert too_large_words(DecodedTooLarge(64)) in refused["error"]["message"]
+    assert sent["type"] == "response.completed" and upstream.got == [TURN]
 
 
 # --- a body a server does not read --------------------------------------------------------------------------------------

@@ -2,7 +2,8 @@
 
 import json
 
-from latet.gateway.mediate import REWRITE, Mediator, Prepared
+from latet.gateway.mediate import REWRITE, Mediator
+from latet.gateway.prepared import Prepared
 from latet.gateway.routes import Upstream
 
 FIRST = "scope.first@gmail.com"

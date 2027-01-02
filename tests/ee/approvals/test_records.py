@@ -9,12 +9,13 @@ from typing import Literal
 
 import pytest
 
-from latet.ee.approvals import MemoryRecords, PostgresRecords, Route, Row, View
+from latet.ee.approvals import PostgresRecords, Route, Row, View
 from latet.ee.edition import APPROVALS_RETENTION_LOCK, APPROVALS_RETENTION_SECONDS
 from latet.server import db as db_module
 from latet.server.db import Database, SchemaMismatch, check_schema, migrate
 from latet.state import IdentityRef
 
+from ..memory_stores import MemoryRecords
 from ..servers import DATABASE, MASTER_KEY, Instances, master, services
 from ..test_upgrade_010 import _catalog
 

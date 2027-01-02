@@ -30,7 +30,7 @@ from latet.ee.policy_sources import source_view
 from latet.ee.server import _within, publish
 from latet.events import make_event
 from latet.floor import FloorUnavailable
-from latet.logline import Paced
+from latet.logline import Paced, since
 from latet.transfer import KEYS
 
 if TYPE_CHECKING:
@@ -252,7 +252,7 @@ class ServerPolicy:
                 log.warning(
                     "the server's policy could not be read (%s): the floor read last stays in force%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             return False
         weighed = self._licensed()

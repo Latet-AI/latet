@@ -486,8 +486,8 @@ async def _exercise_short_graph(owned_launch_namespaces, settings, tmp_path, req
                     walk("raw", caller)
                 return result
 
-            def read(text):
-                result = original_read(text)
+            def read(text, *parse):
+                result = original_read(text, *parse)
                 caller = sys._getframe(1)
                 if caller.f_code is Bridge._launch_json.__code__:
                     assert "raw" not in thread_pools.frame_locals(caller) and not result.mended and not result.repeated

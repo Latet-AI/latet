@@ -17,7 +17,6 @@ from latet.projects import project_id
 from latet.server.launch_binding import (
     Binding,
     BindingCodec,
-    RemoteResult,
     _canonical_depth,
     _relative,
     _text,
@@ -25,7 +24,7 @@ from latet.server.launch_binding import (
     _windows_relative,
 )
 from latet.server.launch_mutations import LAUNCH_MUTATION, MutationAdmission, OpenOutcome, OpenResultCell
-from latet.server.launch_records import LaunchUnavailable
+from latet.server.launch_records import LaunchUnavailable, log_failure
 from latet.server.launches import LaunchAuthority, LaunchCapacity, ReservationUncertain
 
 if TYPE_CHECKING:
@@ -169,14 +168,10 @@ def _publish_open(handoff: _OpenHandoff) -> OpenOutcome:
         return OpenOutcome("unavailable", retained=error.publication)
     except LaunchUnavailable:
         return OpenOutcome("unavailable", retained=publication)
-    except Exception:
+    except Exception as exc:
+        log_failure("open", exc)
         return OpenOutcome("unavailable", retained=publication, uncertain=True)
-    if (
-        completion.settled
-        and completion.receipt is not None
-        and completion.wire.remote == RemoteResult.SET
-        and completion.wire.cleanup_pending is None
-    ):
+    if completion.published:
         return OpenOutcome("opened", completion.receipt)
     return OpenOutcome("unavailable", retained=completion)
 
@@ -238,11 +233,5 @@ class ProtectedLaunchOpen:
             "key": credential.decode("ascii"),
             "launch_id": address.launch_id.hex(),
             "generation": address.generation,
-            "binding": {
-                "folder": binding.folder,
-                "root": binding.root,
-                "flavor": binding.flavor,
-                "source": binding.source,
-                "project": binding.project,
-            },
+            "binding": binding.answer(),
         }

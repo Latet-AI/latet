@@ -47,7 +47,7 @@ from latet.leak.scan import SINCE_SLACK, Known
 from latet.leak.sources import connect_read_only
 from latet.storage.db import opens_with, sealer
 from latet.storage.exchanges import history_opened, history_sealer, history_written, read_refs, ref_parts
-from latet.storage.keys import find_root_key
+from latet.storage.keys import RootKeyError, find_root_key
 
 log = logging.getLogger(__name__)
 
@@ -179,12 +179,12 @@ class LocalKnown:
                     log.warning("Latet's history could not be read (%s): it confirms no session", type(exc).__name__)
         return self._read
 
-    def since(self, etype: str, value: str) -> datetime | None:
-        """When the vault first kept ``value``, under whatever type (``etype`` is the scan's, maybe not the vault's)."""
+    def since(self, value: str) -> datetime | None:
+        """When the vault first kept ``value``, under whatever type."""
         kept = [self._created[entity_id] for entity_id in self._ids(value)]
         return _when(min(kept)) if kept else None
 
-    def masked_in(self, etype: str, value: str) -> dict[str, datetime]:
+    def masked_in(self, value: str) -> dict[str, datetime]:
         """The agents' session ids of the requests whose blocks the history shows ``value``'s entries masked in, each
         with the time of the first of them."""
         ids = self._ids(value)
@@ -244,10 +244,10 @@ class NothingHere:
     value, the history names no session, and Latet's date is now, past ``SINCE_SLACK``: later than every session read,
     so that a secret of a type the settings redact is in clear in each, as every other secret is."""
 
-    def since(self, etype: str, value: str) -> datetime | None:
+    def since(self, value: str) -> datetime | None:
         return None
 
-    def masked_in(self, etype: str, value: str) -> dict[str, datetime]:
+    def masked_in(self, value: str) -> dict[str, datetime]:
         return {}
 
     def latet_since(self) -> datetime | None:
@@ -286,8 +286,10 @@ def answer() -> tuple[Known | None, NoAnswer | None]:
         return NothingHere(), NoAnswer(NO_VAULT)
     try:
         root_key = find_root_key(data)
-    except (OSError, ValueError) as exc:  # a key file that cannot be read, a key that is not base64
-        return None, NoAnswer(UNREADABLE_KEY, _reason(exc) if isinstance(exc, OSError) else "it is not in base64")
+    except RootKeyError as exc:  # a key kept damaged: its words say where, never the key
+        return None, NoAnswer(UNREADABLE_KEY, str(exc))
+    except OSError as exc:  # a key file that cannot be read
+        return None, NoAnswer(UNREADABLE_KEY, _reason(exc))
     if not root_key:
         return None, NoAnswer(NO_KEY)
     try:

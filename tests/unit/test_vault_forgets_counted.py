@@ -73,7 +73,7 @@ def test_every_deletion_of_vault_entries_moves_the_count_of_forgets():
         unaccounted += [f"{path.name}:{name}" for name in _unaccounted(source, path.name)]
     assert not unaccounted, f"deletes vault entries without moving the count of forgets: {unaccounted}"
     # Not vacuous: the deletions known today are found.
-    assert {"forget_entity", "forget_values"} <= set(found["vault.py"])
+    assert "_delete_entries" in found["vault.py"]
     assert "remove" in found["identities.py"]
 
 

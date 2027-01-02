@@ -6,7 +6,6 @@ when it starts a chapter). The contract: docs/dashboard-api.md, Tutorial.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 
@@ -16,6 +15,7 @@ from starlette.routing import BaseRoute, Route
 
 from latet.api.rest import API as DASHBOARD
 from latet.api.rest import Handler
+from latet.http_inputs import json_object
 from latet.integrations.notes import Note, coded, coded_message
 from latet.tutorial.agent import AGENT, UA
 from latet.tutorial.chapters import ENGLISH
@@ -44,11 +44,7 @@ async def _body(request: Request) -> dict[str, Any] | None:
         raw += chunk
         if len(raw) > _MAX_BODY:
             return None
-    try:
-        data = json.loads(raw or b"{}")
-    except ValueError:
-        return None
-    return data if isinstance(data, dict) else None
+    return json_object(raw, empty_is_object=True)
 
 
 def _lang(request: Request) -> str:
@@ -85,7 +81,10 @@ class TutorialApi:
         cid = request.path_params["id"]
         if cid not in self.session.chapters:
             return _missing(cid)
-        lang = (await _body(request) or {}).get("lang", ENGLISH)
+        data = await _body(request)
+        if data is None:
+            return _error("invalid body", 400)
+        lang = data.get("lang", ENGLISH)
         if not isinstance(lang, str):
             return _error("lang: the code of the page's language (en, it...)", 400)
         try:

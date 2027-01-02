@@ -18,14 +18,14 @@ import { api } from '../../api/client'
 import { strictField, technicalKind, unlocked, type TechnicalKind } from '../../lib/fields'
 import { CLASS_LABEL, MODULE_LABEL, VIA_LABEL } from '../../lib/labels'
 import { LEFTOVER_HELP, LEFTOVER_LABEL } from '../../lib/leftovers'
-import { useDeploymentKey, useMe } from '../../lib/me'
-import { savedChangePending } from '../../lib/refused'
+import { useDeploymentKey } from '../../lib/me'
+import { useSettingsAction } from '../../lib/useSettingsAction'
+import { vaultLink } from '../../lib/useVaultSearch'
 import { tk } from '../../i18n'
 import { ClassSwatch } from '../badges'
 import { RuleName, RuleScope } from '../RuleName'
 import { useFloatingPosition } from '../Floating'
 import { Icon } from '../Icon'
-import { useToast } from '../Toast'
 import { errorText } from '../ui'
 import { chooseValue, useWhere, WhereChoice } from '../ValueScope'
 import type { SpanInfo } from './types'
@@ -205,9 +205,8 @@ export function InspectorProvider({
   )
 }
 
-type ActionState = 'idle' | 'busy' | 'done' | 'pending'
-
-function SpanPopover({
+/** What the inspector shows of one value (exported for its test: the provider draws it over the page). */
+export function SpanPopover({
   current,
   actions,
   onClose,
@@ -220,7 +219,6 @@ function SpanPopover({
 }) {
   const { t } = useTranslation()
   const key = useDeploymentKey()
-  const toast = useToast()
   const titleId = useId()
   const { el, info, pinned } = current
   const floatingRef = useFloatingPosition<HTMLDivElement>(el, true, 'bottom', 8)
@@ -228,9 +226,8 @@ function SpanPopover({
     (info.side === 'original' || info.side === 'agent') && info.known ? info.original : null,
   )
   const [revealError, setRevealError] = useState<unknown>(null)
-  const [allowState, setAllowState] = useState<ActionState>('idle')
-  const [termState, setTermState] = useState<ActionState>('idle')
-  const { reloadConfig } = useMe()
+  const [allowState, runAllow] = useSettingsAction()
+  const [termState, runTerm] = useSettingsAction()
   // Pinned: focus moves into the popover; Escape or a click outside closes it.
   useEffect(() => {
     const floating = floatingRef.current
@@ -281,41 +278,29 @@ function SpanPopover({
 
   const { hasProject, where, setWhere, projectId } = useWhere()
 
-  const allow = async () => {
-    setAllowState('busy')
-    try {
-      // A stopped value read more than one way is allowed in every way it was read, or the check stops again on the rest.
-      const values = info.texts ?? [await resolveOriginal()]
-      for (const value of values) {
-        if (value === null) throw new Error(t('inspector.noOriginal'))
-        await chooseValue({ kind: 'allow', value }, projectId)
-      }
-      setAllowState('done')
-      toast.show(projectId ? t('inspector.allowedInProject', { type: info.type }) : t('inspector.allowed', { type: info.type }))
-    } catch (error) {
-      // One value may have been kept before its approval refresh failed; the rest of this loop did not run.
-      const pending = savedChangePending(error)
-      setAllowState(pending ? 'pending' : 'idle')
-      if (pending) reloadConfig()
-      toast.show(errorText(t, error), 'fail')
-    }
-  }
+  const allow = () =>
+    runAllow(
+      async () => {
+        // A stopped value read more than one way is allowed in every way it was read, or the check stops again on the
+        // rest. A value kept before its approval's refresh failed ends the loop: the rest are not sent.
+        const values = info.texts ?? [await resolveOriginal()]
+        for (const value of values) {
+          if (value === null) throw new Error(t('inspector.noOriginal'))
+          await chooseValue({ kind: 'allow', value }, projectId)
+        }
+      },
+      projectId ? t('inspector.allowedInProject', { type: info.type }) : t('inspector.allowed', { type: info.type }),
+    )
 
-  const alwaysMask = async () => {
-    setTermState('busy')
-    try {
-      const value = await resolveOriginal()
-      if (value === null) throw new Error(t('inspector.noOriginal'))
-      await chooseValue({ kind: 'mask', value, type: info.type }, projectId)
-      setTermState('done')
-      toast.show(projectId ? t('inspector.termAddedInProject', { type: info.type }) : t('inspector.termAdded', { type: info.type }))
-    } catch (error) {
-      const pending = savedChangePending(error)
-      setTermState(pending ? 'pending' : 'idle')
-      if (pending) reloadConfig()
-      toast.show(errorText(t, error), 'fail')
-    }
-  }
+  const alwaysMask = () =>
+    runTerm(
+      async () => {
+        const value = await resolveOriginal()
+        if (value === null) throw new Error(t('inspector.noOriginal'))
+        await chooseValue({ kind: 'mask', value, type: info.type }, projectId)
+      },
+      projectId ? t('inspector.termAddedInProject', { type: info.type }) : t('inspector.termAdded', { type: info.type }),
+    )
 
   const canResolve = info.known && (info.original !== null || info.entity !== null)
   const realSide = info.side === 'original' || info.side === 'agent'
@@ -444,7 +429,7 @@ function SpanPopover({
             <dt className="text-ink-3">{t('inspector.entity')}</dt>
             <dd className="mono min-w-0 break-all text-ink-2">
               {info.entity ? (
-                <Link to={`/vault?q=${encodeURIComponent(info.sent)}`} className="link">
+                <Link {...vaultLink(info.sent)} className="link">
                   {info.entity}
                 </Link>
               ) : (
@@ -510,27 +495,16 @@ const TECHNICAL_HINT: Record<TechnicalKind, string> = {
 /** A value masked by strict data mode: keep its field in clear, in the exchange's project or everywhere. */
 function KeepField({ field, projectId }: { field: string; projectId: string | null }) {
   const { t } = useTranslation()
-  const toast = useToast()
-  const { reloadConfig } = useMe()
-  const [state, setState] = useState<ActionState>('idle')
+  const [state, run] = useSettingsAction()
   const kind = technicalKind(field)
-  const keep = async () => {
-    setState('busy')
-    try {
-      if (projectId) {
-        await api.changePersonal(projectId, (personal) => ({ ...personal, fields: unlocked(personal.fields ?? [], field) }))
-      } else {
-        await api.changeConfig((config) => ({ fields: unlocked(config.fields ?? [], field) }))
-      }
-      setState('done')
-      toast.show(projectId ? t('inspector.keptInProject', { field }) : t('inspector.kept', { field }))
-    } catch (error) {
-      const pending = savedChangePending(error)
-      setState(pending ? 'pending' : 'idle')
-      if (pending) reloadConfig()
-      toast.show(errorText(t, error), 'fail')
-    }
-  }
+  const keep = () =>
+    run(
+      () =>
+        projectId
+          ? api.changePersonal(projectId, (personal) => ({ ...personal, fields: unlocked(personal.fields ?? [], field) }))
+          : api.changeConfig((config) => ({ fields: unlocked(config.fields ?? [], field) })),
+      projectId ? t('inspector.keptInProject', { field }) : t('inspector.kept', { field }),
+    )
   return (
     <div className="border-t border-line px-3 py-2">
       {kind && <p className="mb-1.5 text-micro text-ink-3">{t(TECHNICAL_HINT[kind])}</p>}

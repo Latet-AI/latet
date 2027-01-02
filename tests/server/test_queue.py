@@ -44,6 +44,7 @@ from latet.state import ApprovalsBackend, IdentityRef, local_backends
 
 from ..conftest import ROOT_KEY
 from ..unit.state.contracts import ApprovalsContract, SettingsContract, _batch, _Image
+from ..waiting import until_async
 from .conftest import deliver, dump, identity_in, valkey_dump
 
 pytestmark = pytest.mark.server
@@ -387,6 +388,7 @@ async def test_a_request_opening_large_batches_leaves_the_loop_to_the_others_and
     assert len(told) == 3 and b.get(heavy.id) is None and b.get(one_too_many.id) is None
 
 
+@pytest.mark.timing
 async def test_what_a_dashboard_asks_of_the_whole_queue_is_read_off_the_loop(db, queues, monkeypatch):
     """What a dashboard asks of the queue as a whole, what waits, its feed's first snapshot and approving every batch,
     opened each batch's record on the event loop: up to the identity's 64 MiB at each ask. Each is read in the queue's
@@ -559,6 +561,21 @@ async def test_a_batch_whose_texts_alone_pass_the_limit_is_refused_before_its_re
     assert sealed == []
 
 
+def _handed_to_the_thread(monkeypatch) -> list[object]:
+    """Whose work the queues' one thread is handed (the owner of each piece, a bound method), noted as it is handed
+    there. That thread is private (``queue._STORING``), and work that waits for it shows nowhere else."""
+    storing = queue_module._STORING
+    submit, handed = storing.submit, []
+
+    def noted(work, /, *args, **kwargs):
+        future = submit(work, *args, **kwargs)
+        handed.append(getattr(work, "__self__", None))
+        return future
+
+    monkeypatch.setattr(storing, "submit", noted)
+    return handed
+
+
 async def test_one_identitys_burst_of_batches_delays_another_identitys_by_one_of_them_at_most(
     db, queues, buses, monkeypatch
 ):
@@ -576,6 +593,7 @@ async def test_one_identitys_burst_of_batches_delays_another_identitys_by_one_of
         return sealed(batch)
 
     monkeypatch.setattr(emily, "_sealed_records", first_held)
+    handed = _handed_to_the_thread(monkeypatch)
     kept = []
 
     async def stored(queue, batch, whose):
@@ -584,9 +602,10 @@ async def test_one_identitys_burst_of_batches_delays_another_identitys_by_one_of
 
     try:
         burst = asyncio.gather(*(stored(emily, _batch(), f"Emily's {n + 1}") for n in range(4)))
-        await _until(started.is_set)
+        await until_async(started.is_set, seconds=5.0)
         asked = asyncio.ensure_future(stored(daniel, _batch(), "Daniel's"))
-        await asyncio.sleep(0.1)  # Daniel's batch has asked for the thread
+        await until_async(lambda: daniel in handed, seconds=5.0)  # Daniel's batch has asked for the thread
+        assert kept == []  # while Emily's first holds it
         go.set()
         await asyncio.gather(burst, asked)
     finally:
@@ -616,6 +635,7 @@ async def test_what_one_dashboard_reads_at_once_delays_another_identitys_batch_b
         return get(batch_id)
 
     monkeypatch.setattr(emily, "get", first_held)
+    handed = _handed_to_the_thread(monkeypatch)
     done = []
 
     async def read(n, reading):
@@ -629,9 +649,10 @@ async def test_what_one_dashboard_reads_at_once_delays_another_identitys_batch_b
     try:
         kinds = (lambda: emily.fetch(batch.id), emily.listed, lambda: emily.fetch_image(batch.id, 0, sent=True))
         reads = asyncio.gather(*(read(n, kinds[n % 3]()) for n in range(6)))
-        await _until(started.is_set)
+        await until_async(started.is_set, seconds=5.0)
         asked = asyncio.ensure_future(stored())
-        await asyncio.sleep(0.1)  # Daniel's batch has asked for the thread
+        await until_async(lambda: daniel in handed, seconds=5.0)  # Daniel's batch has asked for the thread
+        assert done == []  # while Emily's first read holds it
         go.set()
         await asyncio.gather(reads, asked)
     finally:
@@ -752,13 +773,6 @@ def queues(db, buses):
     yield made
     for queue in made:
         queue.close()
-
-
-async def _until(check, seconds: float = 5.0) -> None:
-    deadline = time.monotonic() + seconds
-    while not check():
-        assert time.monotonic() < deadline, "not in time"
-        await asyncio.sleep(0.02)
 
 
 def _write(db, query, *args):
@@ -933,7 +947,9 @@ async def test_closing_ends_every_wait_here_at_once_and_asks_valkey_nothing(db, 
     await a.store(batch)
     decided = asyncio.ensure_future(a.decision(batch, None))
     polled = asyncio.ensure_future(a.answer(batch.id, 30))
-    await _until(lambda: batch.id in a._answers)  # the poll waits: it made its future, then it awaits it
+    await until_async(
+        lambda: batch.id in a._answers, seconds=5.0
+    )  # the poll waits: it made its future, then it awaits it
     bus, client = a.bus, a.bus.client
     monkeypatch.setattr(bus, "client", _NoValkey())
     a.close()  # Valkey may be what does not answer
@@ -978,6 +994,7 @@ async def test_the_keeper_and_a_wake_up_go_on_when_valkey_fails_them(db, queues,
     assert "ConnectionError" in line and EMILY in line and "valkey.internal" not in line
 
 
+@pytest.mark.timing
 async def test_a_claim_renewed_by_hand_ends_the_wait_not_approved_and_a_real_claim_is_still_delivered(
     db, queues, monkeypatch
 ):
@@ -1004,7 +1021,7 @@ async def test_a_claim_renewed_by_hand_ends_the_wait_not_approved_and_a_real_cla
 
     async def rounds(batch_id: str, more: int = 2) -> None:
         wanted = reads.get(batch_id, 0) + more
-        await _until(lambda: reads.get(batch_id, 0) >= wanted)
+        await until_async(lambda: reads.get(batch_id, 0) >= wanted, seconds=5.0)
 
     def step(place: str) -> None:  # Valkey's clock stepped 3 s forward: a claim's life shortened, never ended here
         b.bus.client.pexpire(place, max(1, b.bus.client.pttl(place) - 3_000))
@@ -1085,7 +1102,7 @@ async def test_a_batch_heavier_than_the_limit_is_refused_and_nothing_of_it_is_ke
                 await approvals.open(refused)
             assert advice in str(raised.value) and " off" not in str(raised.value)  # never: turn the reviewer off
         await approvals.open(light)
-        await _until(lambda: heard)
+        await until_async(lambda: heard, seconds=5.0)
         await asyncio.sleep(0.1)
     assert len(heard) == 1 and "feed" in heard[0]  # the pending event of the light one alone
     assert [x.id for x in b.waiting()] == [light.id]

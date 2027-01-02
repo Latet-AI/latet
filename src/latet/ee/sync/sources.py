@@ -109,12 +109,9 @@ class _Pinned(httpx.BaseTransport):
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         try:
-            url, host, extensions = asyncio.run(egress.pin(str(request.url), holder=self._holder, inside=self._inside))
-        except egress.EgressRefused:  # its words name the host: the status shows a reason to whoever reads it (B-M4)
+            asyncio.run(egress.pin_request(request, holder=self._holder, inside=self._inside))
+        except egress.EgressRefused:  # its words name the host: the status shows a reason to whoever reads it
             raise SourceError("unreachable", "the server does not connect to this source's address") from None
-        request.url = httpx.URL(url)
-        request.headers["host"] = host
-        request.extensions = {**request.extensions, **extensions}
         return self._sent.handle_request(request)
 
     def cut(self) -> None:
@@ -217,7 +214,7 @@ def _filled(text: str, secret: str | None, source: str, *, address: bool = False
     if secret is None:
         raise no_secret(source)
     filled = text.replace("{secret}", quote(secret, safe=_KEPT_IN_ADDRESS) if address else secret)
-    if not address and not all(32 <= ord(c) <= 126 for c in filled):
+    if not address and not egress.visible_ascii(filled):
         raise SourceError(
             "no-secret", f"its secret cannot go in a header: set it again (`latet server terms secret {source}`)"
         )

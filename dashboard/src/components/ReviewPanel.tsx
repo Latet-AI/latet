@@ -1,21 +1,19 @@
 // An exchange's blocks as the local reviewer read them: what it masked, what it only suggested.
 
-import { useContext, useMemo, useState } from 'react'
+import { useContext, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../api/client'
 import type { Slot } from '../api/types'
 import { KIND_LABEL } from '../lib/labels'
-import { useDeploymentKey, useMe } from '../lib/me'
-import { savedChangePending } from '../lib/refused'
+import { useDeploymentKey } from '../lib/me'
 import { CATEGORY_TYPE, reviewsOf, type ShownFinding } from '../lib/reviewer'
 import { useAsync } from '../lib/useAsync'
+import { useSettingsAction } from '../lib/useSettingsAction'
 import { tk } from '../i18n'
 import { DocsSectionLink } from './DocsLinks'
 import { Icon } from './Icon'
 import { RuleScope } from './RuleName'
 import { CATEGORY_LABEL } from './ReviewerEditor'
-import { useToast } from './Toast'
-import { errorText } from './ui'
 import { chooseValue, useWhere, WhereChoice } from './ValueScope'
 
 const READ_WHEN = { inline: tk('reviewer.panel.inline'), background: tk('reviewer.panel.background') }
@@ -106,27 +104,19 @@ export function ReviewPanel({ session, slots, only }: { session: string; slots: 
   )
 }
 
-type Action = 'idle' | 'busy' | 'done' | 'pending'
-
 function FindingRow({ finding, projectId }: { finding: ShownFinding; projectId: string | null }) {
   const { t } = useTranslation()
-  const toast = useToast()
-  const { reloadConfig } = useMe()
-  const [state, setState] = useState<Action>('idle')
+  const [state, run] = useSettingsAction()
   const act = async (what: 'mask' | 'allow') => {
-    if (!finding.text) return
-    setState('busy')
-    try {
-      const value = finding.text
-      await chooseValue(what === 'mask' ? { kind: 'mask', value, type: CATEGORY_TYPE[finding.category] } : { kind: 'allow', value }, projectId)
-      setState('done')
-      if (what === 'mask') toast.show(projectId ? t('reviewer.panel.termAddedInProject') : t('reviewer.panel.termAdded'))
-      else toast.show(projectId ? t('reviewer.panel.allowedInProject') : t('reviewer.panel.allowed'))
-    } catch (error) {
-      const pending = savedChangePending(error)
-      setState(pending ? 'pending' : 'idle')
-      if (pending) reloadConfig()
-      toast.show(errorText(t, error), 'fail')
+    const value = finding.text
+    if (!value) return
+    if (what === 'mask') {
+      const type = CATEGORY_TYPE[finding.category]
+      const done = projectId ? t('reviewer.panel.termAddedInProject') : t('reviewer.panel.termAdded')
+      await run(() => chooseValue({ kind: 'mask', value, type }, projectId), done)
+    } else {
+      const done = projectId ? t('reviewer.panel.allowedInProject') : t('reviewer.panel.allowed')
+      await run(() => chooseValue({ kind: 'allow', value }, projectId), done)
     }
   }
   return (

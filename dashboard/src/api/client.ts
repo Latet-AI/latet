@@ -9,6 +9,7 @@ import type {
   ColumnOpinions,
   ConfigUpdate,
   ConfigView,
+  CopiesLeft,
   ExchangeDetail,
   ExchangeQuery,
   ExchangeSummary,
@@ -370,7 +371,8 @@ export function query(params: Record<string, string | number | undefined>): stri
 export const asset = (path: string) => transport.assetUrl?.(path) ?? apiUrl(path)
 const chapterPath = (id: string, tail = '') => `/tutorial/chapters/${encodeURIComponent(id)}${tail}`
 export const get = <T>(path: string, signal?: AbortSignal) => transport.request('GET', path, undefined, signal) as Promise<T>
-export const send = <T>(method: Method, path: string, body?: unknown) => transport.request(method, path, body) as Promise<T>
+export const send = <T>(method: Method, path: string, body?: unknown, signal?: AbortSignal) =>
+  transport.request(method, path, body, signal) as Promise<T>
 
 type Saved = { ok: true; rules_version: number | string }
 const projectPath = (id: string, tail = '') => `/projects/${encodeURIComponent(id)}${tail}`
@@ -422,14 +424,12 @@ export const api = {
   /** Clears the recorded history (the vault is kept). */
   clearHistory: () => send<{ ok: true }>('DELETE', '/exchanges'),
   sessions: (limit = 50, signal?: AbortSignal) => get<{ items: Session[] }>(`/sessions${query({ limit })}`, signal),
-  vault: (query: VaultQuery, signal?: AbortSignal) => {
-    const params = new URLSearchParams({ q: query.q ?? '', type: query.type ?? '', class: query.class ?? '' })
-    if (query.page) params.set('page', String(query.page))
-    if (query.perPage) params.set('per_page', String(query.perPage))
-    return get<VaultPage>(`/vault?${params}`, signal)
-  },
+  /** A page of the vault. Its search finds real values: it goes in a body, never in an address, which a proxy logs. */
+  vault: ({ perPage, ...asked }: VaultQuery, signal?: AbortSignal) =>
+    send<VaultPage>('POST', '/vault/search', { ...asked, per_page: perPage }, signal),
   reveal: (id: string) => send<Revealed>('POST', `/vault/${encodeURIComponent(id)}/reveal`),
-  forget: (id: string) => send<{ ok: true }>('DELETE', `/vault/${encodeURIComponent(id)}`),
+  /** `copies`: there only while a copy of the vault `latet upgrade` made may still hold the value. */
+  forget: (id: string) => send<{ ok: true; copies?: CopiesLeft }>('DELETE', `/vault/${encodeURIComponent(id)}`),
   config: (signal?: AbortSignal) => get<ConfigView>('/config', signal),
   /** Saves `config` over the settings read with `etag` (`ConfigView.etag`). */
   saveConfig,
@@ -529,16 +529,11 @@ export const api = {
   revokeApprovedPart: (id: string) => send<{ ok: true }>('DELETE', `/approved-parts/${encodeURIComponent(id)}`),
   /** One you approved, for 90 days from now. */
   renewApprovedPart: (id: string) => send<{ ok: true; ends: string }>('POST', `/approved-parts/${encodeURIComponent(id)}/renew`),
-  /** The batches waiting for your approval (works with the history off). */
-  approvals: (signal?: AbortSignal) => get<{ batches: Batch[]; viewers: number }>('/approvals', signal),
   /** Approve a batch (with the values you masked in it) or stop it: 409 when it no longer waits, 422 for a mask refused. */
   decide: (id: string, decision: ApprovalDecision) => send<{ ok: true }>('POST', `/approvals/${encodeURIComponent(id)}`, decision),
-  /** Every batch waiting, as Latet masked it. */
-  /** Every batch waiting, or with `project` only that project's (null: those of no project). */
-  approveAll: (project?: string | null) =>
-    send<{ approved: number }>('POST', '/approvals/approve-all', project === undefined ? undefined : { project }),
-  /** The change to your settings waiting for your approval (at most one). */
-  changes: (signal?: AbortSignal) => get<{ changes: SettingsChange[] }>('/changes', signal),
+  /** The batches named that still wait for you, the ones its dialog counted; with `project` only that project's (null: of no project). */
+  approveAll: (ids: readonly string[], project?: string | null) =>
+    send<{ approved: number }>('POST', '/approvals/approve-all', project === undefined ? { ids } : { project, ids }),
   /** Approve it (it applies) or undo it (config.yaml goes back): 409 when it no longer waits or your settings changed since. */
   decideChange: (id: string, action: 'approve' | 'reject') =>
     send<{ ok: true; state: ChangeState }>('POST', `/changes/${encodeURIComponent(id)}`, { action }),

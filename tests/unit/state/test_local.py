@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from latet.engine.pipeline import Session
+from latet.engine.session import Session
 from latet.gateway.approvals import Decision
 from latet.gateway.aws import AwsError
 from latet.gateway.recorder import Broadcaster
@@ -329,6 +329,26 @@ class TestLocalSignIns(SignInsContract):
         )
         assert (sign_ins.subject_of(third), sign_ins.subject_of(fourth)) == ("u_emilycarte", "")
 
+    def test_a_sign_out_as_a_request_presents_the_session_is_not_undone(self):
+        """A request's use of a session moves its end while a sign-out, in another thread, ends it: the session stays
+        ended. The sign-out runs as the request reckons the session's new end from the clock's time."""
+        signed_out = threading.Event()
+        sign_out = threading.Thread(target=lambda: (sign_ins.end(sid), signed_out.set()))
+
+        class Now(float):
+            def __add__(self, seconds):
+                sign_out.start()
+                signed_out.wait(0.5)  # done at once, unless the request holds the sign-ins meanwhile
+                return float(self) + seconds
+
+        clock = Clock()
+        times = iter([clock.now, Now(clock.now)])  # the sign-in's, then the request's
+        sign_ins = LocalSignIns(lambda: next(times, clock.now))
+        sid = sign_ins.open("")
+        assert sign_ins.subject_of(sid) == ""
+        sign_out.join()
+        assert sign_ins.subject_of(sid) is None
+
 
 class TestLocalSettings(SettingsContract):
     @pytest.fixture
@@ -499,7 +519,7 @@ def test_a_journal_that_cannot_be_written_into_the_file_never_fails_what_was_del
             store.forget_entity(gone.id)
             assert history.prune() == 1
             history.clear()
-        assert not store.holds(gone.id) and history.list(limit=10)[0] == []
+        assert store.load_entity(gone.id) is None and history.list(limit=10)[0] == []
         assert store.copies.asked == [("forget", [gone.id])]
         assert history.copies.asked == [("prune", 14), ("clear",)]
         said = [r.getMessage() for r in caplog.records if "journal" in r.getMessage()]
@@ -530,7 +550,7 @@ def test_a_forget_waits_a_moment_at_most_for_another_program_reading_the_vault(t
         reader.execute("SELECT count(*) FROM entities").fetchone()  # a read under way
         started = time.monotonic()
         store.forget_entity(gone.id)
-        assert time.monotonic() - started < 2 and not store.holds(gone.id)
+        assert time.monotonic() - started < 2 and store.load_entity(gone.id) is None
         assert store._db.execute("PRAGMA busy_timeout").fetchone()[0] == 5000  # the store's own wait, as it was
         reader.execute("COMMIT")
         reader.close()
@@ -556,6 +576,29 @@ def test_forget_takes_the_value_out_of_the_reviewers_remembered_answers_too(tmp_
         store.forget_entity(gone.id)
         assert store.load_review(holding) is None and store.load_review(other) is not None
         assert bytes(sealed) not in _on_disk(path)
+    finally:
+        store.close()
+
+
+def test_an_answer_read_again_is_written_once_a_day_at_most(tmp_path):
+    """The reviewer's answers go 90 days after their text was last sent: that moment is written anew once it is a day
+    old, never at each request, which sends its whole history again."""
+    store = Store(tmp_path / "latet.db", ROOT_KEY)
+
+    def aged(seconds: float) -> float:
+        store._db.execute("UPDATE reviews SET ts = ?", (time.time() - seconds,))
+        return when()
+
+    def when() -> float:
+        return store._db.execute("SELECT ts FROM reviews").fetchone()[0]
+
+    try:
+        store.save_review(b"k" * 32, {"findings": [], "block": False})
+        hours_ago, changes = aged(23 * 3600), store._db.total_changes
+        assert store.load_review(b"k" * 32) is not None
+        assert when() == hours_ago and store._db.total_changes == changes  # nothing written
+        aged(25 * 3600)
+        assert store.load_review(b"k" * 32) is not None and time.time() - when() < 60
     finally:
         store.close()
 
@@ -625,7 +668,71 @@ def test_a_forget_deletes_the_value_and_its_answers_together_or_neither(tmp_path
         monkeypatch.setattr(db_module, "FORGET_ANSWER", "DELETE FROM no_such_table WHERE key = ?")  # fails after
         with pytest.raises(sqlite3.Error):
             store.forget_entity(entity.id)
-        assert store.holds(entity.id) and len(_answer_keys(store)) == 3
+        assert store.load_entity(entity.id) is not None and len(_answer_keys(store)) == 3
         assert not store._db.in_transaction
+    finally:
+        store.close()
+
+
+def _refusing_rollback(action: int, statement: str | None, *_: str | None) -> int:
+    """An authorizer under which a ROLLBACK fails, as one can on a damaged or unwritable file."""
+    refused = action == sqlite3.SQLITE_TRANSACTION and statement == "ROLLBACK"
+    return sqlite3.SQLITE_DENY if refused else sqlite3.SQLITE_OK
+
+
+def test_a_forget_whose_rollback_fails_raises_the_rollbacks_own_error(tmp_path, monkeypatch):
+    """A deletion that fails half way is rolled back; where that rollback fails too, the Forget raises the rollback's
+    own error, with the deletion's as its context."""
+    from latet.storage import db as db_module
+
+    store = Store(tmp_path / "latet.db", ROOT_KEY)
+    try:
+        [entity] = _answers_and_values(store, 1, 3)
+        monkeypatch.setattr(db_module, "FORGET_ANSWER", "DELETE FROM no_such_table WHERE key = ?")  # fails after
+        store._db.set_authorizer(_refusing_rollback)
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized") as failed:
+            store.forget_entity(entity.id)
+        assert "no such table" in str(failed.value.__context__)
+        store._db.set_authorizer(None)
+        store._db.execute("ROLLBACK")
+        assert store.load_entity(entity.id) is not None and len(_answer_keys(store)) == 3
+    finally:
+        store.close()
+
+
+def test_an_entry_a_damaged_file_holds_no_sealed_bytes_for_is_skipped_as_one_of_another_key(tmp_path):
+    """A damaged vault's file can hold another type where a value's sealed bytes belong: that entry is skipped and
+    counted with those another root key sealed, the others load, a remembered answer there is none, and a Forget
+    reading past it still forgets."""
+    from latet.engine.types import EntityClass
+    from latet.engine.vault import Vault
+    from latet.storage.db import opens_with, sealer
+
+    store = Store(tmp_path / "latet.db", ROOT_KEY)
+    try:
+        vault = Vault(ROOT_KEY, on_insert=store.save_entity)
+        kept = vault.intern("PERSON", EntityClass.NER, "Emily Carter")
+        damaged = vault.intern("EMAIL", EntityClass.PII, "mario.rossi@acme.it")
+        store._db.execute("UPDATE entities SET original = ? WHERE id = ?", ("not sealed", damaged.id))
+        store.save_review(b"k" * 32, {"findings": [["Emily Carter", "PERSON"]], "block": False})
+        store._db.execute("UPDATE reviews SET data = 12")
+        loaded = {entity.id for entity in store.load_entities()}
+        assert kept.id in loaded and damaged.id not in loaded and store.unreadable == 1
+        assert store.load_entity(damaged.id) is None and store.load_review(b"k" * 32) is None
+        assert not opens_with(sealer(ROOT_KEY), "not sealed")
+        store.forget_entity(kept.id)
+        assert store.load_entity(kept.id) is None
+    finally:
+        store.close()
+
+
+def test_a_remembered_answer_nested_deeper_than_json_reads_is_none(tmp_path):
+    """A remembered answer that opens but nests deeper than Python's JSON reader goes is none, as one that does not
+    open."""
+    store = Store(tmp_path / "latet.db", ROOT_KEY)
+    try:
+        store.save_review(b"k" * 32, {"findings": [], "block": False})
+        store._db.execute("UPDATE reviews SET data = ?", (store.seal("[" * 100_000 + "]" * 100_000),))
+        assert store.load_review(b"k" * 32) is None
     finally:
         store.close()

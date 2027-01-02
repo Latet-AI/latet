@@ -162,17 +162,19 @@ async def test_nonlimit_preflight_encoding_refusal_is_400_in_provider_shape():
 
 def test_envelope_categories_have_explicit_statuses_independent_of_refusal_words():
     from latet.gateway.coverage import ENVELOPE_STATUSES, EnvelopeRefused
-    from latet.gateway.mediate import VERIFY, Prepared
+    from latet.gateway.mediate import VERIFY
     from latet.gateway.outcome import decide
+    from latet.gateway.prepared import Prepared
 
     from .test_request_outcomes import _envelope
 
     assert ENVELOPE_STATUSES["coverage-limit"] == 422
     assert ENVELOPE_STATUSES["envelope-state-unavailable"] == 503
+    assert ENVELOPE_STATUSES["too-large"] == 413
     assert all(
         status == 400
         for code, status in ENVELOPE_STATUSES.items()
-        if code not in {"coverage-limit", "envelope-state-unavailable"}
+        if code not in {"coverage-limit", "envelope-state-unavailable", "too-large"}
     )
     for code, status in ENVELOPE_STATUSES.items():
         assert EnvelopeRefused(code).status == status

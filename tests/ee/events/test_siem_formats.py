@@ -34,9 +34,10 @@ from latet.ee.settings import (
 from latet.events import FIELDS, make_event
 from latet.server import egress
 
+from ...waiting import until
 from .. import addresses
 from ..editions import MemorySecrets
-from .receivers import HttpsReceiver, SyslogReceiver, certificate, trusting, until
+from .receivers import HttpsReceiver, SyslogReceiver, certificate, trusting
 
 T0 = 1_790_000_000.0  # 2026-09-21T14:13:20Z
 TOKEN = "5f0c" + "9a2e-1b7d-4c3f-8e6a-2d9b0c1e7f45"
@@ -106,7 +107,7 @@ def test_syslog_gets_rfc_5424_messages_framed_by_their_length(tls):
     )
     events = [*_events(2), make_event("stopped", clock=lambda: T0, stopped=1, reason="leak")]
     output.send(events)
-    assert until(lambda: len(receiver.messages) == 3)
+    until(lambda: len(receiver.messages) == 3)
     first, _, last = receiver.messages
     assert first.startswith("<110>1 2026-09-21T14:13:20Z latet.acme.lan latet - exchange - {")  # facility 13, info
     assert json.loads(first.split(" - ", 2)[2]) == events[0]
@@ -640,7 +641,7 @@ def test_outputs_whose_names_never_resolve_never_starve_another_output(tls, monk
     try:
         for thread in threads:
             thread.start()
-        assert until(lambda: len(asked) == egress.LOOKUPS_PER_HOLDER)
+        until(lambda: len(asked) == egress.LOOKUPS_PER_HOLDER)
         healthy = SiemOutput(name="healthy", kind="webhook", url=f"https://localhost:{receiver.port}/collect")
         make_output(healthy, None, context).send(_events(1))  # its lookups are its own: never the stuck ones' share
         assert len(receiver.received) == 1
@@ -703,7 +704,7 @@ def test_a_receiver_on_this_computer_is_reached_at_the_next_address_its_lookup_c
         if kind == "webhook":
             assert receiver.events() == events and len(receiver.received) == 1
         else:
-            assert until(lambda: len(receiver.messages) == 2)
+            until(lambda: len(receiver.messages) == 2)
             assert [json.loads(m.split(" - ", 2)[2]) for m in receiver.messages] == events
     finally:
         receiver.stop()

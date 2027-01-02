@@ -31,7 +31,8 @@ from latet.engine.verifier import Leak
 from latet.gateway import mediate, new_members, outcome, request_policy, request_transport
 from latet.gateway.app import GatewayConfig, create_app
 from latet.gateway.body_coverage import NEW_MEMBER_RULE, PROTECTED_LAUNCH
-from latet.gateway.mediate import REWRITE, VERIFY, Mediator, Prepared
+from latet.gateway.mediate import REWRITE, VERIFY, Mediator
+from latet.gateway.prepared import Prepared
 from latet.gateway.recorder import Recorder
 from latet.gateway.request_audit import RequestAudit
 from latet.gateway.request_policy import CHECK_POLICY, REFUSE_POLICY

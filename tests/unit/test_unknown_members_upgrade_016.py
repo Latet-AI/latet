@@ -11,7 +11,6 @@ import json
 import stat
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -357,7 +356,7 @@ def no_daemon(monkeypatch):
     """No daemon answers here, whatever runs on this computer's port: the doctor's line says no count of cards."""
     from latet.service import daemon
 
-    monkeypatch.setattr(daemon, "status", lambda port=None: SimpleNamespace(running=False))
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False))
 
 
 TOLD = "the default since 0.16.0"

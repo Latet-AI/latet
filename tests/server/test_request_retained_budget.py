@@ -50,7 +50,8 @@ from latet.state.protocols import VaultStore
 
 from ..conftest import ROOT_KEY
 from ..owned import owned
-from .support import DATABASE, VALKEY, listening, open_test_server, scanned_once, until
+from ..waiting import until_async
+from .support import DATABASE, VALKEY, listening, open_test_server, scanned_once
 
 if TYPE_CHECKING:
     from latet.server.app import Server
@@ -314,7 +315,7 @@ async def test_retained_growth_evicts_eligible_space_but_protects_held_owner(
             monkeypatch.setattr(type(a.parts.approvals), "holding", property(lambda self: self is a.parts.approvals))
         server.spaces._fit(keep=None)
         assert first.id in server.spaces._spaces and second.id not in server.spaces._spaces
-        await until(lambda: two.mediator.echoes.retained_bytes == 0)
+        await until_async(lambda: two.mediator.echoes.retained_bytes == 0, seconds=5.0)
         one.mediator.echoes.release(8192)
         if protected == "busy":
             a.busy -= 1

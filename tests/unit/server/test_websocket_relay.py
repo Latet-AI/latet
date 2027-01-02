@@ -7,7 +7,6 @@ import asyncio
 import contextlib
 import json
 import threading
-import time
 
 import pytest
 from starlette.websockets import WebSocket
@@ -25,6 +24,7 @@ from latet.gateway.mediate import Mediator
 from latet.gateway.routes import RouteTable, Upstream
 
 from ...conftest import ROOT_KEY
+from ...waiting import until_async
 
 # Codex's model and its session id, its thread's UUIDv7, as it sends them over a WebSocket.
 TURN = json.dumps({"type": "response.create", "model": "gpt-5.1-codex", "input": "the status page is up"})
@@ -87,18 +87,7 @@ class _Client:
         """``frame`` sent, and its answer read."""
         answered = len(self.texts())
         self.incoming.put_nowait({"type": "websocket.receive", "text": frame})
-        await _until(lambda: len(self.texts()) > answered)
-
-
-async def _until(predicate, seconds: float = 5) -> None:
-    # By the clock, not by a count of naps: on Windows with Python 3.12 the event loop's clock moves in steps of
-    # 15.6 ms, and a nap of 10 ms ends at once while the loop is busy (a thousand of them took 25 ms on 0.19.1's
-    # public CI).
-    deadline = time.monotonic() + seconds
-    while not predicate():
-        if time.monotonic() > deadline:
-            raise AssertionError("not in time")
-        await asyncio.sleep(0.01)
+        await until_async(lambda: len(self.texts()) > answered, seconds=5)
 
 
 def _mediator() -> Mediator:
@@ -235,7 +224,7 @@ async def test_a_turn_that_gives_a_key_twice_reaches_the_provider_written_anew_w
     task = asyncio.create_task(ws.relay(client.socket, _routes(upstream), Capture(None), mediator))
     try:
         await client.turn(frame)
-        await _until(lambda: len(upstream.got) == 1)
+        await until_async(lambda: len(upstream.got) == 1, seconds=5)
     finally:
         client.incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
         with contextlib.suppress(asyncio.CancelledError):

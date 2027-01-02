@@ -3,7 +3,9 @@ messages, the event log, the sources and their secrets. One MemoryLocks is share
 
 from latet.ee.settings import TermSyncSettings
 from latet.ee.sync.service import TermSync
-from latet.ee.sync.store import MemoryTermStore, term_id
+from latet.ee.sync.store import term_id
+
+from ..memory_stores import MemoryTermStore
 
 START = 1_800_000_000.0
 

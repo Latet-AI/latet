@@ -16,6 +16,434 @@ Cosa arriva dopo è nella [roadmap](../roadmap/): un rifiuto esplicito dalla mod
 strumenti MCP mascherati prima che Claude Code li legga, un installer firmato per Windows, i tuoi
 modelli dei nomi, altri agenti, e la documentazione in altre lingue.
 
+## 0.20.0 (2027-01-02)
+
+Latet 0.20.0 porta ciò che ha trovato una revisione completa del suo codice. Il testo non esce più
+in chiaro quando il rilevatore di dati personali fallisce o una riga ha un commento
+`gitleaks:allow`; Latet non crea mai una nuova chiave radice sopra una cassaforte che non riesce ad
+aprire, e dice che cosa fare; i file di impostazioni vengono scritti per intero o per niente, e un
+annullamento o un ripristino interrotto rimette i tuoi file com'erano; i comandi lanciati con `sudo`
+non lasciano più file di root nella tua cartella home; e un server Latet libera il posto di ogni
+agente che è terminato. Quando Latet non parte, ora dice perché.
+
+- **Se il rilevatore dei dati personali fallisce, la richiesta si ferma.** Un errore in una delle
+  sue ricerche lasciava passare il testo come se non contenesse dati personali: ogni indirizzo
+  e-mail, numero di telefono, IBAN e numero di carta che conteneva usciva in chiaro, e il controllo
+  finale li lasciava passare. Ora Latet ferma la richiesta, come già faceva quando falliva un
+  qualsiasi altro rilevatore.
+- **Un commento `gitleaks:allow` non lascia più uscire in chiaro le chiavi della sua riga.** Il
+  commento dice alla scansione di un repository di saltare una chiave messa nel commit di proposito,
+  e Latet lo rispettava a sua volta: bastava un commento così in un file letto da un agente, o
+  nell'output di un comando, per mandare in chiaro al provider una chiave GitHub, AWS o Stripe sulla
+  stessa riga. Ora Latet maschera quelle chiavi come tutte le altre.
+- **La modalità dati rigorosa maschera riga per riga un testo di più di 2.000.000 di caratteri.**
+  L'output di uno strumento o un valore JSON così lungo non viene letto per le sue strutture, e la
+  modalità dati rigorosa non vi mascherava nulla: una grande esportazione usciva con ogni nome,
+  indirizzo e stipendio in chiaro. Ora ognuna delle sue righe viene mascherata per intero, come già
+  avveniva per un file nominato da una regola ([dati di
+  produzione](../concepts/production-data/#le-strutture-che-latet-legge)).
+- **Un testo controllato o mascherato mentre cambiano le tue impostazioni viene controllato e
+  mascherato di nuovo con quelle nuove.** Quando una modifica delle tue impostazioni (un termine o
+  una regola di campo che aggiungi, per esempio) entrava in vigore mentre si controllava una
+  richiesta, ciò che quel controllo aveva trovato pulito con le vecchie regole veniva ricordato come
+  pulito anche con le nuove, e lo stesso testo non veniva controllato di nuovo: in Claude Code, dove
+  è il controllo finale a leggere ogni richiesta prima che parta, un valore che le nuove regole
+  fermano poteva uscire in chiaro. Un testo mascherato in quel momento con le vecchie regole poteva
+  anche essere riusato con le nuove, lasciando in chiaro ciò che queste mascherano. Ora ciò che un
+  controllo o un mascheramento trova viene conservato con le regole con cui è stato fatto. Una
+  richiesta preparata di nuovo per questo motivo non viene più rifiutata per ciò che rimanda degli
+  elementi del provider (le firme del ragionamento o il ragionamento cifrato, per esempio): la sua
+  prima preparazione continuava a occupare parte dello spazio che Latet riserva al registro di
+  questi elementi mentre la seconda ne occupava altrettanto, e con quello spazio quasi pieno la
+  richiesta veniva rifiutata e non partiva mai.
+- **OpenCode resta com'è quando uno dei suoi provider ha già un indirizzo proprio.** Un `baseURL`
+  per Anthropic, OpenAI o OpenRouter nell'`opencode.json` di OpenCode, come quello del gateway della
+  tua azienda, veniva sovrascritto con quello di Latet: le richieste di OpenCode passavano allora da
+  Latet direttamente al provider, scavalcando il gateway, con la chiave del gateway. Come per Codex
+  con un indirizzo davanti a cui Latet non può mettersi, `latet agents apply opencode`,
+  `latet global-install` e `latet upgrade` ora lasciano OpenCode com'è e indicano l'indirizzo, e
+  OpenCode continua a mandare lì le sue richieste, non attraverso Latet. Per farlo passare da Latet,
+  togli quel `baseURL`. Anche quando il file di OpenCode contiene un errore che impedisce a Latet di
+  leggerlo, per esempio lasciato da una modifica a mano, OpenCode resta com'è, e gli stessi comandi
+  dicono di correggere il file. Latet legge inoltre il file di OpenCode esattamente come lo legge
+  OpenCode: una virgola seguita da `]` o `}` dentro un valore di testo (`"a, ]b"`) veniva tolta, e
+  da quella lettura dipende se al file si può affidare la chiave di avvio di `latet opencode`.
+  Annullare Latet in OpenCode non toglie più un `baseURL` che hai impostato dopo averlo applicato.
+  Se una versione precedente ha sovrascritto il tuo indirizzo, `latet agents revert opencode` lo
+  rimette se da allora non hai modificato il file di OpenCode; altrimenti rimettilo a mano
+  ([OpenCode](../agents/opencode/)).
+- **Un'immagine della cronologia si apre senza che nulla al suo interno venga eseguito.** Con
+  `history: full`, un'immagine inviata da un agente e registrata come SVG si apriva come una pagina
+  della dashboard stessa: uno script al suo interno poteva chiamare l'API della dashboard con la tua
+  sessione. Ora queste immagini vengono servite con il tipo reale dei loro byte (PNG, JPEG, WebP o
+  GIF), mai con quello dichiarato dalla loro richiesta, e con una policy che non lascia eseguire
+  nulla al loro interno, come già avveniva per un'immagine in attesa nel Revisore Live; tutto il
+  resto viene offerto come file da salvare.
+- **Una richiesta alla dashboard che Latet non riesce a leggere viene rifiutata, mai letta come
+  vuota.** Una richiesta il cui corpo non era un oggetto JSON, era troncato o superava 8 MB veniva
+  letta come vuota: approvare tutti i testi in attesa di un progetto, con un corpo troncato,
+  approvava ogni testo in attesa nel Revisore Live, di tutti i progetti, come fa di proposito una
+  richiesta vuota. Ora una richiesta così viene rifiutata, e non cambia nulla.
+- **Un valore trovato da Latet non viene mai scritto in una riga di log o in un traceback.** Una
+  riga di log, il messaggio di un errore o un traceback che citava uno dei valori trovati o
+  mascherati da Latet poteva mostrare il valore stesso. Ora ne mostra il tipo e il valore fittizio,
+  mai il valore.
+- **Una richiesta più grande di quanto Latet legge viene rifiutata per la sua dimensione, anche
+  quando è il mascheramento a ingrandirla.** Su un WebSocket, come quello su cui parla Codex con
+  l'accesso ChatGPT, un turno più grande di quanto Latet legge (32 MiB per impostazione predefinita,
+  il `max_request_mb` di un server) veniva rifiutato come un frame di testo che non è JSON, e uno
+  ingrandito dai suoi valori fittizi chiudeva la connessione. Su HTTP come su un WebSocket, una
+  richiesta ingrandita dalle maschere del revisore locale o dalle tue nel Revisore Live finiva in un
+  errore del server, o chiudeva il WebSocket. Ora ognuna viene rifiutata indicando la dimensione che
+  non può superare, senza inviare nulla, come già avveniva per una richiesta arrivata troppo grande
+  su HTTP.
+- **Un doppio clic in Approvazioni aziendali non decide più l'elemento successivo senza che sia
+  letto, con Latet Enterprise.** Quando una modifica alle impostazioni o un testo del Revisore Live
+  usciva dall'elenco una volta deciso, il successivo saliva sotto il puntatore, e il secondo clic di
+  un doppio clic lo approvava senza che fosse letto; lo stesso accadeva quando una modifica che
+  usciva dall'elenco sopra un testo aperto portava il suo *Approva* sotto il puntatore. Una
+  decisione in **Approvazioni aziendali**, su una modifica, un testo o una scheda di *Novità nelle
+  richieste*, ora conta solo dopo che l'intero elenco, e il testo aperto, sono rimasti visibili così
+  come sono per 400 ms, come già in **Approvazioni**.
+- **Le impostazioni di Latet e quelle dei tuoi agenti vengono scritte per intero o per niente.** Un
+  calo di corrente o una schermata blu subito dopo che Latet aveva scritto `config.yaml` o
+  `config.reviewed.json` poteva lasciare il file vuoto o pieno di zeri: ora ognuno è sul disco prima
+  di prendere il suo nome. Il `config.toml` di Codex, l'`opencode.json` di OpenCode e il
+  `settings.json` di Claude Code venivano riscritti sul posto quando Latet veniva applicato,
+  annullato o scollegato (`latet disconnect`), e un disco pieno o un crash poteva lasciarne uno
+  scritto a metà, che né l'agente né l'annullamento successivo riuscivano a leggere. Ora anche loro
+  vengono scritti per intero, ognuno con i suoi permessi, e un link a uno di essi, come quelli che
+  creano i gestori di dotfile, resta un link. Ora vengono scritti per intero anche la chiave radice
+  in `root.key`, la chiave del revisore locale e il token del bridge del plugin di Claude Code,
+  leggibili solo da te prima che la chiave ci sia dentro: un crash tra la creazione del file e la
+  sua scrittura lasciava un token del bridge vuoto, che spegneva per sempre il bridge del plugin, e
+  la chiave restava in un file con i permessi di ogni file nuovo finché Latet non lo rendeva privato
+  un attimo dopo, o per sempre dove il file system non lo permette. Un token del bridge vuoto ora
+  viene creato di nuovo.
+- **I Latet che partono per la prima volta nello stesso momento usano le stesse chiavi.** Il daemon
+  all'accesso, il wrapper di un agente e un plugin possono partire insieme, e ognuno creava un token
+  del bridge e una chiave radice propri (in `root.key` o nel portachiavi del sistema). Il daemon
+  poteva allora rifiutare `latet stop` e il plugin di Claude Code finché non lo riavviavi, o
+  sigillare la cassaforte con una chiave che all'avvio successivo non trovava più. Ora usano tutti
+  quelli del primo, anche su un disco di rete che non accetta lock. `latet server init` fa lo stesso
+  con il file della chiave principale.
+- **Un'applicazione interrotta si può annullare.** `latet agents apply` registrava come annullare un
+  file solo dopo averlo scritto: fermato da un file che non poteva scrivere o da un disco pieno, non
+  lasciava alcuna registrazione, e l'indirizzo di Latet poteva restare per sempre nelle impostazioni
+  di un agente (il `config.toml` di Codex, per esempio), letto dall'applicazione successiva come
+  tuo. Ora l'annullamento di ogni file viene registrato prima di scrivere il file, e quello di
+  Claude Code prima di installare il suo plugin; `latet agents apply` indica allora il file che non
+  ha potuto scrivere, con una frase invece che con un traceback, e dice che `latet agents revert`
+  annulla ciò che ha cambiato.
+- **Il ripristino di un agente dice che cosa non ha potuto ripristinare, e prosegue con il resto.**
+  `latet agents revert` e `latet global-uninstall` si fermavano al primo file di impostazioni che non
+  potevano leggere, e dicevano `not applied` di un agente le cui impostazioni portavano ancora a Latet
+  senza che Latet ne avesse traccia. Ora ripristinano tutti gli altri agenti, nominano il file, dicono
+  come finire ed escono con 1, e anche `latet disconnect` dà il motivo. E un agente che un
+  aggiornamento non riesce ad applicare di nuovo continua a passare da Latet: alcuni finivano per
+  andare direttamente al loro provider.
+- **`latet upgrade` aspetta che il daemon termini prima di installare.** Proseguiva appena la porta
+  del daemon si chiudeva, mentre il daemon stava ancora chiudendo la cassaforte e la cronologia: su
+  Windows, sostituire i file di un Latet ancora in esecuzione poteva lasciare l'installazione
+  rimossa a metà. Ora aspetta che il processo del daemon termini, come già faceva `latet restore`, e
+  solo allora copia la cassaforte, la cronologia e le impostazioni; se non termina non copia nulla,
+  non installa nulla e dice di riprovare. Un aggiornamento che si interrompe dopo aver fermato il
+  daemon, con Ctrl+C o per un errore durante la copia, avvia di nuovo il daemon, e lo dice quando
+  non riparte: il daemon poteva restare fermo senza che nulla lo dicesse, e le richieste degli
+  agenti fallivano fino a `latet start`.
+- **Un Latet occupato non viene più preso per un altro programma, né per uno non in esecuzione.**
+  Quando Latet non rispondeva per qualche secondo, `latet global-install` spostava i tuoi agenti su
+  una seconda porta, dove partiva un secondo Latet sugli stessi dati, e `latet upgrade` e `latet
+  restore` sostituivano file che aveva aperti. Ora ciascuno dice che cosa lo impedisce e non cambia
+  nulla; e due Latet avviati insieme non perdono più di vista quello in esecuzione.
+- **Latet non crea più una nuova chiave radice sopra una cassaforte che non riesce ad aprire.**
+  Quando all'avvio il portachiavi del sistema non rispondeva (un portachiavi bloccato, o una
+  sessione che non ne ha uno), o aveva perso la chiave (perché era stato azzerato, per esempio),
+  Latet creava una nuova chiave radice sopra la cassaforte esistente, lasciando la cassaforte e la
+  cronologia divise tra due chiavi; e una chiave radice conservata danneggiata (in `LATET_ROOT_KEY`,
+  nel file indicato da `LATET_ROOT_KEY_FILE`, nel portachiavi o in `root.key`) veniva usata così
+  com'era, o fermava l'avvio senza dire dove fosse conservata, e un `root.key` vuoto dava una chiave
+  vuota. Ora il daemon non parte, e dice dove è conservata la chiave e che non contiene 32 byte in
+  base64, o che il portachiavi non ha risposto o non mostra alcuna chiave, e che cosa fare in quel
+  caso.
+- **Ciò che `latet restore` ripristina con `LATET_KEYRING=off` si apre quando il portachiavi torna
+  attivo.** È ciò che il comando dice di impostare dove non riesce a raggiungere il portachiavi del
+  sistema (via SSH, per esempio). Se nel portachiavi c'era ancora una chiave radice più vecchia, il
+  Latet successivo che lo raggiungeva leggeva quella, e i valori ripristinati non si aprivano. Ora
+  viene letta la chiave ripristinata in `root.key`.
+- **Una cartella dati ha una sola chiave radice, comunque venga avviato Latet.** Se un avvio
+  raggiungeva il portachiavi del sistema e un altro no (il tuo desktop e una sessione SSH,
+  `LATET_KEYRING=off` in una sola shell, o un portachiavi che non conserva nulla, impostato per un
+  altro programma in `PYTHON_KEYRING_BACKEND`), ognuno poteva creare una chiave radice propria, e ciò
+  che era cifrato con una non si apriva con l'altra. Ora il primo avvio annota nella cartella dati
+  dove è conservata la chiave, in `root.key.first`. Un Latet che non riesce a leggerla lì non ne crea
+  più un'altra: non parte, e dice cosa fare. In quel caso `latet backup --vault` non salva nulla,
+  mentre prima salvava la cassaforte con una chiave che non la apriva.
+- **`latet restore --abort` rimette i file di questo computer com'erano.** Su un computer senza
+  `config.yaml`, come dopo una nuova installazione, le impostazioni del backup restavano in vigore
+  dopo l'annullamento, e niente lo diceva: se contenevano il profilo `secrets`, i dati personali
+  arrivavano al provider. Inoltre, se un ripristino si interrompeva mentre metteva da parte la
+  cassaforte di questo computer, o si interrompeva il suo annullamento, annullarlo poteva eliminare
+  `latet.db-wal`, il file in cui SQLite tiene ciò che ha appena scritto, e con esso gli ultimi
+  valori trovati. Ora le impostazioni, la cassaforte, la cronologia e `root.key` tornano com'erano.
+- **Un valore che dimentichi non torna più da una copia in uso.** Quando *Dimentica* trovava una
+  copia fatta da `latet upgrade` e tenuta da un altro programma, e non riusciva ad annotare accanto
+  alle copie cosa farle in seguito (con il disco pieno, per esempio), la copia conservava il valore,
+  e ripristinarla con `latet upgrade --to` riportava indietro il valore; il log poteva persino dire
+  che sarebbe stato fatto la volta successiva. Ora una copia così viene cancellata, o messa da parte
+  e non più proposta dove non si può cancellare, e il log dice perché ([Sicurezza e modello delle
+  minacce](../security/#come-latet-protegge-se-stesso)).
+- **Un errore imprevisto del revisore locale conta come un server che non risponde.** Un errore che
+  nessuna revisione prevede (un server il cui elenco dei modelli non è un oggetto JSON, o un difetto
+  di Latet) chiudeva la richiesta con un errore del server; in background (`background`) lasciava il
+  testo senza risposta e il revisore si fermava fino al testo successivo, e un server locale il cui
+  numero di slot non è un numero fermava il revisore in background al primo testo, lasciando senza
+  revisione tutti i successivi. Ora una revisione così fallisce come una il cui server non risponde:
+  la richiesta segue `on_failure`, il revisore in background passa al testo successivo, e un numero
+  di slot che non riesce a leggere conta come uno.
+- **`latet stop` non termina mai un programma diverso dal daemon di Latet.** Quando ciò che
+  rispondeva sulla porta di Latet rifiutava il token di questa cartella dei dati (il Latet di
+  un'altra cartella, o un altro programma) mentre `daemon.pid` conteneva ancora il numero di un
+  vecchio processo, `latet stop` terminava a forza qualunque programma avesse ora quel numero; e uno
+  stop non riuscito cancellava `daemon.pid`, che serviva a quello successivo. Ora termina il
+  processo del daemon solo dopo che quel daemon ha accettato di fermarsi e non è uscito in tempo,
+  conserva `daemon.pid` finché qualcosa risponde sulla porta, e, come `latet connect`, dice che ciò
+  che risponde lì ha rifiutato il token di questa cartella e che non è stato fermato nulla, invece
+  di dire che Latet è ancora in esecuzione e proporre `latet stop`. Un altro programma sulla porta
+  di Latet non viene più scambiato per Latet.
+- **Il Latet di un altro account non viene più preso per il tuo.** Su un computer con più account,
+  `latet start` e `latet status` davano Latet in esecuzione anche quando il Latet sulla porta era di
+  un'altra persona, e `latet reload`, `latet stop` e altri comandi gli davano il tuo token. Ora dicono
+  che la porta è `in use by another account's Latet` e non danno il tuo token al programma di nessun
+  altro account, `latet global-install` sposta il tuo su una porta libera, e `latet stop` dice `Latet
+  stopped.` solo quando un Latet si è fermato
+  ([Risoluzione dei problemi](../troubleshooting/#la-porta-5283-è-già-in-uso)).
+- **Con il revisore locale attivo, *Dimentica* non blocca più le risposte di tutti gli agenti.** Il
+  revisore locale leggeva e scriveva le risposte che ricorda, conservate nella cassaforte, nel ciclo
+  principale del daemon: mentre *Dimentica* teneva la cassaforte, a volte per secondi, ogni risposta
+  che il daemon stava trasmettendo restava in attesa. Ora lo fa in un thread separato; su un server,
+  le sue scritture in PostgreSQL non bloccano più le richieste di tutti sull'istanza.
+- **Un agente il cui file di impostazioni contiene un errore viene mostrato come tale.** Quando il
+  file di impostazioni di Claude Code o di OpenCode conteneva un errore (una virgola finale, o un
+  `env` o un provider che non è un oggetto), `latet agents status` si fermava con un traceback,
+  **Agenti protetti** non riusciva a mostrare gli agenti, e `latet doctor` dava errore su ogni
+  agente. Ora un agente così è *Impostazioni illeggibili* nella dashboard, che dice di correggere il
+  file e non propone più `latet agents apply`, che non riuscirebbe a leggerlo neanche lui;
+  `latet agents status` lo mostra come illeggibile, e `latet doctor` dice di correggere il suo file
+  di impostazioni.
+- **Un errore in un file di impostazioni viene detto in una frase, senza citare il file.** Quando
+  `config.yaml`, un file di regole o un valore dato a `latet config set`, `latet config add` o
+  `latet server config` non era YAML valido, alcuni comandi finivano con un traceback, con il solo
+  nome di un errore o con le parole del lettore YAML, che citano la riga e possono mostrare un segreto
+  che contiene. Ora ogni comando dice che cosa non va e a quale riga, e nulla di ciò che vi è scritto.
+- **Un WebSocket che fallisce prima che il suo provider risponda compare nel log del daemon.**
+  Veniva chiuso come se il provider non fosse raggiungibile, senza una riga che dicesse perché, così
+  un difetto di Latet sembrava un provider fuori servizio. Ora il log indica l'errore per tipo, come
+  fa per una richiesta HTTP.
+- **Su un server, una persona non può più occupare tutte le voci di avvio.** Ogni agente che una
+  persona aveva avviato tramite Latet (`latet claude`, per esempio) conservava la sua voce dopo la
+  fine quando la sua uscita non era confermata, e una sola persona poteva riempire le 4.096 voci del
+  server: gli avvii di tutti gli altri venivano allora rifiutati. Ora ogni persona ne conserva al
+  massimo 256.
+- **Su un server, una dashboard aperta non blocca più le richieste di tutti.** Il numero di
+  dashboard aperte, che il Revisore Live legge, e le modifiche alle impostazioni in attesa venivano
+  letti da Valkey o da PostgreSQL nel ciclo che serve le richieste di ogni persona, che aspettavano
+  ogni andata e ritorno; ora vengono letti in un thread separato.
+- **Il log di un server dice quando il database o Valkey falliscono in un avvio.** Un errore del
+  database o di Valkey nel lavoro di un avvio, o con ciò che una richiesta conserva in Valkey, che
+  Latet non prevedeva veniva trattato come un dato non disponibile o assente, senza nulla nel log
+  che un operatore potesse seguire. Ora il log lo indica per tipo di errore, al massimo una volta al
+  minuto per ciascuno. Una riga sulle scritture dei testi del modello che Valkey non ha accettato in
+  tempo ora conta una per una le scritture scartate insieme, che contava come una sola, dicendo le
+  altre un minuto dopo o mai.
+- **Il log di un server dice che cosa è successo quando un passaggio del suo lavoro non è finito.**
+  Quando PostgreSQL o Valkey non rispondevano, la riga finiva sempre con "the request was refused"
+  (la richiesta è stata rifiutata), anche dove nessuna richiesta lo era: un computer che restituiva
+  il suo token, per esempio, riceveva la sua risposta, e la chiusura delle sessioni della persona
+  veniva ritentata, subito e poi ogni dieci secondi. Ora la riga dice che una richiesta è stata
+  rifiutata solo dove lo è stata davvero.
+- **Un valore fittizio generato di nuovo all'avvio di Latet segue le regole di uno nuovo.** Per un
+  valore conservato così come è scritto con degli escape (`Mario%20Rossi`, `Niccol&#242;`) e il cui
+  valore fittizio lo conteneva, quello generato al suo posto nasceva dagli escape così come sono
+  scritti, non da ciò che rappresentano: non era scritto negli escape del valore, poteva ancora
+  contenere il valore così come si legge, e il dominio di un indirizzo poteva ricevere un valore
+  fittizio diverso da quello che ha altrove. Ora viene generato e controllato come quello di un
+  valore nuovo.
+- **Una richiesta non annulla più un *Dimentica* fatto nel frattempo, né il contrario.** Quando
+  *Dimentica* e una richiesta della stessa conversazione cambiavano nello stesso momento i valori
+  che Latet ricorda come scritti in chiaro da te in quella conversazione, e che da lì in poi lascia
+  in chiaro, su un computer o su un server, una delle due modifiche poteva cancellare l'altra: un
+  valore dimenticato poteva restare nell'elenco, o i valori aggiunti dalla richiesta potevano andare
+  persi. Ora restano entrambe.
+- **L'avvio all'accesso funziona da una cartella il cui percorso contiene uno spazio, `&`, `<`, `%`
+  o `$`.** Su macOS e Linux, un Latet installato in un percorso così (una cartella home con uno
+  spazio nel nome, per esempio) riceveva una voce di avvio automatico che il sistema non riusciva a
+  leggere, o che eseguiva un percorso spezzato, mentre `latet service install` diceva di averla
+  installata: il daemon non partiva all'accesso. Esegui di nuovo `latet service install`.
+- **Su macOS, `latet service install` dice quando launchd non ha caricato la voce di avvio
+  automatico di Latet.** `latet service install` e `latet global-install` passavano la voce a
+  launchd, che su macOS avvia i programmi all'accesso, e ne ignoravano la risposta:
+  `latet service install` diceva di averla installata anche quando launchd l'aveva rifiutata. Ora
+  entrambi chiedono a launchd se ha caricato la voce. Se non l'ha caricata e hai una sessione
+  desktop aperta, `latet service install` esce con 1 e con il motivo dato da launchd, mentre
+  `latet global-install` riporta il motivo e va avanti con il resto. Se non hai nessuna sessione
+  desktop aperta, per esempio via SSH, entrambi dicono che Latet partirà al tuo prossimo accesso.
+  Come root (con `sudo`) entrambi si fermano prima di scrivere qualsiasi cosa, come spiega il punto
+  seguente.
+- **I comandi di Latet non girano più con `sudo` nella tua cartella home.** Su macOS, e su Linux con
+  `sudo -E`, `sudo` mantiene la tua cartella home: quello che `latet config set`,
+  `latet service install` o un altro comando vi scriveva apparteneva a root, e il tuo Latet non
+  riusciva più a modificarlo, o non partiva affatto. Ora ogni comando si ferma prima di fare
+  qualsiasi cosa, esce con 2 e ti chiede di eseguirlo con il tuo utente, senza `sudo`;
+  `latet claude` e gli altri wrapper non avviano nessun agente. Funzionano ancora solo
+  `latet server`, `latet stop`, `latet env`, `latet version` e, per un Latet che root ha installato
+  per tutto il computer, `latet upgrade`. `latet server` ti chiede di usare `sudo -H` quando gli
+  servirebbero la connessione o un certificato conservati nella tua cartella home; `latet upgrade`
+  dice subito che non fa una copia della tua cassaforte, e ferma il tuo daemon. Dove un `sudo`
+  precedente ha lasciato un file o una cartella di root, il comando senza `sudo` che li incontra li
+  nomina, insieme al comando `sudo chown` che te li restituisce.
+- **Un daemon avviato da un `sudo` precedente lascia il posto al tuo.** Quando la sua cartella è di
+  nuovo tua, `latet start`, `latet claude` e gli altri wrapper, e `latet dashboard` fermano il
+  daemon di root, avviano il tuo al suo posto e te lo dicono. Nel frattempo le richieste dei tuoi
+  agenti falliscono all'indirizzo di Latet e non vanno da nessun'altra parte. Se il tuo non potesse
+  partire, quello di root continua a proteggere i tuoi agenti, e il comando dice che cosa fare. Se
+  quello di root resta in esecuzione accanto al tuo, per esempio perché nel frattempo hai cambiato
+  la porta, oppure occupa la porta e non risponde, il comando indica il `sudo kill` che lo termina;
+  se Latet non può sapere se a occupare la porta è quello di root, indica il comando che te lo
+  mostra. `latet status` segnala quando il daemon è di root.
+- **Un `latet env` che fallisce non lascia più senza Latet gli agenti di una shell.** Quando non
+  riusciva a leggere `config.yaml`, o la connessione di questo computer a un server, non stampava
+  alcuna variabile, e gli agenti avviati da una shell il cui profilo lo esegue andavano direttamente
+  dal loro provider. Fallisce ancora e dice perché, ma ora stampa gli indirizzi di questo computer,
+  così quegli agenti raggiungono Latet o nessuno.
+- **`latet global-uninstall` nomina un agente che passa ancora da Latet.** Quando Latet non aveva
+  traccia di aver modificato le impostazioni di un agente, perché le avevi unite a mano o erano
+  state scritte con un'altra cartella dei dati, diceva "not applied" e terminava come se tutto fosse
+  a posto. Ora nomina il file che porta ancora a Latet, lo lascia com'è ed esce con 1.
+- **Una registrazione nella cronologia per cui il disco non ha spazio dice che il disco è pieno.**
+  Con il disco pieno, scrivere uno scambio nella cronologia falliva con l'errore "no transaction is
+  active", che nascondeva la causa.
+- **Una richiesta compare nella cronologia anche quando Latet non riesce a prepararsi a leggerne la
+  risposta.** Quando un errore imprevisto fermava Latet mentre si preparava a leggere una risposta
+  (per rimettere i tuoi valori al posto dei loro valori fittizi, per esempio), la richiesta era
+  arrivata al provider ma mancava dalla cronologia, e la risposta del provider restava aperta finché
+  Latet non liberava di nuovo la sua memoria. Ora la risposta viene chiusa subito, e la richiesta
+  compare nella cronologia con lo stato del provider, la segnalazione *Errore* e nessuna risposta,
+  perché al tuo agente non ne è arrivata nessuna.
+- **`NaN`, `Infinity` e `-Infinity` in una richiesta alle API di Latet vengono rifiutati.** Non sono
+  JSON, ma l'API della dashboard, le chiamate dei plugin degli agenti, l'API per le applicazioni, il
+  tutorial e l'amministrazione di un server li leggevano come numeri, e un limite confrontato con
+  uno di essi non limita nulla. Ora ognuna di queste chiamate risponde 400, anche a un numero troppo
+  grande da rappresentare, come `1e999`: le chiamate di Latet Enterprise lo facevano già. Ciò che un
+  agente manda al suo modello viene letto come prima.
+- **Un avviso su un termine che non si può mascherare non ripete mai il termine.** Quando il
+  `latet.yaml` di un progetto o le sue impostazioni contenevano un termine senza lettere né cifre,
+  l'avviso nella pagina del progetto lo citava, e un termine è un tuo valore. Ora dice di quale voce
+  si tratta ("entry 2 left out"), come già facevano gli avvisi sui termini troppo lunghi e sui
+  pattern. Un'importazione lo dice con le stesse parole. Un errore nello YAML di un `latet.yaml` o
+  di un file importato ora viene indicato con la riga e la colonna, mai con il suo testo: un termine
+  scritto senza virgolette che inizia con `!` veniva citato per intero.
+- **Quando un errore interno impedisce di aprire una chiave di avvio, il terminale lo dice.**
+  L'agente partiva senza la chiave, e il terminale diceva che Latet non aveva risposto in tempo, che
+  non era la causa. Ora una riga riporta il tipo dell'errore, mai il suo testo, che potrebbe
+  contenere una cartella o un token, e la frase che segue non indica più una causa che non conosce.
+  Anche un passo del tutorial che non si è potuto eseguire ora mostra il tipo dell'errore, al posto
+  del suo testo.
+- **Ciò che cerchi nella Cassaforte resta fuori dall'indirizzo della pagina.** La dashboard scriveva
+  la ricerca, spesso un valore reale, nell'indirizzo, e il browser la conservava nella cronologia.
+  Ora l'indirizzo contiene solo il tipo, la classe e la pagina. Un link salvato in precedenza che
+  contiene una ricerca apre la Cassaforte senza di essa e la toglie dall'indirizzo, ma aprirlo lo
+  registra ancora una volta nella cronologia del browser; le voci già presenti restano lì finché non
+  le elimini. Se ricarichi la pagina, o la apri in una nuova scheda, riparti senza la ricerca.
+- **Ciò che cerchi nella Cassaforte non è più nemmeno negli indirizzi che la dashboard richiede.**
+  La pagina mandava la ricerca a Latet nell'indirizzo della richiesta. L'indirizzo di una richiesta
+  è ciò che un proxy scrive nel suo log di accesso, quindi il proxy di un'azienda davanti a un
+  server Latet poteva conservare i valori reali cercati dalle persone. Ora la dashboard manda la
+  ricerca nel corpo della richiesta. Le voci già presenti in un log del genere restano lì finché non
+  le elimini; ricarica una dashboard rimasta aperta durante l'aggiornamento.
+- **Su un server, un avvio rimasto a metà restituisce il suo posto.** Quando la risposta di Valkey
+  andava persa mentre Latet apriva o rinnovava l'avvio di un agente, o l'istanza si fermava a metà,
+  l'avvio occupava il suo posto per sempre: uno dei 64 della persona e uno dei 1.024 del server.
+  Solo l'istanza che aveva iniziato il passaggio poteva liberarlo, e una che si era fermata non lo
+  faceva mai. Ora qualsiasi istanza chiude un avvio così circa sei minuti dopo e ne libera il posto.
+  Una risposta che arriva più tardi non cambia nulla: un avvio finito non torna mai attivo.
+- **Su un server, un avvio finito viene dimenticato dopo un giorno, come su un computer.** Quando
+  l'uscita di un agente non veniva mai confermata (il suo terminale era stato chiuso, per esempio),
+  il suo avvio lasciava per sempre una voce sul server, una delle 4.096 che può contenere (256 per
+  ogni persona, da questa versione). Ora qualsiasi istanza toglie la voce un giorno dopo la fine
+  dell'avvio, o appena l'uscita è confermata. Il prossimo avvio dell'agente è un avvio nuovo, con una
+  chiave nuova ([chiavi di avvio](../concepts/projects/#le-chiavi-di-avvio)).
+- **Su un server, un agente che finisce da solo non lascia più una voce.** Il comando che ha avviato
+  l'agente dice che è finito mentre il server sta ancora chiudendo il suo avvio, e il server
+  rifiutava di prenderne atto, quindi ogni uscita normale lasciava lì una voce per sempre. Ora il
+  server aspetta al massimo due secondi che l'avvio si chiuda, poi ne toglie la voce.
+- **Su un server, una chiave di avvio che Latet non conosce viene rifiutata.** Una richiesta con una
+  chiave di avvio che il server non conosceva (di un altro server, o di un avvio che aveva
+  dimenticato) veniva decisa come dichiarata: se non indicava una cartella, partiva senza i termini
+  del suo progetto, anche da un progetto in cui Latet è disattivato. Un server conserva gli avvii
+  aperti nel suo database, quindi una chiave che non conosce non è di nessuno di loro. Ora la
+  richiesta viene rifiutata, come quando l'avvio è appena finito, e all'agente viene detto che va
+  chiuso e riavviato da un nuovo terminale. Una richiesta senza chiave di avvio, e Latet sul proprio
+  computer, funzionano come prima ([chiavi di avvio](../concepts/projects/#le-chiavi-di-avvio)).
+- **Un agente che non si può configurare non ferma più `latet global-install`.** Il comando finiva
+  con un traceback, con le impostazioni già salvate, gli altri agenti non configurati e il daemon
+  non avviato. Ora va avanti, completa gli altri passi, elenca alla fine ogni agente che non si è
+  potuto configurare, con il motivo e il comando per riprovare, e termina con il codice di uscita 1.
+  Dice anche che, finché non è applicato, un agente così può andare al suo provider senza Latet. Un
+  `settings.json` di Claude Code che non è JSON valido viene indicato, e per quell'agente non cambia
+  niente. `latet agents apply` va avanti allo stesso modo.
+- **`latet global-install` non sposta più la porta per colpa di un daemon di root.** Quando un Latet
+  avviato da un `sudo` precedente teneva la porta e per un momento non rispondeva, veniva preso per
+  un altro programma, e i tuoi agenti passavano a un'altra porta. Ora il comando si ferma senza
+  cambiare niente, e indica il comando che termina quel daemon.
+- **Ciò che risponde sulla porta di Latet al suo posto non manda più in errore un comando.** Quando
+  lì ascoltava un altro programma e inviava qualcosa che Latet non invia, alcuni comandi finivano
+  con un traceback, o leggevano la sua risposta finché durava. Ora ogni risposta si legge fino a un
+  limite, e una che non è di Latet vale come nessuna risposta.
+- **Quando Latet si rifiuta di partire, dice perché.** `latet start`, `latet claude` e gli altri
+  comandi che lo avviano dicevano solo che si era fermato durante l'avvio, e `latet doctor` diceva di
+  eseguire `latet start`. Ora danno il motivo indicato da Latet stesso, per esempio una chiave radice
+  che non si può leggere, e dicono che cosa fare, e `latet doctor` dice quando è successo.
+- **`latet doctor` descrive ciò che Latet fa adesso.** Ciò che elencava sotto "Stops in 0.11" ha
+  titoli propri: i progetti con Latet disattivato, le chiamate che Latet non supporta, gli agenti che
+  non portano una chiave di avvio. Ora conta, per destinazione, le richieste della tua cronologia
+  rifiutate per una chiamata che Latet non supporta: cercava percorsi che la cronologia non conserva,
+  e quindi non ne trovava. Un'immagine che nessuno legge è segnalata una volta sola, sotto *Text in
+  images*. Il daemon non cerca più queste cose al primo avvio.
+- **Un servizio che esegue ancora `latet serve --passthrough` si avvia di nuovo.** Dalla 0.11
+  terminava subito con un messaggio. Ora si avvia come senza l'opzione, con ogni richiesta
+  mascherata, e dice che l'opzione non fa niente: toglila.
+- **Su macOS, la cartella del token di amministrazione di un server, e di una chiave scritta con
+  `--out`, è controllata come ogni altra cartella privata.** Una cartella tua deve essere chiusa
+  agli altri utenti (`chmod 700`), e nessuna voce del suo elenco di accesso può far entrare un altro
+  account. Una cartella di root che solo root può modificare resta accettata.
+- **Un *Dimentica* prevale su ciò che il revisore locale sta leggendo.** Latet conserva ciò che il
+  revisore locale ha risposto, per non leggere due volte lo stesso testo, e impara ciò che trova in
+  background. Una risposta arrivata proprio mentre dimenticavi un valore che conteneva poteva
+  riportare il valore nella cassaforte. Ora il valore ne resta fuori. Su un server, una risposta
+  così può ancora essere conservata se in quel momento il suo testo viene letto altrove, e le
+  risposte cifrate già conservate per una persona non vengono esaminate: ognuna viene eliminata
+  quando il suo testo non viene inviato da 90 giorni. Il momento dell'ultimo uso di una risposta si
+  scrive al massimo una volta al giorno, non più a ogni lettura.
+- **Ogni richiesta che Latet rifiuta dopo averla letta è nella cronologia**, via HTTP e su un
+  WebSocket. Alcuni rifiuti non vi lasciavano traccia: una richiesta verso un indirizzo a cui Latet
+  non invia, una arrivata mentre le impostazioni non si potevano leggere, una di una conversazione
+  che non si poteva leggere, e vari rifiuti su un WebSocket. Ora ognuna ha la sua riga, che dice
+  perché è stata rifiutata e non contiene nulla del suo testo. L'indirizzo per cui una richiesta è
+  stata rifiutata non vi compare mai. Una richiesta via HTTP la cui conversazione non si può leggere
+  ora viene rifiutata con il motivo di Latet e l'errore 503, non più con un semplice errore 500.
+- **Un *Dimentica* dice quando una copia della cassaforte può contenere ancora il valore.**
+  `latet upgrade` conserva copie della cassaforte, e un *Dimentica* ripulisce anche quelle. Quando
+  una copia era in uso, o non si poteva né ripulire né cancellare, lo diceva solo il log. Ora la
+  pagina Cassaforte mostra un avviso, e la
+  [pagina sulla sicurezza](../security/#come-latet-protegge-se-stesso) dice che cosa puoi fare.
+- **Approva tutte quelle in attesa approva solo le richieste contate nella domanda.** Nel Revisore
+  Live, una richiesta arrivata prima della tua conferma veniva approvata con le altre, anche con la
+  domanda già aperta. Ora vengono approvate quelle in attesa quando premi il pulsante, tante quante
+  ne dice la domanda. Una che arriva dopo resta in attesa della tua decisione. Un programma che
+  chiama l'API della dashboard senza indicare le richieste approva tutte quelle in attesa, come
+  prima.
+
 ## 0.19.7 (2026-12-29)
 
 Latet 0.19.7 corregge una nuova applicazione che annullava Claude Code per un indirizzo rifiutato da

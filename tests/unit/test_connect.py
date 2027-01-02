@@ -16,16 +16,10 @@ from latet.config import data_dir
 from latet.engine.reviewer import certificate as certificates
 from latet.integrations.base import Record, save_records
 from latet.server import connection as connection_module
-from latet.server.connection import (
-    Connection,
-    connection_path,
-    kept_tokens,
-    load_connection,
-    load_server_token,
-    save_server_token,
-)
+from latet.server.connection import Connection, connection_path, load_connection, load_server_token
 
 from .conftest import LAPTOP, connect_to, run_cli
+from .connection_support import kept_tokens, save_server_token
 
 _connect = connect_to
 TOKEN = "latet_pat_" + "t" * 43

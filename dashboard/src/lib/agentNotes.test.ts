@@ -124,6 +124,14 @@ describe('AgentNotes', () => {
     expect(text(html)).toContain(COMMAND)
   })
 
+  it('says to correct the settings file of an agent whose file has a mistake, and offers no command', async () => {
+    await i18n.changeLanguage('it')
+    const html = renderToStaticMarkup(h(AgentNotes, { agent: agent('claude', [], [], 'unreadable') }))
+    expect(text(html)).toBe(i18n.t('integrations.agents.unreadableFix'))
+    expect(text(html)).toContain('correggi il file')
+    expect(copyable(html)).toEqual([])
+  })
+
   it('says none when there is no note and nothing to run', () => {
     const html = renderToStaticMarkup(h(AgentNotes, { agent: agent('claude', [], [], 'applied') }))
     expect(text(html)).toBe(i18n.t('common.none'))

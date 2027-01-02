@@ -9,17 +9,23 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 
-from latet import __version__
+from latet import __version__, sudo
+from latet.cli.as_root import Commands
 
 if TYPE_CHECKING:
+    import socket
+    from collections.abc import Callable
+
     import uvicorn
     from starlette.applications import Starlette
 
     from latet.server.connection import _PreparedConnection
     from latet.server.operations import Operations
+    from latet.service.daemon import Status
 
 app = typer.Typer(
     name="latet",
+    cls=Commands,
     help="A local privacy firewall for AI agents.",
     no_args_is_help=True,
     add_completion=False,
@@ -46,11 +52,13 @@ def uvicorn_server(
     ws_max_size: int = 64 * 1024 * 1024,
     timeout_graceful_shutdown: int = 3,
     access_log: bool = True,
+    listening: Callable[[], None] | None = None,
 ) -> uvicorn.Server:
     """The server `latet serve`, the daemon, the tutorial's sandbox and a Latet server's instance run: the gateway's
     settings for uvicorn, and the application told its server (what a shutdown route stops). ``log_config``: "default"
     is uvicorn's own, None sets no logging up (the caller does), or a logging configuration; ``log_level`` None leaves
-    uvicorn's loggers to the caller too, and ``access_log`` False writes no access line.
+    uvicorn's loggers to the caller too, and ``access_log`` False writes no access line. ``listening`` is called once
+    the port is its own, before it answers anything.
 
     For a Latet server (``latet.server.instance.make_instance``): ``tls``, its own certificate and key (TLS may end at
     its load balancer instead); ``forwarded_allow_ips``, the proxies' addresses, the only ones whose X-Forwarded-For
@@ -68,7 +76,14 @@ def uvicorn_server(
         config_kwargs.update(ssl_certfile=str(tls[0]), ssl_keyfile=str(tls[1]))
     if forwarded_allow_ips is not None:
         config_kwargs.update(proxy_headers=True, forwarded_allow_ips=forwarded_allow_ips)
-    server = uvicorn.Server(
+
+    class Server(uvicorn.Server):
+        async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+            await super().startup(sockets=sockets)  # it ends the program where it cannot listen
+            if listening is not None:
+                listening()
+
+    server = Server(
         uvicorn.Config(
             application,
             host=host,
@@ -93,7 +108,6 @@ def run_server(
     port: int | None = None,
     capture: Path | None = None,
     log_level: str = "info",
-    passthrough: bool = False,
     log_config: object = "default",
     host: str | None = None,
     background: bool = False,
@@ -102,9 +116,6 @@ def run_server(
     per request (``RequestLog``, in front of the app), uvicorn's access lines off. ``log_config`` "default" is `latet
     serve`'s, a server's own lines on the console at ``log_level``; anything else (None: the daemon) leaves the logging
     to the caller, which set a server's up already (``daemon.configure_file_logging``)."""
-    if passthrough:
-        typer.secho("--passthrough was removed. Run latet serve with masking and request protection enabled.", err=True)
-        raise SystemExit(2)
     from latet.server.logs import LEVELS, RequestLog, configure_logging
 
     if log_config == "default" and (not isinstance(log_level, str) or log_level.lower() not in LEVELS):
@@ -123,11 +134,11 @@ def run_server(
     from latet.gateway.app import create_app
     from latet.runtime import make_runtime
     from latet.service import ports
-    from latet.service.daemon import PID_FILE
+    from latet.service.daemon import NOT_STARTED, PID_FILE
     from latet.storage.backup import restoring
 
     if restoring(data_dir()):  # exit 0: a service manager does not restart it in a loop
-        typer.secho("Not started: a restore is under way. Finish it, or `latet restore --abort`.", err=True)
+        typer.secho(f"{NOT_STARTED}a restore is under way. Finish it, or `latet restore --abort`.", err=True)
         raise SystemExit(0)
     chosen = port or load_config().port
     state = ports.probe(chosen)
@@ -143,9 +154,10 @@ def run_server(
     except (ValueError, RuntimeError, OSError) as exc:
         from latet.config import ConfigError
         from latet.logline import described
+        from latet.storage.keys import RootKeyError
 
-        words = str(exc) if isinstance(exc, ConfigError) else described(exc)
-        typer.secho(f"Not started: {words}", fg="red", err=True)
+        words = str(exc) if isinstance(exc, ConfigError | RootKeyError) else described(exc)
+        typer.secho(f"{NOT_STARTED}{words}", fg="red", err=True)
         raise SystemExit(1) from None
     gateway = runtime.gateway
     if port:
@@ -154,12 +166,14 @@ def run_server(
     application.add_middleware(RequestLog)  # outermost, as on a server: the line of every request, refusals included
     if log_config == "default":
         configure_logging("text", log_level)
-    _first_start(runtime.config)  # once its log is set up: what it says goes there
-    server = uvicorn_server(application, host, gateway.port, None, log_config=None, access_log=False)
     from latet.storage.folders import make_private_folder
 
     pid_path = make_private_folder(data_dir()) / PID_FILE
-    pid_path.write_text(str(os.getpid()))
+
+    def named() -> None:  # of two started together, the one that finds the port taken ends before it
+        pid_path.write_text(str(os.getpid()))
+
+    server = uvicorn_server(application, host, gateway.port, None, log_config=None, access_log=False, listening=named)
     try:
         server.run()
     finally:
@@ -167,29 +181,6 @@ def run_server(
             pid_path.unlink()
         if runtime is not None:
             runtime.close()
-
-
-def _first_start(config: object) -> None:
-    """At the first 0.11 start of this computer's gateway, what 0.11 stops that 0.10 sent said once in its log
-    (``doctor.upgrade.first_start``), in a thread of its own: the start waits for nothing, and a failure is said by its
-    type alone."""
-    import logging
-    import threading
-
-    from latet.config import data_dir
-    from latet.doctor import upgrade
-
-    folder = data_dir()
-
-    def said() -> None:
-        try:
-            upgrade.first_start(config, folder)  # type: ignore[arg-type]
-        except Exception as exc:
-            logging.getLogger("latet.doctor.upgrade").warning(
-                "the upgrade's checks did not run: %s", type(exc).__name__
-            )
-
-    threading.Thread(target=said, name="latet-upgrade-checks", daemon=True).start()
 
 
 @app.command()
@@ -211,13 +202,44 @@ def serve(
     ] = None,
 ) -> None:
     """Run the gateway in the foreground."""
-    run_server(port, capture, log_level, passthrough, host=host)
+    if passthrough:  # a service or a login entry may name it: Latet starts there, as without it
+        typer.secho(
+            "--passthrough does nothing: Latet masks every request. Take it out of what starts Latet.", err=True
+        )
+    run_server(port, capture, log_level, host=host)
 
 
 def _cannot_start(current: object) -> None:
+    from latet.service import daemon
+
     port = getattr(current, "port", None)
     reason = getattr(current, "reason", None)
-    if reason:
+    exited = getattr(current, "exited", None)
+    unanswered = exited is None and (not reason or str(reason).startswith("in use"))
+    silent = current if unanswered and isinstance(current, daemon.Status) else None
+    if silent is not None and daemon.roots_there(silent):  # busy, or ending
+        typer.secho(
+            f"Latet did not start: what holds 127.0.0.1:{port} does not answer, and root's Latet, started by an "
+            f"earlier `sudo`, still runs: `sudo kill {silent.pid}` ends it, and then `latet start` starts your own.",
+            fg="red",
+            err=True,
+        )
+    elif silent is not None and daemon.may_be_roots(silent):
+        typer.secho(
+            f"Latet did not start: what holds 127.0.0.1:{port} does not answer. It may be root's Latet, started by "
+            f"an earlier `sudo` and busy now, or another program: {daemon.shows_who(silent.port)} shows which. Once it "
+            "has ended, `latet start` starts your own; `latet global-install` moves Latet to another port instead.",
+            fg="red",
+            err=True,
+        )
+    elif silent is not None and daemon.unanswered(silent):
+        typer.secho(
+            f"Latet did not start: your own, {_does_not_answer(silent)}. `latet status` shows when it answers again; "
+            "`latet stop` asks it to end.",
+            fg="red",
+            err=True,
+        )
+    elif reason:
         typer.secho(f"Latet cannot listen on 127.0.0.1:{port}: {reason}.", fg="red", err=True)
         if str(reason).startswith("reserved by Windows") and os.environ.get("LATET_PORT"):
             # `latet reserve-port` never moves a port that LATET_PORT sets
@@ -238,9 +260,25 @@ def _cannot_start(current: object) -> None:
         from latet.config import data_dir
 
         logs = data_dir() / "logs"
-        exited = getattr(current, "exited", None)
         why = f"it stopped while starting (exit code {exited})" if exited is not None else "it did not answer in time"
+        why = getattr(current, "said", None) or why
         typer.secho(f"Latet did not start: {why}. See daemon.log and daemon.out in {logs}", fg="red", err=True)
+        if (left := sudo.left_in(data_dir())) is not None:  # only the daemon meets what is in there
+            typer.secho(f"{left}.", fg="red", err=True)
+
+
+def _does_not_answer(current: Status) -> str:
+    return f"process {current.pid}, is on 127.0.0.1:{current.port} and does not answer: it may be busy"
+
+
+def _own_daemon(slow: Callable[[], None] | None = None) -> Status:
+    """The daemon running and the person's own (``daemon.start_own``), what it did said in a line."""
+    from latet.service import daemon
+
+    current, said = daemon.start_own(slow)
+    if said is not None:
+        typer.secho(f"{said[0].upper()}{said[1:]}.", fg="yellow", err=True)
+    return current
 
 
 @app.command()
@@ -269,7 +307,7 @@ def start(
     def slow() -> None:
         typer.echo("Latet is still starting (the first start after an install takes longer)...")
 
-    current = daemon.start(wait=15.0 if wait else 0.0, slow=slow)
+    current = _own_daemon(slow) if wait else daemon.start(wait=0.0)
     if not current.running and (wait or current.reason):
         _cannot_start(current)
         raise typer.Exit(1)
@@ -279,15 +317,51 @@ def start(
         typer.echo(f"Latet is starting on 127.0.0.1:{current.port}")
 
 
+def stopped() -> tuple[str, bool]:
+    """Latet of this data folder asked to end: what came of it, in a sentence or two, and whether none is left there."""
+    from latet.service import daemon, ports
+
+    before = daemon.status()
+    here = f"127.0.0.1:{before.port}"
+    was = daemon.there(before) or daemon.roots_there(before)
+    asked = daemon.stop()
+    if asked and was:
+        return "Latet stopped.", True
+    current = daemon.status()
+    if asked:
+        held = ports.probe(before.port).reason
+        if not held.startswith("in use"):
+            return f"No Latet was running on {here}.", True
+        if current.another:
+            return f"No Latet of yours was running: {here} is {held}, and nothing was stopped.", True
+        return (
+            f"What has {here} does not answer: it may be a Latet of yours, busy, or another program. It was asked to "
+            "end: `latet stop` again says whether it has."
+        ), False
+    if daemon.roots_there(current):
+        how = f"and did not end: `sudo kill {current.pid}` ends it"
+        said = daemon.refused_by(current) if asked.refused else f"{daemon.ROOTS}, {how}"
+        return f"{said[0].upper()}{said[1:]}.", False
+    if asked.refused:
+        return (
+            f"What answers on {here} refused this data folder's token (another folder's Latet, or another program): "
+            "nothing was stopped."
+        ), False
+    if daemon.unanswered(current):
+        end = f"taskkill /PID {current.pid} /F" if os.name == "nt" else f"kill -9 {current.pid}"
+        return (
+            f"Latet, {_does_not_answer(current)}. It was asked to end, and does once it gets to it; `{end}` ends it at "
+            "once."
+        ), False
+    return "Latet is still running.", False
+
+
 @app.command()
 def stop() -> None:
     """Stop the background daemon."""
-    from latet.service import daemon
-
-    if daemon.stop():
-        typer.echo("Latet stopped.")
-    else:
-        typer.secho("Latet is still running.", fg="red", err=True)
+    said, ended = stopped()
+    typer.secho(said, fg=None if ended else "red", err=not ended)
+    if not ended:
         raise typer.Exit(1)
 
 
@@ -314,11 +388,18 @@ def status() -> None:
     if current.running:
         mode = "masking" if current.masking else "pass-through"
         typer.echo(f"running: Latet {current.version} on 127.0.0.1:{current.port} ({mode}), pid {current.pid}")
+        if (whose := daemon.whose(current)) is not None:
+            typer.secho(f"{whose[0].upper()}{whose[1:]}.", fg="yellow")
         if load_config().live_review.enabled:
             dashboards = f"{current.viewers} dashboard{'s' if current.viewers != 1 else ''} open"
             typer.echo(f"Live Reviewer: on, {current.waiting} waiting for your approval, {dashboards}")
     else:
-        typer.echo("not running")
+        if daemon.unanswered(current):
+            typer.echo(f"Latet, {_does_not_answer(current)}")
+        elif current.reason:
+            typer.echo(f"not running: 127.0.0.1:{current.port} is {current.reason}")
+        else:
+            typer.echo("not running")
         raise typer.Exit(3)
 
 
@@ -333,62 +414,36 @@ def env(
         str | None, typer.Option(help="The API key's server (otherwise LATET_SERVER_URL or connection).")
     ] = None,
 ) -> None:
-    """Print the environment variables that route a client through Latet."""
+    """Print the environment variables that route a client through Latet.
+
+    Where Latet cannot tell the address, it says why, ends with an error and prints this computer's own: an agent
+    started in that shell then fails, and never reaches its provider without Latet.
+    """
     from latet import wrappers
 
     shell = shell or ("powershell" if os.name == "nt" else "bash")
     if shell not in ("powershell", "bash", "cmd") or agent not in ("generic", "claude"):
         raise typer.BadParameter("shell: powershell, bash or cmd; agent: generic or claude")
-    unasked = False
-    if key_file is not None:
-        from latet.server.connection import NotConnected, fingerprint_form, read_key, server_target, server_url
-        from latet.server.tokens import route_key
-
-        if agent != "generic":
-            raise typer.BadParameter("--key-file is for --agent generic only")
-        explicit = server or os.environ.get("LATET_SERVER_URL")
-        pinned: str | None = None
-        if explicit:
-            try:
-                address = server_url(explicit)
-            except ValueError:
-                raise NotConnected("--server or LATET_SERVER_URL must name a valid Latet server address") from None
-            if given := os.environ.get("LATET_SERVER_FINGERPRINT"):
-                try:
-                    pinned = fingerprint_form(given)
-                except ValueError as exc:
-                    raise NotConnected(f"LATET_SERVER_FINGERPRINT: {exc}") from None
+    if key_file is not None and agent != "generic":
+        raise typer.BadParameter("--key-file is for --agent generic only")
+    if key_file is None and server is not None:
+        raise typer.BadParameter("--server requires --key-file")
+    try:
+        if key_file is not None:
+            values, unasked = _key_env(key_file, server)
+            space = False
         else:
-            address, pinned = server_target()
-        key = read_key(key_file)
-        has = _key_has_addresses(address, key, pinned)
-        if has is False:
-            typer.secho(
-                "This token has no address for models: a token made with `latet server keys add-token`, whatever its "
-                "permissions, calls the applications API alone (/_latet/apps/v1), and the server answers 403 at an "
-                "address. A program or an agent calls a model through Latet with the key's first token.",
-                fg="red",
-                err=True,
-            )
-            raise typer.Exit(1)
-        unasked = has is None
-        values = wrappers.generic_env(base=f"{address}/u/{route_key(key)}")
-    else:
-        if server is not None:
-            raise typer.BadParameter("--server requires --key-file")
-        values = wrappers.claude_env() if agent == "claude" else wrappers.generic_env()
+            values, unasked = wrappers.claude_env() if agent == "claude" else wrappers.generic_env(), False
+            space = wrappers.connected() is not None
+    except Exception:  # whatever it is, said as ever, once the shell has what keeps its agents off their providers
+        _print_env(shell, wrappers.closed_env(agent))
+        raise
     # On a computer connected to a Latet server the token opens the person's space and dashboard from anywhere the
     # server is reached: never printed where a shell's profile would keep it.
-    withheld = agent == "claude" and wrappers.connected() is not None
+    withheld = agent == "claude" and space
     if withheld:
         values.pop("LATET_BRIDGE_TOKEN", None)
-    for key, value in values.items():
-        if shell == "powershell":
-            typer.echo(f'$env:{key} = "{value}"')
-        elif shell == "cmd":
-            typer.echo(f"set {key}={value}")
-        else:
-            typer.echo(f"export {key}='{value}'")
+    _print_env(shell, values)
     if withheld:
         typer.echo(
             "This computer's token is not printed: `latet claude`, or `latet agents apply claude`, gives it to Claude "
@@ -398,17 +453,63 @@ def env(
     if key_file is not None:
         typer.echo("The route URLs are secrets: keep them out of shared logs and shell history.", err=True)
         if unasked:
+            how = "asked" if sudo.in_a_persons_home() else "reached to ask"
             typer.echo(
-                "The server was not reached to ask whether this token has these addresses: only a key's first token "
-                "has them, and one made with `keys add-token` is answered 403 there.",
+                f"The server was not {how} whether this token has these addresses: only a key's first token has them, "
+                "and one made with `keys add-token` is answered 403 there.",
                 err=True,
             )
-    elif wrappers.connected() is not None:
+    elif space:
         typer.echo(
             "These addresses hold the address of your space on the server, a secret like this computer's token: keep "
             "them out of a shell profile you sync or share.",
             err=True,
         )
+
+
+def _print_env(shell: str, values: dict[str, str]) -> None:
+    for key, value in values.items():
+        if shell == "powershell":
+            typer.echo(f'$env:{key} = "{value}"')
+        elif shell == "cmd":
+            typer.echo(f"set {key}={value}")
+        else:
+            typer.echo(f"export {key}='{value}'")
+
+
+def _key_env(key_file: Path, server: str | None) -> tuple[dict[str, str], bool]:
+    """The variables of an API key's addresses on its server, and whether the server was not asked if the key
+    has them."""
+    from latet import wrappers
+    from latet.server.connection import NotConnected, fingerprint_form, read_key, server_target, server_url
+    from latet.server.tokens import route_key
+
+    explicit = server or os.environ.get("LATET_SERVER_URL")
+    pinned: str | None = None
+    if explicit:
+        try:
+            address = server_url(explicit)
+        except ValueError:
+            raise NotConnected("--server or LATET_SERVER_URL must name a valid Latet server address") from None
+        if given := os.environ.get("LATET_SERVER_FINGERPRINT"):
+            try:
+                pinned = fingerprint_form(given)
+            except ValueError as exc:
+                raise NotConnected(f"LATET_SERVER_FINGERPRINT: {exc}") from None
+    else:
+        address, pinned = server_target()
+    key = read_key(key_file)
+    has = _key_has_addresses(address, key, pinned)
+    if has is False:
+        typer.secho(
+            "This token has no address for models: a token made with `latet server keys add-token`, whatever its "
+            "permissions, calls the applications API alone (/_latet/apps/v1), and the server answers 403 at an "
+            "address. A program or an agent calls a model through Latet with the key's first token.",
+            fg="red",
+            err=True,
+        )
+        raise typer.Exit(1)
+    return wrappers.generic_env(base=f"{address}/u/{route_key(key)}"), has is None
 
 
 def _key_has_addresses(address: str, key: str, pinned: str | None) -> bool | None:
@@ -418,6 +519,8 @@ def _key_has_addresses(address: str, key: str, pinned: str | None) -> bool | Non
     the server refuses (revoked, rotated, another server's) stops the command."""
     from latet.server.client import ServerClient, ServerError, answer_of, pin_certificate
 
+    if pinned is not None and sudo.in_a_persons_home():  # its certificate would be kept there, root's: not asked
+        return None
     try:
         if pinned is not None:  # its certificate kept once it shows that fingerprint, as `latet server` keeps it
             pinned = pin_certificate(address, pinned)
@@ -444,7 +547,6 @@ def _key_has_addresses(address: str, key: str, pinned: str | None) -> bool | Non
 
 def _ensure_daemon(*, _prepared: _PreparedConnection | None = None) -> None:
     from latet.server.connection import _require_selection, load_connection
-    from latet.service import daemon
 
     if _prepared is not None:
         _require_selection(_prepared)
@@ -455,7 +557,7 @@ def _ensure_daemon(*, _prepared: _PreparedConnection | None = None) -> None:
         else:
             _ensure_server(connection, _prepared=_prepared)
         return
-    current = daemon.start()
+    current = _own_daemon()
     if not current.running:
         _cannot_start(current)
         raise typer.Exit(1)
@@ -495,16 +597,13 @@ def dashboard(
     On a computer connected to a server an agent cannot run it: the sign-in link opens every original masked for you
     and your settings, from wherever the server is reached.
     """
-    import json
-    import urllib.request
     import webbrowser
 
-    from latet.config import data_dir, load_config
+    from latet.config import load_config
     from latet.doctor.checks import server_refusal
     from latet.server.client import ServerClient, _connection_material
     from latet.server.connection import _prepare_connection
-    from latet.service.daemon import local_urlopen
-    from latet.storage.keys import load_bridge_token
+    from latet.service import daemon
 
     try:
         prepared = _prepare_connection()
@@ -532,14 +631,12 @@ def dashboard(
         else:
             _ensure_daemon()
             origin = f"http://127.0.0.1:{load_config().port}"
-            request = urllib.request.Request(  # noqa: S310 - the local daemon's literal loopback origin above
-                f"{origin}/_latet/admin/login-code",
-                data=b"{}",
-                method="POST",
-                headers={"x-latet-token": load_bridge_token(data_dir()), "content-type": "application/json"},
-            )
-            with local_urlopen(request, timeout=10) as response:
-                url = json.loads(response.read())["url"]
+            try:
+                url = daemon.call("POST", "/_latet/admin/login-code", {}, timeout=10)["url"]
+            except daemon.CallError as exc:
+                raise exc.__cause__ or exc from None  # said by its type
+    except typer.Exit:  # said already
+        raise
     except Exception as exc:
         typer.secho(f"Could not reach the dashboard: {server_refusal(exc)}", fg="red", err=True)
         raise typer.Exit(1) from None

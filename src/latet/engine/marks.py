@@ -451,7 +451,7 @@ class _Part:
         self._alternation = _Alternation(
             found, True, False, bounded=True, every=True, per_byte=SCALED_PER_BYTE, room=room
         )
-        self.terms: KeysView[str] = self._alternation._lookup.keys()  # its terms, in the alternation's own table
+        self.terms: KeysView[str] = self._alternation.terms
         self.chars = sum(len(term) for term in self.terms)
         self.pattern_bytes = self._alternation.pattern_bytes
         self.extra = self._alternation.extra
@@ -617,7 +617,8 @@ class Marks:
     def entries(self) -> int:
         """What names its entries: the same number for two ``Marks`` of the same entries' records (a compile, which
         makes their table whole, keeps it), another once one is marked, read anew or gone. A number, so that what keeps
-        it (``Engine.step_conversation``'s name of a conversation's marked entries) holds none of the marks' tables."""
+        it (``LastStep.step_conversation``'s name of a conversation's marked entries) holds none of the marks'
+        tables."""
         return self._entries
 
     def held_of(self, ids: Iterable[str]) -> int:

@@ -173,7 +173,7 @@ Decidi in base allo stato.
 
 | Stato | Quando | Che cosa fare |
 | --- | --- | --- |
-| 400 | Il corpo non è un oggetto JSON con `texts` una lista da 1 a 1.000 stringhe e, per analisi e mascheramento, un `kind` che sia `prose` o `data`, e per il ripristino nessuno `shown` o una lista lunga quanto `texts` di stringhe e null, e nessun `check` o `true` o `false`; per l'oblio, con `values` una lista da 1 a 1.000 stringhe. | Correggi la chiamata. |
+| 400 | Il corpo non è un oggetto JSON con `texts` una lista da 1 a 1.000 stringhe e, per analisi e mascheramento, un `kind` che sia `prose` o `data`, e per il ripristino nessuno `shown` o una lista lunga quanto `texts` di stringhe e null, e nessun `check` o `true` o `false`; per l'oblio, con `values` una lista da 1 a 1.000 stringhe. `NaN`, `Infinity` e `-Infinity` non sono JSON. | Correggi la chiamata. |
 | 401 | Nessun token, due header `Authorization`, un altro schema, o un token che il server non conosce. | Controlla il token; chiedine uno nuovo. |
 | 403 | Al token manca il permesso (`this token lacks the mask permission`), è il token di una persona, o la richiesta l'ha fatta una pagina web. | Usa un token con il permesso. |
 | 404 | Un altro percorso sotto `/_latet/apps/v1/`. | |

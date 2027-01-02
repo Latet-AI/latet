@@ -9,7 +9,8 @@ import pytest
 from latet.api import rest
 from latet.server.app import create_server_app
 
-from .support import URL, listening, until
+from ..waiting import until_async
+from .support import URL, listening
 
 pytestmark = pytest.mark.server
 
@@ -75,7 +76,7 @@ async def test_logout_ends_a_real_cookie_on_both_instances_in_the_dashboard_pool
         # subject_of reads the real store, while held observes the second instance's bus invalidation.
         assert first.sign_ins.subject_of(sid) is None
         assert second.sign_ins.subject_of(sid) is None
-        await until(lambda: second.sign_ins.held(sid) is None)
+        await until_async(lambda: second.sign_ins.held(sid) is None, seconds=5.0)
         assert first.sign_ins.held(sid) is None
         # Both clients still explicitly present the copied cookie: it no longer opens either real gate.
         assert (await one.get(f"{rest.API}/me")).status_code == 401

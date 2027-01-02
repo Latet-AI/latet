@@ -5,7 +5,8 @@ import pytest
 from latet.engine import lookup
 from latet.engine.anchors import words_in
 from latet.engine.lookup import LookupBudget
-from latet.engine.pipeline import Engine, Session
+from latet.engine.pipeline import Engine
+from latet.engine.session import Session
 from latet.engine.types import EntityClass
 from latet.engine.vault import MaskingError, Vault
 from latet.server import vault as pg

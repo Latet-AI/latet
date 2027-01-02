@@ -1,5 +1,4 @@
 import socket
-from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -32,11 +31,15 @@ def isolated(tmp_path, monkeypatch):
 
     calls = {"autostart": 0, "start": 0}
     monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False, port=port or 5283))
-    monkeypatch.setattr(autostart, "install", lambda: calls.__setitem__("autostart", calls["autostart"] + 1))
+    monkeypatch.setattr(
+        autostart,
+        "install",
+        lambda: calls.__setitem__("autostart", calls["autostart"] + 1) or autostart.Installed("the start at login"),
+    )
     monkeypatch.setattr(
         daemon,
         "start",
-        lambda: calls.__setitem__("start", calls["start"] + 1) or SimpleNamespace(running=False, port=5283),
+        lambda: calls.__setitem__("start", calls["start"] + 1) or daemon.Status(False, port=5283),
     )
     return tmp_path, calls
 
@@ -168,3 +171,32 @@ def test_it_says_what_it_changes_and_how_to_undo_it_and_asks_once(isolated, monk
     assert calls == {"autostart": 1, "start": 1}  # start at login by default
     identity = load_config(tmp_path / "config.yaml").identity
     assert identity.enabled and identity.usernames == [] and identity.emails == []  # detected at every start
+
+
+def test_start_at_login_that_launchd_did_not_load_is_said_and_the_install_goes_on(isolated, monkeypatch):
+    from latet.service import autostart
+
+    _, calls = isolated
+    problem = "launchd did not load /Users/tom/Library/LaunchAgents/dev.latet.daemon.plist (Bootstrap failed: 5)"
+
+    def not_loaded() -> autostart.Installed:
+        raise autostart.NotInstalled(problem)
+
+    monkeypatch.setattr(autostart, "install", not_loaded)
+    args = ["global-install", "--yes", "--no-identity", "--agents", "none", "--no-ner"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert f"start at login: {problem}. `latet service install` tries again.\n" in result.output
+    assert calls["start"] == 1  # the daemon is started now all the same
+
+
+def test_start_at_login_that_waits_for_the_next_login_is_said_in_a_plain_line(isolated, monkeypatch):
+    from latet.service import autostart
+
+    _, calls = isolated
+    plist = "/Users/tom/Library/LaunchAgents/dev.latet.daemon.plist"
+    monkeypatch.setattr(autostart, "install", lambda: autostart.Installed(plist, autostart.AT_NEXT_LOGIN))
+    result = CliRunner().invoke(app, ["global-install", "--yes", "--no-identity", "--agents", "none", "--no-ner"])
+    assert result.exit_code == 0, result.output
+    assert f"\n{autostart.AT_NEXT_LOGIN}\n" in result.output and "tries again" not in result.output
+    assert calls["start"] == 1

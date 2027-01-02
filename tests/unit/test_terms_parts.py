@@ -18,6 +18,7 @@ from latet.engine.masker import Masker
 from latet.engine.types import SlotKind
 from latet.engine.vault import Vault
 
+from ..collected import as_a_server_is
 from ..conftest import ROOT_KEY
 from .test_known_values import _Ticks
 
@@ -65,14 +66,16 @@ def test_each_part_of_a_long_list_is_compiled_on_its_own_within_its_bound(monkey
     assert len(compiled) == 1 and compiled[0] > PART_CHARS // 2  # one alternation, matched as it always was
 
 
-def test_a_long_list_in_parts_scans_about_as_fast_as_one_alternation(monkeypatch):
-    """Parts cut in order share a first character, which RE2 skips to: cut in the order given, the same parts read a
-    text at every place each, thirty times slower than one alternation."""
+@pytest.fixture(scope="module")
+def in_parts_and_as_one() -> tuple[tuple[set[str], float], tuple[set[str], float], TermsDetector]:
+    """A long list matched in parts and as one alternation (its parts' size set past the list's) over a text of about
+    100 KB: what each found and the shortest of its three reads, and the detector in parts."""
     values = _long_terms(30_000, 4)
     terms = [Term(v, "CLIENT", whole_word=False) for v in values]
     parted = TermsDetector(terms, bounded=True)
-    monkeypatch.setattr(terms_module, "PART_CHARS", 1 << 30)
-    whole = TermsDetector(terms, bounded=True)
+    with pytest.MonkeyPatch.context() as one_part:
+        one_part.setattr(terms_module, "PART_CHARS", 1 << 30)
+        whole = TermsDetector(terms, bounded=True)
     rng = random.Random(5)
     words = [rng.choice(values) if rng.random() < 0.02 else "".join(rng.choices(string.ascii_lowercase, k=7))
              for _ in range(12_500)]  # fmt: skip
@@ -86,9 +89,23 @@ def test_a_long_list_in_parts_scans_about_as_fast_as_one_alternation(monkeypatch
             took.append(time.perf_counter() - started)
         return found, min(took)
 
-    (in_parts, parts_took), (in_one, one_took) = fastest(parted), fastest(whole)
-    assert in_parts == in_one and len(parted._set._matchers) > 30
+    with as_a_server_is():  # made before the timing test's call, the only part the conftest freezes
+        return fastest(parted), fastest(whole), parted
+
+
+@pytest.mark.timing
+def test_a_long_list_in_parts_scans_about_as_fast_as_one_alternation(in_parts_and_as_one):
+    """Parts cut in order share a first character, which RE2 skips to: cut in the order given, the same parts read a
+    text at every place each, thirty times slower than one alternation."""
+    (_, parts_took), (_, one_took), _ = in_parts_and_as_one
     assert parts_took < 3 * one_took + 0.05, f"{parts_took:.3f} s in parts, {one_took:.3f} s as one"
+
+
+def test_a_long_list_in_parts_finds_what_one_alternation_finds_and_each_full_part_shares_a_first_character(
+    in_parts_and_as_one,
+):
+    (in_parts, _), (in_one, _), parted = in_parts_and_as_one
+    assert in_parts == in_one and len(parted._set._matchers) > 30
     for matcher in parted._set._matchers:  # each part half full or more shares its first character
         values = [plain[0] for plain in matcher._lookup.values()]
         if sum(len(v) + 1 for v in values) >= PART_CHARS // 2:

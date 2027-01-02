@@ -28,6 +28,7 @@ from latet.gateway.sigv4 import AwsCredentials
 from latet.runtime import make_runtime
 
 from ..conftest import ROOT_KEY
+from ..waiting import until
 
 pytestmark = pytest.mark.e2e
 
@@ -87,15 +88,6 @@ class Daemon:
         return True
 
 
-def _soon(condition, within: float = WITHIN) -> bool:
-    deadline = time.monotonic() + within
-    while time.monotonic() < deadline:
-        if condition():
-            return True
-        time.sleep(0.02)
-    return condition()
-
-
 class _Errors(logging.Handler):
     """What uvicorn logs as an error, each record's message and traceback."""
 
@@ -150,7 +142,7 @@ def test_a_session_lasts_as_long_as_its_hold_is_open(daemon):
         assert daemon.aws.session(session).access_key == "AKIDSESSION"
     finally:
         conn.close()
-    assert _soon(lambda: not daemon.holds(session))
+    until(lambda: not daemon.holds(session), seconds=WITHIN)
 
 
 @pytest.mark.parametrize("abruptly", [False, True], ids=["closed", "reset"])
@@ -170,7 +162,7 @@ def test_a_hold_that_goes_away_ends_the_session(daemon, abruptly):
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
         finally:
             sock.close()
-        assert _soon(lambda s=session: not daemon.holds(s))
+        until(lambda s=session: not daemon.holds(s), seconds=WITHIN)
 
 
 def test_a_hold_closed_right_after_the_request_still_ends_the_session(daemon):
@@ -180,7 +172,7 @@ def test_a_hold_closed_right_after_the_request_still_ends_the_session(daemon):
     sessions = [daemon.add() for _ in range(10)]
     for session in sessions:
         daemon.raw_hold(session).close()
-    assert _soon(lambda: not any(daemon.holds(s) for s in sessions))
+    until(lambda: not any(daemon.holds(s) for s in sessions), seconds=WITHIN)
 
 
 def test_a_hold_that_is_refused_ends_nothing(daemon):
@@ -277,7 +269,9 @@ def test_a_wrapper_that_is_killed_loses_its_session_though_its_agent_lives_on(da
         assert daemon.holds(session)  # held for as long as it lives
         child.kill()
         child.wait(timeout=10)
-        assert _soon(lambda: not daemon.holds(session))  # its agent still runs: the connection is not its to keep
+        until(
+            lambda: not daemon.holds(session), seconds=WITHIN
+        )  # its agent still runs: the connection is not its to keep
         assert [child.stdout.readline().strip() for _ in range(4)] == ["AGENT"] * 4 if child.stdout else False
     finally:
         child.kill()

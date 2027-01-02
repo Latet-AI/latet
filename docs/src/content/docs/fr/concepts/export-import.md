@@ -176,6 +176,10 @@ réglages, réduit la protection par rapport aux vôtres, et vous demande confir
 - **Un coffre-fort déjà présent ici :** si le coffre-fort de cette machine a ses propres valeurs, il
   n'est remplacé qu'avec `--replace`. Elles sont d'abord sauvegardées dans `before-restore-<date>.latet`
   à côté du coffre-fort, avec la même phrase de passe, pour que `latet restore` puisse les ramener.
+  Si la clé du coffre-fort présent ici ne peut pas être lue, ce coffre-fort ne peut pas être
+  sauvegardé, et rien n'est remplacé : la commande dit quoi faire, c'est-à-dire réessayer une fois que
+  la clé peut être lue ou, si elle est perdue, déplacer ce coffre-fort hors du dossier de données de
+  Latet.
 - **Le daemon** est arrêté avant et redémarré après, et rien ne le démarre pendant une restauration.
   Une restauration interrompue (un plantage, une coupure de courant) le laisse arrêté jusqu'à ce que
   `latet restore --abort` remette les choses en place.

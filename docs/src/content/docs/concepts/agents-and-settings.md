@@ -6,8 +6,8 @@ description: Let your agent look at and change Latet's settings. What adds prote
 :::caution[A guardrail, not a lock]
 This lets an agent help you set up Latet and your projects without lowering protection by
 mistake. It cannot hold against an agent set on getting around it, or one misled by a prompt
-injection: the agent runs as you. A real boundary takes more, such as Latet running as another
-user or on another machine: see [what this is worth](#how-latet-tells-and-what-that-is-worth).
+injection: the agent runs as you. A real boundary takes more: Latet on a server, run as another
+user or on another machine. See [what this is worth](#how-latet-tells-and-what-that-is-worth).
 :::
 
 You can ask your agent to set Latet up for you: *"mask our client Falcon everywhere"*, *"turn on
@@ -93,9 +93,8 @@ These are guards against mistakes, not locks:
   gets the same answer.
 - **An agent runs as you.** One determined to, or misled by text it read (a prompt injection), can
   unset its variables, read the files Latet reads, and approve its own change through the daemon's
-  local interface. Latet cannot stop what your own user account can do: that needs Latet
-  running as another user, or on another machine
-  ([Latet on a server](../server/)).
+  local interface. Latet cannot stop what your own user account can do: that needs
+  [Latet on a server](../server/), run as another user or on another machine.
 
 For an agent you supervise, this is enough: it cannot weaken Latet by mistake, and you see every
 change that lowers protection before it applies. See [Security](../../security/) for the rest of

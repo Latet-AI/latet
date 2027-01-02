@@ -32,8 +32,8 @@ from latet.server.master import root_key
 from latet.server.tokens import route_key
 from latet.server.vault import PgVaultStore
 
-from .support import URL, captured_logs, listening, until
-from .test_key_vault import upstream  # noqa: F401 - the stub model every space of a test reaches
+from ..waiting import until_async
+from .support import URL, captured_logs, listening
 
 pytestmark = pytest.mark.server
 
@@ -197,7 +197,7 @@ async def test_a_person_whose_values_have_no_words_is_served_from_memory_until_t
         before = await _leaves(runtime, text)
         assert before == text.replace(_email(5), _fake(5))
         store = runtime.store
-        await until(lambda: store.words_complete() and store.prints_complete(), seconds=60)
+        await until_async(lambda: store.words_complete() and store.prints_complete(), seconds=60)
         assert type(runtime.built.vault) is Vault  # the live space keeps its vault until it closes
         await server.spaces.drop(person.id)
         again = await _runtime(server, person)
@@ -205,29 +205,29 @@ async def test_a_person_whose_values_have_no_words_is_served_from_memory_until_t
         assert await _leaves(again, text) == before
 
 
-def test_a_persons_value_found_long_ago_is_masked_through_the_gateway(server, upstream):  # noqa: F811
+def test_a_persons_value_found_long_ago_is_masked_through_the_gateway(server, default_upstream):
     _working(server)
     person, token = _token_of(server, "Emily Carter")
     name = Entity("n" + "0" * 19, "PERSON", EntityClass.NER, NAME, NAME_FAKE, 0, time.time() - 3600)
     _keep(server, person, [name, *_emails(6_000)])
     text = f"2026-10-24 10:02:11 ticket 4411 closed, customer {NAME}, rating 5"
     with captured_logs() as logs, TestClient(create_server_app(server), base_url=URL) as client:
-        before = len(upstream.received)
+        before = len(default_upstream.received)
         _chat(client, token, _tool_output(text))
-        sent = b"".join(upstream.received[before:]).decode()
+        sent = b"".join(default_upstream.received[before:]).decode()
         assert _stored(server, person)
     assert NAME not in sent and "Lanzavecchia" not in sent and NAME_FAKE in sent
     assert NAME not in logs.getvalue() and "Lanzavecchia" not in logs.getvalue()
 
 
-def test_a_persons_conversation_restores_its_answer(server, upstream):  # noqa: F811
+def test_a_persons_conversation_restores_its_answer(server, default_upstream):
     _working(server)
     person, token = _token_of(server, "Emily Carter")
     _keep(server, person, _emails(1_000))
     with TestClient(create_server_app(server), base_url=URL) as client:
-        before = len(upstream.received)
+        before = len(default_upstream.received)
         said = _chat(client, token, [{"role": "user", "content": f"write to {FIRST} about the invoice"}])
-        sent = b"".join(upstream.received[before:]).decode()
+        sent = b"".join(default_upstream.received[before:]).decode()
         # A value of the vault out of memory, said back by the model: restored too.
         again = _chat(client, token, [{"role": "user", "content": f"write to {_email(3)} and {FIRST}"}])
         assert _stored(server, person)
@@ -450,7 +450,7 @@ def _gone(server, person) -> int:
     return row[0] if row is not None else 0
 
 
-def test_a_lockfile_in_a_persons_conversation_is_masked_on_every_turn(server, upstream):  # noqa: F811
+def test_a_lockfile_in_a_persons_conversation_is_masked_on_every_turn(server, default_upstream):
     """C1 (with Task 8's round 6, never refused): `uv.lock` (about 196,000 lookup words with its interior windows) as a
     tool's output, on three turns of one conversation that carries it, through the gateway: each turn leaves, its
     known value masked, from a person's vault on its store (read whole past the call's bounds)."""
@@ -462,9 +462,9 @@ def test_a_lockfile_in_a_persons_conversation_is_masked_on_every_turn(server, up
     messages = _tool_output(output)
     with TestClient(create_server_app(server), base_url=URL) as client:
         for turn in range(3):
-            before = len(upstream.received)
+            before = len(default_upstream.received)
             _chat(client, token, [*messages, {"role": "user", "content": f"turn {turn}"}])
-            sent = b"".join(upstream.received[before:]).decode()
+            sent = b"".join(default_upstream.received[before:]).decode()
             assert NAME not in sent and NAME_FAKE in sent, turn
         assert _stored(server, person)
 
@@ -659,7 +659,7 @@ async def test_a_persons_words_job_stops_when_its_space_closes(server, monkeypat
         assert type(runtime.built.vault) is Vault
         assert await asyncio.to_thread(parted.wait, 30)
         dropping = asyncio.create_task(server.spaces.drop(person.id))
-        await until(lambda: store.closed, seconds=30)
+        await until_async(lambda: store.closed, seconds=30)
         go.set()
         await dropping
         assert not await asyncio.to_thread(_store(server, person).words_complete)
@@ -684,7 +684,7 @@ async def test_a_persons_words_job_leaves_a_lease_held_elsewhere_and_says_a_fail
         assert mine
         async with listening(server):
             runtime = await _runtime(server, person)
-            await until(lambda: not server.spaces._index_tasks, seconds=30)  # the words job over (n1)
+            await until_async(lambda: not server.spaces._index_tasks, seconds=30)  # the words job over (n1)
             assert filled == [] and await _leaves(runtime, text) == text.replace(_email(5), _fake(5))
             await server.spaces.drop(person.id)
 
@@ -695,7 +695,7 @@ async def test_a_persons_words_job_leaves_a_lease_held_elsewhere_and_says_a_fail
     with captured_logs() as logs:
         async with listening(server):
             runtime = await _runtime(server, person)
-            await until(lambda: "RuntimeError" in logs.getvalue(), seconds=30)
+            await until_async(lambda: "RuntimeError" in logs.getvalue(), seconds=30)
             assert await _leaves(runtime, text) == text.replace(_email(5), _fake(5))
     assert CANARY not in logs.getvalue() and _email(5) not in logs.getvalue()
 
@@ -749,7 +749,7 @@ async def test_a_commit_between_two_past_bound_turns_updates_the_shared_read(ser
         store.close()
 
 
-def test_a_value_one_instance_showed_a_conversation_is_restored_by_the_other(instances, upstream):  # noqa: F811
+def test_a_value_one_instance_showed_a_conversation_is_restored_by_the_other(instances, default_upstream):
     """n2: a person's conversation moving between instances, on its store: the answer B restores names a value A
     masked first, which B's memory never held; B's hold before the answer brings it back."""
     a, b = instances

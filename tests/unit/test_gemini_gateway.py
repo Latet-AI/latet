@@ -15,7 +15,8 @@ from latet.gateway.app import GatewayConfig, create_app
 from latet.gateway.capture import Capture
 from latet.gateway.cloud import VertexUpstream, redact_access_log
 from latet.gateway.forward import error_shape, upstream_error
-from latet.gateway.mediate import Mediator, Prepared
+from latet.gateway.mediate import Mediator
+from latet.gateway.prepared import Prepared
 from latet.gateway.routes import DEFAULT_UPSTREAMS, Upstream
 
 from ..conftest import ROOT_KEY

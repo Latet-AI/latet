@@ -90,10 +90,6 @@ export function slotKindLabel(kind: string, path: string): string | undefined {
   return KIND_LABEL[kind as SlotKind]
 }
 
-/** The kinds a text can be tried as (a tool outside this computer is not one you type, nor a member no request profile
- * names, which is a leak's kind alone). */
-export const SLOT_KINDS = (Object.keys(KIND_LABEL) as SlotKind[]).filter((kind) => kind !== 'outbound_tool' && kind !== 'new_member')
-
 /** What Claude Code's auto mode reviewer is sent of this machine's identity, as a title. */
 export const REVIEW_DETAIL_TITLE: Record<ReviewDetail, string> = {
   user_name: tk('rules.review.details.user_name'),

@@ -1,6 +1,6 @@
 """The last step of masking and the event loop (0.19.0's Task 16): the step reads every text of a request against the
-vault's marks (``Engine.given_back``, ``given_back_many``) and a person's texts for the amounts they typed
-(``Engine.typed_in``), work that grows with the request and the marks. It runs on the engine's thread, never on the
+vault's marks (``LastStep.given_back``, ``given_back_many``) and a person's texts for the amounts they typed
+(``LastStep.typed_in``), work that grows with the request and the marks. It runs on the engine's thread, never on the
 event loop, where it would stall every other agent's stream: on the gateway, on each protocol, streamed and whole, and on
 the Claude Code plugin's bridge, on its own thread."""
 
@@ -29,7 +29,8 @@ from starlette.testclient import TestClient
 
 from latet.bridge.api import Bridge
 from latet.config import ProjectEntry
-from latet.engine import pipeline, step
+from latet.engine import step
+from latet.engine.last_step import LastStep
 from latet.engine.masker import MaskReport
 from latet.engine.pipeline import Engine
 from latet.engine.types import EntityClass, SlotKind
@@ -38,6 +39,7 @@ from latet.gateway import mediate
 from latet.gateway.app import GatewayConfig, create_app
 from latet.gateway.mediate import Mediator
 
+from .. import engine_oracles
 from . import test_given_back_next as next_request
 from .test_call_numbers_answer import _anthropic
 from .test_conversation_loose import GEMINI, OPENAI, PROTOCOLS, _sse, _stream, _whole
@@ -46,7 +48,7 @@ from .test_unmask_checked import PHONE, _learn
 
 STEP = ("given_back", "given_back_many", "typed_in")
 AMOUNT, AMOUNT_FAKE = "4500.05", "2145.13"
-GATE = ("9182.74", "7713.62")  # a value shown and given back: the step's gate opened (``Engine._gate``)
+GATE = ("9182.74", "7713.62")  # a value shown and given back: the step's gate opened (``LastStep._gate``)
 SESSION = "0195c2a4-5b6d-7e7f-8a9b-0c1d2e3f4a5b"  # a session header of its form (a UUID): the envelope reads it
 
 
@@ -55,9 +57,11 @@ def where(monkeypatch) -> list[tuple[str, str, bool]]:
     """Each run of the step, as it ran: the method, its thread's name, and whether an event loop runs on that thread."""
     found: list[tuple[str, str, bool]] = []
     for name in STEP:
-        method: Callable[..., Any] = getattr(Engine, name)
+        method: Callable[..., Any] = getattr(LastStep, name)
 
-        def noted(self: Engine, *args: Any, _name: str = name, _method: Callable[..., Any] = method, **kw: Any) -> Any:
+        def noted(
+            self: LastStep, *args: Any, _name: str = name, _method: Callable[..., Any] = method, **kw: Any
+        ) -> Any:
             try:
                 asyncio.get_running_loop()
                 on_loop = True
@@ -66,7 +70,7 @@ def where(monkeypatch) -> list[tuple[str, str, bool]]:
             found.append((_name, threading.current_thread().name, on_loop))
             return _method(self, *args, **kw)
 
-        monkeypatch.setattr(Engine, name, noted)
+        monkeypatch.setattr(LastStep, name, noted)
     return found
 
 
@@ -202,20 +206,20 @@ def _gate_shut(*, digits: bool = True) -> tuple[Mediator, Any]:
         ]
     engine.vault.mark([entity.id for entity in learnt])
     session = engine.session("shut")
-    assert not engine.step_open(session)
+    assert not engine.last_step.step_open(session)
     return mediator, session
 
 
 def _read_texts(monkeypatch) -> list[str]:
-    """The texts each run of the step reads (``Engine.given_back_many``)."""
+    """The texts each run of the step reads (``LastStep.given_back_many``)."""
     read: list[str] = []
-    real = Engine.given_back_many
+    real = LastStep.given_back_many
 
     def spy(self, texts, *args, **kwargs):
         read.extend(result.text for result, _, _ in texts)
         return real(self, texts, *args, **kwargs)
 
-    monkeypatch.setattr(Engine, "given_back_many", spy)
+    monkeypatch.setattr(LastStep, "given_back_many", spy)
     return read
 
 
@@ -280,7 +284,7 @@ def _kept_then_marked(slots: list[Slot], read_all: bool) -> tuple[list[str], lis
     try:
         first = [mediator.mask_value(t, kind, session, MaskReport(), **options).text for t, kind, options in slots]
         assert engine.vault.mark([e.id for e in zeros]) == [e.id for e in zeros]
-        assert not engine.step_open(session)
+        assert not engine.last_step.step_open(session)
         marks_module._READ_ALL = read_all
         try:
             again = [mediator.mask_value(t, kind, session, MaskReport(), **options).text for t, kind, options in slots]
@@ -413,8 +417,8 @@ def test_a_kept_document_read_once_values_are_given_back_since_writes_what_readi
 
 
 def _asked_by_the_kept_step(monkeypatch) -> dict[str, int]:
-    """How many times ``Mediator._step_kept`` itself asks the step's gate (``Engine.step_open``) and what the step
-    hides of a client's numbers (``Engine.hides_numbers``), how many times ``_kept_kinds`` makes the kinds it reads
+    """How many times ``Mediator._step_kept`` itself asks the step's gate (``LastStep.step_open``) and what the step
+    hides of a client's numbers (``LastStep.hides_numbers``), how many times ``_kept_kinds`` makes the kinds it reads
     for (``step.kinds_read``), and how many texts ``_may_be_read`` tests for digits (``may_hold_digits``)."""
     import sys
 
@@ -430,9 +434,9 @@ def _asked_by_the_kept_step(monkeypatch) -> dict[str, int]:
 
         return spy
 
-    monkeypatch.setattr(Engine, "step_open", counted("step_open", Engine.step_open, "_step_kept"))
+    monkeypatch.setattr(LastStep, "step_open", counted("step_open", LastStep.step_open, "_step_kept"))
     monkeypatch.setattr(
-        Engine, "hides_numbers", staticmethod(counted("hides_numbers", Engine.hides_numbers, "_step_kept"))
+        LastStep, "hides_numbers", staticmethod(counted("hides_numbers", LastStep.hides_numbers, "_step_kept"))
     )
     monkeypatch.setattr(step, "kinds_read", counted("kinds_read", step.kinds_read, "<genexpr>"))
     monkeypatch.setattr(mediate, "may_hold_digits", counted("may_hold_digits", mediate.may_hold_digits, "_may_be_read"))
@@ -680,7 +684,7 @@ def _read_whole(text: str) -> tuple[str, ...]:
 def test_a_number_is_read_as_it_was_where_its_text_holds_a_letter_or_not(text: str) -> None:
     """A text holding a letter, or a digit that is no decimal one, is read no further (the fakes of a conversation's
     codes, most of its fakes, each read at its first step): it reads as every text was read before, whole; and a text
-    holding no digit reads as no number (a conversation's first reading asks every fake, ``Engine._conversation_reads``)."""
+    holding no digit reads as no number (a conversation's first reading asks every fake, ``LastStep._conversation_reads``)."""
     from latet.engine.loose import number_readings
 
     assert number_readings(text) == _read_whole(text)
@@ -831,7 +835,7 @@ def test_the_step_on_a_megabyte_stays_under_its_ceiling(monkeypatch):
 
         monkeypatch.setattr(Mediator, name, timed)
     session = mediator.engine.session("megabyte")
-    assert mediator.engine.step_open(session)
+    assert mediator.engine.last_step.step_open(session)
     steps: list[float] = []
     for n in range(4):  # the first masks the result's values anew and reads the conversation's fakes: not counted
         mediator._stepped.discard_if()
@@ -1013,15 +1017,15 @@ def _fakes_of(fakes: step.Fakes) -> tuple[set[Any], frozenset[str]]:
     )
 )
 def test_a_conversations_reads_ask_the_vault_again_as_the_check_of_each_entity_says(steps: list[tuple[str, int]]):
-    """``Engine._conversation_reads`` asks the vault for the entities the check of every entity read before says
+    """``LastStep._conversation_reads`` asks the vault for the entities the check of every entity read before says
     (each still the one memory holds, ``Vault.in_memory``), the check left out where the vault replaced and let go of
     none since (``Vault.swaps``): over random steps (a value shown, another value learnt, one given another fake, its
     rule kept anew, let go of, marked, the marks compiled), each read asks for exactly the ids the check asks for, and
-    reads what a read of the conversation from nothing reads. ``Engine.step_conversation`` names what it named when
+    reads what a read of the conversation from nothing reads. ``LastStep.step_conversation`` names what it named when
     it read the conversation's entries whole, each time (``Marks.entries``: those it was shown since alone)."""
     from dataclasses import replace
 
-    from latet.engine.pipeline import _ids_digest
+    from latet.engine.last_step import _ids_digest
     from latet.engine.vault import Vault
 
     from ..conftest import ROOT_KEY
@@ -1070,7 +1074,7 @@ def test_a_conversations_reads_ask_the_vault_again_as_the_check_of_each_entity_s
             vault.compile_marks()
         elif what == "read":
             ids, version, count = frozenset(session.entity_ids), vault.version, vault.marks_count
-            kept = engine._step_reads.get(session.key)
+            kept = engine.last_step._step_reads.get(session.key)
             if kept is not None and kept.version == version and kept.ids == ids and kept.marks_count == count:
                 expected = []
             else:
@@ -1083,16 +1087,16 @@ def test_a_conversations_reads_ask_the_vault_again_as_the_check_of_each_entity_s
                 )
                 expected = [ids - since.ids | (since.ids - since.of.keys()) if since is not None else ids]
             asked.clear()
-            got = engine._conversation_reads(session, vault.marks, vault.marks_count)
+            got = engine.last_step._conversation_reads(session, vault.marks, vault.marks_count)
             assert asked == expected
-            read = engine._step_reads.get(session.key)
-            engine._step_reads.discard_if(lambda _: True)
-            whole = engine._conversation_reads(session, vault.marks, vault.marks_count)
+            read = engine.last_step._step_reads.get(session.key)
+            engine.last_step._step_reads.discard_if(lambda _: True)
+            whole = engine.last_step._conversation_reads(session, vault.marks, vault.marks_count)
             assert got[:3] == whole[:3] and _fakes_of(got[3]) == _fakes_of(whole[3])
-            engine._step_reads.discard_if(lambda _: True)
+            engine.last_step._step_reads.discard_if(lambda _: True)
             if read is not None:
-                engine._step_reads.put(session.key, read)
-        assert engine.step_conversation(session) == counted_whole()
+                engine.last_step._step_reads.put(session.key, read)
+        assert engine.last_step.step_conversation(session) == counted_whole()
 
 
 def test_a_conversations_new_value_is_the_one_asked_of_memory():
@@ -1110,7 +1114,7 @@ def test_a_conversations_new_value_is_the_one_asked_of_memory():
     session = engine.session("reads")
     shown = [vault.intern("DATA", EntityClass.STRUCT, f"AFT-{n:04d}-3438", rule="strict:data") for n in range(50)]
     session.add(entity.id for entity in shown)
-    engine._conversation_reads(session, vault.marks, vault.marks_count)
+    engine.last_step._conversation_reads(session, vault.marks, vault.marks_count)
     asked: list[str] = []
     in_memory = vault.in_memory
 
@@ -1121,20 +1125,20 @@ def test_a_conversations_new_value_is_the_one_asked_of_memory():
     vault.in_memory = counted  # type: ignore[method-assign]
     new = vault.intern("DATA", EntityClass.STRUCT, "ORD-2291-7740", rule="strict:data")
     session.add([new.id])
-    engine._conversation_reads(session, vault.marks, vault.marks_count)
+    engine.last_step._conversation_reads(session, vault.marks, vault.marks_count)
     assert asked == [new.id]
     asked.clear()
     vault.learn(replace(shown[0], surrogate="QZX-0000-1111"))
     newer = vault.intern("DATA", EntityClass.STRUCT, "INV-1042-7731", rule="strict:data")
     session.add([newer.id])
-    _, _, _, fakes = engine._conversation_reads(session, vault.marks, vault.marks_count)
+    _, _, _, fakes = engine.last_step._conversation_reads(session, vault.marks, vault.marks_count)
     assert {entity.id for entity in shown} <= set(asked)
     written = {fake[0] for fake in fakes._fakes}
     assert "QZX-0000-1111" in written and shown[0].surrogate not in written
 
 
 def test_a_conversations_count_of_marked_entries_holds_no_table_of_the_marks():
-    """``Engine.step_conversation`` keeps, for each of up to 1,000 conversations, what named the marks' entries at its
+    """``LastStep.step_conversation`` keeps, for each of up to 1,000 conversations, what named the marks' entries at its
     count (``Marks.entries``): a number, never the marks' table of entries, which a hundred thousand marks make a few
     megabytes of, weighed nowhere. The marks moved 60 times, each with another conversation counted, no table of the
     marks is held by the counts, nor anywhere in the engine and its vault but by the marks the vault holds now (what
@@ -1164,10 +1168,10 @@ def test_a_conversations_count_of_marked_entries_holds_no_table_of_the_marks():
         assert vault.mark([entity.id]) == [entity.id]
         session = engine.session(f"conversation-{n}")
         session.add([entity.id])
-        assert engine.step_conversation(session).startswith("1:")
+        assert engine.last_step.step_conversation(session).startswith("1:")
         if n % 3 == 0:
             vault.compile_marks()
-    counted = [engine._step_conversations.get(f"conversation-{n}") for n in range(60)]
+    counted = [engine.last_step._step_conversations.get(f"conversation-{n}") for n in range(60)]
     assert all(c is not None and isinstance(c.entries, int) for c in counted)
     assert tables(*counted) == {}
     held = tables(vault.marks)
@@ -1261,9 +1265,7 @@ def test_a_tools_numbers_too_short_to_read_are_not_asked_and_leave_as_before(mon
     the masking's leaf, and the result leaves as it did where each was (a phone's digits among them hidden still). With
     strict data mode, whose rules read every number, each is given to it."""
     import latet.gateway.mediate as mediate_module
-    from latet.engine import json_numbers
 
-    monkeypatch.setattr(json_numbers, "NUMBERS_PUT_BACK", True)
     numbers_asked: list[list[str]] = []
     original = mediate_module.map_json_values
 
@@ -1297,7 +1299,7 @@ def test_a_tools_numbers_too_short_to_read_are_not_asked_and_leave_as_before(mon
         session = engine.session("cells")
         if gate == "open":
             engine.show(session, [_learn(engine, "DATA", EntityClass.STRUCT, CODE, CODE_FAKE).id])
-        assert engine.step_open(session) == (gate != "shut")
+        assert engine.last_step.step_open(session) == (gate != "shut")
         numbers_asked.clear()
         out = mediator.mask_value(doc, SlotKind.TOOL_RESULT, session, MaskReport(), numbers_back=True).text
         mediator.close()
@@ -1379,7 +1381,7 @@ def test_a_text_over_a_megabyte_is_read_at_its_request(monkeypatch):
     engine's thread past ``NEXT_READ_SLICE``, which ``read_next`` lets go between two texts only. Its request reads
     it, as where the reading ahead never ran, nothing kept of it before: a tool's result of 1 MB beside a call, the
     call alone read ahead; the next request reads the result itself and sends the bytes it sends where nothing was read
-    ahead, and where the step reads every text whole (``pipeline.READ_WHOLE``)."""
+    ahead, and where the step reads every text whole (``read_whole``)."""
     rows = json.loads(next_request.RESULT)["rows"]
     turns: list[tuple[str, Any]] = [
         *next_request.TURNS[:2],
@@ -1397,8 +1399,7 @@ def test_a_text_over_a_megabyte_is_read_at_its_request(monkeypatch):
     bodies: dict[tuple[bool, bool], bytes] = {}
     for whole in (False, True):
         for ahead in (True, False):
-            with pytest.MonkeyPatch.context() as patch:
-                patch.setattr(pipeline, "READ_WHOLE", whole)
+            with engine_oracles.read_whole(whole):
                 mediator = next_request._conversation()
                 first = _prepare(mediator, "chat", turns)
                 (result,) = [a for a in first.ahead if a.kind == SlotKind.TOOL_RESULT]

@@ -23,7 +23,8 @@ import weakref
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from latet.engine.pipeline import Engine, Session
+    from latet.engine.pipeline import Engine
+    from latet.engine.session import Session
 
 
 class ExchangeLease:

@@ -14,8 +14,8 @@ from typing import Any
 
 import pytest
 
+from latet.engine.last_step import LastStep
 from latet.engine.marks import Marked, Marks
-from latet.engine.pipeline import Engine
 from latet.engine.types import EntityClass, SlotKind
 
 from .test_given_back import _given, _masked, _mediator
@@ -158,7 +158,7 @@ def test_a_mark_read_before_its_entry_is_learnt_moves_the_count_once_its_reading
 
 
 def test_the_conversations_reads_are_kept_under_the_count_read_before_the_marks(monkeypatch):
-    """A model's text read for the rest of the conversation's values (``Engine._conversation_reads``, kept by the
+    """A model's text read for the rest of the conversation's values (``LastStep._conversation_reads``, kept by the
     marks' count): a word the conversation was shown, marked while the step reads (after it took the marks, before it
     reads the conversation), is hidden when the text is read again."""
     mediator = _mediator()
@@ -167,16 +167,16 @@ def test_the_conversations_reads_are_kept_under_the_count_read_before_the_marks(
         (integer,) = _given(mediator, ("2048", "7319"))
         word = _learn(engine, "DATA", EntityClass.STRUCT, "pending", "qorvex")
         engine.show(engine.session("mine"), [integer.id, word.id])
-        real = Engine._conversation_reads
+        real = LastStep._conversation_reads
         made: list[bool] = []
 
-        def reads(self: Engine, *args: Any, **kwargs: Any) -> Any:
+        def reads(self: LastStep, *args: Any, **kwargs: Any) -> Any:
             if not made:
                 made.append(True)
                 assert engine.vault.mark([word.id]) == [word.id]
             return real(self, *args, **kwargs)
 
-        monkeypatch.setattr(Engine, "_conversation_reads", reads)
+        monkeypatch.setattr(LastStep, "_conversation_reads", reads)
         text = "Status pending, 2048 rows."
         _masked(mediator, text, SlotKind.ASSISTANT_TEXT, from_model=True, session="mine")
         assert made

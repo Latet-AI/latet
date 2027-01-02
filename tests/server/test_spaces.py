@@ -46,8 +46,9 @@ from latet.storage.exchanges import ExchangeRecord
 from latet.vision.codec import decode
 from latet.vision.masking import ImageWork, image_key
 
+from ..waiting import until_async
 from .sharing import share_rules
-from .support import URL, listening, until
+from .support import URL, listening
 
 pytestmark = pytest.mark.server
 
@@ -213,9 +214,9 @@ async def test_a_value_masked_or_forgotten_on_one_instance_is_so_on_the_other(in
     async with listening(a, b):
         here, there = await a.spaces.runtime(emily), await b.spaces.runtime(emily)
         entity = here.built.vault.intern("EMAIL", EntityClass.PII, CANARY)
-        await until(lambda: there.built.vault.get(entity.id) == entity)
+        await until_async(lambda: there.built.vault.get(entity.id) == entity, seconds=5.0)
         assert await asyncio.to_thread(here.forget, entity.id) is not None
-        await until(lambda: there.built.vault.get(entity.id) is None)
+        await until_async(lambda: there.built.vault.get(entity.id) is None, seconds=5.0)
 
 
 async def test_what_the_model_wrote_known_on_one_instance_is_known_on_the_other(instances):
@@ -228,7 +229,7 @@ async def test_what_the_model_wrote_known_on_one_instance_is_known_on_the_other(
         here, there = await a.spaces.runtime(emily), await b.spaces.runtime(emily)
         here.built.verifier.wrote("cc:s-1", [text])
         assert here.built.verifier.written("cc:s-1", text)  # here at once
-        await until(lambda: there.built.verifier.written("cc:s-1", text))
+        await until_async(lambda: there.built.verifier.written("cc:s-1", text), seconds=5.0)
         assert not there.built.verifier.written("cc:s-2", text)
         assert not there.built.verifier.written("cc:s-1", text.strip())
 
@@ -251,15 +252,15 @@ async def test_what_the_model_wrote_found_in_an_instances_own_memory_is_kept_ali
         assert verifier.shared is not None
         name = verifier.shared._reverse(verifier._written_key("cc:s-1", text, "o").hex())  # type: ignore[attr-defined]
         client = a.bus.client
-        await until(lambda: client.exists(name))
+        await until_async(lambda: client.exists(name), seconds=5.0)
         client.expire(name, 30)
         now[0] += WRITTEN_KEPT_EVERY
         assert verifier.written("cc:s-1", text)  # found here
-        await until(lambda: client.ttl(name) > 30)  # kept alive there
+        await until_async(lambda: client.ttl(name) > 30, seconds=5.0)  # kept alive there
         client.delete(name)
         now[0] += WRITTEN_KEPT_EVERY
         assert verifier.written("cc:s-1", text)
-        await until(lambda: client.exists(name))  # gone meanwhile: made again
+        await until_async(lambda: client.exists(name), seconds=5.0)  # gone meanwhile: made again
         assert 30 < client.ttl(name) <= REVERSE_TTL
         assert there.built.verifier.written("cc:s-1", text)
 
@@ -293,7 +294,7 @@ async def test_ones_own_settings_changed_on_one_instance_apply_on_the_other_as_i
     async with listening(a, b):
         here, there = await a.spaces.runtime(emily), await b.spaces.runtime(emily)
         await asyncio.to_thread(here.update_config, _add_term("Mercury Labs"))
-        await until(lambda: "Mercury Labs" in _terms(there))
+        await until_async(lambda: "Mercury Labs" in _terms(there), seconds=5.0)
         assert await b.spaces.runtime(emily) is there  # applied to it (Runtime.apply_config), not made again
 
 
@@ -379,7 +380,7 @@ async def test_a_shared_change_reaches_every_space_on_every_instance(instances):
         spaces = [await a.spaces.runtime(emily), await b.spaces.runtime(emily), await b.spaces.runtime(daniel)]
         a.shared.set(_gateways("falcon"), actor="admin:a_first00000")
         for runtime in spaces:
-            await until(lambda runtime=runtime: "falcon" in _destinations(runtime))
+            await until_async(lambda runtime=runtime: "falcon" in _destinations(runtime), seconds=5.0)
 
 
 async def test_disabling_an_identity_closes_its_space_on_every_instance(instances):
@@ -391,7 +392,7 @@ async def test_disabling_an_identity_closes_its_space_on_every_instance(instance
         await b.spaces.runtime(emily)
         await b.spaces.runtime(daniel)
         a.identities.disable(emily.id)
-        await until(lambda: a.spaces.count() == 0 and b.spaces.count() == 1)
+        await until_async(lambda: a.spaces.count() == 0 and b.spaces.count() == 1, seconds=5.0)
 
 
 async def test_disabling_or_revoking_ends_the_identitys_sign_ins_and_keys_on_every_instance(instances):
@@ -404,7 +405,7 @@ async def test_disabling_or_revoking_ends_the_identitys_sign_ins_and_keys_on_eve
         aws = ValkeyAwsSessions(b.bus, b.master, emily.id)
         session = aws.add_session(AwsCredentials("AKIAEXAMPLE", "secret-of-emily", None))
         a.identities.revoke_secret(token)  # a computer's token revoked: the person's dashboards and sessions end
-        await until(lambda: b.sign_ins.subject_of(sid) is None and not aws.has_session(session))
+        await until_async(lambda: b.sign_ins.subject_of(sid) is None and not aws.has_session(session), seconds=5.0)
         assert b.sign_ins.subject_of(other) == "u_danielokaf"  # someone else's stay
 
 
@@ -415,15 +416,15 @@ async def test_a_space_loads_at_most_the_vault_limit_and_keeps_its_count_as_valu
     async with listening(a, b):
         here, there = await a.spaces.runtime(emily), await b.spaces.runtime(emily)
         entity = here.built.vault.intern("EMAIL", EntityClass.PII, CANARY)
-        await until(lambda: there.built.vault.get(entity.id) == entity)
+        await until_async(lambda: there.built.vault.get(entity.id) == entity, seconds=5.0)
         # The address and its domain (an address brings its domain along).
         assert (
             a.spaces._spaces[emily.id].parts.vault.limit == 1_000 and b.spaces._spaces[emily.id].parts.vault.count == 2
         )
         await asyncio.to_thread(here.forget, entity.id)
-        await until(lambda: there.built.vault.get(entity.id) is None)
+        await until_async(lambda: there.built.vault.get(entity.id) is None, seconds=5.0)
         # Its domain stays; a person's space on its store has PostgreSQL count its values, a second late at most.
-        await until(lambda: b.spaces._spaces[emily.id].parts.vault.count == 1)
+        await until_async(lambda: b.spaces._spaces[emily.id].parts.vault.count == 1, seconds=5.0)
 
 
 def _hold_build(spaces, monkeypatch):
@@ -457,9 +458,9 @@ async def test_a_change_announced_while_a_space_is_built_is_applied_once_it_is(i
 
         monkeypatch.setattr(b.spaces, "_build", slow)
         building = asyncio.create_task(b.spaces.runtime(emily))
-        await until(built.is_set)
+        await until_async(built.is_set, seconds=5.0)
         await asyncio.to_thread(here.update_config, _add_term("Mercury Labs"))
-        await until(lambda: bool(b.spaces._missed.get(emily.id)))
+        await until_async(lambda: bool(b.spaces._missed.get(emily.id)), seconds=5.0)
         go.set()
         assert "Mercury Labs" in _terms(await building)
 
@@ -491,14 +492,14 @@ async def test_a_space_is_weighed_again_as_its_vault_grows(instances, monkeypatc
         # bytes), once no index build weighs a space in the background: past it only by what Emily learns. Before, it
         # was the spaces' sizes alone, past at once by the ledgers' 64 KiB, and whichever space was weighed first
         # decided: Daniel's index build closed Emily's, used least recently (minors after 0.11, item 15).
-        await until(lambda: b.spaces._index_builds() == 0)
+        await until_async(lambda: b.spaces._index_builds() == 0, seconds=5.0)
         b.spaces.budget = b.spaces._retained_total() + 4096
         b.spaces._weigh(b.spaces._spaces[daniel.id])  # another space weighed, as an index build does: nothing goes
         assert b.spaces.count() == 2, "a weigh of another space closed one before the vault grew"
         for n in range(5):  # five addresses of one domain: six values, 12 KiB as a space weighs them
             await asyncio.to_thread(here.built.vault.intern, "EMAIL", EntityClass.PII, f"person{n}@acme.com")
         # Each value B learns weighs Emily's space again: past the budget, the space used least recently goes.
-        await until(lambda: b.spaces.count() == 1)
+        await until_async(lambda: b.spaces.count() == 1, seconds=5.0)
         assert emily.id in b.spaces._spaces and daniel.id not in b.spaces._spaces
 
 
@@ -778,7 +779,7 @@ async def test_a_space_past_its_share_learns_no_value_another_instance_keeps_and
     emily, _ = a.identities.add_person("Emily Carter")
     async with listening(a, b):
         _, there, entity = await _past_its_share_on_b(a, b, emily)
-        await until(lambda: emily.id not in b.spaces._spaces)  # heard, not learnt: closed
+        await until_async(lambda: emily.id not in b.spaces._spaces, seconds=5.0)  # heard, not learnt: closed
         assert there.built.vault.get(entity.id) is None
         again = await b.spaces.runtime(emily)
         assert again is not there and again.built.vault.get(entity.id) == entity
@@ -863,7 +864,7 @@ async def test_a_space_past_its_share_holding_only_long_connections_goes_first_a
 
         socket = asyncio.create_task(app(_scope("websocket", "/relay/v1/responses", heavy.id), stays, socket_sent))
         stream = asyncio.create_task(app(_scope("http", f"{API}/stream", heavy.id), asked, stream_sent))
-        await until(lambda: sent and "retry: 3000" in read[0])  # both open
+        await until_async(lambda: sent and "retry: 3000" in read[0], seconds=5.0)  # both open
         server.spaces.budget = space_size(space.runtime) + 2 * SPACE_BASE  # past the budget, and past its share alone
         await server.spaces.runtime(others[0])  # another identity's use
         assert set(server.spaces._spaces) == everyone - {heavy.id}  # it went, and none within its share
@@ -896,7 +897,7 @@ async def test_a_space_past_its_share_serving_a_request_counts_at_its_share_and_
         space.app = held
         app = await server.spaces.app(heavy)
         request = asyncio.create_task(app(_scope("http", "/held", heavy.id), asked, ignored))
-        await until(lambda: space.busy == 1)
+        await until_async(lambda: space.busy == 1, seconds=5.0)
         server.spaces.budget = space_size(space.runtime) + 2 * SPACE_BASE  # past the budget, and past its share alone
         await server.spaces.runtime(others[0])  # another identity's use
         assert set(server.spaces._spaces) == everyone  # neither it, serving, nor any within its share for it
@@ -1122,7 +1123,7 @@ async def test_an_ordinary_save_makes_no_other_instance_reload_the_vault(instanc
     async with listening(a, b):
         here, there = await a.spaces.runtime(emily), await b.spaces.runtime(emily)
         await asyncio.to_thread(here.update_config, _add_term("Mercury Labs"))  # a save from her dashboard on A
-        await until(lambda: "Mercury Labs" in _terms(there))
+        await until_async(lambda: "Mercury Labs" in _terms(there), seconds=5.0)
         await asyncio.sleep(0.3)  # its application over (the beat's checks are seconds apart)
         for _ in range(3):
             await b.check()
@@ -1133,7 +1134,9 @@ async def test_an_ordinary_save_makes_no_other_instance_reload_the_vault(instanc
         await asyncio.to_thread(here.settings.save, _add_term("Venus Corp")(here.config))  # a save alone: untold
         for _ in range(2):
             await b.check()
-        await until(lambda: "Venus Corp" in _terms(there))  # her settings caught up by their own count
+        await until_async(
+            lambda: "Venus Corp" in _terms(there), seconds=5.0
+        )  # her settings caught up by their own count
         await asyncio.sleep(0.3)
         for _ in range(3):
             await b.check()
@@ -1141,6 +1144,7 @@ async def test_an_ordinary_save_makes_no_other_instance_reload_the_vault(instanc
         assert reloads == [] and reapplied.count(b.instance) == 1  # once, and caught up from then on
 
 
+@pytest.mark.timing
 async def test_a_reapplication_at_the_projects_cap_holds_no_instance_for_long(instances, monkeypatch):
     from latet.server import spaces as spaces_module
 
@@ -1156,7 +1160,7 @@ async def test_a_reapplication_at_the_projects_cap_holds_no_instance_for_long(in
             await asyncio.to_thread(here.update_config, lambda c: _customers(_projects(200)(c)))
             there = await b.spaces.runtime(emily)
             a.shared.set(_gateways("falcon"), actor=ADMIN)  # a shared destination removed: a change waits for her
-            await until(lambda: bool(list(there.mediator.approvals.changes)), seconds=60)
+            await until_async(lambda: bool(list(there.mediator.approvals.changes)), seconds=60)
             await asyncio.sleep(0.3)
             took: list[float] = []
             reapply = spaces_module._reapply
@@ -1181,7 +1185,7 @@ async def test_a_reapplication_at_the_projects_cap_holds_no_instance_for_long(in
 
             ticker = asyncio.create_task(tick())
             await asyncio.to_thread(here.update_config, _add_term("Mercury Labs"))  # a save of hers on A
-            await until(lambda: "Mercury Labs" in _terms(there) and bool(took), seconds=60)  # applied, and over
+            await until_async(lambda: "Mercury Labs" in _terms(there) and bool(took), seconds=60)  # applied, and over
             ticking[0] = False
             await ticker
             assert max(took) < 1.0  # B's re-application, the composition with a change waiting included
@@ -1264,12 +1268,14 @@ async def test_her_own_thirty_thousand_long_terms_hold_no_instance_for_long(inst
             monkeypatch.setattr(spaces_module, "_reapply", reapply)
             monkeypatch.setattr(re2, "_Regexp", Counted)
             await asyncio.to_thread(here.update_config, lambda c: c.model_copy(update={"terms": mine}))
-            await until(lambda: propagated(lambda: len(there.config.terms) >= 30_000 and bool(applied)), seconds=120)
+            await until_async(
+                lambda: propagated(lambda: len(there.config.terms) >= 30_000 and bool(applied)), seconds=120
+            )
             for value in ("Mercury Labs", "Venus Corp", "Mars Ltd"):
                 applied.clear()
                 compiled["reapply"].clear()
                 await asyncio.to_thread(here.update_config, _add_term(value))
-                await until(
+                await until_async(
                     lambda value=value: propagated(lambda: value in _terms(there) and bool(applied)), seconds=120
                 )
                 assert sum(compiled["reapply"]) >= sum(len(t.value) for t in mine)
@@ -1278,7 +1284,7 @@ async def test_her_own_thirty_thousand_long_terms_hold_no_instance_for_long(inst
             await asyncio.to_thread(here.update_config, lambda c: c.model_copy(update={"projects": [
                 ProjectEntry(path=folder, terms=[TermConfig(value="Project Falcon")])
             ]}))  # fmt: skip
-            await until(lambda: propagated(lambda: bool(there.config.projects) and bool(applied)), seconds=120)
+            await until_async(lambda: propagated(lambda: bool(there.config.projects) and bool(applied)), seconds=120)
             projects = there.projects
             assert projects is not None
             real_scope = projects._scope
@@ -1316,13 +1322,15 @@ async def test_a_check_queues_no_catch_up_while_one_is_pending(instances, monkey
         for _ in range(8):  # a beat's checks, while B's catch-up waits
             await b.check()
         release.set()
-        await until(lambda: "Venus Corp" in _terms(there))
+        await until_async(lambda: "Venus Corp" in _terms(there), seconds=5.0)
         await asyncio.sleep(0.3)
         assert applied == [emily.id]  # one catch-up, however many checks found the space behind meanwhile
         await asyncio.to_thread(here.settings.save, _add_term("Mars Holdings")(here.config))  # another, later
         for _ in range(3):
             await b.check()
-        await until(lambda: "Mars Holdings" in _terms(there))  # the one before is over: this one is caught up too
+        await until_async(
+            lambda: "Mars Holdings" in _terms(there), seconds=5.0
+        )  # the one before is over: this one is caught up too
         assert applied == [emily.id, emily.id]
 
 
@@ -1352,11 +1360,11 @@ async def test_what_a_space_missed_while_built_is_read_once_however_many_changes
 
         monkeypatch.setattr(b.spaces, "_build", slow)
         building = asyncio.create_task(b.spaces.runtime(emily))
-        await until(built.is_set)
+        await until_async(built.is_set, seconds=5.0)
         names = ("Mercury Labs", "Venus Corp", "Mars Holdings", "Jupiter Group", "Saturn Partners")
         for name in names:
             await asyncio.to_thread(here.update_config, _add_term(name))  # five saves of hers, each told
-        await until(lambda: len(b.spaces._missed.get(emily.id) or ()) == len(names))
+        await until_async(lambda: len(b.spaces._missed.get(emily.id) or ()) == len(names), seconds=5.0)
         go.set()
         assert set(names) <= set(_terms(await building))
         assert readings == [emily.id]  # one reading for the five
@@ -1383,9 +1391,9 @@ async def test_a_change_missed_while_built_that_cannot_be_applied_is_refused_as_
         monkeypatch.setattr(b.spaces, "_build", slow)
         monkeypatch.setattr(b.spaces, "_apply", broken)
         building = asyncio.create_task(b.spaces.runtime(emily))
-        await until(built.is_set)
+        await until_async(built.is_set, seconds=5.0)
         await asyncio.to_thread(here.update_config, _add_term("Mercury Labs"))
-        await until(lambda: bool(b.spaces._missed.get(emily.id)))
+        await until_async(lambda: bool(b.spaces._missed.get(emily.id)), seconds=5.0)
         go.set()
         with pytest.raises(SpaceUnavailable):
             await building
@@ -1499,15 +1507,16 @@ async def test_a_burst_of_settings_changes_is_read_once_after_the_one_being_read
         monkeypatch.setattr(spaces_module, "_reapply", held)
         for name in ("Mercury Labs", "Venus Corp", "Mars Holdings", "Jupiter Group", "Saturn Partners"):
             await asyncio.to_thread(here.update_config, _add_term(name))  # five saves of hers on A, each told
-        await until(lambda: len(applied) == 1)  # B reads the first, and the rest wait in its queue
+        await until_async(lambda: len(applied) == 1, seconds=5.0)  # B reads the first, and the rest wait in its queue
         await asyncio.sleep(0.3)
         release.set()
-        await until(lambda: "Saturn Partners" in _terms(there))
+        await until_async(lambda: "Saturn Partners" in _terms(there), seconds=5.0)
         await asyncio.sleep(0.3)
         assert len(applied) == 2  # the first, then one reading of everything that waited behind it
         assert {"Mercury Labs", "Venus Corp", "Mars Holdings", "Jupiter Group"} <= set(_terms(there))
 
 
+@pytest.mark.timing
 async def test_closing_a_space_flushes_its_conversations_off_the_event_loop(server, monkeypatch):
     emily, _ = server.identities.add_person("Emily Carter")
     flushed = []
@@ -1569,7 +1578,7 @@ async def test_a_batch_holding_images_raises_its_spaces_weight_by_their_size_unt
     async with listening(server):
         runtime = await server.spaces.runtime(emily)
         index = runtime.store.index  # a person's space builds its index in the background: built before it is weighed
-        await until(lambda: index is None or index.ready or not server.spaces._index_tasks, seconds=30)
+        await until_async(lambda: index is None or index.ready or not server.spaces._index_tasks, seconds=30)
         before = space_size(runtime)
         clean, masked, painted = _screenshot(640, 360), _screenshot(800, 450), _screenshot(800, 450)
         masked.ref.set(painted.original[0], "image/png")  # as it would leave: painted where its values were
@@ -1587,7 +1596,7 @@ async def test_a_batch_holding_images_raises_its_spaces_weight_by_their_size_unt
         held = sum(sys.getsizeof(item[side]) for item in items for side in ("original", "masked")) + images
         assert space_size(runtime) - before == held  # four bytes a pixel, as Pillow keeps an RGB image
         assert await runtime.mediator.approvals.decide(batch.id, True)
-        await until(lambda: space_size(runtime) == before)  # the keeper let go of it
+        await until_async(lambda: space_size(runtime) == before, seconds=5.0)  # the keeper let go of it
 
 
 async def test_a_dashboards_decision_and_its_view_of_an_image_are_read_off_the_event_loop(server, monkeypatch):
@@ -1646,7 +1655,7 @@ async def test_a_space_dropped_while_the_budget_closes_another_leaves_the_build_
         await asyncio.sleep(0.05)
         a.identities.disable(daniel.id)
         assert (await building).identity == olivia.ref()
-        await until(lambda: set(b.spaces._spaces) == {olivia.id})
+        await until_async(lambda: set(b.spaces._spaces) == {olivia.id}, seconds=5.0)
 
 
 # --- what a space is given, on every instance (I1-I4, I6, I8, M2, M7, R-21) -------------------------------------------
@@ -1686,7 +1695,7 @@ async def test_settings_written_back_by_hand_are_weighed_at_the_start_and_at_a_s
         there = again
         a.shared.set(_gateways("falcon"), actor="admin:a_first00000")
         for runtime in (here, there):  # an open space weighs what it reads again too
-            await until(lambda runtime=runtime: "falcon" in _destinations(runtime))
+            await until_async(lambda runtime=runtime: "falcon" in _destinations(runtime), seconds=5.0)
             assert "Mercury Labs" in _terms(runtime) and not runtime.config.projects
         kept = await asyncio.to_thread(here.reviewed)
         assert kept is not None and "Mercury Labs" in [t.value for t in kept.terms] and not kept.projects
@@ -1703,7 +1712,7 @@ async def test_a_space_built_after_a_shared_change_holds_what_it_adds_and_keeps_
         witness = await b.spaces.runtime(daniel)
         a.shared.set(_gateways("falcon"), actor=ADMIN)  # one save
         # B has heard it: her space misses it, as any built later.
-        await until(lambda: "falcon" in _destinations(witness))
+        await until_async(lambda: "falcon" in _destinations(witness), seconds=5.0)
         there = await b.spaces.runtime(emily)  # built afterwards, on another instance
         assert {"atlas", "falcon"} <= set(_destinations(there))
         assert list(there.mediator.approvals.changes)  # atlas's removal waits for her
@@ -1736,8 +1745,10 @@ async def test_a_value_the_administrator_shares_in_clear_waits_for_each_person(i
         # In one save: a value no longer masked (a loosening), and a term to mask (a tightening).
         a.shared.set(Config(allow_values=[CANARY], terms=[TermConfig(value="Project Falcon")]), actor=ADMIN)
         for runtime in (here, there):
-            await until(lambda runtime=runtime: "Project Falcon" in _terms(runtime))  # the term applies at once
-        await until(lambda: bool(list(there.mediator.approvals.changes)))  # the value waits for her
+            await until_async(
+                lambda runtime=runtime: "Project Falcon" in _terms(runtime), seconds=5.0
+            )  # the term applies at once
+        await until_async(lambda: bool(list(there.mediator.approvals.changes)), seconds=5.0)  # the value waits for her
         await asyncio.sleep(0.3)
         for runtime in (here, there):
             assert CANARY not in await _leaves(runtime, f"write to {CANARY}")
@@ -1762,7 +1773,7 @@ async def test_a_shared_term_made_to_match_fewer_forms_waits_for_each_person(ser
     async with listening(server):
         runtime = await server.spaces.runtime(emily)
         server.shared.set(Config(terms=[term.model_copy(update={option: True})]), actor=ADMIN)
-        await until(lambda: bool(runtime.mediator.approvals.waiting_changes()), seconds=30)
+        await until_async(lambda: bool(runtime.mediator.approvals.waiting_changes()), seconds=30)
         [change] = runtime.mediator.approvals.waiting_changes()
         assert change.loosened == ["terms: 1 matches fewer forms"]
         assert runtime.config.terms == [term]  # the term she approved
@@ -1785,7 +1796,7 @@ async def test_a_shared_row_written_back_by_hand_with_its_count_bumped_leaves_no
         for _ in range(2):
             await a.check()
             await b.check()
-        await until(lambda: bool(list(here.mediator.approvals.changes)))
+        await until_async(lambda: bool(list(here.mediator.approvals.changes)), seconds=5.0)
         await asyncio.sleep(0.3)
         for runtime in (here, there):
             assert runtime.config.ocr == "auto"
@@ -1820,7 +1831,9 @@ async def test_a_shared_change_that_lowers_protection_only_in_her_stricter_folde
         # off the masking of private addresses and strict data mode.
         counter = a.shared.set(Config(include_private_ips=False, data="normal"), actor=ADMIN)
         spaces = [a.spaces._spaces[emily.id], b.spaces._spaces[emily.id]]
-        await until(lambda: all(space.shared_counts.applied >= counter for space in spaces))  # re-applied on both
+        await until_async(
+            lambda: all(space.shared_counts.applied >= counter for space in spaces), seconds=5.0
+        )  # re-applied on both
         await asyncio.sleep(0.3)
         for runtime in (here, there):
             assert await private_address_masked(runtime)  # "10.1.2.4" never leaves in clear
@@ -1842,9 +1855,9 @@ async def test_a_setting_the_administrator_tightens_while_a_change_waits_applies
     async with listening(a, b):
         hers = await b.spaces.runtime(olivia)
         a.shared.set(Config(), actor=ADMIN)  # Atlas removed: a change waits for her
-        await until(lambda: bool(list(hers.mediator.approvals.changes)))
+        await until_async(lambda: bool(list(hers.mediator.approvals.changes)), seconds=5.0)
         a.shared.set(Config(include_private_ips=True), actor=ADMIN)  # private addresses masked: a tightening
-        await until(lambda: hers.config.include_private_ips is True)
+        await until_async(lambda: hers.config.include_private_ips is True, seconds=5.0)
         assert "10.1.2.3" not in await _leaves(hers, "the database is at 10.1.2.3")
         assert "Project Atlas" in _terms(hers)  # what waits still waits
         await b.spaces.drop(olivia.id)
@@ -1863,7 +1876,7 @@ async def test_a_save_of_hers_while_a_shared_removal_waits_leaves_the_removal_he
     async with listening(server):
         runtime = await server.spaces.runtime(emily)
         server.shared.set(Config(terms=[atlas]), actor=ADMIN)  # Orion removed: the removal waits for her
-        await until(lambda: bool(list(runtime.mediator.approvals.changes)), seconds=30)
+        await until_async(lambda: bool(list(runtime.mediator.approvals.changes)), seconds=30)
         assert "Project Orion" in _terms(runtime)  # masked until she decides
         await asyncio.to_thread(runtime.update_config, _add_term("Mercury Labs"))  # an unrelated save of hers
         own = await asyncio.to_thread(runtime.settings._own)
@@ -1871,7 +1884,7 @@ async def test_a_save_of_hers_while_a_shared_removal_waits_leaves_the_removal_he
         assert {"Project Orion", "Mercury Labs"} <= set(_terms(runtime))  # in force: never looser meanwhile
         # Asked again over what is kept: a change her approval applies, not one gone stale. Each read by its id, as a
         # dashboard reads them (``waiting_changes``): the one asked again supersedes the other between two reads.
-        await until(
+        await until_async(
             lambda: any(c.base == digest(runtime.config) for c in runtime.mediator.approvals.waiting_changes()),
             seconds=30,
         )
@@ -1890,7 +1903,7 @@ async def test_her_rejection_of_a_shared_removal_keeps_the_term_as_her_own(serve
     async with listening(server):
         runtime = await server.spaces.runtime(emily)
         server.shared.set(Config(terms=[atlas]), actor=ADMIN)
-        await until(lambda: bool(list(runtime.mediator.approvals.changes)), seconds=30)
+        await until_async(lambda: bool(list(runtime.mediator.approvals.changes)), seconds=30)
         [change] = list(runtime.mediator.approvals.waiting_changes())
         assert await asyncio.to_thread(runtime.decide_change, change.id, False) == "rejected"
         own = await asyncio.to_thread(runtime.settings._own)
@@ -1934,7 +1947,7 @@ async def test_an_api_keys_space_takes_every_shared_change_and_approves_it(insta
             (Config(terms=[TermConfig(value="Project Falcon")]), {"Mercury Labs", "Project Falcon"}),  # a tightening
         ):
             a.shared.set(shared, actor=ADMIN)
-            await until(lambda expected=expected: set(_terms(here)) == expected)
+            await until_async(lambda expected=expected: set(_terms(here)) == expected, seconds=5.0)
             built = await b.spaces.runtime(key)  # built after it, on another instance
             assert set(_terms(built)) == expected
             for runtime in (here, built):
@@ -1946,7 +1959,7 @@ async def test_an_api_keys_space_takes_every_shared_change_and_approves_it(insta
         witness = await b.spaces.runtime(emily)
         vega = Config(terms=[TermConfig(value="Project Vega")])  # Falcon out (a loosening), Vega in: in one save
         a.shared.set(vega, actor=ADMIN)  # while no space of the key is open anywhere
-        await until(lambda: "Project Vega" in _terms(witness))  # B has heard it
+        await until_async(lambda: "Project Vega" in _terms(witness), seconds=5.0)  # B has heard it
         later = await b.spaces.runtime(key)
         assert set(_terms(later)) == {"Mercury Labs", "Project Vega"} and not list(later.mediator.approvals.changes)
         assert await asyncio.to_thread(later.reviewed) == await asyncio.to_thread(later.settings.load)
@@ -1976,13 +1989,13 @@ async def test_an_api_keys_own_settings_written_back_by_hand_wait_whatever_the_s
             conn.execute("UPDATE change_counters SET counter = counter + 1 WHERE owner = ''")
         for _ in range(2):
             await a.check()
-        await until(lambda: bool(list(here.mediator.approvals.changes)))
+        await until_async(lambda: bool(list(here.mediator.approvals.changes)), seconds=5.0)
         assert "Mercury Labs" in _terms(here)
         assert await asyncio.to_thread(here.reviewed) == approved  # the snapshot as the administration left it
         a.shared.set(Config(terms=[TermConfig(value="Project Falcon")]), actor=ADMIN)  # a shared change, by message
-        await until(lambda: "Project Falcon" in _terms(here))
+        await until_async(lambda: "Project Falcon" in _terms(here), seconds=5.0)
         # Asked again with the new settings: the change before it is settled, then the new one opened, a moment later.
-        await until(lambda: bool(list(here.mediator.approvals.changes)))
+        await until_async(lambda: bool(list(here.mediator.approvals.changes)), seconds=5.0)
         assert "Mercury Labs" in _terms(here)
         there = await b.spaces.runtime(key)  # built after the rollback
         assert {"Mercury Labs", "Project Falcon"} <= set(_terms(there)) and list(there.mediator.approvals.changes)
@@ -2023,7 +2036,9 @@ async def test_an_api_keys_approval_is_worked_out_against_the_shared_settings_it
         await asyncio.to_thread(save_while_atlas_goes)
         own = sealer.open_json(_snapshot_row(server.db, key.id), f"{key.id}:reviewed")
         assert [t["value"] for t in own["terms"]] == ["Mercury Labs"]  # Atlas never became the key's own
-        await until(lambda: _terms(runtime) == ["Mercury Labs"])  # and its removal reached the key's space
+        await until_async(
+            lambda: _terms(runtime) == ["Mercury Labs"], seconds=5.0
+        )  # and its removal reached the key's space
 
 
 def _as_the_administration(runtime, change) -> None:
@@ -2044,7 +2059,9 @@ async def test_the_administrations_save_of_a_key_applies_and_settles_what_waited
             conn.execute("UPDATE change_counters SET counter = counter + 1 WHERE owner = %s", (f"{key.id}:settings",))
         for _ in range(2):
             await server.check()
-        await until(lambda: bool(list(runtime.mediator.approvals.changes)))  # it waits, for the administration alone
+        await until_async(
+            lambda: bool(list(runtime.mediator.approvals.changes)), seconds=5.0
+        )  # it waits, for the administration alone
         [waiting] = list(runtime.mediator.approvals.changes)
         await asyncio.to_thread(_as_the_administration, runtime, _add_term("Venus Corp"))  # the administration saves
         assert {"Mercury Labs", "Venus Corp"} <= set(_terms(runtime))
@@ -2064,7 +2081,9 @@ async def test_a_keys_change_opened_after_the_administrations_save_is_settled_at
         change = await asyncio.to_thread(runtime.propose, rollback, "file")
         assert change is not None
         server.shared.set(Config(history="metadata"), actor=ADMIN)  # its next re-application
-        await until(lambda: not list(runtime.mediator.approvals.changes))  # nobody but the administration could
+        await until_async(
+            lambda: not list(runtime.mediator.approvals.changes), seconds=5.0
+        )  # nobody but the administration could
         assert runtime.mediator.approvals.settled[change.id] == "superseded"
 
 
@@ -2102,7 +2121,7 @@ async def test_a_change_settled_on_another_instance_is_no_longer_there_to_supers
     async with listening(a, b):
         here, there = await a.spaces.runtime(key), await b.spaces.runtime(key)
         await asyncio.to_thread(_as_the_administration, here, _add_term("Mercury Labs"))
-        await until(lambda: "Mercury Labs" in _terms(there))
+        await until_async(lambda: "Mercury Labs" in _terms(there), seconds=5.0)
         older = await asyncio.to_thread(here.propose, here.config.model_copy(update={"terms": []}), "file")
         assert older is not None
         theirs, read, doomed = there.mediator.approvals.changes, PgChanges.__getitem__, {older.id}
@@ -2128,10 +2147,10 @@ async def test_a_space_being_built_for_an_identity_disabled_meanwhile_is_not_kep
     async with listening(a, b):
         built, go = _hold_build(b.spaces, monkeypatch)
         building = asyncio.create_task(b.spaces.runtime(emily))
-        await until(built.is_set)
+        await until_async(built.is_set, seconds=5.0)
         a.identities.disable(emily.id)
         # Heard while it is built (its first snapshot, which the build announces itself, is heard there too).
-        await until(lambda: ("drop", {}) in b.spaces._missed.get(emily.id, []))
+        await until_async(lambda: ("drop", {}) in b.spaces._missed.get(emily.id, []), seconds=5.0)
         go.set()
         with pytest.raises(SpaceUnavailable):  # refused: the gate answers 503, and its client tries again
             await building
@@ -2143,7 +2162,7 @@ async def test_a_space_being_built_when_the_spaces_close_is_not_kept(server, mon
     async with listening(server):
         built, go = _hold_build(server.spaces, monkeypatch)
         building = asyncio.create_task(server.spaces.runtime(emily))
-        await until(built.is_set)
+        await until_async(built.is_set, seconds=5.0)
         await server.spaces.close()
         go.set()
         with pytest.raises(SpaceUnavailable):
@@ -2183,8 +2202,10 @@ async def test_a_change_one_space_cannot_apply_closes_that_space_alone(instances
         monkeypatch.setattr(settings, "load", unreadable)
         a.shared.set(_gateways("falcon"), actor="admin:a_first00000")
         for runtime in spaces[1:]:
-            await until(lambda runtime=runtime: "falcon" in _destinations(runtime))
-        await until(lambda: emily.id not in b.spaces._spaces)  # closed: it cannot run without the change
+            await until_async(lambda runtime=runtime: "falcon" in _destinations(runtime), seconds=5.0)
+        await until_async(
+            lambda: emily.id not in b.spaces._spaces, seconds=5.0
+        )  # closed: it cannot run without the change
         assert "falcon" in _destinations(await b.spaces.runtime(emily))  # made again from PostgreSQL
 
 
@@ -2215,11 +2236,11 @@ async def test_what_a_space_missed_while_built_is_applied_before_anyone_gets_it(
 
         monkeypatch.setattr(b.spaces, "_build", slow)
         first = asyncio.create_task(b.spaces.runtime(emily))
-        await until(built.is_set)
+        await until_async(built.is_set, seconds=5.0)
         await asyncio.to_thread(here.update_config, _add_term("Mercury Labs"))
-        await until(lambda: bool(b.spaces._missed.get(emily.id)))
+        await until_async(lambda: bool(b.spaces._missed.get(emily.id)), seconds=5.0)
         go.set()
-        await until(loading.is_set)
+        await until_async(loading.is_set, seconds=5.0)
         await asyncio.to_thread(here.update_config, _add_term("Venus Corp"))  # heard while what it missed is applied
         second = asyncio.create_task(b.spaces.runtime(emily))
         await asyncio.sleep(0.2)
@@ -2247,7 +2268,7 @@ async def test_a_save_made_while_a_space_reads_a_change_lands_on_top_of_it(insta
 
         monkeypatch.setattr(settings, "load", held)
         await asyncio.to_thread(here.update_config, _add_term("Mercury Labs"))
-        await until(loading.is_set)
+        await until_async(loading.is_set, seconds=5.0)
         saving = asyncio.create_task(asyncio.to_thread(there.update_config, _add_term("Venus Corp")))
         await asyncio.sleep(0.2)
         loaded.set()
@@ -2268,11 +2289,11 @@ async def test_no_space_is_built_or_handed_out_while_the_instance_does_not_liste
     async with listening(a, b):
         here, there = await a.spaces.runtime(emily), await b.spaces.runtime(emily)
         b.silenced()  # B's ear: what a lost connection does, and three seconds before it listens again
-        await until(lambda: not b.listening.is_set())
+        await until_async(lambda: not b.listening.is_set(), seconds=5.0)
         with pytest.raises(NotListening):
             await b.spaces.runtime(emily)
         await asyncio.to_thread(here.update_config, _add_term("Mercury Labs"))  # published while B does not hear
-        await until(b.listening.is_set, seconds=10)
+        await until_async(b.listening.is_set)
         again = await b.spaces.runtime(emily)
         assert again is not there and "Mercury Labs" in _terms(again)
 
@@ -2298,12 +2319,15 @@ async def test_a_space_too_far_behind_its_changes_is_closed_and_made_again(insta
         monkeypatch.setattr(spaces_module, "QUEUE_LIMIT", 2)
         for n in range(4):
             a.shared.set(Config(retention_days=10 + n), actor="admin:a_first00000")
-        await until(lambda: emily.id not in b.spaces._spaces)  # past the limit: closed, never piling up
+        await until_async(
+            lambda: emily.id not in b.spaces._spaces, seconds=5.0
+        )  # past the limit: closed, never piling up
         loaded.set()
         again = await b.spaces.runtime(emily)
         assert again is not there and again.config.retention_days == 13  # made again from PostgreSQL
 
 
+@pytest.mark.timing
 async def test_one_spaces_slow_change_holds_no_other_identitys_messages(instances, monkeypatch):
     from latet.server import spaces as spaces_module
 
@@ -2325,7 +2349,7 @@ async def test_one_spaces_slow_change_holds_no_other_identitys_messages(instance
         await asyncio.sleep(0.1)
         disabled = time.monotonic()
         a.identities.disable(daniel.id)
-        await until(lambda: daniel.id not in b.spaces._spaces)
+        await until_async(lambda: daniel.id not in b.spaces._spaces, seconds=5.0)
         assert time.monotonic() - disabled < 0.5  # the disable is not queued behind six slow re-applications
         monkeypatch.setattr(spaces_module, "_reapply", reapply)
         emilys = b.spaces._spaces[emily.id].runtime
@@ -2333,7 +2357,7 @@ async def test_one_spaces_slow_change_holds_no_other_identitys_messages(instance
         olivias = await a.spaces.runtime(olivia)
         with emilys._lock:  # a save of Emily's dashboard holds her space's lock
             await asyncio.to_thread(olivias.update_config, _add_term("Mercury Labs"))
-            await until(lambda: "Mercury Labs" in _terms(b.spaces._spaces[olivia.id].runtime))
+            await until_async(lambda: "Mercury Labs" in _terms(b.spaces._spaces[olivia.id].runtime), seconds=5.0)
 
 
 async def test_a_change_made_by_a_closed_space_reaches_the_space_made_again_on_its_instance(instances, monkeypatch):
@@ -2352,13 +2376,15 @@ async def test_a_change_made_by_a_closed_space_reaches_the_space_made_again_on_i
 
         monkeypatch.setattr(settings, "save", held)
         changing = asyncio.create_task(asyncio.to_thread(there.update_config, _add_term("Mercury Labs")))
-        await until(saving.is_set)
+        await until_async(saving.is_set, seconds=5.0)
         await b.spaces.drop(emily.id, wait=False)
         again = await b.spaces.runtime(emily)
         assert again is not there and "Mercury Labs" not in _terms(again)
         go.set()
         await changing
-        await until(lambda: "Mercury Labs" in _terms(again))  # told from the space that made it, not its instance
+        await until_async(
+            lambda: "Mercury Labs" in _terms(again), seconds=5.0
+        )  # told from the space that made it, not its instance
 
 
 async def test_a_space_and_its_runtime_print_nothing_of_the_identitys_settings(server):
@@ -2372,6 +2398,7 @@ async def test_a_space_and_its_runtime_print_nothing_of_the_identitys_settings(s
             assert "Emily" not in shown and "emily.carter" not in shown and "Mercury" not in shown
 
 
+@pytest.mark.timing
 async def test_closing_spaces_holds_the_event_loop_for_no_one(server, monkeypatch):
     people = [server.identities.add_person(name)[0] for name in ("Emily Carter", "Daniel Okafor", "Olivia Brandt")]
     async with listening(server):
@@ -2417,7 +2444,7 @@ async def test_a_rename_updates_the_open_space_and_leaves_its_waits(instances):
         there = await b.spaces.runtime(emily)
         batch = await there.mediator.approvals.open(Batch("cc:s1", None, "claude-code", [], polled=True))
         a.identities.update(emily.id, name="Emily Brown")
-        await until(lambda: there.identity is not None and there.identity.name == "Emily Brown")
+        await until_async(lambda: there.identity is not None and there.identity.name == "Emily Brown", seconds=5.0)
         assert await b.spaces.runtime(emily) is there and b.spaces._spaces[emily.id].identity.name == "Emily Brown"
         assert not batch.future.done()  # her decision is still awaited
 
@@ -2428,11 +2455,11 @@ async def test_a_forgotten_heard_while_postgresql_holds_the_value_forgets_nothin
     async with listening(a, b):
         here, there = await a.spaces.runtime(emily), await b.spaces.runtime(emily)
         entity = here.built.vault.intern("PASSWORD", EntityClass.SECRET, "hunter2-correct-horse")
-        await until(lambda: there.built.vault.get(entity.id) == entity)
+        await until_async(lambda: there.built.vault.get(entity.id) == entity, seconds=5.0)
         # Out of order, or published again within its minute to an instance that just started: kept in PostgreSQL.
         a.bus.publish(f"identity:{emily.id}", {"kind": "forgotten", "id": entity.id, "from": "elsewhere", "counter": 1})
         a.bus.publish(f"identity:{emily.id}", {"kind": "rule", "id": "e" * 20, "from": "elsewhere", "counter": 2})
-        await until(lambda: b.spaces._spaces[emily.id].queue.empty())
+        await until_async(lambda: b.spaces._spaces[emily.id].queue.empty(), seconds=5.0)
         await asyncio.sleep(0.3)
         assert there.built.vault.get(entity.id) == entity  # still masked as it is
 
@@ -2489,6 +2516,37 @@ async def _shown_elsewhere(a, b, emily):
     return here, there, entity
 
 
+def _waiting_for_the_lock(runtime, monkeypatch) -> set[int]:
+    """The threads that wait for ``runtime``'s lock, each noted (its ident) while it waits. The lock is private
+    (``Runtime._lock``), and a thread that waits for it shows nowhere else."""
+    lock, waiting = runtime._lock, set()
+
+    class Noted:
+        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+            if lock.acquire(False):
+                return True
+            if not blocking:
+                return False
+            me = threading.get_ident()
+            waiting.add(me)
+            try:
+                return lock.acquire(True, timeout)
+            finally:
+                waiting.discard(me)
+
+        def release(self) -> None:
+            lock.release()
+
+        def __enter__(self) -> bool:
+            return self.acquire()
+
+        def __exit__(self, *exc_info) -> None:
+            lock.release()
+
+    monkeypatch.setattr(runtime, "_lock", Noted())
+    return waiting
+
+
 async def test_a_value_forgotten_here_while_a_conversation_loads_it_is_not_learnt_back(instances, monkeypatch):
     """S17 (the final review's area 2, M-8): what a conversation loads of the values another instance showed it is
     learnt under the runtime's lock, as a value heard of is (``_learn``): one forgotten here meanwhile, out of the vault
@@ -2508,12 +2566,19 @@ async def test_a_value_forgotten_here_while_a_conversation_loads_it_is_not_learn
             return forget_entity(entity_id)
 
         monkeypatch.setattr(store, "forget_entity", paused)
+        waiting, loader = _waiting_for_the_lock(there, monkeypatch), []
         forgetting = asyncio.create_task(asyncio.to_thread(there.forget, entity.id))
         assert await asyncio.to_thread(between.wait, 10)
-        loading = asyncio.create_task(asyncio.to_thread(there.built.engine.conversations.session, "cc:s1"))
-        await asyncio.sleep(0.3)  # the conversation read meanwhile, in the thread that masks
+
+        def load():
+            loader.append(threading.get_ident())
+            return there.built.engine.conversations.session("cc:s1")
+
+        loading = asyncio.create_task(asyncio.to_thread(load))
+        # The conversation read meanwhile, in the thread that masks: it waits for the lock the forget holds.
+        await until_async(lambda: bool(loader) and loader[0] in waiting, seconds=10.0)
         release.set()
-        assert await forgetting == entity
+        assert await forgetting == (entity, None)  # no upgrade copy on a server
         await loading
         assert there.built.vault.get(entity.id) is None  # forgotten, not learnt back
         assert await asyncio.to_thread(store.load_entity, entity.id) is None
@@ -2523,6 +2588,7 @@ async def test_a_value_forgotten_here_while_a_conversation_loads_it_is_not_learn
         await b.spaces.close()
 
 
+@pytest.mark.timing
 async def test_a_conversation_read_on_the_event_loop_waits_for_no_save_to_learn_its_values(instances):
     """S17: a conversation read on the event loop (the Live Reviewer's decision reads its batch's there; a WebSocket's
     was read there before F-S1) takes the runtime's lock only when it is free: a save holds it for seconds, and the loop
@@ -2626,7 +2692,7 @@ async def test_a_fake_given_to_another_value_takes_the_place_of_a_value_forgotte
     async with listening(a, b):
         here, there = await a.spaces.runtime(emily), await b.spaces.runtime(emily)
         old = here.built.vault.intern("PASSWORD", EntityClass.SECRET, "hunter2-correct-horse")
-        await until(lambda: there.built.vault.get(old.id) == old)
+        await until_async(lambda: there.built.vault.get(old.id) == old, seconds=5.0)
         with a.db.connection() as conn:  # forgotten, with no message B hears
             conn.execute("DELETE FROM vault_strings WHERE identity_id = %s AND entity_id = %s", (emily.id, old.id))
             conn.execute("DELETE FROM vault_entities WHERE identity_id = %s AND id = %s", (emily.id, old.id))
@@ -2634,7 +2700,7 @@ async def test_a_fake_given_to_another_value_takes_the_place_of_a_value_forgotte
         new = Entity(here.built.vault.entity_id("PASSWORD", value), "PASSWORD", EntityClass.SECRET, value,
                      old.surrogate, 0, time.time())  # fmt: skip
         assert await asyncio.to_thread(here.store.save_entity, new) is None  # its fake, given to another value
-        await until(lambda: there.built.vault.get(new.id) == new)
+        await until_async(lambda: there.built.vault.get(new.id) == new, seconds=5.0)
         assert there.built.vault.get(old.id) is None and there.built.vault.by_surrogate(old.surrogate) == new
 
 
@@ -2680,7 +2746,7 @@ async def test_a_shorter_retention_set_on_one_instance_prunes_on_the_other(insta
         monkeypatch.setattr(there.recorder, "prune_now", counted)
         shorter = lambda current: current.model_copy(update={"retention_days": 2})  # noqa: E731
         await asyncio.to_thread(here.update_config, shorter)
-        await until(lambda: bool(pruned))
+        await until_async(lambda: bool(pruned), seconds=5.0)
         assert there.exchanges.retention_days == 2
 
 
@@ -2698,7 +2764,7 @@ async def test_a_conversations_new_folder_said_on_one_instance_reaches_the_other
         mine = await asyncio.to_thread(conversations.session, "cc:s1")
         mine.project_id, mine.cwd = "p_oss", "/home/emily/oss-site"  # another folder, through A
         await asyncio.to_thread(conversations.update, mine)
-        await until(lambda: theirs.reported is None)  # what B was told no longer holds
+        await until_async(lambda: theirs.reported is None, seconds=5.0)  # what B was told no longer holds
 
 
 async def test_what_waits_for_a_person_reaches_her_dashboards_and_her_waits_on_every_instance(instances):
@@ -2754,7 +2820,7 @@ async def test_closing_a_space_ends_its_waits_and_stops_its_reaper(server):
         assert reaper is not None and not reaper.done()
         await server.spaces.drop(emily.id)
         assert batch.future.done() and batch.future.result().state == "abandoned"  # not approved, nothing sent
-        await until(reaper.done)
+        await until_async(reaper.done, seconds=5.0)
 
 
 async def test_a_save_refused_as_stale_reapplies_the_space_at_once(instances, monkeypatch):
@@ -2781,7 +2847,9 @@ async def test_a_save_refused_as_stale_reapplies_the_space_at_once(instances, mo
 
         with pytest.raises(OSError, match="changed on another instance"):
             await asyncio.to_thread(saving)
-        await until(lambda: "Mercury Labs" in _terms(there))  # read again at once, not at the next beat
+        await until_async(
+            lambda: "Mercury Labs" in _terms(there), seconds=5.0
+        )  # read again at once, not at the next beat
         assert threads["reapplied"] != threads["saved"]  # never inside the save, which holds the runtime's lock
         await asyncio.to_thread(there.update_config, _add_term("Venus Corp"))  # her next try passes
         kept = await asyncio.to_thread(there.settings.load)
@@ -2797,8 +2865,8 @@ async def test_a_change_left_waiting_by_a_reapply_is_settled_once_its_settings_a
         change = await asyncio.to_thread(there.propose, looser, "command")
         assert change is not None and change.id in there.mediator.approvals.changes
         await asyncio.to_thread(here.apply_config, looser)  # the same settings applied, and approved, through A
-        await until(lambda: bool(there.config.projects))
-        await until(lambda: change.id not in there.mediator.approvals.changes)
+        await until_async(lambda: bool(there.config.projects), seconds=5.0)
+        await until_async(lambda: change.id not in there.mediator.approvals.changes, seconds=5.0)
         assert there.mediator.approvals.settled[change.id] == "superseded"  # left waiting, it would undo nothing
 
 

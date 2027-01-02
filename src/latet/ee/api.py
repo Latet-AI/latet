@@ -4,16 +4,12 @@ its administrators' once roles decide (`license.manage`), everyone's while they 
 remove the license there while the license can manage (E3, the user's decision (a)), and with `latet server license
 install | remove` in every state.
 
-And the gates every later part's route goes through: ``licensed_route`` (reading what protects, a feature the
-license switches on: reads only),
-``managing_route`` (reading or changing Enterprise settings: reads answer whatever the standing, changes only while the
-license can manage) and ``serving_route`` (letting people in, deciding for the company: stopped once a trial ended).
-What protects is behind none of them."""
+And the gates every later part's route goes through: ``managing_route`` (reading or changing Enterprise settings:
+reads answer whatever the standing, changes only while the license can manage) and ``serving_route`` (letting people
+in, deciding for the company: stopped once a trial ended). What protects is behind none of them."""
 
 from __future__ import annotations
 
-import json
-import math
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Final
 
@@ -34,6 +30,7 @@ from latet.ee.license import (
     require,
     require_serving,
 )
+from latet.http_inputs import error, json_body
 
 if TYPE_CHECKING:
     from latet.api.rest import Dashboard
@@ -44,20 +41,7 @@ MAX_BODY: Final = 256 * 1024  # a license file, quoted in JSON
 NOT_A_LICENSE: Final = 'the body is {"license": "<the license file\'s text>"}'
 POLICY_STOPS: Final = "policy_stops"  # the body's word that the person saw the server's policy stop, and goes on
 NOT_A_REMOVAL: Final = f'the body is nothing, or {{"{POLICY_STOPS}": true}}'
-STOPS: Final = (
-    "not changed: the server's policy stops being in force with this change (the license left lists no locked rules): "
-    f'send it again with "{POLICY_STOPS}": true to make it'
-)
-# E6 (R29): what the change stops of the synced terms, alone or with the policy; the same confirmation covers each.
-TERMS_STOP: Final = (
-    "not changed: the synced terms stop being masked with this change (the license left lists no term sync): "
-    f'send it again with "{POLICY_STOPS}": true to make it'
-)
-BOTH_STOP: Final = (
-    "not changed: the server's policy stops being in force and the synced terms stop being masked with this change "
-    f'(the license left lists neither locked rules nor term sync): send it again with "{POLICY_STOPS}": true to make it'
-)
-# What each of ``_ends_the_policy``'s answers stops, and what the license left does not list, in the order said:
+# What each of ``ends_the_policy``'s answers stops, and what the license left does not list, in the order said:
 # the final security review's L1 adds central approvals, whose decisions go back to whoever asks.
 _STOPPING: Final = (
     ("policy", "the server's policy stops being in force", "locked rules"),
@@ -71,8 +55,8 @@ def _listed(words: list[str]) -> str:
 
 
 def stops_said(stops: dict[str, Any]) -> str:
-    """The words of the 409 for what a license change stops (``_ends_the_policy``'s answer: the policy, the synced
-    terms, central approvals, or several), each named (``STOPS``, ``TERMS_STOP``, ``BOTH_STOP`` among them)."""
+    """The words of the 409 for what a license change stops (``ends_the_policy``'s answer: the policy, the synced
+    terms, central approvals, or several), each named."""
     named = [(words, lacks) for key, words, lacks in _STOPPING if key in stops] or [_STOPPING[0][1:]]
     said = _listed([words for words, _ in named])
     features = [lacks for _, lacks in named]
@@ -94,10 +78,6 @@ Runner = Callable[..., Awaitable[Any]]
 _READS: Final = ("GET", "HEAD")
 
 
-def error(message: str, status: int, **more: Any) -> JSONResponse:
-    return JSONResponse({"error": message, **more}, status_code=status)
-
-
 async def read_body(request: Request, limit: int) -> bytes | Response:
     """The request's body, or the answer 413 once it passes ``limit`` bytes."""
     body = bytearray()
@@ -106,24 +86,6 @@ async def read_body(request: Request, limit: int) -> bytes | Response:
         if len(body) > limit:
             return error("too large", 413)
     return bytes(body)
-
-
-def _no_number(constant: str) -> Any:
-    raise ValueError("NaN and the infinities are not JSON")
-
-
-def _finite(text: str) -> float:
-    number = float(text)
-    if not math.isfinite(number):  # 1e999: valid JSON that no float holds, read as an infinity
-        raise ValueError("a number too large for a float")
-    return number
-
-
-def json_body(body: bytes) -> Any:
-    """``body`` read as JSON, and only JSON: Python's json also reads NaN, Infinity and -Infinity, and a number too
-    large for a float (1e999) as an infinity, which a store cannot keep and no client should send, so they are refused
-    (ValueError) as anything else that is not JSON."""
-    return json.loads(body, parse_constant=_no_number, parse_float=_finite)
 
 
 def license_of(body: bytes) -> str | Response:
@@ -199,33 +161,30 @@ def license_routes(edition: EnterpriseEdition, dashboard: Dashboard) -> list[Bas
 
     def changed(identity_id: str, address: str, data: bytes | None, confirmed: bool, via: object) -> bool:
         """In a worker thread: the license installed (``data``) or removed, with its entry, in one transaction; every
-        instance told once it commits. Whether there was one to remove. LicenseError, ``_Refused`` (the license as
+        instance told once it commits. Whether there was one to remove. LicenseError, ``ChangeRefused`` (the license as
         that transaction finds it cannot manage, or the policy would stop unconfirmed) or ``Refused`` (the person, as it
         finds them, may no longer manage the license, or their session may not make a change that applies to everyone:
         ee/routes.py), nothing changed."""
-        from latet.ee.admin import _ends_the_policy, _Refused
+        from latet.ee.admin import ChangeRefused, license_change
         from latet.ee.edition import license_details
         from latet.ee.routes import in_their_name
 
         server = edition.server
         action = "license.installed" if data is not None else "license.removed"
         with server.db.transaction() as conn:
-            before = edition.held_license(conn)  # the one this transaction replaces or removes, its row held
-            protected = edition.held_features(conn)  # what protects keeps of it (L2), read before the change
-            standing = edition.licensing.standing_in(conn)
-            if (refused := refusal(standing)) is not None:
-                raise _Refused(refused)
-            if (asked := in_their_name(people, conn, standing, identity_id, "license.manage", via)) is not None:
-                raise asked
-            if data is None:
-                if not edition.remove_license(conn=conn):
-                    return False
-                lic, after = before, None
-            else:
-                lic = after = edition.install_license(data, conn=conn)
-            stops = _ends_the_policy(edition, conn, protected, after)
+
+            def allowed() -> None:
+                standing = edition.licensing.standing_in(conn)
+                if (refused := refusal(standing)) is not None:
+                    raise ChangeRefused(refused)
+                if (asked := in_their_name(people, conn, standing, identity_id, "license.manage", via)) is not None:
+                    raise asked
+
+            if (changed := license_change(edition, conn, data, allowed)) is None:
+                return False
+            lic, stops = changed
             if stops and not confirmed:  # {policy: "stops"}, {terms: "stop"} (R29), {approvals: "stop"} (L1): each said
-                raise _Refused(error(stops_said(stops), 409, **stops))
+                raise ChangeRefused(error(stops_said(stops), 409, **stops))
             target = lic.id if lic is not None else None
             said = license_details(lic) | stops
             server.audit.record(identity_id, action, target=target, details=said, address=address, conn=conn)  # last
@@ -233,7 +192,7 @@ def license_routes(edition: EnterpriseEdition, dashboard: Dashboard) -> list[Bas
         return True
 
     async def change(request: Request) -> Response:
-        from latet.ee.admin import _Refused
+        from latet.ee.admin import ChangeRefused
         from latet.ee.routes import VIA, Refused, company_sign_in
         from latet.server.machines import client_of
 
@@ -257,7 +216,7 @@ def license_routes(edition: EnterpriseEdition, dashboard: Dashboard) -> list[Bas
                 return sent
             data, confirmed = sent
             done = await dashboard._in_pool(changed, identity_id, client_of(request.scope), data, confirmed, via)
-        except _Refused as refused_there:
+        except ChangeRefused as refused_there:
             return refused_there.response
         except Refused as asked_there:
             return asked_there.answer()
@@ -268,27 +227,6 @@ def license_routes(edition: EnterpriseEdition, dashboard: Dashboard) -> list[Bas
 
     routes.append(Route(f"{EE_API}/license", dashboard.guarded(change), methods=["PUT", "DELETE"]))
     return routes
-
-
-def licensed_route(licensing: Licensing, feature: str, handler: Handler, *, run: Runner) -> Handler:
-    """``handler``, for a route that reads what protects (a floor, rules for everyone, where changes go), which answers
-    whatever the standing while the license in use, or the last one verified, lists ``feature``: 403 with a plain
-    message while it does not. It only reads: ``GET`` and ``HEAD`` reach ``handler``, any other method answers 405,
-    ``handler`` never called, since ``licensed`` stays on after a trial's end, during a pause and while the file cannot
-    be used (M1), when nothing may change. A route that changes goes through ``managing_route``, ``serving_route``
-    for what lets people in or decides. The license is read through ``run`` (``Runner``)."""
-
-    async def endpoint(request: Request) -> Response:
-        if request.method not in _READS:
-            only = "this route only reads: a change goes through the Enterprise administration"
-            return JSONResponse({"error": only}, status_code=405, headers={"allow": ", ".join(_READS)})
-        try:
-            await run(require, licensing, feature)
-        except NotLicensed as exc:
-            return error(str(exc), 403, feature=exc.feature)
-        return await handler(request)
-
-    return endpoint
 
 
 def managing_route(licensing: Licensing, feature: str, handler: Handler, *, run: Runner) -> Handler:

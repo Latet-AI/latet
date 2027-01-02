@@ -3,6 +3,7 @@ waiting through another, and the changes to the settings and how they ended are 
 
 import asyncio
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -57,7 +58,7 @@ async def test_what_one_queue_opens_and_settles_is_told_to_a_dashboard_watching_
     gateway.abandon(opened)  # the client went away just after you decided: a decision is told once, and stands
     decision = await gateway.wait(opened, 1)
     assert events.empty() and decision is not None and decision.state == "rejected"
-    dashboard.unwatch(events)
+    await dashboard.unwatch(events)
     assert gateway.viewers == dashboard.viewers == 0 and events.empty()  # it stopped watching: it hears no more
 
 
@@ -155,6 +156,90 @@ async def test_a_dashboard_that_begins_watching_hears_what_is_told_while_the_que
     assert [summary["id"] for summary in told[0][1]["batches"]] == [batch.id]
     assert told[1][1] == {"id": "b_decided", "state": "approved"}
     queue.unwatch(events)
+
+
+async def test_a_dashboard_counts_itself_and_reads_the_changes_in_a_worker_thread_and_hears_what_is_told_meanwhile():
+    """On a server the count of the dashboards watching is Valkey's and the changes waiting PostgreSQL's: a dashboard
+    that begins watching counts itself and reads the changes in a worker thread, and what is told meanwhile reaches it
+    after its snapshot; one that stops watching is counted out there too, and the others hear the new count."""
+    feed, loop, threads = Broadcaster(), asyncio.get_running_loop(), []
+
+    class Counted(LocalApprovals):
+        def viewers(self, delta=0):
+            if delta:
+                threads.append(threading.current_thread())
+            if delta == 1:  # told by another process while this one counts
+                loop.call_soon_threadsafe(feed.publish, {"id": "b_decided", "state": "approved"}, "settled")
+                time.sleep(0.05)
+            return super().viewers(delta)
+
+    class Changes(dict):
+        def __iter__(self):
+            threads.append(threading.current_thread())
+            return super().__iter__()
+
+    backend = Counted()
+    backend.changes = Changes()
+    queue = Approvals(backend, feed)
+    events = await queue.watch()
+    told = [events.get_nowait() for _ in range(events.qsize())]
+    assert [event for event, _ in told] == ["snapshot", "settled", "viewers"]
+    assert told[0][1] == {"batches": [], "changes": [], "viewers": 1}
+    other = feed.subscribe()
+    assert await queue.unwatch(events) == 0
+    assert other.get_nowait() == ("viewers", {"viewers": 0}) and events.empty()
+    assert len(threads) == 3 and threading.current_thread() not in threads
+
+
+async def test_a_dashboard_whose_watch_ends_while_it_counts_itself_is_counted_out():
+    """A watch cancelled while its count is made in a worker thread (its request ended meanwhile) takes the count back
+    once it is made: no dashboard is counted that never watched."""
+    feed, counting, release = Broadcaster(), threading.Event(), threading.Event()
+
+    class Slow(LocalApprovals):
+        def viewers(self, delta=0):
+            if delta == 1:
+                counting.set()
+                assert release.wait(5)
+            return super().viewers(delta)
+
+    queue = Approvals(Slow(), feed)
+    other = feed.subscribe()
+    watching = asyncio.ensure_future(queue.watch())
+    assert await asyncio.to_thread(counting.wait, 5)
+    watching.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await watching
+    for _ in range(100):
+        if not other.empty():
+            break
+        await asyncio.sleep(0.01)
+    assert other.get_nowait() == ("viewers", {"viewers": 0}) and queue.viewers == 0
+
+
+async def test_a_dashboard_counted_out_by_a_caller_that_stops_waiting_is_still_counted_out_and_told():
+    """Who awaits a dashboard's count-out and is cancelled meanwhile (its own request ended) stops waiting, not the
+    count-out: the count is taken back and the other dashboards hear it."""
+    feed, counting, release = Broadcaster(), threading.Event(), threading.Event()
+
+    class Slow(LocalApprovals):
+        def viewers(self, delta=0):
+            if delta == -1:
+                counting.set()
+                assert release.wait(5)
+            return super().viewers(delta)
+
+    queue = Approvals(Slow(), feed)
+    dashboard = await queue.watch()
+    other = feed.subscribe()
+    waiting = asyncio.ensure_future(queue.unwatch(dashboard))
+    assert await asyncio.to_thread(counting.wait, 5)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    release.set()
+    assert await asyncio.wait_for(other.get(), 2) == ("viewers", {"viewers": 0}) and queue.viewers == 0
 
 
 def test_the_changes_to_the_settings_waiting_are_the_same_in_every_queue(queues):

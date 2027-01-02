@@ -15,8 +15,7 @@ by its token, never the plain integer `4500` (``protocols.base.plain_number``).
 ``comes_back`` and ``puts_back``: the answer side (0.19.0's Task 11). A JSON number of a tool call that holds a fake of
 the conversation is put back as its value where the eight conditions of design section 6 all hold, else it stays as the
 model wrote it and is reported. The step asks the same test (``puts_back``) of the numbers a person or a tool writes
-(the (*) rule of design section 4, Task 12): it hides one only where a call would put it back. ``NUMBERS_PUT_BACK``
-holds both sides: off, every number stays as in 0.18.0.
+(the (*) rule of design section 4, Task 12): it hides one only where a call would put it back.
 
 The generator reads this module, and the vault imports the generator: what this module imports at its top stays clear
 of both (``engine.vault``, ``engine.surrogates``), an entry or a session named for the type checker alone, so that
@@ -31,14 +30,8 @@ from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from latet.engine.pipeline import Session
+    from latet.engine.session import Session
     from latet.engine.vault import Entity
-
-# Whether a JSON number of a model's tool call is put back as the value whose fake it holds (design section 6), and the
-# step hides, by the same test, the numbers a person or a tool writes (the (*) rule of design section 4): one switch for
-# both sides, so that no number is hidden that a call cannot put back. Read where it is asked, never copied: while it is
-# False each number stays as in 0.18.0, as the model wrote it and reported, and the step hides none.
-NUMBERS_PUT_BACK: bool = True
 
 # By the kind of service each is the default of. Those another of the rules leaves out already (`3000`, a multiple of
 # 100; `2049`, a year) are named too, so that the list reads whole.
@@ -195,10 +188,10 @@ def comes_back(token: str, entity: Entity, others: Container[str]) -> str | None
 def puts_back(token: str, entity: Entity, session: Session, others: Container[str], numbers_back: bool) -> bool:
     """Whether a JSON number ``token`` of a tool call of ``session``'s answer that holds ``entity``'s fake is put back
     (``comes_back``): the (*) rule of design section 4, one test that the step and the answer side both ask. Never
-    while ``NUMBERS_PUT_BACK`` is off, where the request says its calls put no number back (``numbers_back``: Gemini's
-    arguments streamed in pieces, a plugin's hook that says no), or in a call that is no conversation Latet keeps (an
-    application's, ``Session.kept``), whose values are never marked as given back."""
-    return NUMBERS_PUT_BACK and numbers_back and session.kept and comes_back(token, entity, others) is not None
+    where the request says its calls put no number back (``numbers_back``: Gemini's arguments streamed in pieces, a
+    plugin's hook that says no), or in a call that is no conversation Latet keeps (an application's, ``Session.kept``),
+    whose values are never marked as given back."""
+    return numbers_back and session.kept and comes_back(token, entity, others) is not None
 
 
 def fake_numbers(entities: Iterable[Entity]) -> dict[str, str]:

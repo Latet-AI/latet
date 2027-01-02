@@ -917,6 +917,17 @@ def cells(text: str, regions: Sequence[str] = DEFAULT_PHONE_REGIONS, named: _Nam
     return out
 
 
+def whole_lines(text: str) -> list[Cell]:
+    """Each line of ``text`` with something on it, whole, without the blanks around it: what is masked as data of a
+    text longer than ``_MAX_TEXT``, whose structures are not read."""
+    found: list[Cell] = []
+    for base, line in _lines(text):
+        start, end = len(line) - len(line.lstrip()), len(line.rstrip())
+        if end > start:
+            found.append(Cell(base + start, base + end, "line"))
+    return found
+
+
 # --- the detector --------------------------------------------------------------------------------
 
 
@@ -1140,8 +1151,8 @@ def host_named(address: str, patterns: Sequence[str]) -> bool:
 
 def masks_as_strict(strict: bool, files: Sequence[str], hosts: Sequence[str], rules: Iterable[FieldRule]) -> bool:
     """Whether rules mask values by the field they sit in, as strict data mode does (class ``STRUCT``: the values whose
-    marks as given back the last step of masking looks for, ``Engine.step_open``; design section 4, P3): the mode on, a
-    file or a web address a rule names (data whether the mode is on or off), or a field rule whose values are masked,
+    marks as given back the last step of masking looks for, ``LastStep.step_open``; design section 4, P3): the mode on,
+    a file or a web address a rule names (data whether the mode is on or off), or a field rule whose values are masked,
     neither kept in clear (`mask: false`) nor a secret's (never given back)."""
     return strict or bool(files) or bool(hosts) or any(rule.mask and not rule.secret for rule in rules)
 
@@ -1335,7 +1346,7 @@ class FieldDetector:
     def clear_fields(self, text: str, field: str | None) -> list[tuple[int, int]]:
         """Where ``text`` holds a value a rule of yours keeps in clear (`mask: false`): the whole text where its field
         (``field``, a JSON value's) is one, else the cells of its structures whose field is (``cells``). What the last
-        step of masking never reads (``Engine.given_back``). None where no rule keeps a field in clear."""
+        step of masking never reads (``LastStep.given_back``). None where no rule keeps a field in clear."""
         if not any(not rule.mask for _, rule in self.rules):
             return []
         if field is not None:
@@ -1378,6 +1389,8 @@ class FieldDetector:
             found = _key_values([(at, line) for at, line in _lines(text) if _secretish(line)], self.phone_regions)
         else:
             found = cells(text, self.phone_regions, self._names(known))
+        if strict and len(text) > _MAX_TEXT:
+            found = found + whole_lines(text)
         for cell in found:
             yield from self._value(text, cell.start, cell.end, cell.field, strict, known, cell.markup)
 
@@ -1449,7 +1462,8 @@ class FieldDetector:
         """A decoded JSON value and the path of its key.
 
         The value is masked whole when a field rule or a secret name says so, or in strict mode when
-        it is one line. A longer text (a command's output, a note) is read for structures instead.
+        it is one line. A longer text (a command's output, a note) is read for structures instead; past
+        ``_MAX_TEXT``, strict mode masks each of its lines whole.
 
         A line whose only structures are pairs alone that a field rule names (``Cell.alone``) is masked whole in strict
         mode all the same, each pair's value by its rule inside it: read for its rule, a pair alone is no reason to
@@ -1464,6 +1478,9 @@ class FieldDetector:
             yield from self._value(text, cell.start, cell.end, cell.field, strict, known, cell.markup)
         if strict and "\n" not in text.strip() and all(cell.alone for cell in found):
             yield from self._value(text, 0, len(text), field, strict, known)
+        elif strict and len(text) > _MAX_TEXT:
+            for line in whole_lines(text):
+                yield from self._value(text, line.start, line.end, field, strict, known)
 
     def _value(
         self, text: str, start: int, end: int, field: str, strict: bool, known: dict[str, _Field], markup: bool = False

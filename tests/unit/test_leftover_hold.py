@@ -1647,7 +1647,7 @@ async def _ws_held(
 ) -> tuple[list[tuple[str, set[str]]], Any]:
     """A Codex WebSocket turn asked with the people and the invoices (``_held_and_given``), answered with ``events``:
     each frame as it went to the client, with what the store had marked then, and the stop that held the turn."""
-    from latet.gateway.mediate import WSResponseRewriter
+    from latet.gateway.response_transforms import WSResponseRewriter
 
     from .test_marked_answers import _input
 

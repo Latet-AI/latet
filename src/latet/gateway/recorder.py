@@ -25,10 +25,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from latet import observe
 from latet.engine import json_numbers, wellformed
+from latet.engine.cache import LRU
 from latet.engine.guard import Place
 from latet.engine.loose import loose_key
 from latet.engine.modules import kept, module_of, origin
-from latet.engine.pipeline import LRU, Engine
+from latet.engine.pipeline import Engine
 from latet.engine.rehydrate import Annotator, Restore, restores_for
 from latet.engine.response_guard import safe_text, safe_tree
 from latet.engine.surrogates.layout import fill_like
@@ -47,7 +48,7 @@ from latet.gateway.response_encoding import (
     prove_zstd,
     zstd_parts,
 )
-from latet.logline import Paced
+from latet.logline import Paced, since
 from latet.protocols import codec
 from latet.protocols.base import tool_source
 from latet.protocols.eventstream import EventStreamDecoder
@@ -78,7 +79,7 @@ from latet.storage.exchanges import (
 
 if TYPE_CHECKING:
     from latet.engine.verifier import Leak
-    from latet.gateway.mediate import Prepared
+    from latet.gateway.prepared import Prepared
     from latet.state.protocols import Feed, HistoryStore, JobLock, SentBlocks
 
 log = logging.getLogger(__name__)
@@ -1100,14 +1101,13 @@ class Outcome:
 class _Snapshot:
     """Taken where the exchange ends (the event loop, where sessions change): its conversation's key, what its fakes
     restore to (the pair its answer was restored with, ``Prepared.restored_by``, else one ``Engine.restores`` pair, a
-    copy of each), its project, and what a tool call's arguments put back a `DATA` number by (``RestoreContext.current``
-    and ``number_scope``), and a JSON number as a number (``RestoreContext.numbers``)."""
+    copy of each), its project, and what a tool call's arguments put back a `DATA` number by
+    (``RestoreContext.number_scope``), and a JSON number as a number (``RestoreContext.numbers``)."""
 
     session: str
     text: tuple[Restore, ...]
     json: tuple[Restore, ...]
     project: tuple[tuple[str, str], ...] | None = None  # (("id", ...), ("name", ...)) of the session's project
-    current: frozenset[str] = frozenset()
     number_scope: tuple[Entity, ...] = ()
     numbers: NumbersBack | None = field(default=None, compare=False)
 
@@ -1396,6 +1396,118 @@ def flags_of(exchange: _RequestSnapshot, error: str | None = None) -> list[str]:
     if error:
         flags.append("error")
     return flags
+
+
+class _SpanFinder:
+    """Where the values of an exchange stand in the texts its history keeps (``Recorder._record``), as the spans the
+    dashboard marks: found in a text by its conversation's annotator (``found``), made of matches already found
+    (``of``), or read in a tool call's arguments as its answer restored them (``tool``). ``snap`` is the exchange's
+    snapshot, ``_annotator`` the recorder's (``Recorder._annotator``) and ``engine`` what a value's type and class are
+    read from (its vault)."""
+
+    __slots__ = ("_annotator", "engine", "snap")
+
+    def __init__(
+        self, snap: _Snapshot, annotator: Callable[[_Snapshot, bool], Annotator | None], engine: Engine | None
+    ) -> None:
+        self.snap = snap
+        self._annotator = annotator
+        self.engine = engine
+
+    def found(
+        self, text: str, json_mode: bool, rules: dict[str, str] | None = None, rule: str = "vault"
+    ) -> list[dict[str, Any]]:
+        snap = self.snap
+        annotator = self._annotator(snap, json_mode) if text else None
+        if annotator is None:
+            return []
+        return self.of([(f.start, f.end, f.restore) for f in annotator.annotate(text)[1]], json_mode, rules, rule)
+
+    def of(
+        self,
+        matches: list[tuple[int, int, Restore]],
+        json_mode: bool,
+        rules: dict[str, str] | None = None,
+        rule: str = "vault",
+        numbers: Collection[str] = (),
+    ) -> list[dict[str, Any]]:
+        spans = []
+        for start, end, restore in matches:
+            entity = self.engine.vault.get(restore.entity_id) if self.engine else None
+            etype = entity.etype if entity else "?"
+            span = {
+                "masked_start": start,
+                "masked_end": end,
+                "type": etype,
+                "class": entity.eclass.name if entity else "?",
+                "entity": restore.entity_id,
+            } | origin((rules or {}).get(restore.entity_id, rule), entity.rule if entity else None, etype)
+            if json_mode:
+                span["json"] = True  # found in its JSON-escaped form
+            if restore.loose:
+                span["loose"] = True  # the fake regrouped: its value laid out as the model wrote it (``reconstruct``)
+            elif restore.pattern in numbers:
+                span["number"] = True  # a `DATA` number written otherwise: put back by its value, likewise
+            spans.append(span)
+        return spans
+
+    def tool(self, args: str, objects: bool = False, doubles: bool = False) -> list[dict[str, Any]]:
+        """A tool call's arguments read as its answer restored them (``rewrite.tool_restored``), whatever shape it
+        came in (a text of JSON, or an object captured as one: ``objects``): its strings, with the loose patterns
+        and the `DATA` numbers put back by value; and outside them the JSON numbers put back as numbers
+        (``as_number``, by the answer's own ``NumbersBack``; an object's as its object readers read them,
+        ``NumbersBack.objects``, Gemini's as doubles, ``doubles``; and so are those of a text the answer wrote anew,
+        ``rewrite.written_anew``)."""
+        snap = self.snap
+        annotator = self._annotator(snap, True) if args else None
+        if annotator is None:
+            return []
+        as_numbers = snap.numbers
+        if as_numbers is not None and objects:
+            as_numbers = as_numbers.objects(doubles)
+        if as_numbers is None and not snap.number_scope and not annotator.loose:  # exact patterns alone: the trie
+            strings = json_strings(args)  # kept finds the same
+            spans = self.found(args, True, rule="restore")
+            return [span for span in spans if in_string(strings, span["masked_start"])]
+        done, matched, numbers = tool_restored(args, snap.json, snap.number_scope, document=True, numbers=as_numbers)
+        if as_numbers is not None and not objects and written_anew(args, done) is not None:
+            # Written anew by its answer, leaf by leaf (two keys that would be one): its numbers Python's floats,
+            # read as an object's.
+            done, matched, numbers = tool_restored(
+                args, snap.json, snap.number_scope, document=True, numbers=as_numbers.objects()
+            )
+        matches = [(start, end, r) for (start, end), r in zip(done.sources, matched, strict=True)]
+        spans = self.of(matches, True, rule="restore", numbers=numbers)
+        if as_numbers is not None:
+            strings = json_strings(args)
+            for span in spans:
+                if not in_string(strings, span["masked_start"]):
+                    span["as_number"] = True
+        return spans
+
+
+@dataclass(slots=True)
+class _Counts:
+    """The values masked in an exchange's request, counted as its blocks are read (``Recorder._request_blocks``): by
+    type, class and module, and how many in all (``masked``); and of them those in blocks new to its conversation, by
+    type and in all (``new_masked``)."""
+
+    by_type: Counter[str] = field(default_factory=Counter)
+    new_by_type: Counter[str] = field(default_factory=Counter)
+    by_class: Counter[str] = field(default_factory=Counter)
+    by_module: Counter[str] = field(default_factory=Counter)
+    masked: int = 0
+    new_masked: int = 0
+
+    def add(self, types: Iterable[tuple[str, str, str, int]], new: bool) -> None:
+        for etype, eclass, module, n in types:
+            self.by_type[etype] += n
+            self.by_class[eclass] += n
+            self.by_module[module] += n
+            self.masked += n
+            if new:
+                self.new_by_type[etype] += n
+                self.new_masked += n
 
 
 class Recorder:
@@ -1745,9 +1857,13 @@ class Recorder:
         text, json_ = self.engine.restores(session, json_mode=False), self.engine.restores(session, json_mode=True)
         ctx = getattr(read, "restored_by", None)
         if isinstance(ctx, RestoreContext):  # what its answer was restored with: the client got that
-            current, scope = ctx.current, ctx.number_scope
             return _Snapshot(
-                session.key, tuple(ctx.text_restores), tuple(ctx.json_restores), project, current, scope, ctx.numbers
+                session.key,
+                tuple(ctx.text_restores),
+                tuple(ctx.json_restores),
+                project,
+                ctx.number_scope,
+                ctx.numbers,
             )
         return _Snapshot(session.key, tuple(text), tuple(json_), project)
 
@@ -1841,15 +1957,15 @@ class Recorder:
             return bool(self.wanted())
         except Exception as exc:  # by its type: its words could quote what it holds
             if count := self._unasked.due():
-                many = f" ({count} since the line before)" if count > 1 else ""
-                log.error("could not ask whether exchanges are events: %s%s", type(exc).__name__, many)
+                log.error(
+                    "could not ask whether exchanges are events: %s%s", type(exc).__name__, since(count, times=False)
+                )
             return True
 
     def _unhanded_said(self, exc: BaseException) -> None:
         """An exchange's event the edition was not handed, said by the error's type, once a minute."""
         if count := self._unhanded.due():
-            many = f" ({count} since the line before)" if count > 1 else ""
-            log.error("could not hand an exchange's event over: %s%s", type(exc).__name__, many)
+            log.error("could not hand an exchange's event over: %s%s", type(exc).__name__, since(count, times=False))
 
     def _summarized(self, summary: dict[str, Any]) -> None:
         """Hand an exchange's summary to the edition: a failure there is said by its type, never raised."""
@@ -1948,203 +2064,15 @@ class Recorder:
         if time.time() - self._last_prune > _PRUNE_EVERY:
             self.prune_now()  # a job of its own, after this one: its failure never loses this exchange
         snap = exchange.restores
-
-        def found(
-            text: str, json_mode: bool, rules: dict[str, str] | None = None, rule: str = "vault"
-        ) -> list[dict[str, Any]]:
-            annotator = self._annotator(snap, json_mode) if text else None
-            if annotator is None:
-                return []
-            return spans_of([(f.start, f.end, f.restore) for f in annotator.annotate(text)[1]], json_mode, rules, rule)
-
-        def spans_of(
-            matches: list[tuple[int, int, Restore]],
-            json_mode: bool,
-            rules: dict[str, str] | None = None,
-            rule: str = "vault",
-            numbers: Collection[str] = (),
-        ) -> list[dict[str, Any]]:
-            spans = []
-            for start, end, restore in matches:
-                entity = self.engine.vault.get(restore.entity_id) if self.engine else None
-                etype = entity.etype if entity else "?"
-                span = {
-                    "masked_start": start,
-                    "masked_end": end,
-                    "type": etype,
-                    "class": entity.eclass.name if entity else "?",
-                    "entity": restore.entity_id,
-                } | origin((rules or {}).get(restore.entity_id, rule), entity.rule if entity else None, etype)
-                if json_mode:
-                    span["json"] = True  # found in its JSON-escaped form
-                if restore.loose:
-                    span["loose"] = (
-                        True  # the fake regrouped: its value laid out as the model wrote it (``reconstruct``)
-                    )
-                elif restore.pattern in numbers:
-                    span["number"] = True  # a `DATA` number written otherwise: put back by its value, likewise
-                spans.append(span)
-            return spans
-
-        def tool_found(args: str, objects: bool = False, doubles: bool = False) -> list[dict[str, Any]]:
-            """A tool call's arguments read as its answer restored them (``rewrite.tool_restored``), whatever shape it
-            came in (a text of JSON, or an object captured as one: ``objects``): its strings, with the loose patterns
-            and the `DATA` numbers put back by value; and outside them the JSON numbers put back as numbers
-            (``as_number``, by the answer's own ``NumbersBack``; an object's as its object readers read them,
-            ``NumbersBack.objects``, Gemini's as doubles, ``doubles``; and so are those of a text the answer wrote anew,
-            ``rewrite.written_anew``), none while ``json_numbers.NUMBERS_PUT_BACK`` is off: the client got those
-            alone."""
-            annotator = self._annotator(snap, True) if args else None
-            if annotator is None:
-                return []
-            as_numbers = snap.numbers if json_numbers.NUMBERS_PUT_BACK else None
-            if as_numbers is not None and objects:
-                as_numbers = as_numbers.objects(doubles)
-            if as_numbers is None and not snap.number_scope and not annotator.loose:  # exact patterns alone: the trie
-                strings = json_strings(args)  # kept finds the same
-                spans = found(args, True, rule="restore")
-                return [span for span in spans if in_string(strings, span["masked_start"])]
-            done, matched, numbers = tool_restored(
-                args, snap.json, snap.number_scope, snap.current, document=True, numbers=as_numbers
-            )
-            if as_numbers is not None and not objects and written_anew(args, done) is not None:
-                # Written anew by its answer, leaf by leaf (two keys that would be one): its numbers Python's floats,
-                # read as an object's (Task 13's re-review 1, Minor 3).
-                done, matched, numbers = tool_restored(
-                    args, snap.json, snap.number_scope, snap.current, document=True, numbers=as_numbers.objects()
-                )
-            matches = [(start, end, r) for (start, end), r in zip(done.sources, matched, strict=True)]
-            spans = spans_of(matches, True, rule="restore", numbers=numbers)
-            if as_numbers is not None:
-                strings = json_strings(args)
-                for span in spans:
-                    if not in_string(strings, span["masked_start"]):
-                        span["as_number"] = True
-            return spans
-
-        # Request blocks.
-        blocks: list[BlockRecord] = []
-        by_type: Counter[str] = Counter()
-        new_by_type: Counter[str] = Counter()
-        by_class: Counter[str] = Counter()
-        by_module: Counter[str] = Counter()
-        totals = [0, 0]  # values masked in this request, of which in blocks new to the session
-
-        def count(types: Iterable[tuple[str, str, str, int]], new: bool) -> None:
-            for etype, eclass, module, n in types:
-                by_type[etype] += n
-                by_class[eclass] += n
-                by_module[module] += n
-                totals[0] += n
-                if new:
-                    new_by_type[etype] += n
-                    totals[1] += n
-
-        # Its texts, the inputs of tools that ran outside this computer with stand-ins in them among them, as blocks.
-        unresolved: list[BlockRecord] = []  # stored earlier, counts not cached (after a restart)
-        ids: list[str] = []  # the block of each slot, empty ones included: a leak counts its slot among them
-        # Resolve occurrence identities, never key/text equality. Images and repeated outbound references share
-        # this index with texts and tool inputs; no lookup consumes an occurrence another reference also needs.
-        located: dict[tuple[int, ...], tuple[str, Any]] = {}
-        if exchange.sent is not None:
-            needed = {block.place[1] for block in exchange.blocks if block.place[0] == "slot"}
-            needed.update(block.source_input for block in exchange.blocks)
-            needed.update(image.place for image in exchange.images)
-            located = occurrence_paths(_sent_document(exchange.sent, exchange.encoding, exchange.counted), needed)
-
-        def path_of(place: tuple[int, ...] | None) -> str:
-            return located[place][0] if place is not None and place in located else "$"
-
-        image_paths = [path_of(image.place) for image in exchange.images]
-        if exchange.blocks:
-            ids = [store.block_id(block.text) for block in exchange.blocks]
-            known = store.known_blocks(ids)
-            for block, block_id in zip(exchange.blocks, ids, strict=True):
-                text, replacements, exact = block.text, block.replacements, block.exact
-                if not text:
-                    continue
-                if block.place[0] == "at":
-                    path = block.place[1]
-                elif block.place[0] == "image":
-                    path = image_paths[block.place[1]] + "#text"
-                else:
-                    path = path_of(block.place[1])
-                new = self.sent.first(snap.session, block_id)
-                # A tool output's tool, and the file or the address it came from: what strict data mode covers depends
-                # on them (the dashboard's columns answer). Where it came from is kept as the request carried it, its
-                # call's input masked as every other text it kept, with where its values are masked: shown with them
-                # from the vault, so that a value forgotten there is gone from it too.
-                tool = block.tool
-                source, source_found = None, []
-                given = located.get(block.source_input) if block.source_input is not None else None
-                left = tool_source(given[1]) if given is not None else None
-                if left is not None:
-                    source = kept_source(left)
-                    source_found = found(source, False) if source else []
-                types = self._types.get(block_id)
-                # Seen before: stored already, or (metadata history, nothing stored) its counts cached.
-                if block_id in known or (types is not None and recorded == "metadata"):
-                    record = BlockRecord(
-                        block_id, path, block.kind.value, block.from_model, new, tool=tool, source=source,
-                        source_found=source_found,
-                    )  # fmt: skip
-                    if types is None:
-                        unresolved.append(record)
-                    else:
-                        count(types, new)
-                else:
-                    if replacements and exact:
-                        repl = replacement_dicts(replacements, self.engine.vault if self.engine else None)
-                    elif replacements:  # masked as a JSON document: find the surrogates in its text
-                        repl = found(text, True, {r.entity_id: r.rule for r in replacements if r.entity_id})
-                    else:  # verify mode: masked by the Claude Code plugin before Latet saw it
-                        repl = found(text, _looks_json(text), rule="plugin")
-                    known.add(block_id)
-                    record = BlockRecord(
-                        block_id, path, block.kind.value, block.from_model, new, text, repl, tool=tool, source=source,
-                        source_found=source_found,
-                    )  # fmt: skip
-                    kinds = Counter(
-                        (r["type"], r["class"], r.get("module") or module_of(r.get("rule"), r["type"])) for r in repl
-                    )
-                    types = tuple((t, c, m, n) for (t, c, m), n in kinds.items())
-                    self._types.put(block_id, types)
-                    count(types, new)
-                blocks.append(record)
-        if unresolved:
-            stored = store.block_types([b.id for b in unresolved])
-            for record in unresolved:
-                types = tuple(stored.get(record.id, ()))
-                self._types.put(record.id, types)
-                count(types, record.new)
+        finder = _SpanFinder(snap, self._annotator, self.engine)
+        counts = _Counts()
+        blocks, ids, image_paths = self._request_blocks(exchange, store, finder, counts, recorded)
 
         # The response, as the model wrote it: a tool call's input the plugin's bridge restored is the model's call.
         capture = exchange.capture
         if capture is None and exchange.answered:
             capture = _ScreenedResponse((), tuple(("", given) for given in exchange.answered), (), None, ())
-        response = None
-        restored = 0
-        if capture is not None:
-            text = capture.history_text()
-            text_spans = found(text, False, rule="restore") if text else []
-            # Where the guard found a fake may be left: in the text, in each call's arguments, as the model wrote them.
-            text_left, tools_left = placed(exchange.checked, text, [args for _, args in capture.tools])
-            tool_calls = []
-            objects = capture.objects or (False,) * len(capture.tools)
-            for (name, args), left, given in zip(capture.tools, tools_left, objects, strict=True):
-                spans = tool_found(args, given, capture.doubles)
-                restored += len(spans)
-                tool_calls.append({"name": name, "args": args, "spans": spans, **({"leftovers": left} if left else {})})
-            restored += len(text_spans)
-            response = {
-                "headers": redacted(exchange.response_headers),
-                "text": text,
-                "text_spans": text_spans,
-                "tool_calls": tool_calls,
-                # Kept where there is one, as ``omitted`` is: a record with none reads as before (``restore_detail``).
-                **({"leftovers": text_left} if text_left else {}),
-                **({"omitted": capture.omission} if capture.omission else {}),
-            }
+        response, restored = self._response_record(exchange, capture, finder)
 
         leaks = [
             {"type": leak.etype, "kind": leak.kind.value, "preview": leak.preview, "new": leak.new}
@@ -2154,55 +2082,11 @@ class Recorder:
             for leak in exchange.leaks
         ]
         flags = flags_of(exchange, exchange.error)
-        mode = exchange.mode
-        agent, version = agent_of(dict(exchange.headers), exchange.path)
-        ended = exchange.ended or time.time()
-        summary = {
-            "id": new_exchange_id(),
-            "ts": exchange.started,
-            "session": snap.session,
-            "agent": agent,
-            "agent_version": version,
-            "upstream": exchange.upstream,
-            "host": exchange.host,
-            "signed": exchange.signed,
-            "path": exchange.path,
-            "protocol": exchange.protocol,
-            "mode": mode,
-            "transport": exchange.transport,
-            "model": exchange.model,
-            "status": exchange.status,
-            "latency_ms": round((ended - exchange.started) * 1000),
-            "overhead_ms": round((exchange.forwarded - exchange.started) * 1000) if exchange.forwarded else None,
-            "tokens": dict(capture.usage) if capture and capture.usage else None,
-            "masked": totals[0],
-            "new_masked": totals[1],
-            "by_type": dict(by_type),
-            "new_by_type": dict(new_by_type),
-            "by_class": dict(by_class),
-            "by_module": dict(by_module),
-            "restored": restored,
-            "leftovers": dict(exchange.leftovers),  # the places where a fake may be left, by reason (Task 10b)
-            "flags": flags,
-            "block_reason": exchange.block_code,  # its category code: the words stay in the private view below
-            "launch": exchange.launch,  # what its launch was decided as, by its fixed category (P2-6a, root's I-5)
-            "passes": list(exchange.passes),  # the rules and exceptions it was let through by, by category (P2-7)
-            # The way it read a member no profile declares, which decided it (design §3): check, ask or refuse alone.
-            "unknown_members": exchange.unknown_members,
-            "profile": exchange.profile,  # its envelope's request profile, by its id
-            "removed": {"headers": exchange.removed_headers, "members": exchange.removed_members},
-            # A tool input the plugin's bridge observed is no request: nothing was checked on its way out.
-            "verified": mode != "passthrough"
-            and not leaks
-            and "blocked" not in flags
-            and "project-off" not in flags
-            and not exchange.tool_input,
-            "project": dict(snap.project) if snap.project is not None else None,
-        }
-        # Its event's summary (E4), never kept nor published: the words of its refusal, its code and the error it was
+        summary = self._summary(exchange, capture, counts, restored, leaks, flags)
+        # Its event's summary, never kept nor published: the words of its refusal, its code and the error it was
         # recorded with read for the event's code alone; the same summary as with the history off (``_counted``), so
-        # that one request is stopped for one reason whatever the history keeps (the security re-review's N2).
-        event = self._event_summary(exchange, dict(new_by_type), exchange.error)
+        # that one request is stopped for one reason whatever the history keeps.
+        event = self._event_summary(exchange, dict(counts.new_by_type), exchange.error)
         source = snap.session
         project_id = valid_project_id(dict(snap.project).get("id")) if snap.project is not None else None
         summary["session"] = store.history_group(source)
@@ -2263,6 +2147,185 @@ class Recorder:
             )
         )
         return _event_beside(public, event)
+
+    def _request_blocks(
+        self, exchange: RecordSnapshot, store: HistoryStore, finder: _SpanFinder, counts: _Counts, recorded: str
+    ) -> tuple[list[BlockRecord], list[str], list[str]]:
+        """``exchange``'s request as the history keeps it (``recorded``): its blocks, each text new to the history
+        stored with where its values are (``finder``), each counted (``counts``) by what was found in it or, seen
+        before, by its counts cached or stored; the block of each of its slots; and where each of its images was."""
+        snap = exchange.restores
+        blocks: list[BlockRecord] = []
+        # Its texts, the inputs of tools that ran outside this computer with stand-ins in them among them, as blocks.
+        unresolved: list[BlockRecord] = []  # stored earlier, counts not cached (after a restart)
+        ids: list[str] = []  # the block of each slot, empty ones included: a leak counts its slot among them
+        # Resolve occurrence identities, never key/text equality. Images and repeated outbound references share
+        # this index with texts and tool inputs; no lookup consumes an occurrence another reference also needs.
+        located: dict[tuple[int, ...], tuple[str, Any]] = {}
+        if exchange.sent is not None:
+            needed = {block.place[1] for block in exchange.blocks if block.place[0] == "slot"}
+            needed.update(block.source_input for block in exchange.blocks)
+            needed.update(image.place for image in exchange.images)
+            located = occurrence_paths(_sent_document(exchange.sent, exchange.encoding, exchange.counted), needed)
+
+        def path_of(place: tuple[int, ...] | None) -> str:
+            return located[place][0] if place is not None and place in located else "$"
+
+        image_paths = [path_of(image.place) for image in exchange.images]
+        if exchange.blocks:
+            ids = [store.block_id(block.text) for block in exchange.blocks]
+            known = store.known_blocks(ids)
+            for block, block_id in zip(exchange.blocks, ids, strict=True):
+                text, replacements, exact = block.text, block.replacements, block.exact
+                if not text:
+                    continue
+                if block.place[0] == "at":
+                    path = block.place[1]
+                elif block.place[0] == "image":
+                    path = image_paths[block.place[1]] + "#text"
+                else:
+                    path = path_of(block.place[1])
+                new = self.sent.first(snap.session, block_id)
+                # A tool output's tool, and the file or the address it came from: what strict data mode covers depends
+                # on them (the dashboard's columns answer). Where it came from is kept as the request carried it, its
+                # call's input masked as every other text it kept, with where its values are masked: shown with them
+                # from the vault, so that a value forgotten there is gone from it too.
+                tool = block.tool
+                source, source_found = None, []
+                given = located.get(block.source_input) if block.source_input is not None else None
+                left = tool_source(given[1]) if given is not None else None
+                if left is not None:
+                    source = kept_source(left)
+                    source_found = finder.found(source, False) if source else []
+                types = self._types.get(block_id)
+                # Seen before: stored already, or (metadata history, nothing stored) its counts cached.
+                if block_id in known or (types is not None and recorded == "metadata"):
+                    record = BlockRecord(
+                        block_id, path, block.kind.value, block.from_model, new, tool=tool, source=source,
+                        source_found=source_found,
+                    )  # fmt: skip
+                    if types is None:
+                        unresolved.append(record)
+                    else:
+                        counts.add(types, new)
+                else:
+                    if replacements and exact:
+                        repl = replacement_dicts(replacements, self.engine.vault if self.engine else None)
+                    elif replacements:  # masked as a JSON document: find the surrogates in its text
+                        repl = finder.found(text, True, {r.entity_id: r.rule for r in replacements if r.entity_id})
+                    else:  # verify mode: masked by the Claude Code plugin before Latet saw it
+                        repl = finder.found(text, _looks_json(text), rule="plugin")
+                    known.add(block_id)
+                    record = BlockRecord(
+                        block_id, path, block.kind.value, block.from_model, new, text, repl, tool=tool, source=source,
+                        source_found=source_found,
+                    )  # fmt: skip
+                    kinds = Counter(
+                        (r["type"], r["class"], r.get("module") or module_of(r.get("rule"), r["type"])) for r in repl
+                    )
+                    types = tuple((t, c, m, n) for (t, c, m), n in kinds.items())
+                    self._types.put(block_id, types)
+                    counts.add(types, new)
+                blocks.append(record)
+        if unresolved:
+            stored = store.block_types([b.id for b in unresolved])
+            for record in unresolved:
+                types = tuple(stored.get(record.id, ()))
+                self._types.put(record.id, types)
+                counts.add(types, record.new)
+        return blocks, ids, image_paths
+
+    @staticmethod
+    def _response_record(
+        exchange: RecordSnapshot, capture: _ScreenedResponse | None, finder: _SpanFinder
+    ) -> tuple[dict[str, Any] | None, int]:
+        """The answer as the model wrote it (``capture``) as the history keeps it, where its values were restored
+        (``finder``) and where a fake may be left in it, with how many values were restored in it; None and 0 with no
+        answer."""
+        response = None
+        restored = 0
+        if capture is not None:
+            text = capture.history_text()
+            text_spans = finder.found(text, False, rule="restore") if text else []
+            # Where the guard found a fake may be left: in the text, in each call's arguments, as the model wrote them.
+            text_left, tools_left = placed(exchange.checked, text, [args for _, args in capture.tools])
+            tool_calls = []
+            objects = capture.objects or (False,) * len(capture.tools)
+            for (name, args), left, given in zip(capture.tools, tools_left, objects, strict=True):
+                spans = finder.tool(args, given, capture.doubles)
+                restored += len(spans)
+                tool_calls.append({"name": name, "args": args, "spans": spans, **({"leftovers": left} if left else {})})
+            restored += len(text_spans)
+            response = {
+                "headers": redacted(exchange.response_headers),
+                "text": text,
+                "text_spans": text_spans,
+                "tool_calls": tool_calls,
+                # Kept where there is one, as ``omitted`` is: a record with none reads as before (``restore_detail``).
+                **({"leftovers": text_left} if text_left else {}),
+                **({"omitted": capture.omission} if capture.omission else {}),
+            }
+        return response, restored
+
+    @staticmethod
+    def _summary(
+        exchange: RecordSnapshot,
+        capture: _ScreenedResponse | None,
+        counts: _Counts,
+        restored: int,
+        leaks: list[dict[str, Any]],
+        flags: list[str],
+    ) -> dict[str, Any]:
+        """What the history says of ``exchange`` beside its texts: who sent it where, when and how long it took,
+        its tokens, the values masked in its request (``counts``) and restored in its answer (``restored``), its
+        flags, why it was stopped, and whether it was verified (no ``leaks``, not blocked)."""
+        snap = exchange.restores
+        mode = exchange.mode
+        agent, version = agent_of(dict(exchange.headers), exchange.path)
+        ended = exchange.ended or time.time()
+        summary = {
+            "id": new_exchange_id(),
+            "ts": exchange.started,
+            "session": snap.session,
+            "agent": agent,
+            "agent_version": version,
+            "upstream": exchange.upstream,
+            "host": exchange.host,
+            "signed": exchange.signed,
+            "path": exchange.path,
+            "protocol": exchange.protocol,
+            "mode": mode,
+            "transport": exchange.transport,
+            "model": exchange.model,
+            "status": exchange.status,
+            "latency_ms": round((ended - exchange.started) * 1000),
+            "overhead_ms": round((exchange.forwarded - exchange.started) * 1000) if exchange.forwarded else None,
+            "tokens": dict(capture.usage) if capture and capture.usage else None,
+            "masked": counts.masked,
+            "new_masked": counts.new_masked,
+            "by_type": dict(counts.by_type),
+            "new_by_type": dict(counts.new_by_type),
+            "by_class": dict(counts.by_class),
+            "by_module": dict(counts.by_module),
+            "restored": restored,
+            "leftovers": dict(exchange.leftovers),  # the places where a fake may be left, by reason
+            "flags": flags,
+            "block_reason": exchange.block_code,  # its category code: the words stay in the private view below
+            "launch": exchange.launch,  # what its launch was decided as, by its fixed category
+            "passes": list(exchange.passes),  # the rules and exceptions it was let through by, by category
+            # The way it read a member no profile declares, which decided it: check, ask or refuse alone.
+            "unknown_members": exchange.unknown_members,
+            "profile": exchange.profile,  # its envelope's request profile, by its id
+            "removed": {"headers": exchange.removed_headers, "members": exchange.removed_members},
+            # A tool input the plugin's bridge observed is no request: nothing was checked on its way out.
+            "verified": mode != "passthrough"
+            and not leaks
+            and "blocked" not in flags
+            and "project-off" not in flags
+            and not exchange.tool_input,
+            "project": dict(snap.project) if snap.project is not None else None,
+        }
+        return summary
 
     def _place(self, leak: Leak, ids: list[str], recorded: str = "full") -> dict[str, Any]:
         """Where a leak's value is, so the dashboard can mark it: the block it is in and its offsets there.

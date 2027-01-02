@@ -42,14 +42,10 @@ from latet.server.connection import (
     fingerprint_form,
     forget_connection,
     keep_connection,
-    kept_tokens,
     load_connection,
     load_server_token,
     read_key,
     remove_server_token,
-    save_connection,
-    save_server_token,
-    server_certificate_file,
     server_target,
     server_url,
 )
@@ -58,6 +54,7 @@ from latet.storage import folders
 from latet.storage.folders import ADMINISTRATORS, CREATOR_OWNER, OWNER_RIGHTS, SYSTEM, Grant, private_folder_problem
 
 from .conftest import MemoryKeyring
+from .connection_support import kept_tokens, save_connection, save_server_token
 from .fake_latet_server import ADMIN_TOKEN, FakeLatetServer, free_port
 
 URL = "https://latet.acme.lan"
@@ -791,15 +788,15 @@ def test_a_connection_file_that_is_not_one_is_named_and_not_quoted(computer, tex
 def test_the_pinned_certificate_is_given_to_agents_only_as_pinned_and_never_an_authority(computer, tmp_path):
     crt, _, fingerprint = make_certificate(URL, tmp_path / "tls")
     pinned = Connection(url=URL, user="u_emilycarte", user_name="Emily Carter", fingerprint=fingerprint)
-    assert server_certificate_file(pinned) is None  # not pinned yet
+    assert connection_module.pin_for_agents(pinned) == (None, "missing")  # not pinned yet
     certificates.save(data_dir(), crt.read_text())
-    path = server_certificate_file(pinned)
-    assert path == data_dir() / "certificates" / f"{fingerprint.removeprefix('sha256:')}.pem"
+    path = data_dir() / "certificates" / f"{fingerprint.removeprefix('sha256:')}.pem"
+    assert connection_module.pin_for_agents(pinned) == (path.read_text("utf-8"), None)
     path.write_text(make_certificate(URL, tmp_path / "other")[0].read_text(), "utf-8")  # replaced by another
-    assert server_certificate_file(pinned) is None
+    assert connection_module.pin_for_agents(pinned) == (None, "missing")
     _, _, authority, _ = _certificate(tmp_path, "openssl", ca=True)
     trusted = certificates.save(data_dir(), authority.read_text())  # kept by `latet llm trust`, say
-    assert server_certificate_file(pinned.model_copy(update={"fingerprint": trusted})) is None
+    assert connection_module.pin_for_agents(pinned.model_copy(update={"fingerprint": trusted})) == (None, "missing")
 
 
 # --- which server a command asks --------------------------------------------------------------------------------

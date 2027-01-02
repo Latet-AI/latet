@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -19,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from latet.config import RESERVED_DESTINATIONS, Config, data_dir, load_config, write_atomic
 from latet.launch_carriers import floor as _carrier_floor
+from latet.logline import PacedBy, described, since
 from latet.storage.keys import load_bridge_token
 
 if TYPE_CHECKING:
@@ -26,6 +28,8 @@ if TYPE_CHECKING:
 
     from latet.gateway.sigv4 import AwsCredentials
     from latet.server.connection import Connection, _PreparedConnection
+
+log = logging.getLogger(__name__)
 
 _SETTINGS_KEPT = 24 * 3600  # settings files left behind (a crash) are swept after a day
 _ANSWER_MOST = 1024 * 1024  # bytes of the daemon's answer read at most
@@ -242,6 +246,21 @@ def plugin_dir() -> Path:
     return Path(str(resources.files("latet").joinpath("claude_plugin")))
 
 
+def _claude_vars(url: str, token: str, disable_classifier_context: bool = True) -> dict[str, str]:
+    env = {
+        "ANTHROPIC_BASE_URL": f"{url}/anthropic",
+        "LATET_BRIDGE_URL": url,
+        "LATET_BRIDGE_TOKEN": token,
+        # A custom base URL turns MCP tool search off; keep Claude Code's default behaviour.
+        "ENABLE_TOOL_SEARCH": "true",
+    }
+    if disable_classifier_context:
+        # Without this Claude Code attaches a `safeguards` field (home directory, working
+        # directory, OS user name, git state) that no hook can mask.
+        env["CLAUDE_CODE_AUTO_MODE_SERVER"] = "0"
+    return env
+
+
 def claude_env(
     config: Config | None = None,
     disable_classifier_context: bool = True,
@@ -253,18 +272,7 @@ def claude_env(
     from latet.server.connection import _agent_base, _prepare_connection, _prepare_token
 
     prepared = _prepared if _prepared is not None else _prepare_token(_prepare_connection())
-    url = _agent_base(prepared, config)
-    env = {
-        "ANTHROPIC_BASE_URL": f"{url}/anthropic",
-        "LATET_BRIDGE_URL": url,
-        "LATET_BRIDGE_TOKEN": _daemon_token(prepared),
-        # A custom base URL turns MCP tool search off; keep Claude Code's default behaviour.
-        "ENABLE_TOOL_SEARCH": "true",
-    }
-    if disable_classifier_context:
-        # Without this Claude Code attaches a `safeguards` field (home directory, working
-        # directory, OS user name, git state) that no hook can mask.
-        env["CLAUDE_CODE_AUTO_MODE_SERVER"] = "0"
+    env = _claude_vars(_agent_base(prepared, config), _daemon_token(prepared), disable_classifier_context)
     if user_name:
         # auto_mode_review.user_name: surrogate. Claude Code tells its auto mode reviewer the user
         # name it finds here, so the reviewer sees the surrogate the model sees everywhere else.
@@ -277,9 +285,6 @@ def user_name_surrogate(config: Config | None = None, *, _prepared: _PreparedCon
     """The OS user name's surrogate: from the daemon's vault (started if needed), or from the identity's space on the
     server, which answers None when its settings want none. None: no answer. Raises DaemonError for an answer that is
     not a user name's fake of Latet's shape (it would go into Claude Code's USER and USERNAME)."""
-    import urllib.error
-    import urllib.request
-
     from latet.service import daemon
 
     config = config or load_config()
@@ -303,36 +308,18 @@ def user_name_surrogate(config: Config | None = None, *, _prepared: _PreparedCon
             token = load_bridge_token(_prepared.selected.data)
         else:
             address, token = base_url(config), load_bridge_token(data_dir())
-        request = urllib.request.Request(  # noqa: S310 - 127.0.0.1 only
-            f"{address}/_latet/admin/user-name",
-            data=b"{}",
-            method="POST",
-            headers={"x-latet-token": token, "content-type": "application/json"},
-        )
         try:
-            with daemon.local_urlopen(request, timeout=10) as response:
-                answer = _object(response.read(_ANSWER_MOST + 1))
-        except urllib.error.HTTPError:
-            return None  # the daemon answered: no OS user name, or an older daemon
-        except (OSError, ValueError):
+            answer = daemon.call(
+                "POST", "/_latet/admin/user-name", {}, timeout=10, address=address, token=token, most=_ANSWER_MOST
+            )
+        except daemon.CallError as exc:
+            if exc.status is not None:
+                return None  # the daemon answered: no OS user name, or an older daemon
             if attempt == 0 and not daemon.start().running:
                 return None
             continue
         return _surrogate_of(answer)
     return None
-
-
-def _object(raw: bytes) -> dict[str, Any]:
-    """An answer of the daemon's: a JSON object of ``_ANSWER_MOST`` bytes at most, however deep. Raises ValueError."""
-    if len(raw) > _ANSWER_MOST:
-        raise ValueError("the answer is too long")
-    try:
-        found = json.loads(raw or b"{}")
-    except RecursionError:
-        raise ValueError("the answer is nested too deep") from None
-    if not isinstance(found, dict):
-        raise ValueError("the answer is not a JSON object")
-    return found
 
 
 def _surrogate_of(answer: dict[str, Any]) -> str | None:
@@ -421,6 +408,21 @@ def generic_env(config: Config | None = None, base: str | None = None) -> dict[s
         "GOOGLE_GEMINI_BASE_URL": f"{url}/gemini",
         "GOOGLE_VERTEX_BASE_URL": f"{url}/vertex",
     }
+
+
+def closed_env(agent: str) -> dict[str, str]:
+    """The variables `latet env` prints where it cannot tell the addresses: this computer's own, where nothing answers
+    or its own Latet does. With none, what a shell's profile starts would go to its provider without Latet. The token is
+    empty, which Latet's own commands in that shell take for none: one made up would be the token of a daemon started
+    there, which the agents set up for good do not have."""
+    try:
+        port = load_config().port
+    except Exception:  # the settings may be what cannot be read
+        named = os.environ.get("LATET_PORT", "")
+        known = named.isascii() and named.isdigit() and 0 < int(named) < 65536
+        port = int(named) if known else Config.model_fields["port"].default
+    url = f"http://127.0.0.1:{port}"
+    return _claude_vars(url, "") if agent == "claude" else generic_env(base=url)
 
 
 # Gemini CLI's ways of reaching its model that go to the base URL Latet gives it (the Gemini API with a key, Vertex, a
@@ -784,10 +786,7 @@ def _daemon_call(
         if _prepared is None:
             return _space_call(connection, path, body, method)
         return _space_call(connection, path, body, method, _prepared=_prepared)
-    import urllib.error
-    import urllib.request
-
-    from latet.service.daemon import local_urlopen
+    from latet.service import daemon
 
     if _prepared is not None:
         from latet.server.connection import _agent_base
@@ -795,23 +794,12 @@ def _daemon_call(
         address, token = _agent_base(_prepared, config), _daemon_token(_prepared)
     else:
         address, token = base_url(config), load_bridge_token(data_dir())
-    request = urllib.request.Request(  # noqa: S310 - 127.0.0.1 only
-        f"{address}{path}",
-        data=None if body is None else json.dumps(body).encode(),
-        method=method,
-        headers={"x-latet-token": token, "content-type": "application/json"},
-    )
     try:
-        with local_urlopen(request, timeout=30) as response:
-            return _object(response.read(_ANSWER_MOST + 1))
-    except urllib.error.HTTPError as exc:
-        try:
-            reason = _object(exc.read(_ANSWER_MOST + 1)).get("error") or exc.reason
-        except (OSError, ValueError):
-            reason = exc.reason
-        raise DaemonError(str(reason), exc.code) from None
-    except (OSError, ValueError) as exc:
-        raise DaemonError(f"the daemon did not answer ({type(exc).__name__})") from None
+        return daemon.call(method, path, body, timeout=30, address=address, token=token, most=_ANSWER_MOST)
+    except daemon.CallError as exc:
+        if exc.status is None:
+            raise DaemonError(f"the daemon did not answer ({exc})") from None
+        raise DaemonError(str(exc.answer.get("error") or exc), exc.status) from None
 
 
 def _space_call(
@@ -1010,6 +998,7 @@ def _claude_carrier_headers(mine: dict[str, Any], args: list[str]) -> tuple[str 
     """
     from latet.integrations.agents import ClaudeCode
     from latet.integrations.routes import MANAGED_SETTINGS
+    from latet.service.daemon import json_object
 
     name = "ANTHROPIC_CUSTOM_HEADERS"
     if any(
@@ -1025,10 +1014,7 @@ def _claude_carrier_headers(mine: dict[str, Any], args: list[str]) -> tuple[str 
                 raw = handle.read(_ANSWER_MOST + 1)
         except FileNotFoundError:
             return False, None
-        if len(raw) > _ANSWER_MOST:
-            raise ValueError("carrier source unavailable")
-        found = _object(raw)
-        block = found.get("env", {})
+        block = json_object(raw, _ANSWER_MOST).get("env", {})
         if type(block) is not dict:
             raise ValueError("carrier source unavailable")
         if name not in block:
@@ -1078,6 +1064,9 @@ def _launch_hold(launch_id: str, generation: int, *, _wire: Any) -> Any:
     return _wire.hold(launch_id, generation)
 
 
+_UNOPENED = PacedBy()  # the launch keys a fault kept from opening, said once a minute by the error's type
+
+
 def launch_session(config: Config, prepared: _PreparedConnection) -> tuple[Any, str | None]:
     """One initial OPEN; every control failure is categorical/keyless."""
     from functools import partial
@@ -1107,7 +1096,9 @@ def launch_session(config: Config, prepared: _PreparedConnection) -> tuple[Any, 
         return owner, None if owner is not None else "launch-capacity"
     except LaunchControlUnavailable as error:
         return None, error.code
-    except Exception:
+    except Exception as error:  # the agent starts without a key all the same, and the fault is told from no answer
+        if count := _UNOPENED.due(type(error)):
+            log.warning("a launch key could not be opened: %s%s", described(error), since(count))
         return None, "launch-unavailable"
 
 

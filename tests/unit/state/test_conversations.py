@@ -12,7 +12,8 @@ from latet.engine.masker import MaskReport
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Vault
 from latet.gateway.approvals import Decision
-from latet.gateway.mediate import LiveItem, Masked, Mediator, WSResponseRewriter
+from latet.gateway.mediate import LiveItem, Masked, Mediator
+from latet.gateway.response_transforms import WSResponseRewriter
 from latet.gateway.routes import Upstream
 from latet.projects import Projects
 from latet.state import LocalConversations

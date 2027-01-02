@@ -13,9 +13,10 @@ from latet.config import data_dir
 from latet.doctor import checks
 from latet.server import connection as connections
 from latet.server.client import ServerClient, ServerError, pin_certificate
-from latet.server.connection import Connection, kept_tokens, load_connection, save_connection, save_server_token
+from latet.server.connection import Connection, load_connection
 
 from .conftest import connect_to, run_cli
+from .connection_support import kept_tokens, save_connection, save_server_token
 from .fake_latet_server import EMILY
 
 KEY_SHAPE = r"latet_ck_[A-Za-z0-9_-]{43}"
@@ -200,7 +201,7 @@ def test_dashboard_on_a_computer_not_connected_is_as_before_with_an_agent(comput
         def __exit__(self, *exc):
             return False
 
-        def read(self):
+        def read(self, most):
             return b'{"url": "http://127.0.0.1:5283/_latet/ui/login?code=abc"}'
 
     monkeypatch.setattr("latet.service.daemon.local_urlopen", lambda request, timeout: Answer())

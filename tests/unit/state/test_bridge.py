@@ -28,7 +28,8 @@ from latet.vision.masking import ImageMasking
 from ...conftest import ROOT_KEY
 from ...fake_ocr import FakeOcr
 from ...synced import SyncedEdition
-from .conftest import EMAIL, PROMPT, _until
+from ...waiting import until_async
+from .conftest import EMAIL, PROMPT
 
 
 def _client(bridge):
@@ -237,7 +238,7 @@ async def test_a_value_kept_that_no_text_waiting_holds_does_not_mask_them_again(
 
     monkeypatch.setattr(mediator, "mask_value", counting)
     await mediator.run(_keep, live, "Vega Systems")
-    await _until(lambda: mediator._held_live[pending].made_at == mediator._live_stamp())
+    await until_async(lambda: mediator._held_live[pending].made_at == mediator._live_stamp(), seconds=5)
     assert PROMPT not in masked
     await mediator.run(_keep, live, "Orion")  # one it holds in clear: masked in it
     await _first_preview(live, pending, lambda text: "Orion" not in text)
@@ -278,7 +279,7 @@ async def test_a_preview_the_queue_did_not_keep_is_made_again_at_the_next_change
         return config
 
     live.update_config(allowed)
-    await _until(lambda: refused)
+    await until_async(lambda: refused, seconds=5)
     await asyncio.sleep(0.5)
     live.mediator.live_changed()
     await _first_preview(live, pending, lambda text: EMAIL in text)
@@ -511,7 +512,7 @@ async def test_a_preview_that_could_not_be_made_again_is_never_taken_for_current
 
     monkeypatch.setattr(mediator, "mask_value", failing)
     live.update_config(_allowed)
-    await _until(lambda: tried)
+    await until_async(lambda: tried, seconds=5)
     await asyncio.sleep(0.2)  # the refresh's pass ends after the failure
     assert mediator._held_live[pending].made_at != mediator._live_stamp()  # not taken for made as of now
     monkeypatch.setattr(mediator, "mask_value", real)
@@ -691,8 +692,8 @@ async def test_a_poll_the_daemon_holds_as_it_stops_is_answered_still_pending_at_
             app.state.stopping.set()
             answered = await asyncio.wait_for(poll, 2)
             assert answered.status_code == 200 and answered.json() == {"pending": pending, "viewers": 1}
-            await asyncio.wait_for(watching, 2)  # the dashboard's stream ended too, and it no longer counts
-            assert live.mediator.approvals.viewers == 0
+            await asyncio.wait_for(watching, 2)  # the dashboard's stream ended too, and it is counted out soon after
+            await until_async(lambda: live.mediator.approvals.viewers == 0, seconds=5)
         finally:
             dashboard_left.set()
             watching.cancel()

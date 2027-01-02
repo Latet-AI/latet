@@ -26,6 +26,11 @@ Il comando aggiunge:
 Le tue chiavi API restano in OpenCode come prima: il gateway le inoltra senza modifiche e non scrive
 mai i loro valori nei log o nella dashboard. Poi riavvia OpenCode.
 
+Un provider il cui `baseURL` indica già un altro indirizzo, come il gateway della tua azienda, non viene
+modificato: Latet manderebbe le sue richieste direttamente al provider, scavalcando quell'indirizzo.
+`latet agents apply opencode` lascia allora OpenCode com'è e indica l'indirizzo; toglilo per far passare
+OpenCode da Latet.
+
 Il file `opencode.json` di un progetto viene letto dopo il tuo file globale, e un indirizzo che imposta per
 uno di questi provider prende il posto di quello di Latet: in un progetto del genere, avvia OpenCode
 con `latet opencode`, i cui indirizzi OpenCode legge per ultimi.

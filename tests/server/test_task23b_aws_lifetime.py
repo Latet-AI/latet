@@ -21,7 +21,8 @@ from latet.gateway.sigv4 import AwsCredentials, sign
 from latet.server.live import ValkeyAwsSessions
 from latet.server.tokens import route_key
 
-from .support import URL, listening, until
+from ..waiting import until_async
+from .support import URL, listening
 
 pytestmark = pytest.mark.server
 
@@ -98,7 +99,7 @@ async def _poll(
 
 
 async def _held_positive(poll: _Poll) -> None:
-    await until(lambda: poll.first_body.is_set() or poll.task.done())
+    await until_async(lambda: poll.first_body.is_set() or poll.task.done(), seconds=5.0)
     if poll.task.done():
         poll.task.result()  # A real setup/handler error must not masquerade as a lifetime RED.
     assert poll.first_body.is_set(), "the actual AWS hold never emitted its first newline"
@@ -135,7 +136,7 @@ async def test_server_owned_close_ends_both_polls_but_shared_credentials_still_s
             _poll(app, emily.id, token, "approvals/wait", body={"id": batch.id}) as waiting,
         ):
             await _held_positive(held)
-            await until(lambda: batch.id in approvals.backend._polling or waiting.task.done())
+            await until_async(lambda: batch.id in approvals.backend._polling or waiting.task.done(), seconds=5.0)
             if waiting.task.done():
                 waiting.task.result()
             assert batch.id in approvals.backend._polling and not waiting.task.done()
@@ -145,7 +146,7 @@ async def test_server_owned_close_ends_both_polls_but_shared_credentials_still_s
                 b.spaces._discard(space)
             else:
                 b.silenced()  # Existing real-ear-loss path; no Valkey shutdown or mocked close.
-                await until(lambda: not b.listening.is_set())
+                await until_async(lambda: not b.listening.is_set(), seconds=5.0)
             await asyncio.wait_for(asyncio.gather(held.task, waiting.task), 5)
             assert space.closed and not space.long
             assert emily.id not in b.spaces._spaces
@@ -218,7 +219,9 @@ async def test_identity_end_closes_real_holds_and_all_own_sessions_but_not_a_col
                 assert a.identities.revoke_secret(token) == emily.id
             else:
                 assert a.identities.disable(emily.id)
-            await until(lambda: all(not store.has_session(session) for store in stores for session in sessions))
+            await until_async(
+                lambda: all(not store.has_session(session) for store in stores for session in sessions), seconds=5.0
+            )
             await asyncio.wait_for(asyncio.gather(first.task, second.task), 5)
             assert not other.task.done()
             _signed_on_both(colleague, kept, others)

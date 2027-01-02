@@ -26,8 +26,9 @@ from latet.server.logs import REFUSED
 from latet.server.operations import server_app
 from latet.server.tokens import route_key
 
+from ..waiting import until_async
 from .sharing import share_rules
-from .support import open_test_server, until
+from .support import open_test_server
 
 pytestmark = pytest.mark.server
 
@@ -335,7 +336,7 @@ async def test_two_calls_of_one_identitys_computer_at_once_give_one_answer_and_o
         space, mine = _calls(token)
         wanted = {"destinations": [{"url": "https://gw.acme.com"}]}
         first = asyncio.create_task(client.post(f"{space}/_latet/admin/destinations", json=wanted, headers=mine))
-        await until(started.is_set, seconds=30)  # the first is in its work, its space built
+        await until_async(started.is_set, seconds=30)  # the first is in its work, its space built
         second = await client.post(f"{space}/_latet/admin/user-name", json={"name": "emily"}, headers=mine)
         held.set()
         answered = await first
@@ -557,7 +558,7 @@ async def test_her_save_while_an_administrators_loosening_waits_applies_hers_and
         ).status_code == 200
         runtime = server.spaces._spaces[person].runtime
         await asyncio.to_thread(server.shared.set, Config(allow_values=[W]), actor="test")
-        await until(lambda: bool(runtime.mediator.approvals.waiting_changes()), seconds=30)
+        await until_async(lambda: bool(runtime.mediator.approvals.waiting_changes()), seconds=30)
         view = (await client.get(f"{API}/config")).json()
         assert W not in view["allow_values"]
         mercury = {"terms": [*view["terms"], {"value": "Mercury Labs", "type": "CLIENT"}], "etag": view["etag"]}
@@ -588,11 +589,11 @@ async def test_a_destination_added_while_a_change_waits_keeps_it_waiting_on_both
         ours, theirs = a.spaces._spaces[person].runtime, b.spaces._spaces[person].runtime
         await asyncio.to_thread(a.shared.set, Config(ocr="off"), actor="test")  # images' text no longer read
         for runtime in (ours, theirs):  # what lowers protection waits for her on each instance
-            await until(lambda runtime=runtime: bool(runtime.mediator.approvals.waiting_changes()), seconds=30)
+            await until_async(lambda runtime=runtime: bool(runtime.mediator.approvals.waiting_changes()), seconds=30)
         wanted = {"destinations": [{"url": "https://gw.acme.com"}]}
         named = await here.post(f"{space}/_latet/admin/destinations", json=wanted, headers=mine)
         assert named.json() == {"names": ["gw-acme-com"]}
-        await until(lambda: "gw-acme-com" in [d.name for d in theirs.config.upstreams], seconds=30)
+        await until_async(lambda: "gw-acme-com" in [d.name for d in theirs.config.upstreams], seconds=30)
         sent = {"usernames": ["emily"], "hostname": "emily-laptop"}
         assert (await there.put(f"{MACHINE}/identity", json=sent, headers=mine)).status_code == 200
 
@@ -603,11 +604,11 @@ async def test_a_destination_added_while_a_change_waits_keeps_it_waiting_on_both
             )
 
         for runtime in (ours, theirs):  # each instance hears the other's change in a moment
-            await until(lambda runtime=runtime: runtime.config.identity.hostname == "emily-laptop", seconds=30)
+            await until_async(lambda runtime=runtime: runtime.config.identity.hostname == "emily-laptop", seconds=30)
             assert "gw-acme-com" in [d.name for d in runtime.config.upstreams] and runtime.config.ocr == "auto"
-            await until(lambda runtime=runtime: asked_again(runtime), seconds=30)
+            await until_async(lambda runtime=runtime: asked_again(runtime), seconds=30)
         await _sign_in(there, token, a.settings.url)
-        await until(
+        await until_async(
             lambda: any(c.base == digest(theirs.config) for c in theirs.mediator.approvals.waiting_changes()),
             seconds=30,
         )
@@ -615,6 +616,6 @@ async def test_a_destination_added_while_a_change_waits_keeps_it_waiting_on_both
         decided = await there.post(f"{API}/changes/{change.id}", json={"action": "approve"}, headers=UI)
         assert decided.json() == {"ok": True, "state": "approved"}
         for runtime in (ours, theirs):
-            await until(lambda runtime=runtime: runtime.config.ocr == "off", seconds=30)
+            await until_async(lambda runtime=runtime: runtime.config.ocr == "off", seconds=30)
             assert "gw-acme-com" in [d.name for d in runtime.config.upstreams]
             assert runtime.config.identity.hostname == "emily-laptop"

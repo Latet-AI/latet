@@ -1,5 +1,6 @@
 """Remaining positive dashboard branches use their real parsers, stores and reviewer clients."""
 
+import asyncio
 import base64
 import json
 import threading
@@ -42,7 +43,16 @@ async def dashboard_client(tmp_path, monkeypatch):
     async def forbidden(*args, **kwargs):
         pytest.fail("server dashboard used the default executor")
 
+    loop = asyncio.get_running_loop()
+    run_in_executor = loop.run_in_executor
+
+    def not_the_default(executor, *args):
+        if executor is None:
+            pytest.fail("server dashboard used the default executor")
+        return run_in_executor(executor, *args)
+
     monkeypatch.setattr(rest.asyncio, "to_thread", forbidden)
+    monkeypatch.setattr(loop, "run_in_executor", not_the_default)
     app = as_identity(Router(routes=dashboard.routes()), EMILY.id)
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=URL, trust_env=False) as client:
@@ -249,3 +259,13 @@ async def test_local_only_file_and_key_operations_still_refuse_before_worker_sub
         ("POST", "/rules/import", {"file": "terms: []", "project": "owned"}),
     ):
         assert (await client.request(method, f"{rest.API}{path}", json=body, headers=UI)).status_code == 409
+
+
+async def test_a_live_reviewer_feed_counts_itself_in_and_out_in_the_servers_work_threads(dashboard_client):
+    """A dashboard that opens the Live Reviewer reads the changes waiting and counts itself in, and when it leaves
+    counts itself out, in the server's work threads: never the default executor, which the spaces' builds hold."""
+    runtime, _, _ = dashboard_client
+    approvals = runtime.mediator.approvals
+    feed = await approvals.watch()
+    assert feed.get_nowait() == ("snapshot", {"batches": [], "changes": [], "viewers": 1})
+    assert await approvals.unwatch(feed) == 0 == approvals.viewers

@@ -1,6 +1,7 @@
 """Bounded checks of the actual Server launch admission owners."""
 
 import asyncio
+import logging
 import threading
 from sys import getsizeof
 from types import SimpleNamespace
@@ -10,6 +11,8 @@ import pytest
 
 from latet.config import ProjectEntry
 from latet.gateway.launch_keys import DIRECTORY_BYTES, HOLD_BYTES, LaunchRefused
+from latet.logline import PacedBy
+from latet.server import launch_records
 from latet.server.app import Server
 from latet.server.launch_binding import BindingCodec
 from latet.server.launch_controls import LaunchHoldAdmission
@@ -218,3 +221,24 @@ def test_protected_open_worker_consumes_handoff_and_keeps_only_the_typed_outcome
         assert outcome is not None
         assert (outcome.status, outcome.uncertain) == (status, uncertain)
         assert outcome.receipt is None and outcome.retained is retained and result.outcome is None
+
+
+def test_a_launch_open_failing_in_a_way_it_does_not_name_is_logged_by_the_type_of_its_error(monkeypatch, caplog):
+    """An open whose store or code fails with an error it does not expect is answered unavailable, and said in the log
+    by the error's type, never its words, which can quote what the store holds."""
+    monkeypatch.setattr(launch_records, "_FAILED", PacedBy())  # said at once, whatever another test said before
+    authority = object.__new__(LaunchAuthority)
+    binding = _binding({"folder": "/root/child", "root": "/root", "flavor": "posix"}, [])
+    payload = _OpenPayload(authority, BindingCodec(b"r" * 32), "u_aaaaaaaaaa", b"l" * 32, b"i" * 16, b"v" * 32, binding)
+
+    def fail(*_args):
+        raise TypeError("the folder /root/child of u_aaaaaaaaaa")
+
+    monkeypatch.setattr(LaunchAuthority, "reserve_open", fail)
+    result = OpenResultCell()
+    with caplog.at_level(logging.WARNING, logger="latet.server"):
+        _run_open(_OpenHandoff(payload, result))
+    outcome = result.take()
+    assert outcome is not None and (outcome.status, outcome.uncertain) == ("unavailable", True)
+    said = [record.getMessage() for record in caplog.records if record.name.startswith("latet.server")]
+    assert said == ["a launch's open failed (TypeError)"]

@@ -27,6 +27,11 @@ sont conservés. La commande ajoute :
 Vos clés d'API restent dans OpenCode comme avant : la passerelle les transmet inchangées et n'écrit jamais
 leurs valeurs dans les journaux ni dans le tableau de bord. Redémarrez ensuite OpenCode.
 
+Un fournisseur dont le `baseURL` indique déjà une autre adresse, comme la passerelle de votre entreprise,
+n'est pas modifié : Latet enverrait ses requêtes directement au fournisseur, en contournant cette adresse.
+`latet agents apply opencode` laisse alors OpenCode tel quel et indique l'adresse ; supprimez-la pour
+faire passer OpenCode par Latet.
+
 Le fichier `opencode.json` d'un projet est lu après votre fichier global, et une adresse qu'il fixe pour
 l'un de ces fournisseurs prend la place de celle de Latet : dans un tel projet, démarrez OpenCode avec
 `latet opencode`, dont OpenCode lit les adresses en dernier.

@@ -46,7 +46,7 @@ from ..latet_cli import latet_app as _cli
 from ..latet_cli import no_agent as _no_agent
 from .test_exceptions_api import _closed
 from .test_mediate_new_parts import NAME, _codex, _mediator
-from .test_new_parts_api import API, ASK, OURS, _daemon, _listed, _opened, files  # noqa: F401 - the fixture
+from .test_new_parts_api import API, ASK, OURS, _daemon, _listed, _opened
 from .test_request_claude_code_body import claude_code_body
 from .test_request_new_parts_http import _waited, site_of, turns  # noqa: F401 - the fixtures
 from .test_request_ws_new_parts import WORDS, _frame, _socket
@@ -175,7 +175,7 @@ def test_any_text_admits_a_word_like_value_only_where_it_was_approved_as_any_tex
 # --- what it is refused for ----------------------------------------------------------------------------------------
 
 
-def test_any_text_is_refused_for_a_value_id_cache_key_or_model(files):  # noqa: F811
+def test_any_text_is_refused_for_a_value_id_cache_key_or_model(daemon_files):
     """Only a new member's leaf whose value is a string: an approval of any text of anything else cannot be made, nor
     held, and the dashboard's API answers 400 ``any-text`` with nothing written, as it does for indices that are not
     among the parts approved, a refusal that names any, or a body that is not a list of indices."""
@@ -198,7 +198,7 @@ def test_any_text_is_refused_for_a_value_id_cache_key_or_model(files):  # noqa: 
         dataclasses.replace(good, part=_member(FIRST), by_value=True)
     with pytest.raises(ValueError, match="any text"):
         dataclasses.replace(good, any_text="yes")  # type: ignore[arg-type]
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         parts = (
             NewPart("value", "/reasoning/effort", "", "string", "ultra", 5, "responses.reasoning.effort"),
@@ -245,12 +245,12 @@ def test_cards_and_approvals_refuse_any_text_for_a_part_not_chosen():
 # --- what it keeps --------------------------------------------------------------------------------------------------
 
 
-def test_any_text_keeps_no_value(files, caplog):  # noqa: F811
+def test_any_text_keeps_no_value(daemon_files, caplog):
     """The approval of any text keeps no value: its part shows nothing, its sealed record holds none, the dashboard's
     list says *any text* with no value though your own requests met it with the history on, and no log line carries
     it."""
     caplog.set_level(logging.DEBUG)
-    rt, client = _daemon(files, ASK)
+    rt, client = _daemon(daemon_files, ASK)
     try:
         card = _opened(rt, client, _member(FIRST))
         done = client.post(f"{API}/new-parts/{card}", json={"action": "approve", "any_text": [0]}, headers=OURS)

@@ -26,6 +26,7 @@ const AGENT_STATUS: Record<string, { label: string; status: CheckStatus | null }
   partial: { label: tk('integrations.agents.partial'), status: 'warn' },
   wrapper: { label: tk('integrations.agents.wrapper'), status: 'ok' },
   'not applied': { label: tk('integrations.agents.notApplied'), status: 'warn' },
+  unreadable: { label: tk('integrations.agents.unreadable'), status: 'warn' },
   'not installed': { label: tk('integrations.agents.notInstalled'), status: null },
 }
 
@@ -227,11 +228,13 @@ export function RouteCell({ route }: { route: AgentRoute | null | undefined }) {
 }
 
 /** An agent's notes and its route's, in the reader's language (the daemon's English for one the page cannot word), the
- * command that routes it through Latet when it does not go through Latet, and each command the notes name, once. */
+ * command that routes it through Latet when it does not go through Latet, and each command the notes name, once. An
+ * agent whose settings file has a mistake is told to correct it first. */
 export function AgentNotes({ agent }: { agent: AgentIntegration }) {
   const { t } = useTranslation()
   const fix = fixCommand(agent)
-  const notes = agentNotes(agent).map((note) => noteWords(t, note))
+  const unreadable = agent.installed && agent.status === 'unreadable' ? [t('integrations.agents.unreadableFix')] : []
+  const notes = [...unreadable, ...agentNotes(agent).map((note) => noteWords(t, note))]
   const commands = [...new Set(notes.flatMap(extractCommands))].filter((command) => command !== fix)
   if (notes.length === 0 && !fix) return <span className="text-ink-3">{t('common.none')}</span>
   return (

@@ -23,8 +23,9 @@ from latet.server.live import ValkeyAwsSessions
 from latet.server.master import MasterKey, MasterKeyError
 from latet.server.settings import ServerSettings
 
+from ..waiting import until_async
 from .conftest import drop_listeners
-from .support import DATABASE, URL, VALKEY, listening, master_key_file, open_test_server, until
+from .support import DATABASE, URL, VALKEY, listening, master_key_file, open_test_server
 
 pytestmark = pytest.mark.server
 
@@ -141,9 +142,9 @@ async def test_a_lost_connection_closes_the_spaces_and_forgets_what_the_instance
         await server.spaces.runtime(emily)
         assert server.identities.by_secret(token) is not None and server.identities.holds(secret=token)
         assert drop_listeners(server.bus) >= 1  # the instance's ear among them, beside the edition's listener
-        await until(lambda: not server.listening.is_set() and server.spaces.count() == 0)
+        await until_async(lambda: not server.listening.is_set() and server.spaces.count() == 0, seconds=5.0)
         assert not server.identities.holds(secret=token)  # read again from PostgreSQL
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         assert await server.spaces.runtime(emily) is not None  # made again at its next use
 
 
@@ -161,8 +162,8 @@ async def test_an_ear_listens_again_without_waiting_for_its_spaces_to_close(serv
 
         monkeypatch.setattr(server.spaces, "_close", slow)
         assert drop_listeners(server.bus) >= 1  # the instance's ear among them, beside the edition's listener
-        await until(lambda: not server.listening.is_set())
-        await until(server.listening.is_set, seconds=3.0)  # after RETRY_SECONDS, not after the closes
+        await until_async(lambda: not server.listening.is_set(), seconds=5.0)
+        await until_async(server.listening.is_set, seconds=3.0)  # after RETRY_SECONDS, not after the closes
         assert not closed.is_set()
         await asyncio.wait_for(closed.wait(), 10)
 
@@ -175,8 +176,8 @@ async def test_an_ear_the_beat_finds_silent_listens_again_with_its_spaces_closed
         server.beat_heard = time.monotonic() - 31.0  # its own beat not heard for three beats
         assert server.ear_silent(30.0)
         server.silenced()  # what the beat does then
-        await until(lambda: not server.listening.is_set() and server.spaces.count() == 0)
-        await until(server.listening.is_set)
+        await until_async(lambda: not server.listening.is_set() and server.spaces.count() == 0, seconds=5.0)
+        await until_async(server.listening.is_set, seconds=5.0)
         assert not server.ear_silent(30.0)  # a new subscription, heard afresh
         assert await server.spaces.runtime(emily) is not first
 
@@ -189,7 +190,7 @@ async def test_an_instance_notes_when_it_last_heard_its_own_beat(instances):
     async with listening(a, b):
         a.beat_heard = b.beat_heard = -1.0
         a.bus.publish("beat", {"instance": a.instance})
-        await until(lambda: a.beat_heard != -1.0)
+        await until_async(lambda: a.beat_heard != -1.0, seconds=5.0)
         await asyncio.sleep(0.2)
         assert b.beat_heard == -1.0  # another instance's beat is not its own
 
@@ -223,8 +224,8 @@ async def test_disabling_closes_the_space_on_every_instance_even_when_ending_its
         await b.spaces.runtime(emily)
         with caplog.at_level(logging.WARNING):
             a.identities.disable(emily.id)
-            await until(lambda: a.spaces.count() == 0 and b.spaces.count() == 0)
-            await until(lambda: any("TimeoutError" in r.getMessage() for r in caplog.records))
+            await until_async(lambda: a.spaces.count() == 0 and b.spaces.count() == 0, seconds=5.0)
+            await until_async(lambda: any("TimeoutError" in r.getMessage() for r in caplog.records), seconds=5.0)
     for record in caplog.records:
         assert record.exc_info is None and "56379" not in record.getMessage()  # by its type, no traceback
 
@@ -238,8 +239,8 @@ async def test_ending_an_identitys_sessions_takes_each_step_whatever_the_other_d
         raise redis.ResponseError("WRONGTYPE Operation against a key holding the wrong kind of value")
 
     monkeypatch.setattr(server.sign_ins, "end", wrong_type)
-    with pytest.raises(redis.ResponseError):  # what Tasks 14 and 15 call when a token is revoked or a key rotated
-        await asyncio.to_thread(server._ended, emily.id)
+    done, failures = await asyncio.to_thread(server._end, emily.id, False)
+    assert not done and [type(failure) for failure in failures] == [redis.ResponseError]
     assert not aws.has_session(session)  # her AWS sessions ended all the same
 
 
@@ -267,7 +268,7 @@ async def test_ending_an_identitys_keys_makes_no_scan_of_valkey(instances, prefi
         aws = ValkeyAwsSessions(b.bus, b.master, emily.id)
         session = aws.add_session(AwsCredentials("AKIAEXAMPLE", "secret-of-emily", None))
         a.identities.revoke_secret(token)
-        await until(lambda: b.sign_ins.subject_of(sid) is None and not aws.has_session(session))
+        await until_async(lambda: b.sign_ins.subject_of(sid) is None and not aws.has_session(session), seconds=5.0)
         a.identities.disable(emily.id)
         await asyncio.sleep(0.5)
     assert scans == []
@@ -283,12 +284,12 @@ async def test_revoking_a_token_or_rotating_a_key_closes_the_space_and_a_rename_
         for identity in (emily, billing, daniel):
             await b.spaces.runtime(identity)
         a.identities.revoke_secret(token)  # what the token opened ends with it, its long connections too
-        await until(lambda: emily.id not in b.spaces._spaces)
+        await until_async(lambda: emily.id not in b.spaces._spaces, seconds=5.0)
         a.identities.rotate_token(billing.id)[1]
-        await until(lambda: billing.id not in b.spaces._spaces)
+        await until_async(lambda: billing.id not in b.spaces._spaces, seconds=5.0)
         space = b.spaces._spaces[daniel.id]
         a.identities.update(daniel.id, name="Daniel Okafor-Brandt")
-        await until(lambda: space.identity.name == "Daniel Okafor-Brandt")
+        await until_async(lambda: space.identity.name == "Daniel Okafor-Brandt", seconds=5.0)
         assert b.spaces._spaces[daniel.id] is space  # a rename updates the space in place
 
 
@@ -363,7 +364,7 @@ async def test_removing_an_identity_leaves_nothing_of_it_in_valkey(instances, pr
         a.bus.set(f"lock:history-prune:{emily.id}", b"held", 600)  # a job's lock ends by itself
         assert len(_keys_of(a, prefix, emily.id)) > len(FAMILIES)
         a.identities.remove(emily.id)
-        await until(lambda: not _keys_of(a, prefix, emily.id) and b.sign_ins.subject_of(sid) is None)
+        await until_async(lambda: not _keys_of(a, prefix, emily.id) and b.sign_ins.subject_of(sid) is None, seconds=5.0)
         await asyncio.sleep(0.3)
     assert len(_keys_of(a, prefix, daniel.id)) > len(FAMILIES)  # someone else's stay
     assert a.bus.get(f"lock:history-prune:{emily.id}") == b"held"
@@ -397,13 +398,13 @@ async def test_a_purge_that_fails_is_tried_again_by_a_later_check(instances, pre
         monkeypatch.setattr(server.sign_ins, "end", wrong_type)  # it fails each time, and stops no other part
     async with listening(a, b):
         a.identities.remove(emily.id)
-        await until(lambda: bool(failures))
+        await until_async(lambda: bool(failures), seconds=5.0)
         await asyncio.sleep(0.3)
         assert _keys_of(a, prefix, emily.id)  # not yet: every attempt so far failed
         answering.append(True)
         await a.check()
         await b.check()
-        await until(lambda: not _keys_of(a, prefix, emily.id))
+        await until_async(lambda: not _keys_of(a, prefix, emily.id), seconds=5.0)
 
 
 # --- the beat's check (I5) ---------------------------------------------------------------------------------------------
@@ -437,8 +438,10 @@ async def test_a_change_whose_announcement_was_lost_is_applied_by_the_check(inst
         await asyncio.sleep(0.3)
         assert "Mercury Labs" not in _terms(there) and "falcon" not in _destinations(danielle)
         await b.check()  # still ahead at the next beat: B's spaces catch up
-        await until(lambda: "Mercury Labs" in _terms(there) and there.built.vault.get(entity.id) == entity)
-        await until(lambda: "falcon" in _destinations(danielle) and "falcon" in _destinations(there))
+        await until_async(
+            lambda: "Mercury Labs" in _terms(there) and there.built.vault.get(entity.id) == entity, seconds=5.0
+        )
+        await until_async(lambda: "falcon" in _destinations(danielle) and "falcon" in _destinations(there), seconds=5.0)
 
 
 def _shared_announcements_lost(server, monkeypatch) -> None:
@@ -485,7 +488,7 @@ async def test_a_space_counts_the_shared_settings_it_was_built_on_so_the_check_f
         monkeypatch.undo()
         await a.check()  # a count PostgreSQL has ahead: it may be on its way
         await a.check()  # still ahead: caught up
-        await until(lambda: "falcon" in _destinations(here))
+        await until_async(lambda: "falcon" in _destinations(here), seconds=5.0)
 
 
 async def test_the_check_forgets_a_copy_of_the_shared_settings_older_than_postgresqls(instances, monkeypatch):
@@ -543,4 +546,4 @@ async def test_the_check_closes_the_space_of_an_identity_disabled_or_removed_unh
             conn.execute("DELETE FROM identities WHERE id = %s", (daniel.id,))
         await b.check()
         assert set(b.spaces._spaces) == {olivia.id}
-        await until(lambda: b.sign_ins.subject_of(sid) is None)
+        await until_async(lambda: b.sign_ins.subject_of(sid) is None, seconds=5.0)

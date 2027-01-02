@@ -16,8 +16,9 @@ from latet.edition import Community
 from latet.engine.types import SlotKind
 from latet.runtime import digest
 
+from ..waiting import until_async
 from .sharing import share_rules
-from .support import listening, until
+from .support import listening
 
 pytestmark = pytest.mark.server
 
@@ -78,9 +79,8 @@ def _as_the_administration(runtime, change) -> None:
 
 async def _waiting(runtime):
     """The change that waits for her over the settings in use: the one her approval applies."""
-    await until(
-        lambda: any(c.base == digest(runtime.config) for c in runtime.mediator.approvals.waiting_changes()),
-        seconds=30,
+    await until_async(
+        lambda: any(c.base == digest(runtime.config) for c in runtime.mediator.approvals.waiting_changes()), seconds=30
     )
     [change] = [c for c in runtime.mediator.approvals.waiting_changes() if c.base == digest(runtime.config)]
     return change
@@ -113,7 +113,7 @@ async def test_an_api_keys_space_stops_applying_the_rules_kept_at_once(server):
         await asyncio.to_thread(_as_the_administration, runtime, _add_term("Mercury Labs"))
         assert {"Project Falcon", "Mercury Labs"} <= set(_terms(runtime))
         await _upgraded(server)
-        await until(lambda: "Project Falcon" not in _terms(runtime))
+        await until_async(lambda: "Project Falcon" not in _terms(runtime), seconds=5.0)
         assert _terms(runtime) == ["Mercury Labs"] and not list(runtime.mediator.approvals.changes)
         assert "Project Falcon" in await _leaves(runtime, BUDGET)
         assert await asyncio.to_thread(runtime.reviewed) == await asyncio.to_thread(runtime.settings.load)
@@ -189,7 +189,7 @@ async def test_a_value_let_through_for_everyone_before_the_upgrade_is_masked_aga
         assert CANARY in runtime.config.allow_values
         assert CANARY in await _leaves(runtime, f"write to {CANARY}")  # let through, before
         await _upgraded(server)
-        await until(lambda: CANARY not in runtime.config.allow_values)
+        await until_async(lambda: CANARY not in runtime.config.allow_values, seconds=5.0)
         assert CANARY not in await _leaves(runtime, f"write to {CANARY}")
         assert not list(runtime.mediator.approvals.changes)
         approved = await asyncio.to_thread(runtime.reviewed)
@@ -272,7 +272,7 @@ async def test_two_instances_apply_no_rule_kept_to_a_new_person_and_agree_on_wha
         def waiting(runtime) -> list[str]:
             return [c.id for c in runtime.mediator.approvals.waiting_changes()]
 
-        await until(lambda: len(waiting(here)) == 1 and waiting(here) == waiting(there), seconds=30)
+        await until_async(lambda: len(waiting(here)) == 1 and waiting(here) == waiting(there), seconds=30)
         await asyncio.sleep(0.3)  # what either instance would still open
         assert len(waiting(here)) == 1 and waiting(here) == waiting(there)
         for runtime in (here, there):

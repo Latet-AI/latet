@@ -25,12 +25,11 @@ from typing import TYPE_CHECKING, Any, Final
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
-from latet.ee.admin import ADMIN_EE, _Refused, admin_endpoint
+from latet.ee.admin import ADMIN_EE, ChangeRefused, admin_change
 from latet.ee.api import EE_API, error, json_body, read_body, refusal
 from latet.ee.license import NotLicensed
 from latet.ee.policy import FEATURE, PolicyError, floor_view, unread_words
 from latet.ee.policy_server import PolicyUnavailable
-from latet.server.identities import Changes
 from latet.server.machines import QUEUED_RETRY_AFTER, CredentialsBusy
 from latet.transfer import KEYS, MAX_BYTES
 
@@ -211,15 +210,15 @@ def policy_admin_routes(
     ) -> dict[str, Any]:
         """In a worker thread: ``text``, read as ``floor``, set as the server's policy (None: the policy removed), with
         its entry, in one transaction; this instance reads it again and every other is told once it commits.
-        ``_Refused`` when the license, as that transaction finds it (its row held there until it ends), does not let
-        it change: a license replaced or removed, or a trial that ended, meanwhile on any instance; and, when the body
-        named the policy it replaces (``checks``), when ``replaces`` is no longer the stored policy's etag."""
-        with server.db.transaction() as conn:
-            gate.holding(call, conn)  # first: a token gone or past its day changes nothing
+        ``ChangeRefused`` when the license, as that transaction finds it (its row held there until it ends), does not
+        let it change: a license replaced or removed, or a trial that ended, meanwhile on any instance; and, when the
+        body named the policy it replaces (``checks``), when ``replaces`` is no longer the stored policy's etag."""
+        with admin_change(gate, call, server) as change:
+            conn = change.conn
             if (refused := _refused_by(edition.licensing.standing_in(conn))) is not None:
-                raise _Refused(refused)
+                raise ChangeRefused(refused)
             if checks and policy.held_etag(conn) != replaces:  # changed meanwhile: held off from here until the commit
-                raise _Refused(error(CHANGED, 409, code="policy-changed"))
+                raise ChangeRefused(error(CHANGED, 409, code="policy-changed"))
             details: dict[str, Any]
             if text is None or floor is None:
                 if not policy.remove(conn=conn):
@@ -229,8 +228,7 @@ def policy_admin_routes(
                 policy.save(text, floor, actor=call.actor, conn=conn)
                 keys = [key for key in KEYS if key in floor.keys]
                 details = {"etag": floor.etag, "keys": keys, "exceptions": floor.exceptions}
-            gate.entry(call, Changes(conn), "policy.changed", details, target=None)  # last
-        gate.recorded(call, "policy.changed", details, None)
+            change.record("policy.changed", details)
         told = policy.committed()  # this instance reads it again, its spaces raised in their own workers; then the rest
         if floor is None:
             return details
@@ -268,15 +266,15 @@ def policy_admin_routes(
             checks, replaces = named
         try:
             answer = await gate.run(changed, call, text, floor, checks, replaces)
-        except _Refused as refused_there:
+        except ChangeRefused as refused_there:
             return refused_there.response
         if answer == {"removed": False}:
             call.details = {"removed": False}
         return JSONResponse(answer)
 
     return [
-        Route(ADMIN_POLICY, admin_endpoint(gate, "ee.policy.read", show), methods=["GET"]),
-        Route(ADMIN_POLICY, admin_endpoint(gate, "ee.policy.change", change), methods=["PUT", "DELETE"]),
+        Route(ADMIN_POLICY, gate.admin("ee.policy.read", show), methods=["GET"]),
+        Route(ADMIN_POLICY, gate.admin("ee.policy.change", change), methods=["PUT", "DELETE"]),
     ]
 
 

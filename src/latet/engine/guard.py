@@ -1027,10 +1027,10 @@ def conversation_leftovers(
       the run is said to be its last digits (``_cued``: `card ending in 4821`, `**** 4821`, Ruling P2-24). Four digits
       of a log or a diff end one of a conversation's hundreds of fakes by chance.
     - `number`: a number that is a `DATA` number's fake (``vault.data_number``, of ``loose.DATA_NUMBER_DIGITS`` digits
-      or more) written with other separators or grouping, whatever the request (in prose a `DATA` number is never put
-      back by its value, in a tool call only for a fake of ``current``); or that number rounded or cut at a shorter
-      precision, the value cut (its decimals' last zeros not read) of ``loose.CONVERSATION_DIGITS`` digits or more, or
-      of ``loose.DATA_NUMBER_DIGITS`` or more for a fake of ``current`` (design revision item 16, Ruling P2-22).
+      or more) written with other separators or grouping, whatever the request (a `DATA` number is put back by its
+      value in a tool call alone, never in prose); or that number rounded or cut at a shorter precision, the value cut
+      (its decimals' last zeros not read) of ``loose.CONVERSATION_DIGITS`` digits or more, or of
+      ``loose.DATA_NUMBER_DIGITS`` or more for a fake of ``current`` (design revision item 16, Ruling P2-22).
     - `accents` and `translated`, as ``leftovers`` finds them in scope.
 
     ``scope`` given as a ``ConversationScope`` reads the tables it keeps; any other is read anew."""

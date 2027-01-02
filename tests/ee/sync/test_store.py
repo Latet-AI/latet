@@ -6,8 +6,9 @@ from dataclasses import replace
 
 import pytest
 
-from latet.ee.sync.store import Asked, MemoryTermStore, Run, StoredTerm, TooMany
+from latet.ee.sync.store import Asked, Run, StoredTerm, TooMany
 
+from ..memory_stores import MemoryTermStore
 from .fakes import id_of
 
 HALDEN, KESTREL = ("Halden Insurance", "CLIENT"), ("Kestrel Analytics", "CLIENT")

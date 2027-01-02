@@ -19,7 +19,6 @@ import pytest
 from starlette.testclient import TestClient
 
 from latet.bridge import api as bridge_api
-from latet.engine import json_numbers
 from latet.engine import stored as stored_vaults
 from latet.engine.marks import Marks, Wanted
 from latet.engine.stored import StoredVault
@@ -33,9 +32,9 @@ from latet.server.tokens import route_key
 from latet.server.vault import PgVaultStore, marks_owner
 
 from ..conftest import ROOT_KEY
-from .support import URL, listening, until
+from ..waiting import until_async
+from .support import URL, listening
 from .test_indexed_vault import _ready
-from .test_key_vault import upstream  # noqa: F401 - the stub model every space of a test reaches
 from .test_person_vault import CHAT, FIRST, _chat, _emails, _keep, _leaves, _token_of, _working
 
 pytestmark = pytest.mark.server
@@ -132,7 +131,7 @@ async def test_a_mark_is_read_by_another_instance_at_refresh(instances, monkeypa
             assert not reading.is_marked(entities[0].id) and isinstance(reading, StoredVault)
             await asyncio.to_thread(reading.refresh)
         else:
-            await until(lambda: reading.is_marked(entities[2].id))
+            await until_async(lambda: reading.is_marked(entities[2].id), seconds=5.0)
         assert [reading.is_marked(entity.id) for entity in entities] == [True, False, True, False, False]
         assert reading.marks_count > before
     assert [entity_id for entity_id, _ in _rows(first, person.id)] == sorted(marked)
@@ -398,10 +397,10 @@ async def test_a_forget_on_one_instance_leaves_no_mark_on_the_other(instances):
         entity = await asyncio.to_thread(one.built.vault.by_original, FIRST)
         assert entity is not None
         assert await asyncio.to_thread(one.built.vault.mark, [entity.id]) == [entity.id]
-        await until(lambda: two.built.vault.is_marked(entity.id))
+        await until_async(lambda: two.built.vault.is_marked(entity.id), seconds=5.0)
         assert await asyncio.to_thread(two.forget, entity.id) is not None
         assert not two.built.vault.is_marked(entity.id)
-        await until(lambda: not one.built.vault.is_marked(entity.id))
+        await until_async(lambda: not one.built.vault.is_marked(entity.id), seconds=5.0)
         assert _rows(first, person.id) == []
         assert await _leaves(one, text) != text  # learnt again
         again = await asyncio.to_thread(one.built.vault.by_original, FIRST)
@@ -491,7 +490,7 @@ async def test_a_forget_heard_after_the_value_was_kept_again_leaves_no_mark_of_i
         entity = await asyncio.to_thread(here.by_original, FIRST)
         assert entity is not None
         assert await asyncio.to_thread(here.mark, [entity.id]) == [entity.id]
-        await until(lambda: there.is_marked(entity.id))
+        await until_async(lambda: there.is_marked(entity.id), seconds=5.0)
         for lost in ("forgotten", "entity", "marks"):
             _unheard(second, lost, monkeypatch)
         assert await asyncio.to_thread(two.forget, entity.id) is not None
@@ -528,7 +527,7 @@ async def test_a_lost_message_is_caught_up_by_the_beat(instances, monkeypatch, k
         assert not reading.is_marked(entities[3].id)  # nobody heard it
         await second.check()
         await second.check()  # behind at two checks in a row
-        await until(lambda: reading.is_marked(entities[3].id))
+        await until_async(lambda: reading.is_marked(entities[3].id), seconds=5.0)
 
 
 async def test_an_api_keys_vault_never_marks(server):
@@ -548,7 +547,7 @@ async def test_an_api_keys_vault_never_marks(server):
     assert _rows(server, key.id) == []
 
 
-def test_a_mark_read_that_fails_refuses_the_request(server, upstream, monkeypatch):  # noqa: F811
+def test_a_mark_read_that_fails_refuses_the_request(server, default_upstream, monkeypatch):
     """Another instance's mark that cannot be read refuses the request as a vault that cannot be read refuses it,
     nothing sent, nothing of it quoted."""
     _working(server)
@@ -571,14 +570,14 @@ def test_a_mark_read_that_fails_refuses_the_request(server, upstream, monkeypatc
             assert other.save_marks([entities[1].id]) == (1, [entities[1].id])  # another instance's, not heard
         finally:
             other.close()
-        before = len(upstream.received)
+        before = len(default_upstream.received)
         with monkeypatch.context() as failing:
             failing.setattr(store, "marks_since", silent)
             unmarked = client.post(path, json=body, headers=headers)
         with monkeypatch.context() as failing:
             failing.setattr(store, "current", silent)
             unread = client.post(path, json=body, headers=headers)
-        assert len(upstream.received) == before  # nothing sent
+        assert len(default_upstream.received) == before  # nothing sent
         assert unmarked.status_code == unread.status_code >= 400 and unmarked.json() == unread.json()
         assert "did not answer" in unmarked.text
         assert FIRST not in unmarked.text and "db.acme.lan" not in unmarked.text
@@ -592,7 +591,6 @@ def test_a_number_put_back_through_the_servers_bridge_is_marked_before_the_answe
     call's input that holds a fake of the conversation (the hook saying that the calls put numbers back), and its mark
     is in PostgreSQL (``vault_marks``) when the answer is rendered; the number sent again is answered the same, no
     other mark written."""
-    monkeypatch.setattr(json_numbers, "NUMBERS_PUT_BACK", True)
     _working(server)
     person, token = _token_of(server, "Emily Carter")
     amount = Entity(

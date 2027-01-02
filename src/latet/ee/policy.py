@@ -30,8 +30,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 from latet.config import (
-    NO_ALIASES,
-    OUT_OF_RANGE,
     POLICY_STRICTNESS,
     PROFILE_STRICTNESS,
     Config,
@@ -194,16 +192,6 @@ def floor_from(
     return Floor(rules, exceptions, source, etag, received, keys, tuple(notices), origin, frozenset(unread))
 
 
-def _unreadable(where: str, exc: RulesError) -> PolicyError:
-    """A rules file's refusal as a policy's: a YAML mistake by its place, in Latet's own words only (PyYAML's can quote
-    the file: a tag, a character)."""
-    if exc.yaml_mistake is None:
-        return PolicyError(f"{where}: {exc}")
-    problem, at = exc.yaml_mistake
-    words = f": {problem}" if problem in (NO_ALIASES, OUT_OF_RANGE) else ""
-    return PolicyError(f"{where}: not valid YAML{words}{at}")
-
-
 def parse_policy(
     text: str,
     *,
@@ -249,11 +237,11 @@ def parse_policy(
             unread=unread,
         )
     except RulesError as exc:
-        raise _unreadable(where, exc) from None
+        raise PolicyError(f"{where}: {exc}") from None
     except UnicodeError:
         raise PolicyError(f"{where}: it holds half of a character (a lone surrogate)") from None
     except RecursionError:
-        raise PolicyError(f"{where}: not valid YAML: nested too deeply") from None
+        raise PolicyError(f"{where}: not valid YAML: nested too deep") from None
     except (ValueError, TypeError):  # settings a rules file holds that a policy cannot be made of
         raise PolicyError(f"{where}: its rules are not valid settings") from None
 
@@ -373,36 +361,6 @@ def _no_exceptions(config: Config) -> Config:
 
 
 # --- field rules: which may name the same field -----------------------------------------------------------------------
-
-
-def _glob_matches(pattern: str, text: str) -> bool:
-    """Whether ``text`` matches ``pattern``, where ``*`` matches any characters: its parts in order, the first at the
-    start and the last at the end (leftmost is enough for stars alone)."""
-    parts = pattern.split("*")
-    head, tail = parts[0], parts[-1]
-    if len(text) < len(head) + len(tail) or not text.startswith(head) or not text.endswith(tail):
-        return False
-    at, end = len(head), len(text) - len(tail)
-    for part in parts[1:-1]:
-        found = text.find(part, at, end)
-        if found < 0:
-            return False
-        at = found + len(part)
-    return True
-
-
-def _globs_meet(a: str, b: str) -> bool:
-    """Whether a text matches both ``a`` and ``b``, where ``*`` matches any characters and everything else itself. Two
-    with a star each meet when the text before their first star and after their last agree: their longer beginning,
-    every part of each between, and their longer end make a text of both."""
-    if "*" not in a and "*" not in b:
-        return a == b
-    if "*" in a and "*" in b:
-        head_a, head_b = a.split("*", 1)[0], b.split("*", 1)[0]
-        tail_a, tail_b = a.rsplit("*", 1)[-1], b.rsplit("*", 1)[-1]
-        heads = head_a.startswith(head_b) or head_b.startswith(head_a)
-        return heads and (tail_a.endswith(tail_b) or tail_b.endswith(tail_a))
-    return _glob_matches(a, b) if "*" in a else _glob_matches(b, a)
 
 
 class _FieldIndex:

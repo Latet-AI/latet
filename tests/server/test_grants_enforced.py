@@ -21,7 +21,8 @@ from latet.server.identities import CACHE_SECONDS
 from latet.server.tokens import route_key
 
 from ..e2e.fake_upstream import FakeUpstream
-from .support import URL, until
+from ..waiting import until_async
+from .support import URL
 
 pytestmark = pytest.mark.server
 
@@ -241,7 +242,7 @@ def test_a_revoked_token_is_refused_everywhere(instances):
             return masked.status_code == 401 and pinged.json() == gone
 
         # Within the few seconds the memory holds them: the revocation's message dropped them, not their age.
-        asyncio.run(until(second_refuses, CACHE_SECONDS - (time.monotonic() - held) - 0.5))
+        asyncio.run(until_async(second_refuses, seconds=CACHE_SECONDS - (time.monotonic() - held) - 0.5))
         assert time.monotonic() - held < CACHE_SECONDS
         for client in (first, second):
             assert client.post(f"{APPS_API}/mask", json={"texts": ["hello"]}, headers=bearer).status_code == 401

@@ -22,10 +22,9 @@ from starlette.testclient import TestClient
 from latet.bridge import api
 from latet.bridge.api import NUMBERS_CHECKED, STORE_UNAVAILABLE, Bridge
 from latet.config import Config, IdentityConfig, Profile
-from latet.engine import json_numbers
 from latet.engine.build import build
 from latet.engine.loose import loose_key
-from latet.engine.pipeline import Session
+from latet.engine.session import Session
 from latet.engine.types import EntityClass
 from latet.engine.vault import Entity, Vault
 from latet.gateway.mediate import VERIFY, Mediator
@@ -381,14 +380,6 @@ def test_a_call_held_puts_no_number_back_and_marks_nothing():
         found.close()
 
 
-def test_with_numbers_put_back_off_the_bridge_puts_none_back(shown, monkeypatch):
-    """``json_numbers.NUMBERS_PUT_BACK`` off: the hook's word changes nothing, every number stays as in 0.18.0."""
-    monkeypatch.setattr(json_numbers, "NUMBERS_PUT_BACK", False)
-    answer = shown.call([AMOUNT_FAKE], numbers_back=True)
-    assert answer["numbers"] == [None] and answer["leftovers"] == {"ambiguous": 1}
-    assert shown.marks.writes == []
-
-
 def test_a_number_that_needs_more_decimals_than_javascript_wrote_stays(monkeypatch):
     """Condition 6 on the fake as written: the fake `2145.1` has one decimal, so a value of two decimals (`4500.05`)
     would be a rounding: it stays, reported, whether the model wrote `2145.1` or `2145.10` (JavaScript writes both
@@ -472,11 +463,11 @@ class _Given:
     ids=["two decimals, the last 0", "one decimal, 0", "no 0"],
 )
 def test_a_fake_whose_decimals_end_in_zero_comes_back_from_javascripts_token(value, fake, token):
-    """The review's probe (``probe_trailing_zero.py``), with the switch on: the step hides a tool's prose repeat of the
-    value given back as its fake as written (`Paid 2145.10 today.`), and the model's call writes that fake as a JSON
-    number, which reaches the bridge as JavaScript writes it (`2145.1`): it comes back as the value (`4500.05`), as the
-    step's (*) test said it would. Before, the bridge read condition 6 on `2145.1`, one decimal, and the tool got the
-    fake where 0.18.0's tool got the value, which the model had copied from the prose left in clear."""
+    """The review's probe (``probe_trailing_zero.py``): the step hides a tool's prose repeat of the value given back as
+    its fake as written (`Paid 2145.10 today.`), and the model's call writes that fake as a JSON number, which reaches
+    the bridge as JavaScript writes it (`2145.1`): it comes back as the value (`4500.05`), as the step's (*) test said
+    it would. Before, the bridge read condition 6 on `2145.1`, one decimal, and the tool got the fake where 0.18.0's
+    tool got the value, which the model had copied from the prose left in clear."""
     found = _Given((value, fake))
     try:
         [entity] = found.entities

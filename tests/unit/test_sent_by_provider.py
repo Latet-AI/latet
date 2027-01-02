@@ -21,7 +21,8 @@ from latet.engine.build import build
 from latet.engine.types import EntityClass
 from latet.engine.vault import Vault
 from latet.gateway.app import GatewayConfig, OnServer, create_app
-from latet.gateway.mediate import REWRITE, VERIFY, Mediator, Prepared
+from latet.gateway.mediate import REWRITE, VERIFY, Mediator
+from latet.gateway.prepared import Prepared
 from latet.gateway.routes import Upstream
 
 from ..conftest import ROOT_KEY

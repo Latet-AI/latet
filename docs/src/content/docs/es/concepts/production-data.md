@@ -34,7 +34,9 @@ valores. Hay tres cosas que lo aprovechan:
   `"key": value` dentro de otro texto, como una línea de registro, por su clave.
 
 Un texto de más de 2.000.000 de caracteres no se lee en busca de estructuras; las claves que nombran
-tus reglas de campo se buscan en él de todos modos.
+tus reglas de campo se buscan en él de todos modos, y donde cuenta como datos (el modo de datos
+estricto, o un archivo o una dirección que una regla nombra), cada una de sus líneas se enmascara
+entera.
 
 ## Columnas secretas
 

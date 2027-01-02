@@ -176,7 +176,7 @@ beginnen mit `latet: `. Entscheiden Sie nach dem Status.
 
 | Status | Wann | Was tun |
 | --- | --- | --- |
-| 400 | Der Body ist kein JSON-Objekt mit `texts` als Liste von 1 bis 1.000 Zeichenketten und, für Analysieren und Maskieren, einer Art (`kind`) `prose` oder `data`, und für Wiederherstellen keinem `shown` oder einer Liste so lang wie `texts` aus Zeichenketten und null, und keinem `check` oder `true` oder `false`; beim Vergessen mit `values` als Liste von 1 bis 1.000 Zeichenketten. | Den Aufruf korrigieren. |
+| 400 | Der Body ist kein JSON-Objekt mit `texts` als Liste von 1 bis 1.000 Zeichenketten und, für Analysieren und Maskieren, einer Art (`kind`) `prose` oder `data`, und für Wiederherstellen keinem `shown` oder einer Liste so lang wie `texts` aus Zeichenketten und null, und keinem `check` oder `true` oder `false`; beim Vergessen mit `values` als Liste von 1 bis 1.000 Zeichenketten. `NaN`, `Infinity` und `-Infinity` sind kein JSON. | Den Aufruf korrigieren. |
 | 401 | Kein Token, zwei `Authorization`-Header, ein anderes Schema oder ein Token, das der Server nicht kennt. | Das Token prüfen; ein neues anfordern. |
 | 403 | Dem Token fehlt die Berechtigung (`this token lacks the mask permission`), es ist das Token einer Person, oder eine Webseite hat die Anfrage gestellt. | Ein Token mit der Berechtigung verwenden. |
 | 404 | Ein anderer Pfad unter `/_latet/apps/v1/`. | |

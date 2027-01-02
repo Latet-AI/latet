@@ -22,9 +22,9 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from latet.engine.pipeline import LRU
+from latet.engine.cache import LRU
 from latet.engine.types import Policy, Replacement, SlotKind
-from latet.logline import Paced, described
+from latet.logline import Paced, PacedBy, described, since
 from latet.protocols.base import ImageRef, SlotRef
 from latet.vision.codec import MAX_PIXELS, MAX_SCANS, Decoded, ImageError, decode, encode
 from latet.vision.layout import Cover, OcrResult, reference_for
@@ -368,8 +368,7 @@ class ImageMasking:
         # Images Latet wrote (masked, or the placeholder) or found clean: sent again, they are not read again.
         self.known: LRU[str, str] = LRU(4096)
         self._lock = threading.Lock()
-        self._paced: dict[tuple[str, str], Paced] = {}  # on a server, each line for images not read, once a minute
-        self._pacing = threading.Lock()
+        self._paced = PacedBy()  # on a server, each line for images not read, once a minute
 
     def start(self) -> None:
         self.ocr.start_loading()
@@ -447,7 +446,7 @@ class ImageMasking:
                 log.warning(
                     "could not report an unread OCR occurrence: %s%s",
                     described(exc),
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
 
     def refused_unavailable(self) -> None:
@@ -478,11 +477,8 @@ class ImageMasking:
         if not self.space:
             log.log(level, message, kind)
             return
-        with self._pacing:
-            paced = self._paced.setdefault((message, kind), Paced())
-        if count := paced.due():
-            since = f" ({count} times since the line before)" if count > 1 else ""
-            log.log(level, message + "%s", kind, since)
+        if count := self._paced.due((message, kind)):
+            log.log(level, message + "%s", kind, since(count))
 
     def remember(
         self, key: str, rects: list[tuple[int, int, int, int]], withhold: bool, reason: str | None = None

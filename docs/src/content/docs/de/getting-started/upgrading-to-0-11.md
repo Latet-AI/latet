@@ -119,9 +119,9 @@ umschreibt (Codex und die anderen), senden die Bilder neu geschrieben, ohne Meta
 keine solche Ablehnung.
 
 **Ein Projekt, in dem Latet aus ist,** sendet nichts: siehe [unten](#ein-projekt-in-dem-latet-aus-ist).
-**`latet serve --passthrough`** gibt es nicht mehr: Die Option bleibt in 0.11 verborgen erhalten und
-beendet den Befehl sofort mit einer Meldung, sodass ein Dienst, der sie noch nennt, sichtbar stehen bleibt.
-Entfernen Sie sie aus dem Befehl des Dienstes oder aus dem Skript, das Latet startet.
+**`latet serve --passthrough`** leitet nichts mehr unmaskiert weiter: Ein Dienst, der die Option noch
+nennt, startet Latet, und jede Anfrage wird maskiert; eine Zeile in seiner Ausgabe sagt, dass die
+Option nichts bewirkt. Entfernen Sie sie aus dem Befehl des Dienstes oder aus dem Skript, das Latet startet.
 
 **Ein Ordner, den eine Anfrage nennt, fügt nur Schutz hinzu:** siehe
 [Ordner, die eine Anfrage nennt](#ordner-die-eine-anfrage-nennt).
@@ -425,14 +425,11 @@ auf, nie einen Wert:
 - die Projekte, in denen Latet aus ist (die Anfragen jedes davon werden abgelehnt);
 - nicht installierte oder mit `ocr: off` ausgeschaltete Texterkennung (jede Anfrage mit einem Bild
   wird abgelehnt);
-- `--passthrough` in einem Eintrag, der Latet bei der Anmeldung startet;
-- die in Ihrem Verlauf gesehenen Aufrufe, die kein Profil abdeckt, nach Methode und Routenvorlage,
-  nie mit ihrem Pfad;
+- die Anfragen in Ihrem Verlauf, die wegen eines von Latet nicht unterstützten Aufrufs abgelehnt
+  wurden, nach Ziel, nie mit ihrem Pfad;
 - Ihre dauerhaften Anfrageausnahmen;
 - die von Latet gestarteten Agenten, deren Anfragen ohne ihren Startschlüssel ankamen, mit dem
   Agenten und seiner Version.
-
-Der Daemon sagt dasselbe in seinem Log, wenn er zum ersten Mal mit 0.11 startet.
 
 ## Die Texterkennung installieren
 
@@ -660,7 +657,7 @@ gäbe es keine freigegebenen Einstellungen: Eine Änderung an `config.yaml` wür
 Ihre Freigabe zu warten. Wenn Sie eines gewählt haben, spielen Sie die Kopie zurück, die das Upgrade
 auf 0.11 angelegt hat und die beide Dateien so enthält, wie sie vorher waren: `latet upgrade --to`
 bietet sie beim Zurückgehen an (sie liegt im Datenordner unter `backups/before-<Version>-<Zeit>`,
-benannt nach der installierten Version, zum Beispiel `before-0.19.7-…`). Ohne
+benannt nach der installierten Version, zum Beispiel `before-0.20.0-…`). Ohne
 diese Kopie (0.11 mit dem Installationsskript installiert, das keine anlegt) entfernen Sie den
 Schlüssel vor dem Zurückgehen aus beiden Dateien: die Zeilen `request_profile:` aus `config.yaml` und
 jedes Element `"request_profile": "…"` aus `config.reviewed.json`, sodass die Datei gültiges JSON bleibt.

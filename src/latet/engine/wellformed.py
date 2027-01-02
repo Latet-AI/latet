@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,14 +34,15 @@ def well_formed(text: str) -> str:
     return _HALF.sub("\N{REPLACEMENT CHARACTER}", text)
 
 
-def loads(raw: str | bytes | bytearray) -> Any:
-    """``json.loads`` for JSON from outside: every string of the document, every key too, well formed."""
-    return loads_mended(raw)[0]
+def loads(raw: str | bytes | bytearray, parse: Callable[..., Any] = json.loads) -> Any:
+    """``json.loads`` for JSON from outside: every string of the document, every key too, well formed. ``parse``: what
+    reads it, for a caller stricter than ``json.loads``."""
+    return loads_mended(raw, parse)[0]
 
 
-def loads_mended(raw: str | bytes | bytearray) -> tuple[Any, bool]:
+def loads_mended(raw: str | bytes | bytearray, parse: Callable[..., Any] = json.loads) -> tuple[Any, bool]:
     """Like :func:`loads`, and whether the document held half of a character."""
-    found = _mended(json.loads(raw), raw)
+    found = _mended(parse(raw), raw)
     return found.doc, found.mended
 
 
@@ -55,7 +57,7 @@ class Read:
     repeated: bool = False
 
 
-def read(raw: str | bytes | bytearray) -> Read:
+def read(raw: str | bytes | bytearray, parse: Callable[..., Any] = json.loads) -> Read:
     """``raw`` read as :func:`loads_mended` reads it, and whether an object of it gave a key twice (``Read.repeated``):
     the document was then not read one to one, and its text must not leave as it came."""
     repeated = False
@@ -67,7 +69,7 @@ def read(raw: str | bytes | bytearray) -> Read:
             repeated = True
         return found
 
-    found = _mended(json.loads(raw, object_pairs_hook=pairs), raw)
+    found = _mended(parse(raw, object_pairs_hook=pairs), raw)
     return Read(found.doc, found.mended, repeated or found.repeated)
 
 

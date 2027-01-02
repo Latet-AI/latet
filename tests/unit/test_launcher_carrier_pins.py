@@ -28,9 +28,7 @@ from latet import wrappers
 from latet.cli.main import app
 from latet.launch_session import keyless_words
 
-from .test_gemini_wrapper import gemini_home  # noqa: F401 - fixture
 from .test_launcher_carriers import BASE, HEADER, KEY, _remaining_carrier_invocation
-from .test_wrapper_routes import launched  # noqa: F401 - fixture
 
 
 def _said(monkeypatch):
@@ -55,7 +53,7 @@ def _said(monkeypatch):
     ("version", "reason"),
     [((1, 19, 4), "older-opencode"), ((1, 0, 0), "older-opencode"), (None, "unknown-opencode")],
 )
-def test_opencode_before_its_verified_carrier_passes_no_key(launched, gemini_home, monkeypatch, version, reason):  # noqa: F811
+def test_opencode_before_its_verified_carrier_passes_no_key(launched, gemini_home, monkeypatch, version, reason):
     monkeypatch.setattr(wrappers, "opencode_version", lambda exe="opencode": version, raising=False)
     said = _said(monkeypatch)
     _remaining_carrier_invocation(launched, gemini_home, monkeypatch, "opencode", blocked="older")
@@ -63,7 +61,7 @@ def test_opencode_before_its_verified_carrier_passes_no_key(launched, gemini_hom
 
 
 @pytest.mark.parametrize("version", [(1, 19, 5), (1, 20, 0), (2, 0, 0)])
-def test_opencode_from_its_verified_carrier_passes_its_key(launched, gemini_home, monkeypatch, version):  # noqa: F811
+def test_opencode_from_its_verified_carrier_passes_its_key(launched, gemini_home, monkeypatch, version):
     monkeypatch.setattr(wrappers, "opencode_version", lambda exe="opencode": version, raising=False)
     _remaining_carrier_invocation(launched, gemini_home, monkeypatch, "opencode")
 
@@ -99,20 +97,20 @@ def _chosen(home):
         ["-m", "gemini-2.5-pro", "--experimental-acp"],
     ],
 )
-def test_gemini_in_acp_mode_is_given_no_key(gemini_home, args):  # noqa: F811
+def test_gemini_in_acp_mode_is_given_no_key(gemini_home, args):
     _chosen(gemini_home)
     assert wrappers.gemini_carrier_verified("gemini-api-key", [], BASE)
     assert not wrappers.gemini_carrier_verified("gemini-api-key", args, BASE)
 
 
 @pytest.mark.parametrize("args", [["--acp-like-name"], ["--approval-mode", "yolo"], ["-p", "hello"]])
-def test_other_arguments_keep_the_gemini_carrier(gemini_home, args):  # noqa: F811
+def test_other_arguments_keep_the_gemini_carrier(gemini_home, args):
     """An option that only starts like ACP's is not ACP's: the carrier stays."""
     _chosen(gemini_home)
     assert wrappers.gemini_carrier_verified("gemini-api-key", args, BASE)
 
 
-def test_latet_gemini_in_acp_mode_passes_no_key_and_says_why(launched, gemini_home, monkeypatch):  # noqa: F811
+def test_latet_gemini_in_acp_mode_passes_no_key_and_says_why(launched, gemini_home, monkeypatch):
     _chosen(gemini_home)
     runs, _, _ = launched
     monkeypatch.setattr(wrappers, "_launch_call", lambda *a, **k: pytest.fail("a launch key was opened"))
@@ -221,7 +219,7 @@ def test_one_table_pins_each_launchers_carrier():
 )
 def test_doctor_names_a_version_below_each_floor_in_the_launchers_words(agent, version, upstream, reason):
     """`latet doctor` reads the same table and says the launcher's own sentence: one source for both."""
-    from latet.doctor import upgrade
+    from latet.doctor import coverage
     from latet.launch_session import _WHY
 
-    assert upgrade._no_carrier(agent, version, upstream) == (None if reason is None else _WHY[reason])
+    assert coverage._no_carrier(agent, version, upstream) == (None if reason is None else _WHY[reason])

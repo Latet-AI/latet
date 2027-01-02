@@ -19,12 +19,14 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
+from latet.engine.cache import LRU
 from latet.engine.detectors.base import DetectContext
 from latet.engine.escapes import read_escaped
 from latet.engine.masker import Masker
 from latet.engine.merge import merge_spans
-from latet.engine.pipeline import LRU, WITHHELD_DUMP, WITHHELD_UNREAD, Scope
+from latet.engine.pipeline import WITHHELD_DUMP, WITHHELD_UNREAD
 from latet.engine.review import ReviewPolicy
+from latet.engine.session import Scope
 from latet.engine.types import EntityClass, SlotKind, Span
 from latet.state.local import LocalGiven
 
@@ -35,6 +37,8 @@ if TYPE_CHECKING:
 # the synced terms' tag, a vault version, the memory's own links: measured at 274 bytes, the tag one reference to a
 # string every masker of the runtime shares).
 _CLEAN_BYTES = 320
+# The memory of blocks found clean under one masker's rules (``Verifier._rules``).
+_Clean = LRU[tuple[str, bool, str, bytes, SlotKind, bool], int]
 # What the model wrote, as this process knows it at once: the texts of this many, the most recently written kept. One
 # entry takes less than one of the texts found clean (a key of 32 bytes, True, the memory's links).
 WRITTEN_HERE = 50_000
@@ -138,15 +142,16 @@ class Verifier:
     def __init__(
         self, masker: Masker, block_classes: frozenset[EntityClass] = _DEFAULT_BLOCKING, given: Given | None = None
     ) -> None:
-        self.masker = masker
         self.block_classes = block_classes
+        # The masker and the memory of blocks found clean under its rules, replaced together by ``use``: a check reads
+        # both once, so a verdict of the rules it ran with never lands in the memory of the rules after them.
         # (scope, rewritten, the terms' stamp, block) → (vault version << 1) | configured-policy evidence bit. The stamp
         # (``Masker.stamp``: this process's change of the terms a company syncs, which change in place) is the one read
         # before the block was checked: a block found clean under other terms, or across a change of them, is not found
         # here once they changed, the same terms back included, and is checked whole.
         # The existing bounded integer entry retains evidence on a clean-cache hit; no second cache. The last of the key
         # says a new member's value read as its field (``new_member_fields``), apart from a text read as it is.
-        self._clean: LRU[tuple[str, bool, str, bytes, SlotKind, bool], int] = LRU(100_000)
+        self._rules: tuple[Masker, _Clean] = (masker, LRU(100_000))
         # What left, by conversation: this process's memory on a computer, Valkey on a Latet server (a block that left
         # through one instance never blocks the conversation on another).
         self.given: Given = given if given is not None else LocalGiven()
@@ -158,15 +163,18 @@ class Verifier:
         self.clock: Callable[[], float] = time.monotonic
 
     @property
+    def masker(self) -> Masker:
+        return self._rules[0]
+
+    @property
     def cached_bytes(self) -> int:
         """What the memory of blocks verified clean takes, at most, and that of what the model wrote (a server's budget
         of spaces counts them, through the mediator's ``checked_bytes``): their entries are each of one size at most."""
-        return (len(self._clean) + len(self._written)) * _CLEAN_BYTES
+        return (len(self._rules[1]) + len(self._written)) * _CLEAN_BYTES
 
     def use(self, masker: Masker) -> None:
         """New rules: blocks verified clean before are checked again (what was sent stays sent)."""
-        self.masker = masker
-        self._clean = LRU(100_000)
+        self._rules = (masker, LRU(100_000))
 
     def _key(self, text: str) -> bytes:
         return hmac.new(self.masker.vault.cache_key, b"V\x00" + text.encode(), hashlib.sha256).digest()
@@ -341,7 +349,8 @@ class Verifier:
         checked or recorded. ``new_member_fields``: their values as their fields (``{"<field>": <value>}``), each read
         once by every detector but the name model (the value is among ``new_members``, read by it there), and its value
         by its field too, as masking reads a JSON document's value: a field rule finds it by its key or its path."""
-        masker = scope.masker if scope is not None else self.masker
+        rules, clean = self._rules
+        masker = scope.masker if scope is not None else rules
         slots = list(slots)
         members = list(dict.fromkeys(text for text in new_members if text))
         slots.extend((text, SlotKind.NEW_MEMBER, False) for text in members)
@@ -353,8 +362,10 @@ class Verifier:
         with masker.vault.holding(memory_only=rewritten), ahead:
             if not rewritten or getattr(masker.vault, "rechecks_store", False):
                 masker.vault.prefetch([text for text, _, _ in slots if text])
-            self._read_ahead(masker, members, scope, rewritten, deadline)
+            self._read_ahead(masker, clean, members, scope, rewritten, deadline)
             result = self._checked(
+                masker,
+                clean,
                 slots,
                 session_key,
                 review,
@@ -371,7 +382,13 @@ class Verifier:
         return result
 
     def _read_ahead(
-        self, masker: Masker, texts: list[str], scope: Scope | None, rewritten: bool, deadline: float | None
+        self,
+        masker: Masker,
+        clean: _Clean,
+        texts: list[str],
+        scope: Scope | None,
+        rewritten: bool,
+        deadline: float | None,
     ) -> None:
         """``texts`` of new members, those the check will read with the local name model (none found clean before),
         read by it at once (``Masker.read_ahead``), in ``verify``'s ``reading_ahead``: one at a time, a request of a
@@ -382,7 +399,7 @@ class Verifier:
         unread = [
             text
             for text in texts
-            if self._clean.get((scope_key, rewritten, tag, self._key(text), SlotKind.NEW_MEMBER, False)) is None
+            if clean.get((scope_key, rewritten, tag, self._key(text), SlotKind.NEW_MEMBER, False)) is None
         ]
         by = time.monotonic() + NEW_MEMBERS_READ_SECONDS if deadline is None else deadline
         if unread and not masker.read_ahead(unread, SlotKind.USER_TEXT, by):
@@ -390,6 +407,8 @@ class Verifier:
 
     def _checked(
         self,
+        masker: Masker,
+        clean: _Clean,
         slots: list[tuple[str, SlotKind, bool]],
         session_key: str,
         review: ReviewPolicy | None,
@@ -403,11 +422,11 @@ class Verifier:
         upstream: str,
         fakes_written: Collection[str] = (),
     ) -> VerifyResult:
-        """``verify``'s check of ``slots``, the values they may hold in memory: those from ``fields_from`` to
-        ``record_count`` new members' values as their fields (``new_member_fields``); sent before, or recorded so, to
-        ``upstream``."""
+        """``verify``'s check of ``slots`` with ``masker``, the values they may hold in memory: those from
+        ``fields_from`` to ``record_count`` new members' values as their fields (``new_member_fields``); sent before,
+        or recorded so, to ``upstream``. What it finds clean is kept in ``clean``, the memory ``verify`` read
+        together with the rules in force."""
         result = VerifyResult()
-        masker = scope.masker if scope is not None else self.masker
         scope_key = scope.key if scope is not None else ""
         version = masker.vault.version
         # Read once, before any detection: a sync while the blocks are read never has one kept as clean under terms it
@@ -432,7 +451,7 @@ class Verifier:
                 continue  # it leaves as it is: sent all the same
             field = fields_from <= slot < record_count
             cache = (scope_key, rewritten, tag, key, kind, field)
-            clean_at = self._clean.get(cache)
+            clean_at = clean.get(cache)
             authority = {"configured policy"} if clean_at is not None and clean_at & 1 else set()
             result.authority.update(authority)
             if clean_at is not None and clean_at >> 1 == version:
@@ -443,7 +462,7 @@ class Verifier:
             reads = SlotKind.USER_TEXT if kind == SlotKind.NEW_MEMBER else kind
             if clean_at is not None:
                 # Clean before: only values learnt since then can make it dirty.
-                known, ctx = masker._known_values(text), DetectContext(reads)
+                known, ctx = masker.known_values(text), DetectContext(reads)
                 spans = read_escaped(text, lambda t, k=known, c=ctx: list(k.detect(t, c)))
             else:
                 # Names found by the local model never block (NER is best effort): no need to run it here. A new
@@ -484,7 +503,7 @@ class Verifier:
                     result.rules.add("sent before in this conversation")
                 result.leaks.extend(leaks)
             else:
-                self._clean.put(cache, (version << 1) | bool(authority))
+                clean.put(cache, (version << 1) | bool(authority))
         if record and not result.blocking:
             # Only a request that leaves exposes its blocks: a blocked one keeps blocking when resent.
             self.given.keep_checked(session_key, unsent)

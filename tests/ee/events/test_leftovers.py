@@ -12,10 +12,11 @@ import pytest
 from latet.ee.events.admin import admin_event
 from latet.ee.events.schema import NotAnEvent, checked
 from latet.ee.events.siem import HttpOutput, trial_event
-from latet.ee.events.store import MemoryEvents, count_rows, gap_event, queued
+from latet.ee.events.store import count_rows, gap_event, queued
 from latet.ee.settings import SiemOutput
 from latet.events import FIELDS, exchange_event, make_event
 
+from ..memory_stores import MemoryEvents
 from .fakes import Entry
 
 T0 = 1_790_000_000.0

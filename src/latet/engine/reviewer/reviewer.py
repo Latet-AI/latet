@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import hmac
 import json
@@ -31,15 +32,15 @@ import os
 import re
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from latet.config import LlmReview, data_dir
+from latet.engine.cache import LRU
 from latet.engine.detectors.terms import has_letter_or_digit
 from latet.engine.masker import ExtraValue
-from latet.engine.pipeline import LRU
 from latet.engine.reviewer import certificate as certificates
 from latet.engine.reviewer.client import ReviewClient, ReviewError
 from latet.engine.reviewer.prompt import CLOSE, OPEN, PROMPT_VERSION, SCHEMA, system_for
@@ -48,6 +49,7 @@ from latet.engine.types import EntityClass
 from latet.fileio import FileReadError, read_regular_bytes
 from latet.logline import Paced
 from latet.secret_text import KEY_BYTES, key_problem
+from latet.storage.forgets import Forgets, Reading
 from latet.storage.keys import load_reviewer_key
 
 log = logging.getLogger(__name__)
@@ -140,6 +142,10 @@ class Answer:
             out["unlocated"] = [[f.value, f.category] for f in self.unlocated]
         return out
 
+    def values(self) -> set[str]:
+        """What it found, those it could not place too."""
+        return {f.value for f in (*self.findings, *self.unlocated)}
+
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Answer:
         """An answer remembered: one from before values of signs alone were left out may hold one."""
@@ -154,7 +160,10 @@ def _holds(value: str, category: Any) -> bool:
 
 
 class ReviewMemory(Protocol):
-    """Answers kept across restarts (sealed, like the vault): by a keyed hash of the reviewed text."""
+    """Answers kept across restarts (sealed, like the vault): by a keyed hash of the reviewed text. ``forgets``: what
+    it forgets while an answer is on its way to it."""
+
+    forgets: Forgets
 
     def load_review(self, key: bytes) -> dict[str, Any] | None: ...
 
@@ -310,14 +319,15 @@ class _Batch:
     done: Callable[[Answer], None]
     remember: Callable[[Answer], None]
     answer: Answer = field(default_factory=Answer)
+    reading: Reading = field(default_factory=Reading)
 
-    def deliver(self, part: Answer) -> None:
+    def add(self, part: Answer) -> bool:
+        """``part`` merged into the answer: whether it was the last piece."""
         self.answer.merge(part)
         self.left -= 1
-        if self.left:
-            return
-        if not self.answer.failed:
-            self.remember(self.answer)
+        return not self.left
+
+    def tell(self) -> None:
         try:
             self.done(self.answer)
         except Exception as exc:  # by its type: its words can quote what the reviewer found
@@ -339,11 +349,18 @@ class Reviewer:
         cache_key: bytes,
         client: ReviewClient,
         memory: ReviewMemory | None = None,
+        work: Callable[[Callable[[], Any]], Awaitable[Any]] | None = None,
     ) -> None:
         self.config = config
         self.client = client
         self.memory = memory
+        # How the store is asked off the event loop: the runtime's (on a server its work threads, never its default
+        # executor, which its spaces' builds hold); None, in a worker thread.
+        self.work = work
+        self._remembering: set[asyncio.Task[None]] = set()  # background answers whole at once, being remembered
         self._cache_key = cache_key
+        # The store's, so that an answer a retired reviewer is still keeping hears of a Forget too.
+        self._forgets = memory.forgets if memory is not None else Forgets()
         self._pieces: LRU[bytes, Answer] = LRU(20_000)  # by the piece as the reviewer read it
         self._texts: LRU[bytes, Answer] = LRU(20_000)  # by the whole text as the client sent it
         self._slots: asyncio.Semaphore | None = None
@@ -376,14 +393,16 @@ class Reviewer:
 
     # --- what was reviewed before ---------------------------------------------------------------
 
-    def known(self, original: str, picture: str | None = None) -> Answer | None:
+    def known(self, original: str, picture: str | None = None, *, stored: bool = True) -> Answer | None:
         """The answer for a text reviewed before, by the text as the client sent it (any thread). A
         text is read once, with the guidance of the day: when the guidance changes, the history an
         agent sends again is not read again (it would wait for its review, and leave masked anew).
-        ``picture``: the key of the image the text was read in, when the reviewer is shown it."""
+        ``picture``: the key of the image the text was read in, when the reviewer is shown it.
+        ``stored`` False: this process's memory alone, never the store's SQLite (on the event loop)."""
         key = self._key("T", self._text_of(original, picture))
         hit = self._texts.get(key)
-        if hit is None and self.memory is not None:
+        if hit is None and stored and self.memory is not None:
+            reading = self._forgets.begin()
             try:
                 data = self.memory.load_review(key)
             except Exception as exc:  # by its type: a store's words can quote what it holds
@@ -391,32 +410,38 @@ class Reviewer:
                 data = None
             if data is not None:
                 hit = Answer.from_json(data)
-                self._texts.put(key, hit)
+                self._forgets.keep(reading, hit.values(), functools.partial(self._texts.put, key, hit))
         if hit is None:
             return None
         return Answer(list(hit.findings), hit.block, list(hit.unlocated), cached=True)
 
     def forget_answers(self, values: Iterable[str] | None = None) -> None:
-        """Values forgotten by themselves (an API key's, Task 11b): the answers remembered in memory, by text and by
-        piece, that found one of ``values`` (its findings, or those it could not place, as written) dropped, or every
-        one when the values are not known here (None: an instance that heard of the forget by its entries' ids alone,
-        review 11b's N3). A text sent again finds its answer in the store again (``memory``), where the forget took
-        those that held a value; a piece is read again by the reviewer only within a text it never answered."""
+        """Values forgotten, by the store before or in another instance: the answers remembered in memory, by text and
+        by piece, that found one of ``values`` (its findings, or those it could not place, as written) dropped, or every
+        one when the values are not known here (None: an instance that heard of the forget by an entry's id and does not
+        hold that entry in memory, review 11b's N3); one still on its way is not kept. A text sent again finds its
+        answer in the store again (``memory``), where the forget took those that held a value, but for a person's on a
+        server, which are not searched (each goes once its text has not been sent for 90 days); a piece is read again
+        by the reviewer only within a text it never answered."""
         asked = None if values is None else set(values)
-
-        def holds(answer: Answer) -> bool:
-            return any(f.value in asked for f in (*answer.findings, *answer.unlocated)) if asked is not None else True
-
-        gone = holds if asked is not None else None
+        self._forgets.note(asked)
+        gone = None if asked is None else lambda answer: not asked.isdisjoint(answer.values())
         self._texts.discard_if(gone)
         self._pieces.discard_if(gone)
 
-    def remember(self, original: str, answer: Answer, picture: str | None = None) -> None:
+    def remember(
+        self, original: str, answer: Answer, picture: str | None = None, reading: Reading | None = None
+    ) -> None:
+        """``answer`` kept for ``original``, here and in the store, unless it found a value forgotten since the text
+        began to be read (``reading``; None: now)."""
         key = self._key("T", self._text_of(original, picture))
-        self._texts.put(key, answer)
+        reading = reading if reading is not None else self._forgets.begin()
+        found = answer.values()
+        self._forgets.keep(reading, found, functools.partial(self._texts.put, key, answer))
         if self.memory is not None:
             try:
-                self.memory.save_review(key, answer.to_json())
+                save = functools.partial(self.memory.save_review, key, answer.to_json())
+                self._forgets.save(reading, found, save)
             except Exception as exc:  # by its type: a store's words can quote what it was given
                 log.error("a review could not be remembered: %s", type(exc).__name__)
 
@@ -427,7 +452,10 @@ class Reviewer:
             slots = self.slots
             if slots is None:
                 props = await self.client.props()
-                slots = int((props or {}).get("total_slots") or 1)
+                try:
+                    slots = int((props or {}).get("total_slots") or 1)
+                except (TypeError, ValueError):  # a /props that does not say a number: one slot
+                    slots = 1
             if self._slots is None:
                 self.slots = max(1, min(slots, _MAX_SLOTS))
                 self._slots = asyncio.Semaphore(self.slots)
@@ -473,20 +501,31 @@ class Reviewer:
         return [view] if picture is not None else pieces(view, self.config.chunk_chars)
 
     async def _review_one(self, view: View, original: str, guidance: str | None, picture: Picture | None) -> Answer:
+        # The store off the event loop (``_off_loop``): a Forget on another thread can hold it for seconds.
+        reading = self._forgets.begin()
         key = picture.key if picture is not None else None
-        known = self.known(original, key)
+        known = await self._off_loop(functools.partial(self.known, original, key))
         if known is not None:
             return known
         parts = self._pieces_of(view, picture)
-        answers = await asyncio.gather(*(self._piece(p, guidance, picture) for p in parts))
+        answers = await asyncio.gather(*(self._piece(p, guidance, picture, reading) for p in parts))
         total = Answer()
         for answer in answers:
             total.merge(answer)
         if not total.failed:
-            self.remember(original, total, key)
+            await self._off_loop(functools.partial(self.remember, original, total, key, reading))
         return total
 
-    async def _piece(self, piece: View, guidance: str | None, picture: Picture | None = None) -> Answer:
+    async def _off_loop[T](self, job: Callable[[], T]) -> T:
+        """What ``job`` answers, which asks the store (``memory``): by ``work`` (on a server its work threads), else in
+        a worker thread, never on the event loop. Here without a store: it waits on nothing."""
+        if self.memory is None:
+            return job()
+        if self.work is None:
+            return await asyncio.to_thread(job)
+        return await self.work(job)
+
+    async def _piece(self, piece: View, guidance: str | None, picture: Picture | None, reading: Reading) -> Answer:
         key = self._piece_key(piece.text, guidance, picture)
         hit = self._pieces.get(key)
         if hit is not None:
@@ -498,10 +537,13 @@ class Reviewer:
         except ReviewError as exc:
             log.info("the local reviewer did not answer: %s", exc)
             return Answer(failed="unreachable")
+        except Exception as exc:  # a bug, by its type alone: its words could quote the text
+            log.error("the local reviewer failed: %s", type(exc).__name__)
+            return Answer(failed="unreachable")
         answer = read_answer(content, piece, picture is not None)
         answer.seconds = time.perf_counter() - started
         if answer.failed != "unreadable":
-            self._pieces.put(key, answer)
+            self._forgets.keep(reading, answer.values(), functools.partial(self._pieces.put, key, answer))
         return answer
 
     async def _ask_first(self, system: str, text: str, image: str | None = None) -> str:
@@ -523,6 +565,10 @@ class Reviewer:
 
     # --- background -------------------------------------------------------------------------------
 
+    def reading(self) -> Reading:
+        """A text that begins to be read now: what is forgotten from here on is known to it (``Reading.lost``)."""
+        return self._forgets.begin()
+
     def submit(
         self,
         view: View,
@@ -530,23 +576,27 @@ class Reviewer:
         done: Callable[[Answer], None],
         guidance: str | None = None,
         picture: Picture | None = None,
+        reading: Reading | None = None,
     ) -> None:
         """Review ``view`` when the server is free (call on the event loop); ``done`` is called with
         the answer, also when the review could not happen. ``guidance``: the user's own; ``picture``:
-        the image the text was read in, shown with it."""
+        the image the text was read in, shown with it; ``reading``: the text's, begun by who asks (``reading``) to
+        know what was forgotten since. The store was asked for the text when its item
+        was made (``Mediator.review_item``, off the event loop): here this process's memory alone."""
         key = picture.key if picture is not None else None
-        known = self.known(original, key)
+        known = self.known(original, key, stored=False)
         if known is not None:
             done(known)
             return
         parts = self._pieces_of(view, picture)
-        batch = _Batch(len(parts), done, lambda answer: self.remember(original, answer, key))
+        reading = reading if reading is not None else self._forgets.begin()
+        batch = _Batch(len(parts), done, lambda answer: self.remember(original, answer, key, reading), reading=reading)
         for piece in parts:
             hit = self._pieces.get(self._piece_key(piece.text, guidance, picture))
             if hit is not None:
-                batch.deliver(hit)
+                self._given(batch, hit)
             elif len(self._queue) >= _MAX_QUEUED:
-                batch.deliver(Answer(failed="busy"))
+                self._given(batch, Answer(failed="busy"))
             else:
                 self._queue.append(_Job(piece, batch, guidance, picture))
         if self._queue:
@@ -576,7 +626,7 @@ class Reviewer:
             hit = self._pieces.get(key)
             if hit is not None:
                 self._queue.popleft()
-                job.batch.deliver(hit)
+                await self._delivered(job.batch, hit)
                 continue
             slots = await self._semaphore()
             started = time.perf_counter()
@@ -601,13 +651,44 @@ class Reviewer:
                 content = task.result()
             except ReviewError as exc:
                 log.info("the local reviewer did not answer: %s", exc)
-                job.batch.deliver(Answer(failed="unreachable"))
+                await self._delivered(job.batch, Answer(failed="unreachable"))
+                continue
+            except Exception as exc:  # a bug, by its type alone: the worker goes on with the next piece
+                log.error("the local reviewer failed: %s", type(exc).__name__)
+                await self._delivered(job.batch, Answer(failed="unreachable"))
                 continue
             answer = read_answer(content, job.piece, job.picture is not None)
             answer.seconds = time.perf_counter() - started
             if answer.failed != "unreadable":
-                self._pieces.put(key, answer)
-            job.batch.deliver(answer)
+                put = functools.partial(self._pieces.put, key, answer)
+                self._forgets.keep(job.batch.reading, answer.values(), put)
+            await self._delivered(job.batch, answer)
+
+    def _given(self, batch: _Batch, part: Answer) -> None:
+        """``part`` given at once (``submit``, on the event loop: a piece answered before, or no room for it); the last
+        is remembered in a task of its own (``_remembered``), or told at once if it failed."""
+        if not batch.add(part):
+            return
+        if batch.answer.failed:
+            batch.tell()
+            return
+        remembering = asyncio.get_running_loop().create_task(self._remembered(batch))
+        self._remembering.add(remembering)
+        remembering.add_done_callback(self._remembering.discard)
+
+    async def _delivered(self, batch: _Batch, part: Answer) -> None:
+        """``part`` given to its batch by the worker; the last is remembered (``_remembered``)."""
+        if batch.add(part):
+            await self._remembered(batch)
+
+    async def _remembered(self, batch: _Batch) -> None:
+        """The whole answer remembered off the event loop (``_off_loop``) unless it failed, then told."""
+        if not batch.answer.failed:
+            try:
+                await self._off_loop(functools.partial(batch.remember, batch.answer))
+            except Exception as exc:  # by its type: its words can quote the answer
+                log.error("a review could not be remembered: %s", type(exc).__name__)
+        batch.tell()
 
     @property
     def queued(self) -> int:

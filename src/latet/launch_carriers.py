@@ -1,6 +1,6 @@
 """The launch-key carriers of Latet's launchers, pinned (R-119; P2-8's qualification): for each agent what carries its
 key, the first version given one (an older one is given none, or `latet doctor` names its claimed sessions), the
-versions whose source the pin was read from, and where. The launchers, `latet doctor` (``doctor.upgrade._no_carrier``)
+versions whose source the pin was read from, and where. The launchers, `latet doctor` (``doctor.coverage._no_carrier``)
 and the qualification ledger (``tests/agents/test_request_profile_compatibility.py``) read this one table."""
 
 from __future__ import annotations

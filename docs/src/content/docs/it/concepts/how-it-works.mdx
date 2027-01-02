@@ -73,9 +73,10 @@ riavvio e quando riprendi una conversazione giorni dopo:
 - **Cosa cambia un valore fittizio:**
   - **un'altra chiave radice**, su un nuovo computer o dopo aver perso l'archivio delle credenziali:
     valori fittizi nuovi, e quelli vecchi in una conversazione ripresa non vengono più ripristinati.
-    Sposta la cassaforte insieme alla sua chiave:
-    [`latet backup latet.backup --vault`](../export-import/#la-tua-installazione-per-un-altro-computer),
-    poi `latet restore latet.backup` sull'altro computer;
+    Sposta la cassaforte insieme alla sua chiave: [`latet backup latet.backup
+    --vault`](../export-import/#la-tua-installazione-per-un-altro-computer), poi `latet restore
+    latet.backup` sull'altro computer. Se per quella cassaforte non trova alcuna chiave radice,
+    Latet non parte, e dice che cosa fare;
   - **un valore che lasci passare** esce in chiaro da quel momento in poi, mentre la cronologia
     conserva il suo valore fittizio.
 - **Cosa non lo cambia:** *Dimentica* nella cassaforte. Lo stesso valore riceve di nuovo lo stesso

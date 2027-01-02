@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 import typer
 
 from latet.cli.main import app
-from latet.log_paging import ID_MOST, LogCursor, LogFilters, finite_time
+from latet.log_paging import ID_MOST, LOG_MOST, LogCursor, LogFilters, finite_time
 from latet.server.tokens import OUTLIVES_ISSUER
 
 if TYPE_CHECKING:
@@ -476,7 +476,6 @@ ADMIN_TOKEN_ID = re.compile(r"a_[a-z2-7]{10}")
 # The values an API key's own vault limit may be: the server's range (``latet.server.identities``), kept here so that a
 # number outside it is refused before anything is asked of the server.
 VAULT_LIMITS = (1_000, 100_000_000)
-LOG_MOST = 10_000
 _LOG_REQUEST_MOST = 1_000
 _LOG_RECEIVE_MOST = 128 * 1024 * 1024
 _LOG_RENDER_MOST = 128 * 1024 * 1024
@@ -555,33 +554,14 @@ def _values() -> None:
                err=True)  # fmt: skip
 
 
-def _private_problem(path: Path) -> str | None:
-    from latet.storage.folders import _windows_folder_problem
-
-    problem = _private_parent(path.parent)
-    if problem is not None:
-        return problem
-    return _windows_folder_problem(path) if sys.platform == "win32" else None
-
-
-def _private_parent(folder: Path) -> str | None:
-    from latet.storage.folders import private_folder_problem
-
-    if sys.platform == "win32":
-        return private_folder_problem(folder)
-    try:
-        info = folder.stat()
-    except OSError:
-        return f"{folder} cannot be read: use a private folder of your own"
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (os.getuid(), 0) or info.st_mode & 0o022:
-        return f"{folder} must be a folder only you or root can write: chmod 700 {folder}"
-    return None
-
-
 def _private_read(path: Path) -> str:
     from latet.server.connection import NotConnected
+    from latet.storage import folders
 
-    if problem := _private_problem(path):
+    problem = folders.private_folder_problem(path.parent, root_may_own=True)
+    if problem is None and sys.platform == "win32":
+        problem = folders._windows_folder_problem(path)
+    if problem is not None:
         raise NotConnected(problem)
     try:
         if sys.platform == "win32":
@@ -859,12 +839,14 @@ def _show_code(identity: dict[str, Any], code: Any) -> None:
 
 
 def _check_out(path: Path | None) -> None:
+    from latet.storage.folders import private_folder_problem
+
     if path is None:
         return
     not_secret(str(path))
     if os.path.lexists(path):
         _stop("The output file already exists: use a new private file.")
-    if problem := _private_parent(path.parent):
+    if problem := private_folder_problem(path.parent, root_may_own=True):
         _stop(_escaped(problem))
 
 
@@ -2136,10 +2118,7 @@ def shared_set(
     unset: Annotated[bool, typer.Option("--unset", help="Back to its default.")] = False,
 ) -> None:
     """Change a shared setting: every space applies it at once."""
-    import yaml
-
-    from latet.cli.rules import _at
-    from latet.config import load_value
+    from latet.cli.rules import _at, given_value
 
     if (value is None) == (not unset):
         raise typer.BadParameter("give a VALUE, or --unset")
@@ -2153,10 +2132,7 @@ def shared_set(
     elif unset:  # a key inside another: its parent is sent whole, without it
         del node[last]
     else:
-        try:
-            node[last] = load_value(value or "")
-        except yaml.YAMLError as exc:
-            raise typer.BadParameter(f"not valid YAML: {exc}", param_hint="VALUE") from None
+        node[last] = given_value(value or "")
     _write_shared(data, etag)
     if key == "llm_review.chunk_chars":
         typer.echo("The server reads chunk_chars above 16384 as 16384.")
@@ -2195,15 +2171,14 @@ def shared_add(
     value: Annotated[str, typer.Argument(help="The item, in YAML: `{name: llm, url: 'https://llm.acme.com'}`.")],
 ) -> None:
     """Add an item to a list of the shared settings (--key: of an API key's): every space has it at once."""
-    from latet.cli.rules import _at
-    from latet.config import load_value
+    from latet.cli.rules import _at, given_value
 
     _shared_only(key)
     data, etag = _shared()
     node, last = _at(data, key)
     if not isinstance(node[last], list):
         raise typer.BadParameter(f"{key} is not a list: `latet server config set` changes it", param_hint="KEY")
-    item = load_value(value)
+    item = given_value(value)
     if _listed_already(data, key, item):
         typer.echo(f"{key}: that item is there already, so nothing changed.")
         return
@@ -2243,8 +2218,7 @@ def shared_remove(
     value: Annotated[str, typer.Argument(help="The item to take out; for terms and recognizers, its value or name.")],
 ) -> None:
     """Take an item out of a list of the shared settings (--key: of an API key's)."""
-    from latet.cli.rules import _at
-    from latet.config import load_value
+    from latet.cli.rules import _at, given_value
 
     _shared_only(key)
     data, etag = _shared()
@@ -2252,7 +2226,7 @@ def shared_remove(
     items = node[last]
     if not isinstance(items, list):
         raise typer.BadParameter(f"{key} is not a list: `latet server config set --unset` resets it", param_hint="KEY")
-    wanted = load_value(value)
+    wanted = given_value(value)
     kept = [
         i
         for i in items
@@ -2336,6 +2310,7 @@ def shared_rules_import(
 ) -> None:
     """Add a rules file to an API key's settings: what adds protection; with --all, what lowers it too."""
     from latet.cli.rules import _print_import
+    from latet.config import yaml_mistake
     from latet.rules_report import ERRORS
     from latet.transfer import RulesError, merge_rules, read_rules
 
@@ -2343,7 +2318,8 @@ def shared_rules_import(
     try:
         settings, notices = read_rules(file.read_text("utf-8"))
     except (OSError, UnicodeDecodeError, RulesError) as exc:
-        typer.secho(f"Nothing was imported: {exc}.", fg="red")
+        why = f"not valid YAML{yaml_mistake(exc)}" if isinstance(exc, UnicodeDecodeError) else exc
+        typer.secho(f"Nothing was imported: {why}.", fg="red")
         raise typer.Exit(ERRORS) from None
     data, etag = _shared()
     merged = merge_rules(_shared_config(data), settings, None)

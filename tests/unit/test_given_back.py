@@ -22,13 +22,15 @@ from latet.engine.build import build
 from latet.engine.loose import loose_key, number_key
 from latet.engine.marks import Marks
 from latet.engine.masker import MaskReport
-from latet.engine.pipeline import Session
 from latet.engine.reviewer.reviewer import Finding
 from latet.engine.reviewer.view import view_of
+from latet.engine.session import Session
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, Vault
 from latet.gateway.approvals import ApprovedChanged, Decision, HumanMask, batch_version
-from latet.gateway.mediate import LiveItem, Mediator, Prepared, ReviewItem, WSResponseRewriter
+from latet.gateway.mediate import LiveItem, Mediator, ReviewItem
+from latet.gateway.prepared import Prepared
+from latet.gateway.response_transforms import WSResponseRewriter
 from latet.gateway.routes import Upstream
 from latet.projects import Projects
 
@@ -372,7 +374,7 @@ def test_a_phone_given_back_as_digits_is_hidden_in_every_project():
     code = _learn(mediator.engine, "DATA", EntityClass.STRUCT, CODE, CODE_FAKE)
     mediator.engine.vault.mark([phone.id, code.id])
     session = mediator.engine.session("plain")
-    assert not mediator.engine.step_open(session)
+    assert not mediator.engine.last_step.step_open(session)
     # As the detectors do not read it (a phone without its `+`, grouped by points): the step's alone.
     text = f"Call 39.347.555.1234 about {CODE}."
     assert _masked(mediator, text, SlotKind.ASSISTANT_TEXT, from_model=True, session="plain") == (
@@ -632,7 +634,7 @@ def test_frozen_keeps_the_text_without_the_step():
     engine.attach(plain, "/site")
     text = f"About {CODE}."
     assert _masked(mediator, text, SlotKind.USER_TEXT, session="strict") == f"About {CODE_FAKE}."
-    assert not engine.step_open(plain)
+    assert not engine.last_step.step_open(plain)
     assert _masked(mediator, text, SlotKind.USER_TEXT, session="plain") == text
 
 
@@ -648,7 +650,7 @@ def test_a_tools_result_kept_while_the_gate_was_shut_is_read_once_it_opens():
     for _ in range(2):  # masked, then kept as it left
         assert _masked(mediator, text, SlotKind.TOOL_RESULT, session="plain", tool="Bash") == text
     engine.show(engine.session("plain"), [code.id])
-    assert engine.step_open(engine.session("plain"))
+    assert engine.last_step.step_open(engine.session("plain"))
     assert _masked(mediator, text, SlotKind.TOOL_RESULT, session="plain", tool="Bash") == f"Paid {CODE_FAKE} today."
 
 
@@ -662,7 +664,7 @@ def _reviewed(**settings: Any) -> tuple[Mediator, Session]:
     session = engine.session("reviewed")
     engine.attach(session, "/site")
     engine.show(session, [code.id])
-    assert engine.step_open(session)
+    assert engine.last_step.step_open(session)
     return mediator, session
 
 
@@ -771,7 +773,7 @@ def test_an_amount_shown_after_a_first_reading_is_hidden_when_sent_again(json_mo
     """An amount's entry (`4500.00`, marked an amount) is hit by a plain 4-digit token (`4500`, a JSON `4500`), which
     the step reads for the conversation's entries alone: a text read and kept while the conversation was not shown the
     amount, then sent again once it was, is read again and leaves the amount hidden (Task 10's re-review:
-    ``Engine.step_conversation`` counted the integers and the rest alone, and the kept "nothing written" stood). A JSON
+    ``LastStep.step_conversation`` counted the integers and the rest alone, and the kept "nothing written" stood). A JSON
     `4500.0` is an amount by its token, the vault's, hidden from the first reading (Task 11's review 1)."""
     mediator = _mediator()
     [amount] = _given(mediator, (AMOUNT, AMOUNT_FAKE))
@@ -800,17 +802,17 @@ def test_an_amount_shown_after_a_first_reading_is_hidden_when_sent_again(json_mo
 
 
 def _readings(monkeypatch: pytest.MonkeyPatch, mediator: Mediator) -> list[tuple[bool, bool]]:
-    """Each reading the last step of masking makes from now on (``Engine.given_back_many``): whether its request's calls
+    """Each reading the last step of masking makes from now on (``LastStep.given_back_many``): whether its request's calls
     put numbers back, and whether it read the marks (else it wrote the places a reading kept before, unread)."""
     seen: list[tuple[bool, bool]] = []
     engine = mediator.engine
-    real = engine.given_back_many
+    real = engine.last_step.given_back_many
 
     def counted(*args: Any, **options: Any) -> Any:
         seen.append((options["numbers_back"], options.get("read", True)))
         return real(*args, **options)
 
-    monkeypatch.setattr(engine, "given_back_many", counted)
+    monkeypatch.setattr(engine.last_step, "given_back_many", counted)
     return seen
 
 
@@ -822,14 +824,14 @@ def test_a_reading_kept_for_one_word_on_numbers_is_never_reused_for_the_other(mo
     put numbers back too (``Call.numbers_back``), which decides what the step hides of the numbers a client writes
     (design section 4's (*) rule): the same text read with the word yes, then no, is read twice, never kept from one for
     the other; asked again with yes, it is the first reading's."""
-    from latet.engine.pipeline import SlotResult
+    from latet.engine.session import SlotResult
     from latet.state.protocols import Left
 
     mediator = _mediator()
     [code] = _given(mediator, (CODE, CODE_FAKE))
     session = mediator.engine.session("numbers")
     # Shown to it first: a reading for the word yes is named by the conversation's marked entries too, where the one
-    # test of both sides reads a tool's numbers (``Engine.step_conversation``), which the first reading's write would
+    # test of both sides reads a tool's numbers (``LastStep.step_conversation``), which the first reading's write would
     # move (its fake shown to the conversation), the third then read afresh for that alone.
     mediator.engine.show(session, [code.id])
     text = f"Invoice {CODE} is due." if written else "Nothing is due."

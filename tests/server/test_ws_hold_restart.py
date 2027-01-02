@@ -13,7 +13,8 @@ import pytest
 from latet.engine.stored import StoredVault
 from latet.server.live import ValkeyConversations
 
-from ..unit.test_request_outcomes import EMAIL, _until
+from ..unit.test_request_outcomes import EMAIL
+from ..waiting import until_async
 from .support import listening
 from .test_ws_hold_characterization import _drained, _held, _Provider, _Socket
 
@@ -28,10 +29,10 @@ async def _learn_and_end(server: Any, identity: Any, provider: _Provider) -> tup
     socket = _Socket(mediator, provider)
     try:
         socket.turn(f"write to {EMAIL}")
-        await _until(lambda: provider.waiting == 1)
+        await until_async(lambda: provider.waiting == 1)
         assert _held(vault) == 1
         provider.open(0)
-        await _until(lambda: bool(socket.seen("response.completed")) and _held(vault) == 0)
+        await until_async(lambda: bool(socket.seen("response.completed")) and _held(vault) == 0)
         assert socket.restored() == f"write to {EMAIL}"
         assert len(provider.got) == 1 and EMAIL not in provider.got[0]
     finally:
@@ -66,7 +67,7 @@ async def test_fresh_worker_restores_previous_fake_after_first_runtime_is_dispos
             assert b.spaces.count() == 0 and not b.listening.is_set()
             await a.spaces.close()
         assert a.spaces.count() == b.spaces.count() == 0
-        await _until(lambda: _disposed(old))
+        await until_async(lambda: _disposed(old))
         # B's first build occurs only after every original-bearing A runtime object above has been collected.
         async with listening(b):
             runtime = await b.spaces.runtime(identity)
@@ -94,7 +95,7 @@ async def test_fresh_worker_restores_previous_fake_after_first_runtime_is_dispos
                 try:
                     socket.turn("once more, please")
                     # A's gate zero is already open on this new provider connection: wait for this socket's end event.
-                    await _until(lambda: bool(socket.seen("response.completed")) and _held(vault) == 0)
+                    await until_async(lambda: bool(socket.seen("response.completed")) and _held(vault) == 0)
                     assert socket.restored() == f"write to {EMAIL}"
                     assert len(holds) == 1 and releases == holds and counts == [1]
                     assert len(provider.got) == 2 and all(EMAIL not in frame for frame in provider.got)

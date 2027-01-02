@@ -61,6 +61,7 @@ from cryptography.exceptions import InvalidTag
 
 from latet.engine.vault import MaskingError
 from latet.gateway.approvals import Batch, Change, Decision, HumanMask, ImageDecision, State
+from latet.logline import Paced, since
 from latet.server import live, space_settings
 from latet.server.bus import Bus
 from latet.server.db import Database
@@ -475,8 +476,7 @@ class ValkeyApprovals:
         self._claims: dict[str, float] = {}  # when a wait first saw another instance's claim, since the place was empty
         self._keeper: asyncio.Task[None] | None = None
         self._turn = asyncio.Lock()  # held while this identity's work is in the queues' thread (``_in_turn``)
-        self._said: float | None = None  # when the log last said something of this queue
-        self._unsaid = 0
+        self._trouble_said = Paced(live.SAY_EVERY)  # what the log says of this queue
         client = bus.client
         self._put_records = client.register_script(_PUT)
         self._rewrite_records = client.register_script(_REWRITE)
@@ -1142,16 +1142,13 @@ class ValkeyApprovals:
     def _trouble(self, why: str) -> None:
         """Said in the log by its kind alone (an error's type, never its words, which can name Valkey's address; nothing
         of a batch), the first at once and then one line a minute at most."""
-        now = time.monotonic()
-        self._unsaid += 1
-        if self._said is not None and now - self._said < live.SAY_EVERY:
+        if not (count := self._trouble_said.due()):
             return
-        self._said, count, self._unsaid = now, self._unsaid, 0
         log.warning(
             "the Live Reviewer's queue of %s: %s%s",
             self.identity,
             why,
-            f"; {count} times since the line before" if count > 1 else "",
+            since(count, semicolon=True),
         )
 
 

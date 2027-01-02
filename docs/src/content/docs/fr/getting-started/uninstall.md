@@ -40,7 +40,7 @@ Claude Code: restored
 Codex: restored
 OpenCode: not applied
 autostart: removed
-daemon: stopped
+daemon: Latet stopped.
 ```
 
 Redémarrez ensuite vos agents. Pour rétablir un seul agent, lancez plutôt
@@ -86,7 +86,9 @@ contient :
   changé), `claude-marketplace/` (la copie du plugin Claude Code), `tutorial.json` (les chapitres du
   [tutoriel](../tutorial/) que vous avez terminés), `repositories.json` (les dossiers des dépôts avec
   un `latet.yaml` que Latet a vus), `port-reservations.json` (sous Windows, les ports que Latet a
-  réservés), et `root.key` si votre système n'a pas de magasin d'identifiants.
+  réservés), `root.key.first` (où est gardée la clé du coffre-fort, jamais la clé), et `root.key`,
+  cette clé, si votre système n'a pas de magasin d'identifiants, ou si Latet n'a pas pu l'utiliser à
+  son premier démarrage.
 
 La clé qui chiffre le coffre-fort se trouve dans le magasin d'identifiants de votre système
 d'exploitation (le Gestionnaire d'identification de Windows, le Trousseau de macOS ou le trousseau de

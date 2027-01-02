@@ -103,7 +103,7 @@ from latet.gateway.coverage import EnvelopeRefused, preflight_scope
 from latet.gateway.launch_ingress import valid_launch_scope
 from latet.gateway.launch_keys import RecoveryFence, canonical_launch_key
 from latet.gateway.security import BodyLimit, refuse, url_hosts
-from latet.logline import Paced, described
+from latet.logline import Paced, described, since
 from latet.server import live, logs, queue
 from latet.server.admin import Refusals, admin_routes
 from latet.server.audit import AuditLog
@@ -309,19 +309,28 @@ class Server:
         if ear is not None and not ear.done():
             ear.cancel()
 
-    def _ended(self, identity_id: str) -> None:
-        """The identity's dashboard sessions and codes and its AWS sessions, gone: any instance may do it (the keys are
-        shared), and each is listed for its identity, so no scan of Valkey's keys is made. Each step is taken whatever
-        the other does, as ``_end`` takes them; the first failure is raised once both were tried."""
-        aws = ValkeyAwsSessions(self.bus, self.master, identity_id, clock=self.clock)
-        failure: Exception | None = None
-        for step in (functools.partial(self.sign_ins.end, subject=identity_id), aws.drop_all):
-            try:
-                step()
-            except Exception as exc:  # raised once the other step was tried: its caller says it by its type
-                failure = failure or exc
-        if failure is not None:
-            raise failure
+    async def end_identity(
+        self, identity_id: str, run: Callable[..., Awaitable[object]], *, wait: bool = True, removed: bool = False
+    ) -> str | None:
+        """What a call that ends an identity ends before it answers: its space on this instance (``wait``: until it is
+        closed), then, in the caller's own threads (``run``), its dashboard sessions and codes and its AWS sessions.
+        When Valkey fails, the clean-up tries again at each beat; on ``removed`` it also takes every key Valkey keeps
+        for it. The type of the first failure, for the caller to say; None when all ended."""
+
+        def sessions() -> None:
+            _, failures = self._end(identity_id, False)
+            if failures:
+                raise failures[0]  # for ``run``, which may say what its work raised
+
+        await self.spaces.drop(identity_id, wait=wait)
+        failed: str | None = None
+        try:
+            await run(sessions)
+        except Exception as exc:  # its words can name Valkey's address: only its type goes
+            failed = type(exc).__name__
+        if removed or failed is not None:
+            self._clean(identity_id, removed=removed)
+        return failed
 
     def _purge(self, identity_id: str) -> bool:
         """On ``removed`` (R-21): every family of keys Valkey keeps for the identity gone, once, by the instance that
@@ -342,21 +351,23 @@ class Server:
             self.bus.set(f"purged:{identity_id}", b"1", PURGED_SECONDS)
         return True
 
-    def _end(self, identity_id: str, removed: bool) -> tuple[bool, list[str]]:
-        """In a worker thread: what the identity kept in Valkey ended, each part whatever another's failure (a key of
-        the wrong type, written by hand under one of its lists, stops no other part, the purge least of all). Whether
-        it is all done, and the types of the errors met."""
+    def _end(self, identity_id: str, removed: bool) -> tuple[bool, list[Exception]]:
+        """In a worker thread: what the identity kept in Valkey ended, its dashboard sessions and codes, its AWS
+        sessions, and on ``removed`` every key it kept (``_purge``). Any instance may do it (the keys are shared), and
+        each session is listed for its identity, so no scan of Valkey's keys is made. Each part is ended whatever
+        another's failure (a key of the wrong type, written by hand under one of its lists, stops no other part, the
+        purge least of all). Whether it is all done, and the errors met, to be said by their types alone."""
         aws = ValkeyAwsSessions(self.bus, self.master, identity_id, clock=self.clock)
         steps: list[Callable[[], object]] = [functools.partial(self.sign_ins.end, subject=identity_id), aws.drop_all]
         if removed:
             steps.append(functools.partial(self._purge, identity_id))
-        done, failed = True, []
+        done, failures = True, []
         for step in steps:
             try:
                 done = step() is not False and done
-            except Exception as exc:  # its words can name Valkey's address: only its type goes
-                failed.append(type(exc).__name__)
-        return done and not failed, failed
+            except Exception as exc:
+                failures.append(exc)
+        return done and not failures, failures
 
     def _clean(self, identity_id: str, *, removed: bool) -> None:
         """What the identity kept in Valkey ended, off the ear; a failure is tried again by the beat's check."""
@@ -372,15 +383,15 @@ class Server:
             for identity_id, removed in todo:
                 tried.add((identity_id, removed))
                 try:
-                    done, failed = await asyncio.to_thread(self._end, identity_id, removed)
+                    done, failures = await asyncio.to_thread(self._end, identity_id, removed)
                 except RuntimeError:  # the threads of the process are let go: it stops
                     return
-                if failed and (count := self._unended.due()):
+                if failures and (count := self._unended.due()):
                     log.warning(
                         "what %s kept in Valkey could not all be ended on this instance (%s): the beat tries again%s",
                         identity_id,
-                        ", ".join(failed),
-                        f" ({count} times since the line before)" if count > 1 else "",
+                        ", ".join(type(exc).__name__ for exc in failures),  # their words can name Valkey's address
+                        since(count),
                     )
                 if done and self._cleanups.get(identity_id) == removed:
                     del self._cleanups[identity_id]
@@ -1303,7 +1314,7 @@ class ServerGate:
                     log.warning(
                         "a space could not be built on this instance (%s): its request was refused%s",
                         described(exc),
-                        f" ({count} times since the line before)" if count > 1 else "",
+                        since(count),
                     )
                 await self._refuse(scope, send, 503, _UNAVAILABLE)
                 return
@@ -1394,7 +1405,7 @@ class ServerGate:
                 cap,
                 what,
                 f" {setting}" if setting else "",
-                f" ({count} since the line before)" if count > 1 else "",
+                since(count, times=False),
             )
 
     async def _too_many(self, scope: Scope, send: Send, reason: str, short: str) -> None:
@@ -1458,7 +1469,7 @@ class _Readiness:
                 database,
                 valkey,
                 listening,
-                f" ({count} times since the line before)" if count > 1 else "",
+                since(count),
             )
         return False
 
@@ -1518,7 +1529,7 @@ async def beat(server: Server, ready: Callable[[], Awaitable[bool]] | None = Non
                         "this instance's event loop was held %.1f seconds past its beat: its ear's silence is judged "
                         "a beat later%s",
                         late,
-                        f" ({count} times since the line before)" if count > 1 else "",
+                        since(count),
                     )
             try:
                 if now >= judged_from and server.ear_silent(3 * BEAT_SECONDS):
@@ -1746,7 +1757,7 @@ def _audit(server: Server) -> None:
                 "the administration log's prune failed (%s): its chain is checked all the same, and the next hour's "
                 "job prunes it%s",
                 described(exc),
-                f" ({count} times since the line before)" if count > 1 else "",
+                since(count),
             )
     checked = server.audit.verify()
     server.chain.keep(checked)
@@ -1760,7 +1771,7 @@ def _failed(paced: Paced, name: str, error: BaseException) -> None:
             "this instance's %s failed (%s): the next beat tries again%s",
             name,
             described(error),
-            f" ({count} times since the line before)" if count > 1 else "",
+            since(count),
         )
 
 
@@ -1957,13 +1968,15 @@ def create_server_app(server: Server) -> Starlette:
             except TimeoutError:
                 log.warning("Valkey's messages are not heard yet: /_latet/ready answers 503 until they are")
             started = {"instance": server.instance, "version": __version__}
-            await in_store(server.audit.record, "server", "server.started", None, started)
+            entry = server.audit.record
+            await in_store(entry, "server", "server.started", None, started, then="this instance does not start")
+            anyway = "this instance starts all the same"
             try:
-                await in_store(move_shared_to_ask, server)
+                await in_store(move_shared_to_ask, server, then=anyway)
             except Exception as exc:  # never a reason not to serve: nothing was written, and the next start moves it
                 log.warning("the shared settings' `unknown_members` is not moved to `ask` yet (%s)", type(exc).__name__)
             try:
-                await in_store(note_new_parts_default, server)
+                await in_store(note_new_parts_default, server, then=anyway)
             except Exception as exc:  # never a reason not to serve: nothing was written, and the next start writes it
                 log.warning(
                     "the default for new request members and values is not in the log yet (%s)", type(exc).__name__

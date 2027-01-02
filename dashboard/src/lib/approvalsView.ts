@@ -2,6 +2,8 @@
 // the change to your settings in three tabs, which tab it opens on, in a narrow window which text of the queue shows,
 // and when a text just shown can be decided.
 
+import { useEffect, useRef } from 'react'
+
 /** The tabs of Approvals: the texts waiting, the cards of what requests carried that Latet does not know yet (New in
  * requests), and the change to your settings waiting. */
 export type ApprovalsTab = 'texts' | 'new' | 'settings'
@@ -56,4 +58,19 @@ export function shownNow(id: string): Shown {
 /** Whether the text `id` can be decided now (`mayDecide`, by the page's clock). */
 export function mayDecideNow(shown: Shown | null, id: string): boolean {
   return mayDecide(shown, id, performance.now())
+}
+
+/**
+ * For a list whose items move up as one of them is decided (cards, changes, the texts of a queue): whether a decision
+ * can be taken now, that is once the list has shown DECIDE_AFTER_MS as it is. `order` names what shows (the items'
+ * ids, in order, and anything else whose change moves a button under the pointer): each change starts the wait again.
+ * The rule is `mayDecide`'s, with the order as the id shown: a click on a list drawn anew, before its effect marked it
+ * shown, is refused too.
+ */
+export function useDecideGuard(order: string): () => boolean {
+  const shown = useRef<Shown | null>(null)
+  useEffect(() => {
+    shown.current = shownNow(order)
+  }, [order])
+  return () => mayDecideNow(shown.current, order)
 }

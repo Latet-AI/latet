@@ -40,7 +40,7 @@ Claude Code: restored
 Codex: restored
 OpenCode: not applied
 autostart: removed
-daemon: stopped
+daemon: Latet stopped.
 ```
 
 Después reinicia tus agentes. Para restaurar en cambio un solo agente, ejecuta
@@ -86,7 +86,9 @@ contiene:
   `claude-marketplace/` (la copia del plugin de Claude Code), `tutorial.json` (los capítulos del
   [tutorial](../tutorial/) que has terminado), `repositories.json` (las carpetas de los repositorios
   con un `latet.yaml` que Latet ha visto), `port-reservations.json` (en Windows, los puertos que ha
-  reservado Latet), y `root.key` si tu sistema no tiene almacén de credenciales.
+  reservado Latet), `root.key.first` (dónde se guarda la clave de la caja fuerte, nunca la clave), y
+  `root.key`, esa clave, si tu sistema no tiene almacén de credenciales, o si Latet no pudo usarlo en
+  su primer arranque.
 
 La clave que cifra la caja fuerte está en el almacén de credenciales de tu sistema operativo (el
 Administrador de credenciales de Windows, el Llavero de macOS o el llavero del escritorio en Linux),

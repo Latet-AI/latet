@@ -604,7 +604,7 @@ def _read_request(found: Run, number: int, request: dict[str, Any]) -> None:
     described = f"{method} {path}"  # made safe with every string of the findings (``_entries``)
     has_body = body is not None or unreadable is not None
     upstream = ROUTES.match(path)
-    protocol = protocol_for(upstream, method, path) if upstream is not None and has_body else None
+    protocol = protocol_for(method, path) if upstream is not None and has_body else None
     stops: list[tuple[dict[str, Any], str]] = []
     reading: Reading | None = None
     if has_body and protocol is None:

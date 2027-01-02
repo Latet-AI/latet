@@ -3,8 +3,10 @@ answer. The API itself is a fake here (tests/server/test_e0c_end_to_end.py asks 
 
 import json
 import os
+import stat
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import typer
@@ -431,7 +433,7 @@ def test_private_token_bom_stdin_and_prompt(computer, monkeypatch):
     file = computer / "admin.token"
     file.write_bytes(b"\xef\xbb\xbf" + token.encode() + b"\n")
     file.chmod(0o600)
-    monkeypatch.setattr(folders, "private_folder_problem", lambda _: None)
+    monkeypatch.setattr(folders, "private_folder_problem", lambda _, root_may_own: None)
     monkeypatch.setattr(folders, "_windows_folder_problem", lambda _: None)
     monkeypatch.setattr(server, "_target", {"server": URL, "token_file": file, "fingerprint": None})
     assert server._admin_token(URL) == token
@@ -444,6 +446,80 @@ def test_private_token_bom_stdin_and_prompt(computer, monkeypatch):
     monkeypatch.setattr(typer, "prompt", lambda question, hide_input: prompts.append((question, hide_input)) or token)
     assert server._admin_token(URL) == token
     assert prompts == [(f"Administration token for {URL}", True)]
+
+
+MINE, ROOTS, ANOTHERS = 1000, 0, 1001
+
+
+@pytest.mark.parametrize(
+    ("platform", "owner", "mode", "allows", "private", "for_a_server"),
+    [
+        ("linux", MINE, 0o755, False, True, True),
+        ("linux", MINE, 0o775, False, False, False),
+        ("linux", ROOTS, 0o755, False, False, True),
+        ("linux", ROOTS, 0o757, False, False, False),
+        ("linux", ANOTHERS, 0o755, False, False, False),
+        ("darwin", MINE, 0o700, False, True, True),
+        ("darwin", MINE, 0o755, False, False, False),
+        ("darwin", MINE, 0o700, True, False, False),
+        ("darwin", ROOTS, 0o755, False, False, True),
+        ("darwin", ROOTS, 0o755, True, False, False),
+        ("darwin", ROOTS, 0o775, False, False, False),
+        ("darwin", ANOTHERS, 0o755, False, False, False),
+    ],
+)
+def test_a_folder_for_a_servers_secrets_is_private_as_any_and_may_be_roots(
+    monkeypatch, platform, owner, mode, allows, private, for_a_server
+):
+    """One rule for every secret; root, who can open anything here, may own the folder a server's administrator names
+    (`/etc/latet`), which nobody else may write. ``allows``: an entry of its macOS access list lets an account in."""
+    from latet.storage import folders
+
+    found = SimpleNamespace(st_mode=stat.S_IFDIR | mode, st_uid=owner)
+    monkeypatch.setattr(folders, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(folders, "os", SimpleNamespace(stat=lambda path: found, getuid=lambda: MINE))
+    monkeypatch.setattr(folders, "_darwin_allows", lambda folder, seen: [1] if allows else [])
+    folder = Path("secrets")
+    assert (folders.private_folder_problem(folder) is None) is private
+    problem = folders.private_folder_problem(folder, root_may_own=True)
+    assert (problem is None) is for_a_server and "LATET_DATA_DIR" not in (problem or "")
+
+
+def test_a_folder_of_roots_that_cannot_be_listed_is_not_told_to_be_roots(monkeypatch):
+    """macOS gives an access list to who can open the folder alone: one of root's at 0711 is root's already."""
+    from latet.storage import folders
+
+    def refused(folder, found):
+        raise PermissionError(13, "Permission denied")
+
+    found = SimpleNamespace(st_mode=stat.S_IFDIR | 0o711, st_uid=ROOTS)
+    monkeypatch.setattr(folders, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(folders, "os", SimpleNamespace(stat=lambda path: found, getuid=lambda: MINE))
+    monkeypatch.setattr(folders, "_darwin_allows", refused)
+    assert folders.private_folder_problem(Path("secrets"), root_may_own=True) == (
+        "the access list of secrets cannot be read: use a folder of yours, or of root's, that you can list"
+    )
+
+
+def test_the_token_is_read_and_a_key_written_only_in_a_private_folder(computer, monkeypatch):
+    from latet.cli import server
+    from latet.server.connection import NotConnected
+    from latet.storage import folders
+
+    asked = []
+
+    def problem(folder, *, root_may_own=False):
+        asked.append((folder, root_may_own))
+        return f"{folder} is open to others"
+
+    monkeypatch.setattr(folders, "private_folder_problem", problem)
+    file = computer / "admin.token"
+    file.write_text("latet_adm_" + "r" * 43, encoding="utf-8")
+    with pytest.raises(NotConnected, match="is open to others"):
+        server._private_read(file)
+    with pytest.raises(typer.Exit):
+        server._private_write(computer / "new.key", "a key")
+    assert asked == [(computer, True)] * 2 and not (computer / "new.key").exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX descriptor permissions")
@@ -506,7 +582,7 @@ def test_token_file_record_bound_to_server(computer, monkeypatch):
 def test_out_keeps_secret_out_of_output(admin, computer, monkeypatch, command):
     from latet.storage import folders
 
-    monkeypatch.setattr(folders, "private_folder_problem", lambda _: None)
+    monkeypatch.setattr(folders, "private_folder_problem", lambda _, root_may_own: None)
     file = computer / "issued.secret"
     done = run_cli("server", *command, "--out", str(file))
     assert done.exit_code == 0, done.output
@@ -2616,11 +2692,13 @@ def _transport_admin_target(latet_server, monkeypatch):
 
 def test_admin_transport_contract_reads_ten_thousand_largest_normal_settings_entries(latet_server, monkeypatch):
     """Real TLS and E0b serialization; no API stub and no large CLI output captured."""
-    from starlette.responses import JSONResponse
+    import time
+
+    from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
-    from latet.server.admin import LOG_MOST, _log_answer
-    from latet.server.audit import AuditEntry
+    from latet.log_paging import LOG_MOST
+    from latet.server.audit import _encoded_entry, _page_tail
     from latet.server.client import ANSWER_BYTES, ANSWER_MOST
 
     from .fake_latet_server import ADMIN_TOKEN, API, REFUSED
@@ -2629,22 +2707,15 @@ def test_admin_transport_contract_reads_ten_thousand_largest_normal_settings_ent
     # changed_keys returns Config's top-level keys; this includes every possible key plus the
     # failure metadata of an applied change whose approval could not be kept.
     details = {"keys": list(Config.model_fields), "approved": False, "status": 500}
-    response = _log_answer(
-        [
-            AuditEntry(
-                id=number,
-                ts=1_793_000_000.123456,
-                actor="admin:a_aaaaaaaaaa",
-                action="settings.changed",
-                target="u_billingci2",
-                details=details,
-                address="ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255",
-                prev="ab" * 32,
-                hash="cd" * 32,
-            )
-            for number in range(LOG_MOST, 0, -1)
-        ]
+    # Each row as AuditLog.read_page reads it (id, ts, fits, actor, action, target, details, address, prev, hash), and
+    # the page as it writes it: the server's own bytes, its last page's null cursor included.
+    same = ("admin:a_aaaaaaaaaa", "settings.changed", "u_billingci2", json.dumps(details))
+    address = "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255"
+    rows = (
+        (number, 1_793_000_000.123456, True, *same, address, "ab" * 32, "cd" * 32) for number in range(LOG_MOST, 0, -1)
     )
+    body = b'{"entries":[' + b",".join(_encoded_entry(row, time.monotonic) for row in rows) + _page_tail(None)
+    response = Response(body, media_type="application/json")
     assert ANSWER_BYTES < len(response.body) <= ANSWER_MOST
     calls = []
 
@@ -2660,6 +2731,7 @@ def test_admin_transport_contract_reads_ten_thousand_largest_normal_settings_ent
     assert len(entries) == LOG_MOST
     assert entries[0]["id"] == LOG_MOST and entries[-1]["id"] == 1
     assert entries[0]["details"] == details and entries[-1]["hash"] == "cd" * 32
+    assert found["next_cursor"] is None
     assert calls == [{"limit": str(LOG_MOST)}]
 
 

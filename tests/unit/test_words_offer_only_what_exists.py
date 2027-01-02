@@ -1,7 +1,7 @@
-"""What Latet tells an agent, `latet doctor` and the settings' descriptions offer only what exists in 0.11 (P2-7, the
-docs agent's findings). No exception can name a route, an image or a document (P2-6 F-4 (a)): a refused route is said
-to be unsupported, never to wait for an exception. Every command a finding names exists. The text-in-images settings
-say what 0.11 does: a request that carries an image no one reads is refused, never sent as it is."""
+"""What Latet tells an agent, `latet doctor` and the settings' descriptions offer only what exists.
+No exception can name a route, an image or a document: a refused route is said to be unsupported, never to wait for an
+exception. Every command a finding names exists. The text-in-images settings say that a request that carries an image
+no one reads is refused, never sent as it is."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 import latet.cli.admin  # noqa: F401 - registers the commands
 from latet.cli.main import app
 from latet.config import Config, ProjectEntry
-from latet.doctor import upgrade
+from latet.doctor import coverage
 from latet.gateway.coverage import EnvelopeRefused
 
 
@@ -32,22 +32,18 @@ def test_an_expired_exception_is_still_said_to_be_renewable():
 
 @pytest.fixture
 def history(computer, monkeypatch):
-    monkeypatch.setattr(upgrade, "_reads_images", lambda config: False)
-    monkeypatch.setattr(
-        upgrade, "start_entries", lambda: [("~/.config/systemd/user/latet.service", "latet serve --passthrough")]
-    )
-    monkeypatch.setattr(upgrade, "_rows", lambda data: [({"path": "/anthropic/v1/files", "flags": []}, 300)])
+    monkeypatch.setattr(coverage, "_rows", lambda data: [{"path": "/other", "block_reason": "envelope-route"}])
     return Config(projects=[ProjectEntry(path=str(computer / "shop"), enabled=False)])
 
 
-def test_the_uncovered_calls_finding_offers_no_exception(history):
-    [finding] = [f for f in upgrade.findings(history) if f.category == "ancillary"]
+def test_the_unsupported_calls_finding_offers_no_exception(history):
+    [finding] = [f for f in coverage.findings(history) if f.category == "ancillary"]
     assert "exception" not in finding.detail
     assert "not support" in finding.detail
 
 
 def test_every_command_a_finding_names_exists(history):
-    said = " ".join(f.said() for f in upgrade.findings(history))
+    said = " ".join(f.detail for f in coverage.findings(history))
     commands = set(re.findall(r"`(latet [a-z][a-z -]*?)`", said))
     assert commands, "the findings name commands"
     assert "latet project list" not in said
@@ -58,7 +54,7 @@ def test_every_command_a_finding_names_exists(history):
 
 
 @pytest.mark.parametrize("field", ["ocr", "images"])
-def test_the_text_in_images_settings_say_what_0_11_does(field):
+def test_the_text_in_images_settings_say_what_happens_to_an_image_no_one_reads(field):
     described = Config.model_fields[field].description or ""
     assert "sent as they are" not in described and "flagged" not in described
     assert "refused" in described

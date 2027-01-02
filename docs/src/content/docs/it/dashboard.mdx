@@ -294,16 +294,18 @@ tali, così risalta ciò che è *nuovo* in ogni richiesta.
 
 ### Cassaforte
 
-Ogni valore che Latet conosce e il suo valore fittizio. Gli originali vengono
-mostrati solo su richiesta. *Dimentica* rimuove un valore dalla cassaforte, e con esso da tutta
-la cronologia, dalle risposte ricordate dal revisore locale che lo contengono (su un computer) e, mentre gira Latet
-0.9.10 o una versione successiva, anche dalle copie della cassaforte che tiene `latet upgrade`. Da Latet 0.19.0 toglie
-anche la marcatura del valore come
+Ogni valore che Latet conosce e il suo valore fittizio. Gli originali vengono mostrati solo su
+richiesta. *Dimentica* rimuove un valore dalla cassaforte, e con esso da tutta la cronologia, dalle
+risposte ricordate dal revisore locale che lo contengono (su un computer) e, mentre gira Latet
+0.9.10 o una versione successiva, anche dalle copie della cassaforte che tiene `latet upgrade`:
+quando una di loro può contenere ancora il valore lo dice un avviso, e la [pagina sulla
+sicurezza](../security/#come-latet-protegge-se-stesso) dice che cosa puoi fare. Da Latet 0.19.0
+toglie anche la marcatura del valore come
 [restituito](../concepts/production-data/#quando-un-valore-viene-restituito), e i registri che Latet
-tiene dei testi del modello e delle righe che lo nominavano: gli altri valori restituiti in quei testi
-vengono poi trovati solo come in qualsiasi altro testo, quindi una data restituita accanto al valore
-può uscire in chiaro. Del valore non si conserva nulla, quindi una conversazione che prosegue può
-inviarlo di nuovo in chiaro: dopo un *Dimentica*, iniziane una nuova. I valori sono mostrati
+tiene dei testi del modello e delle righe che lo nominavano: gli altri valori restituiti in quei
+testi vengono poi trovati solo come in qualsiasi altro testo, quindi una data restituita accanto al
+valore può uscire in chiaro. Del valore non si conserva nulla, quindi una conversazione che prosegue
+può inviarlo di nuovo in chiaro: dopo un *Dimentica*, iniziane una nuova. I valori sono mostrati
 cinquanta per pagina, i più recenti per primi, con i link alle pagine sotto la tabella.
 
 ### Regole di un progetto
@@ -421,6 +423,8 @@ di un agente passano da Latet ed escono mascherate, In parte quando è in vigore
 impostazioni di Latet, No quando vanno al provider senza protezione, Con latet gemini quando
 Gemini CLI passa da Latet solo se avviato con quel comando, e Non installato quando l'agente non è
 su questo computer; per In parte e No, le note dell'agente danno il comando che lo sistema.
+Impostazioni illeggibili vuol dire che il file delle impostazioni dell'agente ha un errore che
+impedisce a Latet di leggerlo: correggi il file.
 **Dove vanno le richieste** elenca i tuoi
 [endpoint aziendali](../agents/company-endpoints/): l'indirizzo di ogni destinazione, l'agente
 nelle cui impostazioni compariva e quando è stata usata l'ultima volta. *Rimuovi* toglie quella

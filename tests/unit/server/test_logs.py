@@ -36,7 +36,6 @@ from latet.server import logs as logs_module
 from latet.server.egress import EgressRefused
 from latet.server.logs import (
     LINE_LIMIT,
-    PATH_LIMIT,
     REFUSED,
     JsonFormatter,
     RequestLog,
@@ -53,6 +52,7 @@ ROUTE = route_key(TOKEN)
 SECRETS = (ROUTE, "Xy7-code_42", TOKEN, KEY, ADMIN, COMPUTER, "s3cret-pw", "v4lkey-pw")
 EMAIL = "emily.carter@acme.com"
 BACKSLASH = chr(0x5C)
+PATH_LIMIT = 1024  # a long path's unit in these tests: a kilobyte
 
 
 class _Written(io.StringIO):
@@ -343,6 +343,7 @@ HOSTILE = {  # 64,000 characters each, of what makes a pattern start again and a
 }
 
 
+@pytest.mark.timing
 @pytest.mark.parametrize("text", HOSTILE.values(), ids=HOSTILE.keys())
 def test_the_redaction_takes_time_in_proportion_to_the_line(text):
     started = time.perf_counter()
@@ -1422,6 +1423,7 @@ def test_an_address_cut_before_its_end_leaves_no_part_of_its_password(logs, form
     assert len(logs.getvalue().splitlines()) == 3 and "Pq7Z" not in logs.getvalue() and "Wv3T" not in logs.getvalue()
 
 
+@pytest.mark.timing
 @pytest.mark.parametrize("format", ["text", "json"])
 @pytest.mark.parametrize("text", HOSTILE.values(), ids=HOSTILE.keys())
 def test_a_line_of_any_shape_and_length_is_written_in_time(logs, format, text):
@@ -1453,9 +1455,9 @@ class _Stalled(io.TextIOBase):
         return len(text)
 
 
-async def test_a_stalled_output_never_holds_the_loop_and_what_it_cannot_take_is_counted(monkeypatch):
-    """Each line is written by a thread of its own: a request's line costs the event loop no wait on the output. What
-    waits is bounded: past it a line is dropped and counted, never waited for, and the beat's flush says how many."""
+async def _two_hundred_lines_through_a_stalled_output(monkeypatch) -> tuple[list[dict], float]:
+    """A request's line, then 199 more while the output stalls on the first, the beat's flush before and after the output
+    takes them: the lines written, and the longest any of the 199 held the event loop."""
     monkeypatch.setattr(logs_module, "QUEUE_LINES", 20)
     output = _Stalled()
     with saved():
@@ -1479,8 +1481,20 @@ async def test_a_stalled_output_never_holds_the_loop_and_what_it_cannot_take_is_
         logging.getLogger().handlers[0].flush()
         flush()  # the beat again: said now
         logging.getLogger().handlers[0].flush()
+    return [json.loads(line) for line in "".join(output.written).splitlines()], slowest
+
+
+@pytest.mark.timing
+async def test_a_stalled_output_never_holds_the_loop(monkeypatch):
+    """Each line is written by a thread of its own: a request's line costs the event loop no wait on the output."""
+    _, slowest = await _two_hundred_lines_through_a_stalled_output(monkeypatch)
     assert slowest < 0.25  # never the output's 10 s
-    said = [json.loads(line) for line in "".join(output.written).splitlines()]
+
+
+async def test_what_a_stalled_output_cannot_take_is_counted_and_said_at_the_next_beat(monkeypatch):
+    """What waits for the output is bounded: past it a line is dropped and counted, never waited for, and the beat's
+    flush says how many."""
+    said, _ = await _two_hundred_lines_through_a_stalled_output(monkeypatch)
     assert [line["path"] for line in said[:21]] == ["/other"] * 21
     assert [line["status"] for line in said[:21]] == [200, *range(201, 221)]
     assert (

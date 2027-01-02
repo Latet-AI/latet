@@ -164,6 +164,7 @@ CHECKS: dict[str, str] = {
     "port-unusable": "{port} is {reason}: `latet global-install` moves Latet to a free port",
     "port-reserved": "reserved by Windows ({start}-{end})",
     "port-in-use": "in use by another program",
+    "port-anothers-latet": "in use by another account's Latet",
     "port-not-allowed": "not allowed",
     "check-masking": "Masking self-test",
     # {profile}: one of the profiles below, which the dashboard names as its Rules page does.

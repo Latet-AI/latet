@@ -857,6 +857,34 @@ def test_strict_masks_every_value_and_keeps_the_names():
     assert classes["richiamare al"] == ("DATA", EntityClass.STRUCT)
 
 
+# Rows of a CSV export, longer together than the length read for structures once the tests below lower it.
+EXPORT_ROWS = ["name,address,salary"] + [f"Margherita Ferraresi {k},Via Roma {k},45{k:02d}.00" for k in range(60)]
+
+
+def test_strict_masks_each_line_of_an_output_too_long_to_read_for_structures(monkeypatch):
+    """Past the length read for structures, strict data mode masks each line of a tool's output whole, as it masks a
+    named file's, so no name, address or salary of the export stays in clear."""
+    monkeypatch.setattr(fields, "_MAX_TEXT", 2_000)
+    mediator, session = _mediator(data="strict")
+    text = "\n".join(EXPORT_ROWS) + "\n"
+    assert len(text) > fields._MAX_TEXT
+    out = _mask(mediator, session, text)
+    assert sorted(r.original for r in out.replacements) == sorted(EXPORT_ROWS)
+    assert {(r.etype, r.rule) for r in out.replacements} == {("DATA", "strict:line")}
+    assert not any(row in out.text for row in EXPORT_ROWS) and out.text.count("\n") == text.count("\n")
+
+
+def test_strict_masks_each_line_of_a_json_value_too_long_to_read_for_structures(monkeypatch):
+    """A JSON value of many lines past that length too, each line named by the value's key."""
+    monkeypatch.setattr(fields, "_MAX_TEXT", 2_000)
+    mediator, session = _mediator(data="strict")
+    document = json.dumps({"export": "\n".join(EXPORT_ROWS), "rows": 60})
+    out = _mask(mediator, session, document, tool="query")
+    export = json.loads(out.text)["export"]
+    assert not any(row in export for row in EXPORT_ROWS) and export.count("\n") == len(EXPORT_ROWS) - 1
+    assert {r.rule for r in out.replacements if r.original in EXPORT_ROWS} == {"strict:export"}
+
+
 @pytest.mark.parametrize(
     ("settings", "mode"),
     [
@@ -1758,6 +1786,7 @@ def _read_in_time(text: str, bound: float, detector: FieldDetector | None = None
     return took
 
 
+@pytest.mark.timing
 @pytest.mark.parametrize(
     "text",
     [
@@ -1798,6 +1827,7 @@ print(json.dumps(took))
 """
 
 
+@pytest.mark.timing
 def test_a_structure_left_open_at_the_largest_text_the_detector_reads_is_read_in_time():
     # In an interpreter of its own, which a reading that takes hours (Python's re did) cannot hold beyond the timeout.
     done = subprocess.run([sys.executable, "-c", _LARGEST], capture_output=True, text=True, timeout=120, check=True)
@@ -1805,6 +1835,7 @@ def test_a_structure_left_open_at_the_largest_text_the_detector_reads_is_read_in
     assert max(took) < 2.0, took  # generous for CI; well under a second locally
 
 
+@pytest.mark.timing
 def test_a_field_rule_of_many_stars_is_matched_in_time_in_proportion_to_its_field():
     # A repository's latet.yaml may set field rules: Python's re tried each way to share a field among a rule's stars.
     for stars, length in ((6, 80), (60, 2_000)):  # 1.7 s with Python's re for the first; it never ended the second
@@ -1814,6 +1845,7 @@ def test_a_field_rule_of_many_stars_is_matched_in_time_in_proportion_to_its_fiel
         _read_in_time("| " + "a" * length + " | b |\n|---|---|\n| 1 | 2 |\n", 0.1, detector)
 
 
+@pytest.mark.timing
 def test_a_long_column_name_is_read_once_for_all_its_rows():
     # Each row's value carried the column's name, which was read again for each: 2.2 s for these thousand rows.
     header = "| token " + "a b " * 1_500 + " | b |\n|---|---|\n"

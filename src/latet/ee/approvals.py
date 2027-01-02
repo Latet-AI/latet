@@ -15,21 +15,20 @@ from a session the company's sign-in opened: a company choice, which each person
 from __future__ import annotations
 
 import asyncio
-import collections
 import logging
 import threading
 import time
-import weakref
 from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from cryptography.exceptions import InvalidTag
 
 from latet.ee.license import State
 from latet.ee.roles import ACTIONS, Role, can
 from latet.gateway.approvals import Batch, Change, Changed, Decides, batch_version
-from latet.logline import Paced
+from latet.logline import Paced, since
+from latet.server.metrics import PerRegistry
 from latet.server.shared import SharedItemsError  # a save refused for what it holds (R70)
 from latet.state import IdentityRef
 
@@ -149,92 +148,6 @@ def _names_who_approved(was: str | None, named: str | None, state: str, by: Iden
     return was == APPROVED_CHANGED and named is None and state == "approved" and by is not None
 
 
-class MemoryRecords:
-    """``Records`` in memory: for the tests, and nothing else."""
-
-    def __init__(self) -> None:
-        self._rows: dict[str, Row] = {}
-        self._lock = threading.Lock()
-
-    def add(self, row: Row) -> None:
-        with self._lock:
-            self._rows.setdefault(row.id, row)
-
-    def end(self, identity_id: str, item_id: str, state: str, decided: float, by: IdentityRef | None) -> bool:
-        with self._lock:
-            row = self._rows.get(item_id)
-            if row is None or row.identity_id != identity_id:
-                return False
-            if _names_who_approved(row.state, row.by_id, state, by) and by is not None:
-                self._rows[item_id] = replace(row, by_id=by.id, by_name=by.name)  # withheld first: the approval named
-                return True
-            if row.state is not None:
-                return False
-            by_id, by_name = (by.id, by.name) if by is not None else (None, None)
-            self._rows[item_id] = replace(row, state=state, decided=decided, by_id=by_id, by_name=by_name)
-            return True
-
-    def forget(self, identity_id: str, item_id: str) -> bool:
-        with self._lock:
-            row = self._rows.get(item_id)
-            if row is None or row.identity_id != identity_id or row.state is not None:
-                return False
-            del self._rows[item_id]
-            return True
-
-    def get(self, item_id: str, *, conn: Connection[Any] | None = None) -> Row | None:
-        with self._lock:
-            return self._rows.get(item_id)
-
-    def _all(self) -> list[Row]:
-        with self._lock:
-            return list(self._rows.values())
-
-    def waiting(self, view: View, limit: int) -> list[Row]:
-        rows = [row for row in self._all() if row.state is None and view.sees(row)]
-        return sorted(rows, key=lambda row: (row.created, row.id))[:limit]  # as PostgreSQL orders them
-
-    def count(self, view: View) -> int:
-        return sum(1 for row in self._all() if row.state is None and view.decides(row))
-
-    def history(self, view: View, limit: int) -> list[Row]:
-        rows = [row for row in self._all() if row.state is not None and view.sees(row)]
-        return sorted(rows, key=lambda row: (-(row.decided or 0.0), row.id))[:limit]  # as PostgreSQL orders them
-
-    def counts(self) -> dict[tuple[str, str], int]:
-        return dict(collections.Counter((row.kind, row.route) for row in self._all() if row.state is None))
-
-    def prune(self, before: float) -> int:
-        with self._lock:
-            old = {key for key, row in self._rows.items() if row.state is not None and (row.decided or 0.0) < before}
-            ended: dict[str, list[Row]] = collections.defaultdict(list)
-            for key, row in self._rows.items():
-                if row.state is not None and key not in old:
-                    ended[row.identity_id].append(row)
-            for rows in ended.values():  # past ENDED_KEPT of one identity's, its oldest (L3)
-                rows.sort(key=lambda row: (row.decided or 0.0, row.id), reverse=True)
-                old.update(row.id for row in rows[ENDED_KEPT:])
-            for key in old:
-                del self._rows[key]
-        return len(old)
-
-    def unapplied(self, identity_id: str, item_id: str) -> bool:
-        with self._lock:
-            row = self._rows.get(item_id)
-            if row is None or row.identity_id != identity_id or row.state != "approved":
-                return False
-            self._rows[item_id] = replace(row, state="approved-unapplied")
-            return True
-
-    def withheld(self, identity_id: str, item_id: str, decided: float) -> bool:
-        with self._lock:
-            row = self._rows.get(item_id)
-            if row is None or row.identity_id != identity_id or row.state not in (None, "approved"):
-                return False
-            self._rows[item_id] = replace(row, state=APPROVED_CHANGED, decided=row.decided or decided)
-            return True
-
-
 _COLUMNS = (
     "id, identity_id, identity_name, identity_kind, kind, route, summary, created, state, decided, by_id, by_name, "
     "asked_by"
@@ -269,7 +182,7 @@ class PostgresRecords:
                 log.warning(
                     "a row of the record of approvals does not open (%s): it is left out%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             return None
         return Row(*values)
@@ -545,8 +458,11 @@ class CentralApprovals:
             controlled = bool(self.directory.controllers(identity.id))
         except Exception as exc:  # its words can name the database's address
             if count := self._unrouted.due():
-                log.warning("who controls an API key could not be read for its new parts (%s)%s", type(exc).__name__,
-                            f" ({count} times since the line before)" if count > 1 else "")  # fmt: skip
+                log.warning(
+                    "who controls an API key could not be read for its new parts (%s)%s",
+                    type(exc).__name__,
+                    since(count),
+                )
             return "administration"
         return "controllers" if controlled else "administration"
 
@@ -584,8 +500,9 @@ class CentralApprovals:
             return bool(self.company_decides(identity))
         except Exception as exc:  # the floor cannot be said: the security team decides, and nobody's own counts
             if count := self._unrouted.due():
-                log.warning("the company's floor could not be read for new parts (%s)%s", type(exc).__name__,
-                            f" ({count} times since the line before)" if count > 1 else "")  # fmt: skip
+                log.warning(
+                    "the company's floor could not be read for new parts (%s)%s", type(exc).__name__, since(count)
+                )
             return True
 
     def company_parts_apply(self) -> bool:
@@ -1072,22 +989,11 @@ WAITING_EVERY: Final = 30.0  # seconds between two reads of what waits (one GROU
 _UNPRUNED = Paced()  # a prune that failed in the metrics' thread: said once a minute
 
 
-class ApprovalMetrics:
+class ApprovalMetrics(PerRegistry):
     """E5's metrics in E0c's registry (``Server.metrics``), as E4's ``ServerMetrics`` registers its own: once a
     registry (``of``), bound to the central approvals of the edition made last on this server. What waits is read from
     the record (every instance says the same: take the largest), what ended is counted where the record ended it (add
     them up). Kinds, routes and states only: never a name, an id or a reason."""
-
-    _made: ClassVar[weakref.WeakKeyDictionary[Metrics, ApprovalMetrics]] = weakref.WeakKeyDictionary()
-    _making: ClassVar[threading.Lock] = threading.Lock()
-
-    @classmethod
-    def of(cls, registry: Metrics) -> ApprovalMetrics:
-        with cls._making:
-            found = cls._made.get(registry)
-            if found is None:
-                found = cls._made[registry] = cls(registry)
-            return found
 
     def __init__(self, registry: Metrics) -> None:
         self._bound: CentralApprovals | None = None
@@ -1136,7 +1042,7 @@ class ApprovalMetrics:
                 log.warning(
                     "the record of approvals could not be pruned (%s)%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
         counts = central.records.counts()
         return {(kind, route): float(counts.get((kind, route), 0)) for kind in KINDS for route in ROUTES}

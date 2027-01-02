@@ -24,7 +24,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
-import re2
 import yaml
 
 from latet import repository_io
@@ -32,7 +31,6 @@ from latet.config import (
     POLICY_STRICTNESS,
     PROFILE_STRICTNESS,
     REVIEW_MODES,
-    TERM_WITHOUT_LETTERS,
     Config,
     FieldRule,
     IdentityConfig,
@@ -41,17 +39,20 @@ from latet.config import (
     ProjectSettings,
     TermConfig,
     join_guidance,
+    pattern_problem,
+    term_problem,
     write_atomic,
 )
 from latet.engine.build import build_masker, reserved_types
-from latet.engine.detectors.base import DetectContext, quiet_options
+from latet.engine.cache import LRU
+from latet.engine.detectors.base import DetectContext
 from latet.engine.detectors.fields import masks_as_strict
 from latet.engine.detectors.ids import types_for
 from latet.engine.detectors.pii import ALL_PII, effective_pii
 from latet.engine.detectors.recognizers import Status
-from latet.engine.detectors.terms import TERM_LONGEST, TermsDetector, has_letter_or_digit
+from latet.engine.detectors.terms import TermsDetector
 from latet.engine.masker import Masker
-from latet.engine.pipeline import LRU, Scope, Session
+from latet.engine.session import Scope, Session
 from latet.engine.types import Policy, Span
 from latet.engine.vault import Vault
 from latet.fileio import FileReadError, ReadFailure, read_regular_bytes, read_regular_snapshot
@@ -439,11 +440,8 @@ def _layer(
         have = set(held) if held is not None else {_term_entry(t) for t in config.terms}
         usable = []
         for place, t in enumerate(s.terms, 1):
-            if not has_letter_or_digit(t.value):
-                out.append(Notice(source, "terms", "error", f"{t.value!r} left out: {TERM_WITHOUT_LETTERS}"))
-            elif len(t.value) > TERM_LONGEST:  # by its place: compiled, it could leave the project no rule (S-03)
-                out.append(Notice(source, "terms", "error", f"entry {place} holds more than {TERM_LONGEST} characters: "
-                                  "left out"))  # fmt: skip
+            if (why := term_problem(t.value)) is not None:
+                out.append(Notice(source, "terms", "error", f"entry {place} left out: {why}"))
             elif strict and found_type(t) in through:  # by its place: a term is a value
                 set_aside(f"terms.{place}", "a repository file cannot hold a term of a type left in clear there")
             else:
@@ -539,13 +537,9 @@ def _layer(
         config.allow_values = list(dict.fromkeys([*config.allow_values, *s.allow_values]))
         config.disabled_secret_rules = list(dict.fromkeys([*config.disabled_secret_rules, *s.disabled_secret_rules]))
         for place, pattern in enumerate(s.allow_patterns, 1):
-            try:
-                re2.compile(pattern, quiet_options())
-            except re2.error:  # by its place: a pattern is made of the values it lets through
-                why = f"entry {place} is not a valid RE2 pattern: left out"
-                out.append(Notice(source, "allow_patterns", "error", why))
-                continue
-            if pattern not in config.allow_patterns:
+            if (why := pattern_problem(pattern)) is not None:
+                out.append(Notice(source, "allow_patterns", "error", f"entry {place} is {why}: left out"))
+            elif pattern not in config.allow_patterns:
                 config.allow_patterns = [*config.allow_patterns, pattern]
     return out
 
@@ -1282,7 +1276,7 @@ class Projects:
         """Whether rules mask values as strict data mode does (the mode on, a field rule, a file or an address a rule
         names) anywhere Latet is on: the global rules, your settings for a folder, a project remembered (its own
         latet.yaml with them). What a session with no project (a sub-agent's, a summary's) is read by: strict where
-        any project is (``Engine.step_open``, design section 4). Worked out once for the settings and the projects
+        any project is (``LastStep.step_open``, design section 4). Worked out once for the settings and the projects
         remembered, under the lock; nothing is read."""
         with self._lock:
             if self._strict is None:

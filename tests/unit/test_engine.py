@@ -652,7 +652,7 @@ def test_an_agent_that_edits_a_line_it_read_finds_the_line_again(vault, value, l
     """The agent reads a file whose line writes a known value in escapes, then edits that line: the Edit call's
     old_string, the line as the model saw it, comes back as the file has it, byte for byte."""
     from latet.engine.build import build
-    from latet.engine.pipeline import Session
+    from latet.engine.session import Session
 
     vault.intern("PERSON", EntityClass.NER, value)
     engine = build(Config(ner="off"), vault).engine
@@ -683,7 +683,7 @@ def test_a_link_that_writes_a_known_value_url_quoted_stays_a_link_and_comes_back
     import urllib.parse
 
     from latet.engine.build import build
-    from latet.engine.pipeline import Session
+    from latet.engine.session import Session
 
     vault.intern(*value)
     engine = build(Config(ner="off"), vault).engine
@@ -911,7 +911,7 @@ def test_a_value_right_after_an_escape_that_ends_in_a_letter_comes_back_exactly(
     written (`%20`, `%2C`, `\\x20`, a doubled line break, `&#xA0` with no `;`): what precedes the fake begins a word
     for the restore too, so the text comes back exactly, as it reads and in a tool call's JSON."""
     from latet.engine.build import build
-    from latet.engine.pipeline import Session
+    from latet.engine.session import Session
 
     for value in ("Mario Rossi", NICCOLO):
         vault.intern("PERSON", EntityClass.NER, value)
@@ -1162,7 +1162,7 @@ def test_a_value_kept_as_written_comes_back_as_it_reads_where_the_model_writes_i
     from urllib.parse import unquote
 
     from latet.engine.build import build
-    from latet.engine.pipeline import Session
+    from latet.engine.session import Session
 
     vault.intern("PERSON", EntityClass.NER, "Mario Rossi")
     engine = build(Config(ner="off"), vault).engine
@@ -1313,7 +1313,7 @@ def test_a_fake_written_in_escapes_never_reads_as_a_name_the_same_text_holds():
     reviewer, never Mario Rossi."""
     from urllib.parse import unquote
 
-    from latet.engine.pipeline import Session
+    from latet.engine.session import Session
 
     reading = _reading_of_the_link_fake()
     _, built = _engine_knowing_mario()
@@ -1331,7 +1331,7 @@ def test_a_name_that_reads_as_a_fake_written_in_escapes_is_masked_in_a_later_tex
     never as Mario Rossi."""
     from urllib.parse import unquote
 
-    from latet.engine.pipeline import Session
+    from latet.engine.session import Session
 
     _, built = _engine_knowing_mario()
     session = Session("later")
@@ -1353,7 +1353,7 @@ def test_a_real_value_that_reads_as_a_fake_written_in_escapes_wins_over_the_read
     with it in clear is masked when it is sent again (the conversation's history)."""
     from urllib.parse import unquote
 
-    from latet.engine.pipeline import Session
+    from latet.engine.session import Session
 
     reading = _reading_of_the_link_fake()
     vault, built = _engine_knowing_mario()
@@ -1493,5 +1493,79 @@ def test_the_engines_key_is_0_11_s_own_while_no_term_is_synced(vault, monkeypatc
     engine = build(Config(ner="off"), vault, extra=(LiveTerms(),)).engine
     seen = []
     monkeypatch.setattr(engine, "_key", lambda tag, text: seen.append(tag) or b"")
-    engine._frozen_key("Halden Insurance", SlotKind.USER_TEXT, None, False, None, False, None, None)
+    rules = engine.rules_version
+    engine._frozen_key(
+        "Halden Insurance", SlotKind.USER_TEXT, None, engine.masker, rules, False, None, False, None, None
+    )
     assert seen and seen[0].startswith(f"F{engine.rules_version}|")
+
+
+# A block of new rules: the term the old rules leave in clear.
+FALCON = "Status update for Project Falcon: the migration is done."
+
+
+def _old_and_new(vault):
+    old, _ = build_masker(Config(ner="off"), vault)
+    new, _ = build_masker(Config(ner="off", terms=[TermConfig(value="Project Falcon")]), vault)
+    return old, new
+
+
+class _ApplyingNewRules:
+    """A detector of the old rules during whose reading new rules are applied, once (``Runtime.apply_config`` on
+    another thread)."""
+
+    id, mandatory = "applying", True
+
+    def __init__(self, apply):
+        self.apply = apply
+
+    def detect(self, text, ctx):
+        apply, self.apply = self.apply, lambda: None
+        apply()
+        return iter(())
+
+
+def test_a_block_checked_while_new_rules_are_applied_is_checked_again_by_them(vault):
+    """What the old rules found clean in a check that ran across an apply is not kept as clean under the new rules: the
+    next request with the block is checked by them, and stopped."""
+    from latet.engine.verifier import Verifier
+
+    old, new = _old_and_new(vault)
+    verifier = Verifier(old)
+    old.detectors.append(_ApplyingNewRules(lambda: verifier.use(new)))
+    block = [(FALCON, SlotKind.USER_TEXT, False)]
+    assert not verifier.verify(block, "s", record=False).blocking  # read by the old rules
+    again = verifier.verify(block, "s")
+    assert again.skipped == 0 and again.blocking
+
+
+def test_a_text_masked_while_new_rules_are_applied_is_masked_again_by_them(vault, monkeypatch):
+    """What the old rules made of a text masked across an apply (here while the store is asked for the model's own
+    bytes, a round trip on a server) is not what the cache gives under the new rules."""
+    from latet.engine.pipeline import Engine
+
+    old, new = _old_and_new(vault)
+    engine = Engine(vault, old)
+    recall = engine.conversations.recall
+
+    def applying(key):
+        monkeypatch.setattr(engine.conversations, "recall", recall)
+        engine.use(new)
+        return recall(key)
+
+    monkeypatch.setattr(engine.conversations, "recall", applying)
+    session = engine.session("s")
+    assert engine.mask_text(FALCON, SlotKind.ASSISTANT_TEXT, session, from_model=True).text == FALCON  # the old rules
+    assert not engine.cached(FALCON, SlotKind.ASSISTANT_TEXT, session, from_model=True)
+    assert "Project Falcon" not in engine.mask_text(FALCON, SlotKind.ASSISTANT_TEXT, session, from_model=True).text
+
+
+def test_a_value_is_never_in_the_repr_of_its_entity_or_its_replacement(vault):
+    """What a log line, the words of an exception or a traceback's locals print of either names no value."""
+    masker, _ = build_masker(Config(ner="off"), vault)
+    address = "mario.rossi@acme-intra.it"
+    masked = masker.mask(f"write to {address}", SlotKind.USER_TEXT)
+    entity = vault.by_original(address)
+    assert entity is not None and [r.original for r in masked.replacements] == [address]
+    for shown in (repr(entity), str(entity), repr(masked.replacements), str(masked)):
+        assert "mario.rossi" not in shown, shown

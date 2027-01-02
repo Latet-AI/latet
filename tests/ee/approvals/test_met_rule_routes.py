@@ -46,7 +46,6 @@ from .test_new_parts_company import (
     listed,
     on_a,
 )
-from .test_routes import company  # noqa: F401 - the fixture: Emily asks, Mark and Daniel are security, Alice audits
 
 pytestmark = SERVER_TESTS
 COMPANY = PartsScope("company", "")
@@ -123,12 +122,12 @@ def waits(answer: tuple[str, str | None]) -> str:
 
 
 @pytest.mark.parametrize("wide", [False, True])
-def test_a_card_dropped_as_its_requester_s_oldest_still_counts_them(company, monkeypatch, wide):  # noqa: F811
+def test_a_card_dropped_as_its_requester_s_oldest_still_counts_them(company_of_four, monkeypatch, wide):
     """Spec test 1: Mark's card of V is dropped as his oldest (one card each here) when he opens one at another field;
     Emily's card of V (wide: of another value at V's field, decided as any text) has a tally of her alone. Mark is
     still among its requesters: his list says he may not, his decision answers 403; once Bob meets V too, Emily and Bob
     are two others, and he may."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     limits(cluster, monkeypatch, per_requester=1)
     waits(blocked(cluster, mark.id, V))
@@ -141,11 +140,11 @@ def test_a_card_dropped_as_its_requester_s_oldest_still_counts_them(company, mon
 
 
 @pytest.mark.parametrize("wide", [False, True])
-def test_a_refused_record_pushed_out_still_counts_them(company, monkeypatch, wide):  # noqa: F811
+def test_a_refused_record_pushed_out_still_counts_them(company_of_four, monkeypatch, wide):
     """Spec test 2: Mark's card of V is refused (its record keeps him), and a newer refusal pushes that record out (one
     kept here); Emily's request of V (wide: of another value at V's field) then opens a card of hers alone. Mark is still
     among its requesters; once Bob meets V too, he may."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     limits(cluster, monkeypatch, refused_most=1)
     marks = waits(blocked(cluster, mark.id, V))
@@ -158,11 +157,11 @@ def test_a_refused_record_pushed_out_still_counts_them(company, monkeypatch, wid
     approved_by(cluster, mark, hers, wide=wide)
 
 
-def test_one_value_after_an_ask_again_counts_who_met_it_before(company, monkeypatch):  # noqa: F811
+def test_one_value_after_an_ask_again_counts_who_met_it_before(company_of_four, monkeypatch):
     """Spec test 3: Mark and Bob meet V, Daniel refuses it, Bob asks again, and Bob's next request opens a card of V
     with a tally of Bob alone. One value reads no refused record, but the record still has Mark: he may not approve it
     with Bob alone; once Emily meets it too, he may."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     first = waits(blocked(cluster, mark.id, V))
     assert waits(blocked(cluster, bob.id, V)) == first
@@ -179,11 +178,11 @@ def test_one_value_after_an_ask_again_counts_who_met_it_before(company, monkeypa
 
 
 @pytest.mark.parametrize("cause", ["refused", "hour", "full", "request"])
-def test_a_request_no_card_was_opened_for_still_counts_its_requester(company, monkeypatch, cause):  # noqa: F811
+def test_a_request_no_card_was_opened_for_still_counts_its_requester(company_of_four, monkeypatch, cause):
     """Spec test 4: Mark's request carrying V opens no card (one of its parts refused by a record that lasts, past the
     hour's cards, past the company's, or too large): no tally keeps him. Emily's card of V then has a tally of her
     alone, and Mark is still among its requesters: he may not approve it alone, Daniel may."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     sent: tuple[NewPart, ...] = (V,)
     if cause == "refused":
@@ -205,11 +204,11 @@ def test_a_request_no_card_was_opened_for_still_counts_its_requester(company, mo
     refused_to(cluster, mark, hers)
 
 
-def test_nobody_may_counts_whom_the_record_holds(company, monkeypatch):  # noqa: F811
+def test_nobody_may_counts_whom_the_record_holds(company_of_four, monkeypatch):
     """The whole security team met V and nobody else did: Daniel in a request no card was opened for (past the hour's
     cards), Mark in the one that opened its card, whose tally holds him alone. Each has one other, not two: the card
     says that nobody of the security team may approve it, and Daniel's decision answers 403 too."""
-    cluster, _, mark, daniel, _ = company
+    cluster, _, mark, daniel, _ = company_of_four
     limits(cluster, monkeypatch, per_hour=0)
     assert blocked(cluster, daniel.id, V) == ("limit", "hour")
     limits(cluster, monkeypatch)
@@ -220,12 +219,12 @@ def test_nobody_may_counts_whom_the_record_holds(company, monkeypatch):  # noqa:
     refused_to(cluster, daniel, his)
 
 
-def test_a_key_the_record_adds_counts_as_whom_it_stands_for_now(company, monkeypatch):  # noqa: F811
+def test_a_key_the_record_adds_counts_as_whom_it_stands_for_now(company_of_four, monkeypatch):
     """Spec §5.5 (R39): a key that stands for someone now counts as them, whoever stood behind it at its meetings. The
     Billing CI key met V while Bob controlled it, in a request no card was opened for, and Mark did too; the key is
     Emily's now. On Emily's card of V, the key and Emily are one other, so Mark may not approve it (counted as Bob, the
     key would make a second)."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     key, _secret = a_key(cluster)
     cluster.people.add_controller(key.id, bob.id, actor=BY_HAND)
@@ -242,11 +241,11 @@ def test_a_key_the_record_adds_counts_as_whom_it_stands_for_now(company, monkeyp
 
 
 @pytest.mark.parametrize("how", ["stops", "deleted", "one-request"])
-def test_a_key_the_decider_controlled_at_its_meeting_still_finds_them(company, monkeypatch, how):  # noqa: F811
+def test_a_key_the_decider_controlled_at_its_meeting_still_finds_them(company_of_four, monkeypatch, how):
     """Spec test 7: Mark controls the Billing CI key while it meets V, then stops controlling it, or the key is
     deleted, or (one request) he controlled it for that one request alone, Bob controlling it all along. Mark is still
     among the requesters of Emily's card of V, which the key joined: he may not approve it with Emily alone."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     key, _secret = a_key(cluster)
     hers = waits(blocked(cluster, emily.id, V))
@@ -272,7 +271,7 @@ def listed_on(client: Any, cluster, who) -> list[dict[str, Any]]:
     return answer.json()["cards"]
 
 
-def test_a_card_that_ended_after_30_days_still_counts_its_requester(company, monkeypatch):  # noqa: F811
+def test_a_card_that_ended_after_30_days_still_counts_its_requester(company_of_four, monkeypatch):
     """A card past its 30 days, on two instances: Mark's card of V opened 31 days ago by the first instance's company
     book, and his requests met V since (the record of who met each company field keeps his meeting at the database's
     time). The second instance lists it no more, though no instance dropped it yet, and Daniel's decision on it there
@@ -280,7 +279,7 @@ def test_a_card_that_ended_after_30_days_still_counts_its_requester(company, mon
     it, its row and Mark's tally gone from PostgreSQL, and opens a new card of her tally alone. Mark is still among its
     requesters by the record: on the second instance, he may not approve it with Emily alone, and may once Bob meets V
     too."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     book = cluster.server.edition.new_parts.cards  # the first instance's company book
     clock = book._clock
@@ -309,13 +308,13 @@ def test_a_card_that_ended_after_30_days_still_counts_its_requester(company, mon
 
 @pytest.mark.parametrize("past_its_bound", [False, True], ids=["value-row", "field-row"])
 @pytest.mark.parametrize("how", ["deleted", "uncontrolled"])
-def test_a_deleted_key_counts_as_the_people_behind_it(company, monkeypatch, how, past_its_bound):  # noqa: F811
+def test_a_deleted_key_counts_as_the_people_behind_it(company_of_four, monkeypatch, how, past_its_bound):
     """Spec test 7b: Bob meets V himself and through his key, the key is deleted (or loses its last controller, Bob),
     and Mark meets V: the key stands for nobody now and counts as Bob, who stood behind it, so Mark may not approve
     with Bob and the key alone (before the record, the key counted as itself, a second other). The same with the key
     past a bound of values narrowed to one (the addendum's A.2), so that the record keeps its meeting of V by V's field
     alone: the key folds into Bob, whom its field row names."""
-    cluster, _, mark, _, _ = company
+    cluster, _, mark, _, _ = company_of_four
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     key, _secret = a_key(cluster)
     cluster.people.add_controller(key.id, bob.id, actor=BY_HAND)
@@ -339,14 +338,14 @@ def test_a_deleted_key_counts_as_the_people_behind_it(company, monkeypatch, how,
 
 
 @pytest.mark.parametrize("wide", [False, True])
-def test_keys_nobody_controls_are_one_other_however_many(company, wide):  # noqa: F811
+def test_keys_nobody_controls_are_one_other_however_many(company_of_four, wide):
     """R39(3): the administration made two API keys nobody controls ("CI docs" and
     "CI test"), whose tokens Mark holds, and Mark meets V with his identity and with both keys (wide: the keys meet
     another value at V's field, and Mark decides their card as any text, which weighs whoever met that field). The keys
     stand for nobody and nobody stood behind them: they count together as one other, so Mark may not approve it alone
     (403 ``requesters``; before, two others, and approved). Daniel, who never met it, may; once Bob meets it too, Mark
     has two others, Bob and the keys together, and may."""
-    cluster, _, mark, daniel, _ = company
+    cluster, _, mark, daniel, _ = company_of_four
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     keys = [a_key(cluster, name)[0] for name in ("CI docs", "CI test")]
     part = X if wide else V
@@ -362,13 +361,13 @@ def test_keys_nobody_controls_are_one_other_however_many(company, wide):  # noqa
     approved_by(cluster, mark, theirs, wide=wide)
 
 
-def test_billing_ci_needs_two_others_for_customer_names_only(company, monkeypatch):  # noqa: F811
+def test_billing_ci_needs_two_others_for_customer_names_only(company_of_four, monkeypatch):
     """The addendum's A.2 example, the edition's bound narrowed to three: the Billing CI key, which Mark controls, meets
     four customer names, the fourth past the bound of values, so the record keeps the customer name's field for it,
     Mark behind it, and closes nothing. On Emily's card of a fifth name, Mark is among the requesters: he may not
     approve it with Emily alone, and may once Bob and Alice meet it too; on her card of another field, he decides as
     before."""
-    cluster, emily, mark, _, alice = company
+    cluster, emily, mark, _, alice = company_of_four
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     record = cluster.server.edition.new_part_met
     monkeypatch.setattr(record, "_bound", 3)
@@ -429,22 +428,22 @@ def refused_between(cluster, mark, card_id: str) -> None:
     assert card["parts"][0]["may_approve"] is False
 
 
-def test_a_third_person_meeting_the_part_between_the_two_reads_changes_nothing(company, monkeypatch):  # noqa: F811
+def test_a_third_person_meeting_the_part_between_the_two_reads_changes_nothing(company_of_four, monkeypatch):
     """Spec test 9, the meeting of someone who is not the decider's: Mark may approve Emily's card of V (he never met
     it); Alice meets V after the decision read the record and before its own transaction reads it again. Weighed again
     on that read, the rule still lets Mark approve (Alice is a second other, never his), and it is approved."""
-    cluster, emily, mark, _, alice = company
+    cluster, emily, mark, _, alice = company_of_four
     hers = waits(blocked(cluster, emily.id, V))
     asked = between_the_reads(monkeypatch, lambda: meet(cluster, alice.id, [V]))
     approved(decide(cluster, mark, hers))
     assert asked == [{emily.id}]
 
 
-def test_an_unrelated_closed_record_between_the_two_reads_changes_nothing(company, monkeypatch):  # noqa: F811
+def test_an_unrelated_closed_record_between_the_two_reads_changes_nothing(company_of_four, monkeypatch):
     """Alice's record closes between the decision's two reads (bounds of one row, her three new parts of three fields
     past both): a closed record only finds the decider among a part's requesters, and Alice is not Mark's, so it is
     approved."""
-    cluster, emily, mark, _, alice = company
+    cluster, emily, mark, _, alice = company_of_four
     hers = waits(blocked(cluster, emily.id, V))
     record = cluster.server.edition.new_part_met
     monkeypatch.setattr(record, "_bound", 1)
@@ -457,11 +456,11 @@ async def _waiting_card(server, card_id: str) -> Any:
     return (await server.edition.new_parts.cards.waiting())[card_id]
 
 
-def test_a_meeting_at_a_part_not_approved_changes_nothing(company, monkeypatch):  # noqa: F811
+def test_a_meeting_at_a_part_not_approved_changes_nothing(company_of_four, monkeypatch):
     """Emily's card holds V and W; Mark approves V alone, and meets W between the decision's two reads: the rule is
     weighed again for the parts the approval writes, V alone, which Mark never met, so V is approved (the card
     partly)."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     hers = waits(blocked(cluster, emily.id, V, W))
     card = on_a(cluster, _waiting_card, cluster.server, hers)
     [at_v] = [index for index, part in enumerate(card.parts) if part.key() == V.key()]
@@ -469,19 +468,19 @@ def test_a_meeting_at_a_part_not_approved_changes_nothing(company, monkeypatch):
     approved(decide(cluster, mark, hers, parts=[at_v]), "partly")
 
 
-def test_the_decider_meeting_the_part_between_the_two_reads_refuses_it(company, monkeypatch):  # noqa: F811
+def test_the_decider_meeting_the_part_between_the_two_reads_refuses_it(company_of_four, monkeypatch):
     """Spec test 9: Mark may approve Emily's card of V; he meets V himself between the decision's two reads. Weighed
     again on the second read, he is among its requesters with Emily alone: 403 ``requesters``, nothing written."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     hers = waits(blocked(cluster, emily.id, V))
     between_the_reads(monkeypatch, lambda: meet(cluster, mark.id, [V]))
     refused_between(cluster, mark, hers)
 
 
-def test_a_key_the_decider_controls_meeting_the_part_between_the_two_reads_refuses_it(company, monkeypatch):  # noqa: F811
+def test_a_key_the_decider_controls_meeting_the_part_between_the_two_reads_refuses_it(company_of_four, monkeypatch):
     """The Billing CI key, which Mark controls, meets V between the decision's two reads: it is his, so he is among
     the requesters with Emily alone: 403."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     key, _secret = a_key(cluster)
     cluster.people.add_controller(key.id, mark.id, actor=BY_HAND)
     directory = cluster.server.edition.approvals.directory
@@ -491,11 +490,11 @@ def test_a_key_the_decider_controls_meeting_the_part_between_the_two_reads_refus
     refused_between(cluster, mark, hers)
 
 
-def test_a_key_whose_behind_gains_the_decider_between_the_two_reads_refuses_it(company, monkeypatch):  # noqa: F811
+def test_a_key_whose_behind_gains_the_decider_between_the_two_reads_refuses_it(company_of_four, monkeypatch):
     """The Billing CI key met V while Bob controlled it, on Emily's card. Between the decision's two reads, Mark comes
     to control it too and it meets V again: Mark stood behind it when it met the part, so it is his, and he is among
     the requesters with Emily alone: 403."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     key, _secret = a_key(cluster)
     cluster.people.add_controller(key.id, bob.id, actor=BY_HAND)
@@ -510,22 +509,22 @@ def test_a_key_whose_behind_gains_the_decider_between_the_two_reads_refuses_it(c
     refused_between(cluster, mark, hers)
 
 
-def test_the_decider_s_own_closed_record_between_the_two_reads_refuses_it(company, monkeypatch):  # noqa: F811
+def test_the_decider_s_own_closed_record_between_the_two_reads_refuses_it(company_of_four, monkeypatch):
     """Mark's record closes between the decision's two reads (bounds of one row, his three new parts of three fields
     past both, none of them at V's field): he counts as having met every part, so he is among V's requesters with Emily
     alone: 403."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     hers = waits(blocked(cluster, emily.id, V))
     monkeypatch.setattr(cluster.server.edition.new_part_met, "_bound", 1)
     between_the_reads(monkeypatch, lambda: meet(cluster, mark.id, [W, Z, Q]))
     refused_between(cluster, mark, hers)
 
 
-def test_the_decider_s_field_row_between_the_two_reads_refuses_it(company, monkeypatch):  # noqa: F811
+def test_the_decider_s_field_row_between_the_two_reads_refuses_it(company_of_four, monkeypatch):
     """The addendum's A.2 at the decision: Mark, past a bound of values narrowed to one row, meets another value of V's
     field between the decision's two reads, so the record keeps that field for him, and closes nothing: the field finds
     him among the requesters of every value of it, V included, with Emily alone: 403."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     hers = waits(blocked(cluster, emily.id, V))
     record = cluster.server.edition.new_part_met
     monkeypatch.setattr(record, "_bound", 1)
@@ -535,12 +534,12 @@ def test_the_decider_s_field_row_between_the_two_reads_refuses_it(company, monke
     assert asyncio.run(record.found([])).closed == {}
 
 
-def test_a_key_that_comes_to_stand_for_an_other_between_the_two_reads_refuses_it(company, monkeypatch):  # noqa: F811
+def test_a_key_that_comes_to_stand_for_an_other_between_the_two_reads_refuses_it(company_of_four, monkeypatch):
     """Bob, the Billing CI key (nobody controls it, nor did when it met V) and Mark met V: the key counts as itself, so
     Mark has two others, Bob and the key, and may approve. Between the decision's two reads, Bob comes to control the
     key and it meets V again, Bob behind it: weighed again on the second read, the key counts as Bob, Mark has one
     other: 403, nothing written."""
-    cluster, _, mark, _, _ = company
+    cluster, _, mark, _, _ = company_of_four
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     key, _secret = a_key(cluster)
     his = waits(blocked(cluster, bob.id, V))
@@ -557,12 +556,14 @@ def test_a_key_that_comes_to_stand_for_an_other_between_the_two_reads_refuses_it
     refused_between(cluster, mark, his)
 
 
-def test_an_approval_whose_re_check_leaves_no_part_ends_the_card_whatever_was_met_meanwhile(company, monkeypatch):  # noqa: F811
+def test_an_approval_whose_re_check_leaves_no_part_ends_the_card_whatever_was_met_meanwhile(
+    company_of_four, monkeypatch
+):
     """Ruling 13: Mark approves V on Emily's card, and meets V himself between the decision's two reads; the re-check
     then finds that a detector stops V now, so nothing is left to approve and the decision only ends the card. Its own
     transaction weighs the rule on nothing (no part is written): 200, refused, no approval kept nor logged, and the card
     no longer waits (before: 403 ``requesters``, the card still waiting though no part of it was left to approve)."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     hers = waits(blocked(cluster, emily.id, V))
 
     async def stopped(card: Any, chosen: Any) -> tuple[NewPart, ...]:
@@ -584,14 +585,14 @@ def _tally(requesters: tuple[str, ...]) -> Tally:
     return Tally("t0123456789", COMPANY, CHATGPT, PROFILE, V, requesters, len(requesters), (), (), 1)
 
 
-def test_the_record_is_weighed_in_the_decision_s_own_transaction_only(company, monkeypatch):  # noqa: F811
+def test_the_record_is_weighed_in_the_decision_s_own_transaction_only(company_of_four, monkeypatch):
     """Review Focus 1: the decision's check (``NewPartsApi._met_held``) reads the record in the first transaction it is
     given, the decision's own write, every time it is called there, and weighs the rule again on it for the parts
     weighed last: it passes while the rule still lets Daniel approve, and refuses once a meeting committed meanwhile
     makes it say no (Daniel's own). In any later transaction (another write of the same request, after the decision
     committed) it reads nothing and passes, whatever was met since, so that a written decision is never answered 403. A
     first read that fails refuses as 503 ``unread``."""
-    cluster, emily, _, daniel, _ = company
+    cluster, emily, _, daniel, _ = company_of_four
     api, record, db = cluster.server.edition.new_parts_api, cluster.server.edition.new_part_met, cluster.server.db
     meet(cluster, emily.id, [V])
     me = Decider(daniel.id, True, frozenset())
@@ -618,12 +619,12 @@ def test_the_record_is_weighed_in_the_decision_s_own_transaction_only(company, m
     assert (unread.value.status, unread.value.extra) == (503, {"code": "unread"})
 
 
-def test_a_meeting_after_the_decision_was_written_changes_nothing_of_it(company, monkeypatch):  # noqa: F811
+def test_a_meeting_after_the_decision_was_written_changes_nothing_of_it(company_of_four, monkeypatch):
     """Review Focus 1, through the route: once Mark's approval of Emily's card is written, Mark meets V himself, and
     the same request makes another write of the company's new parts under the decision's check (a prune of the
     approvals, as a reading after a decision may make): the check reads nothing there, and the decision answers 200,
     approved."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     hers = waits(blocked(cluster, emily.id, V))
     company_parts = cluster.server.edition.new_parts
     record = cluster.server.edition.new_part_met
@@ -646,12 +647,12 @@ def test_a_meeting_after_the_decision_was_written_changes_nothing_of_it(company,
 # --- a record that cannot be read, and what a list asks of it ---------------------------------------------------------
 
 
-def test_a_record_that_cannot_be_read_refuses_the_list_and_the_approval(company, monkeypatch):  # noqa: F811
+def test_a_record_that_cannot_be_read_refuses_the_list_and_the_approval(company_of_four, monkeypatch):
     """Spec test 12, the reading's side: the record not read (its read fails, or the decision's own read in its
     transaction fails, or the deciders' routes hold no record at all), the security team's list and an approval answer
     503 ``unread``, and the approval writes nothing: the card still waits, no approval made. A refusal weighs no rule
     and reads no record: it goes through all the same."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     hers = waits(blocked(cluster, emily.id, V))
     other, third = waits(blocked(cluster, emily.id, W)), waits(blocked(cluster, emily.id, Z))
     record, api = cluster.server.edition.new_part_met, cluster.server.edition.new_parts_api
@@ -695,11 +696,11 @@ def test_a_record_that_cannot_be_read_refuses_the_list_and_the_approval(company,
     assert done.status_code == 200, done.text
 
 
-def test_a_card_s_values_are_not_opened_where_the_record_cannot_be_read(company, monkeypatch):  # noqa: F811
+def test_a_card_s_values_are_not_opened_where_the_record_cannot_be_read(company_of_four, monkeypatch):
     """The security team's opening of a card's values weighs who may approve it as the list does: where the record
     cannot be read, it answers 503 ``unread``, nothing of the card in its body, and writes no ``approval.opened``
     entry; once it can be, the values show, the opening written once."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     hers = waits(blocked(cluster, emily.id, V))
     record = cluster.server.edition.new_part_met
 
@@ -730,11 +731,11 @@ class _Counted:
         return self._conn.execute(statement, *args, **kwargs)
 
 
-def test_the_list_reads_the_record_in_bounded_queries(company, monkeypatch):  # noqa: F811
+def test_the_list_reads_the_record_in_bounded_queries(company_of_four, monkeypatch):
     """Review Focus 5: 40 cards wait, 20 of a value and 20 of a new field's text: the security team's list reads the
     record once, for every part of every card by its value and every new field's text by its field (60 places), in three
     statements (the value rows, the field rows, the closed records)."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     limits(cluster, monkeypatch, per_requester=64, per_hour=64)
     for n in range(20):
         waits(blocked(cluster, emily.id, dataclasses.replace(EFFORT, shown=f"v{n}", length=len(f"v{n}"))))

@@ -26,8 +26,9 @@ from latet.server.prints import PRINT_PERSON, SLOT, print_key, prints
 from latet.server.vault import PgVaultStore
 
 from ..conftest import ROOT_KEY
+from ..waiting import until_async
 from .conftest import dump, valkey_dump
-from .support import listening, until
+from .support import listening
 
 pytestmark = pytest.mark.server
 
@@ -425,12 +426,12 @@ async def test_a_words_message_from_another_instance_counts_as_applied(instances
             assert await asyncio.to_thread(store.save_entity, kept) is None
         await second.spaces.runtime(key)
         space = second.spaces._spaces[key.id]
-        await until(lambda: space.vault_counts.applied == 3)
+        await until_async(lambda: space.vault_counts.applied == 3, seconds=5.0)
         with first.db.connection() as conn:
             conn.execute("DELETE FROM vault_words WHERE identity_id = %s", (key.id,))
         assert await asyncio.to_thread(store.backfill_words) == 3
         assert _counter(store) == 4
-        await until(lambda: space.vault_counts.applied == 4)
+        await until_async(lambda: space.vault_counts.applied == 4, seconds=5.0)
         for _ in range(3):
             await second.check()
         await asyncio.sleep(0.2)

@@ -12,7 +12,7 @@ import weakref
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any, Protocol
 
-from latet.logline import Paced, described
+from latet.logline import Paced, described, since
 
 if TYPE_CHECKING:
     from latet.engine.types import Replacement
@@ -76,7 +76,7 @@ def _said(name: str, error: Exception) -> None:
             "a report to the metrics (%s) failed (%s): it is not counted%s",
             name,
             described(error),
-            f" ({count} times since the line before)" if count > 1 else "",
+            since(count),
         )
 
 

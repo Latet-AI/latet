@@ -3,6 +3,7 @@ fails leaves it knowing, and what the masker that reads it knows while other thr
 
 import sqlite3
 import threading
+from dataclasses import replace
 
 import pytest
 
@@ -92,6 +93,18 @@ def test_an_old_fake_no_other_can_replace_stays_and_the_log_names_its_entry_alon
     assert [r.getMessage() for r in caplog.records] == [
         f"vault entry {old.id} keeps a fake that shows its value: no other could be drawn"
     ]
+
+
+def test_a_fake_drawn_again_at_load_is_the_one_a_first_sighting_draws():
+    """A value kept as written in escapes (`Niccol%C3%B2%20Ferri` in a link) whose old fake shows it gets the fake
+    ``intern`` gives it: drawn from what it reads and written in its escapes, so that a link stays one."""
+    original, reads = "Niccol%C3%B2%20Ferri", "Niccol\N{LATIN SMALL LETTER O WITH GRAVE} Ferri"
+    first = Vault(ROOT_KEY).intern("PERSON", EntityClass.NER, original, rule="ner", reads=reads)
+    old = replace(first, surrogate=original + "%20Jr")
+    vault = Vault(ROOT_KEY, [old], on_replace=lambda before, after: None)
+    drawn = vault.by_original(original)
+    assert drawn is not None and drawn.surrogate == first.surrogate
+    assert "%20" in drawn.surrogate and " " not in drawn.surrogate
 
 
 def test_without_a_way_to_keep_a_new_fake_the_vault_loads_its_entries_as_they_are():

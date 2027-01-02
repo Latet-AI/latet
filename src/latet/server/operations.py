@@ -40,7 +40,7 @@ from urllib.parse import unquote, unquote_plus, urlsplit
 
 from latet.engine.detectors.latet import holds_a_secret_start
 from latet.fileio import FileReadError, read_regular_bytes
-from latet.logline import Paced, described
+from latet.logline import Paced, described, since
 from latet.server.metrics import code_label
 from latet.server.settings import APPS_API, SERVER_API
 from latet.server.start_errors import SettingRefused
@@ -365,7 +365,7 @@ class Operations:
                 log.warning(
                     "a request could not be counted in the metrics (%s)%s",
                     described(exc),
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
 
     async def _metrics(self, scope: Scope, send: Send) -> None:
@@ -387,7 +387,7 @@ class Operations:
             if count := self._limited.due():
                 log.warning(
                     "scrapes of the metrics were refused from an address past its refused tokens: it waits a minute%s",
-                    f" ({count} since the line before)" if count > 1 else "",
+                    since(count, times=False),
                 )
             await _error(send, 429, "too many refused scrapes from this address: wait a minute", self._retry_after())
             return
@@ -397,7 +397,7 @@ class Operations:
             if count := self._refused.due():
                 log.warning(
                     "a scrape of the metrics was refused: it did not carry the metrics token%s",
-                    f" ({count} since the line before)" if count > 1 else "",
+                    since(count, times=False),
                 )
             await _error(send, 401, "unauthorized", (b"www-authenticate", b"Bearer"))
             return

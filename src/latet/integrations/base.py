@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -13,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from latet import sudo
 from latet.config import data_dir, write_atomic
 from latet.integrations.notes import Note
 from latet.storage import folders
@@ -142,7 +144,13 @@ def _namespace(
         identity = None
     inside = False
     for parent in reversed((folder, *folder.parents)):
-        if _metadata_or(parent, fix) is None:
+        try:
+            missing = _metadata_or(parent, fix) is None
+        except RecordsUnavailable as exc:  # in a folder nobody else can look in
+            if (left := sudo.left_by_root(folder)) is None:
+                raise
+            raise _unavailable(exc.reason, left) from None
+        if missing:
             if not create:
                 return False
             try:
@@ -150,9 +158,15 @@ def _namespace(
             except FileExistsError:
                 pass  # A racing creator supplied an object: inspect it before any descent, never adopt a link.
             except OSError as exc:
-                said = f"{parent} cannot be made ({exc.strerror or 'refused'})"
+                left = sudo.left_by_root(parent)
+                said = f"{parent} cannot be made ({exc.strerror or 'refused'})" + (f": {left}" if left else "")
                 raise _unavailable("folder unavailable", said) from None
-        found = _plain_path(parent, directory=True, fix=fix)
+        try:
+            found = _plain_path(parent, directory=True, fix=fix)
+        except RecordsUnavailable as exc:
+            if (left := sudo.left_by_root(folder)) is None:
+                raise
+            raise _unavailable(exc.reason, left) from None  # given back, it works where it is
         normal = _normal(parent)
         inside = inside or normal == data or data in normal.parents or (found.st_dev, found.st_ino) == identity
         problem = (
@@ -357,6 +371,26 @@ def read_bytes(path: Path) -> bytes | None:
     return path.read_bytes() if path.exists() else None
 
 
+def _writable(path: Path) -> Path:
+    """The file that ``path`` names, through a link. Raises ``PermissionError`` where it is read-only."""
+    target = path.resolve() if path.is_symlink() else path
+    if target.exists() and not os.access(target, os.W_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target))
+    return target
+
+
+def write_agent_file(path: Path, data: bytes) -> None:
+    """``data`` as the whole of an agent's file, written whole or not at all (``write_atomic``): through a dotfiles
+    link to the file it names, with that file's mode on POSIX (on Windows, the access list its folder gives a new file),
+    and refused where that file is read-only, as a write into it is. Where it cannot be replaced (a program that holds
+    it open on Windows, a folder you may not write in), written into in place."""
+    target = _writable(path)
+    try:
+        write_atomic(target, data)
+    except PermissionError:
+        target.write_bytes(data)
+
+
 def backup(path: Path) -> tuple[str | None, str | None]:
     """Copy ``path`` aside before Latet edits it. Returns (backup path, sha256)."""
     records_preflight(write=True)
@@ -374,10 +408,17 @@ def backup(path: Path) -> tuple[str | None, str | None]:
     return str(target), _sha(data)
 
 
-def edit_text(path: Path, transform: Callable[[str], str], encoding: str = "utf-8", private: bool = False) -> FileEdit:
+def edit_text(
+    path: Path,
+    transform: Callable[[str], str],
+    encoding: str = "utf-8",
+    private: bool = False,
+    before: Callable[[FileEdit], None] | None = None,
+) -> FileEdit:
     """Edit ``path`` through ``transform`` (missing file → ""), keeping its line endings. ``private``: written whole
     and new, your own alone (0600 on POSIX), whatever mode it had, and never through a link (which the caller refused
-    before: the link would be replaced)."""
+    before: the link would be replaced). ``before``: given the edit before the file is written, to record its undo
+    first."""
     backup_path, sha_before = backup(path)
     raw = read_bytes(path)
     text = raw.decode(encoding) if raw is not None else ""
@@ -387,24 +428,29 @@ def edit_text(path: Path, transform: Callable[[str], str], encoding: str = "utf-
         new = new.replace("\n", "\r\n")
     path.parent.mkdir(parents=True, exist_ok=True)
     data = new.encode(encoding)
+    edit = FileEdit(str(path), backup_path, sha_before, _sha(data))
+    if before is not None:
+        before(edit)
     if private:
-        write_atomic(path, new, private=True)
+        write_atomic(path, data, private=True)
     else:
-        path.write_bytes(data)
-    return FileEdit(str(path), backup_path, sha_before, _sha(data))
+        write_agent_file(path, data)
+    return edit
 
 
-def restore(edit: FileEdit, surgical: Callable[[str], str] | None = None) -> str:
-    """Undo one edit: byte-for-byte when the file is as Latet left it, else surgically."""
+def restore(edit: FileEdit, surgical: Callable[[str], str] | None = None, *, check: bool = False) -> str:
+    """Undo one edit: byte-for-byte when the file is as Latet left it, else surgically. ``check``: nothing is written,
+    and what would stop the undo is raised."""
     records_preflight(write=True)
     restored = checked_backup(Path(edit.backup)) if edit.backup is not None else None
     path = Path(edit.path)
     current = read_bytes(path)
     if _sha(current) == edit.sha_after:
         if edit.backup is None:
-            path.unlink(missing_ok=True)
+            if not check:
+                path.unlink(missing_ok=True)
             return "removed"
-        path.write_bytes(restored if restored is not None else b"")
+        (_writable(path) if check else write_agent_file(path, restored if restored is not None else b""))
         return "restored"
     if current is None:
         return "missing"
@@ -415,5 +461,6 @@ def restore(edit: FileEdit, surgical: Callable[[str], str] | None = None) -> str
     new = surgical(text.replace("\r\n", "\n"))
     if crlf:
         new = new.replace("\n", "\r\n")
-    path.write_bytes(new.encode("utf-8"))
+    if new.encode("utf-8") != current:  # one an apply cut short never wrote holds nothing of Latet's: left as it is
+        (_writable(path) if check else write_agent_file(path, new.encode("utf-8")))
     return "drifted-undone"

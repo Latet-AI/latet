@@ -8,6 +8,9 @@ description: Install Latet with the one-line installer, or run it from a source 
 - Windows, Linux, or macOS on a Mac with Apple silicon. An Intel Mac is not supported: cryptography,
   which Latet needs, has no ready-made package for it. No administrator rights: everything installs
   into your user account.
+- Run Latet's commands as yourself, without `sudo`: what they write in your home folder would belong
+  to root, and your own Latet could not change it. Only the commands of a server, `latet server`,
+  may need it: run those with `sudo -H`.
 - Python 3.12, 3.13 or 3.14, the versions Latet is tested on. You do not have to install it
   yourself: [uv](https://docs.astral.sh/uv/) fetches one when needed.
 - At least one supported agent: [Claude Code](../../agents/claude-code/),
@@ -121,7 +124,7 @@ start.
 part of a request, and refuses calls 0.10 sent without reading them. `latet doctor` lists what will
 stop before you upgrade.
 
-Before it stops the daemon, `latet upgrade` copies what the new version may change as it opens it:
+Once the daemon has stopped, `latet upgrade` copies what the new version may change as it opens it:
 the vault, the history and your settings (`config.yaml`, and the settings you approved last), into
 `backups/before-<version>-<time>` in Latet's data folder, and says where in one line. The values in
 the copy stay encrypted with this computer's key, which is not copied. The three newest copies are

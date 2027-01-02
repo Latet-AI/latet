@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
+import functools
 import hashlib
 import itertools
 import json
@@ -10,11 +13,13 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
+from tomlkit.exceptions import TOMLKitError
 
 from latet import __version__, wrappers
 from latet.config import Config, data_dir, load_config, save_config, write_atomic
@@ -29,9 +34,11 @@ from latet.integrations.base import (
     checked_backup,
     edit_text,
     load_records,
+    read_bytes,
     records_preflight,
     restore,
     save_records,
+    write_agent_file,
 )
 from latet.integrations.notes import Note
 from latet.integrations.routes import (
@@ -40,6 +47,7 @@ from latet.integrations.routes import (
     ClaudeRoute,
     CodexRoute,
     Registrar,
+    _host,
     claude_sources,
     codex_texts,
     detect_claude,
@@ -51,6 +59,9 @@ from latet.logline import described
 from latet.storage.folders import private_folder_problem
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from typing import Concatenate
+
     from latet.server.connection import _PreparedConnection
 
 # Kept with the route in the record, so that `revert` keeps a value you set since: the certificates Claude Code is
@@ -58,10 +69,93 @@ if TYPE_CHECKING:
 _CERTIFICATES = "NODE_EXTRA_CA_CERTS"
 # What updates Codex, as its notes say it.
 _CODEX_UPDATE = "npm i -g @openai/codex"
+# An agent's status when its settings file cannot be read (a mistake left by a hand edit, say).
+UNREADABLE = "unreadable"
 
 
 class RouteProblem(RuntimeError):
     """Latet cannot stand in front of where the agent goes: why, and what to do."""
+
+
+class PluginRefused(RuntimeError):
+    """The claude CLI did not take Latet's plugin: the command that says why. Its own words are not quoted, as an agent
+    that applies Latet reads them too, and they may name anything."""
+
+    def __init__(self, command: str, *names: str) -> None:
+        typed = " ".join([command, *names])
+        super().__init__(f"{command} failed: `{typed}` says why")
+
+
+class SettingsUnread(RuntimeError):
+    """An agent's settings file is not what Latet can read, and so edit: which, and what is wrong with it, never what
+    it holds."""
+
+    def __init__(self, settings: Path, wrong: str = " is not valid JSON") -> None:
+        super().__init__(f"{settings}{wrong}: correct it")
+
+
+def _save(record: Record) -> None:
+    """``record`` saved among Latet's records of what it applied."""
+    records = load_records()
+    records[record.integration] = record
+    save_records(records)
+
+
+def _recording(record: Record) -> Callable[[FileEdit], None]:
+    """For ``edit_text``: each edit added to ``record``, and the record saved, before the file is written. An apply cut
+    short then leaves an undo for each file it wrote; a file it did not write does not match the record, and its undo
+    takes out Latet's own values alone."""
+
+    def recorded(edit: FileEdit) -> None:
+        record.files.append(edit)
+        _save(record)
+
+    return recorded
+
+
+def _never_undone_alone[A: ClaudeCode | Codex | OpenCode, **P](
+    apply: Callable[Concatenate[A, P], Record],
+) -> Callable[Concatenate[A, P], Record]:
+    """For an ``apply``, which undoes an agent applied before and then applies it: where it fails once that is undone,
+    the files are put back as they led to Latet, with their record, so that none goes straight to its provider."""
+
+    @functools.wraps(apply)
+    def applied(agent: A, /, *args: P.args, **kwargs: P.kwargs) -> Record:
+        was = load_records().get(agent.id)
+        held: dict[Path, bytes | None] = {}
+        for edit in was.files if was is not None else []:
+            held[Path(edit.path)] = None
+            with contextlib.suppress(OSError):  # one it may not read is not undone either
+                held[Path(edit.path)] = read_bytes(Path(edit.path))
+        try:
+            return apply(agent, *args, **kwargs)
+        except BaseException:  # Ctrl+C too
+            if was is not None:
+                _put_back(was, held)
+            raise
+
+    return applied
+
+
+def _put_back(was: Record, held: dict[Path, bytes | None]) -> None:
+    """``was`` the record again, and its files with the bytes ``held``; what else an apply wrote before it failed is
+    undone. Each on its own: the failure said is the apply's."""
+    with contextlib.suppress(Exception):
+        now = load_records().get(was.integration)
+        for edit in now.files if now is not None else []:
+            if Path(edit.path) not in held:
+                restore(edit)
+    for path, data in held.items():
+        with contextlib.suppress(Exception):
+            if data is None or read_bytes(path) == data:
+                continue
+            if path.exists():
+                write_agent_file(path, data)
+            else:  # it may hold the bridge token
+                write_atomic(path, data, private=True)
+    with contextlib.suppress(Exception):
+        if load_records().get(was.integration) != was:
+            _save(was)
 
 
 def _backup_env(path: Path) -> dict[str, str]:
@@ -232,6 +326,41 @@ class ClaudeOptions:
     extra_env: dict[str, str] = field(default_factory=dict)
 
 
+def _json_text(settings: Path) -> str:
+    """What Claude Code's ``settings`` holds ("" where it is not there), once it reads as the JSON object it is, and so
+    do the parts of it that Latet writes in."""
+    try:
+        text = settings.read_text("utf-8") if settings.exists() else ""
+        data = json.loads(text) if text.strip() else {}
+    except (ValueError, RecursionError):
+        raise SettingsUnread(settings) from None  # the error it replaces holds the whole text
+    if not isinstance(data, dict):
+        raise SettingsUnread(settings, " is not a JSON object")
+    for key in ("env", "enabledPlugins", "extraKnownMarketplaces"):
+        if not isinstance(data.get(key, {}), dict):
+            raise SettingsUnread(settings, f': its "{key}" is not a JSON object')
+    return text
+
+
+def _undone(record: Record, surgical: Callable[[str, FileEdit], str], form: str, *, check: bool = False) -> list[str]:
+    """What undoing each file of ``record`` did (``restore``, with ``surgical`` for one edited since). One that cannot
+    be undone leaves no other as it is: the first failure is raised once all were tried, ``SettingsUnread`` for a file
+    that is not ``form``. The same undo then finishes, as a file undone already holds nothing of Latet's. ``check``:
+    nothing is written, and that failure is raised."""
+    outcomes: list[str] = []
+    failed: Exception | None = None
+    for edit in record.files:
+        try:
+            outcomes.append(restore(edit, lambda text, e=edit: surgical(text, e), check=check))
+        except (ValueError, RecursionError, TOMLKitError):  # it may quote the file: replaced, not chained
+            failed = failed or SettingsUnread(Path(edit.path), f" is not valid {form}")
+        except Exception as exc:
+            failed = failed or exc
+    if failed is not None:
+        raise failed
+    return outcomes
+
+
 class ClaudeCode:
     id = "claude"
     name = "Claude Code"
@@ -314,7 +443,7 @@ class ClaudeCode:
     def _claude(self, *args: str) -> dict:
         exe = shutil.which("claude")
         if exe is None:
-            raise FileNotFoundError("claude")
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), "claude")
         out = subprocess.run([exe, *args, "--json"], capture_output=True, text=True, timeout=120, check=False)  # noqa: S603
         lines = [ln for ln in out.stdout.strip().splitlines() if ln.strip().startswith("{")]
         result: dict = json.loads(lines[-1]) if lines else {"outcome": "error", "message": out.stderr.strip()}
@@ -359,6 +488,7 @@ class ClaudeCode:
         naming = register or _naming(config, "claude")
         return detect_claude(sources, config, token, naming, None, _agent_base(prepared, config))
 
+    @_never_undone_alone
     def apply(
         self,
         options: ClaudeOptions | None = None,
@@ -381,6 +511,7 @@ class ClaudeCode:
         connection = prepared.connection
         if connection is not None and (link := _linked(self.settings_path(), self.config_dir())) is not None:
             raise _left_as_it_is("Claude Code", link, "latet claude")  # nothing written, the undo included
+        _json_text(self.settings_path())  # refused before anything is undone or written
         if _prepared is None:
             prepared = _prepare_token(prepared)
         _require_selection(prepared)
@@ -434,34 +565,10 @@ class ClaudeCode:
         if binding is not None:
             env[claude_bridge.HELPER_KEY] = binding.setting
         _require_selection(prepared)
-        previous = merge.claude_previous(settings.read_text("utf-8") if settings.exists() else "", env)
+        previous = merge.claude_previous(_json_text(settings), env)
         _require_selection(prepared)
         backup_path, sha_before = backup(settings)  # the user's file, before anything touches it
-        # 1. The plugin, from a local marketplace (the claude CLI edits settings.json itself).
-        _require_selection(prepared)
-        market = self.prepare_marketplace()
-        _require_selection(prepared)
-        add = self._claude("plugin", "marketplace", "add", str(market))
-        if add.get("outcome") != "ok" and "already" not in str(add.get("message", "")).lower():
-            raise RuntimeError(f"claude plugin marketplace add failed: {add.get('message')}")
-        self._claude("plugin", "marketplace", "update", "latet")
-        install = self._claude("plugin", "install", "latet@latet")
-        if install.get("outcome") != "ok" and "already" not in str(install.get("message", "")).lower():
-            raise RuntimeError(f"claude plugin install failed: {install.get('message')}")
-        self._claude("plugin", "update", "latet@latet")
-        # 2. The env block: ANTHROPIC_BASE_URL and the bridge settings.
-        _require_selection(prepared)
-        final = merge.claude_merge(settings.read_text("utf-8") if settings.exists() else "", env).encode("utf-8")
-        settings.parent.mkdir(parents=True, exist_ok=True)
-        if connection is not None or not settings.is_symlink():
-            # the route and the bridge token (it opens the daemon's engine): the person's alone, whatever mode it had
-            # (Claude Code writes it 0644)
-            write_atomic(settings, final.decode("utf-8"), private=True)
-        else:  # a dotfiles link on this computer: written through, and what it names made private (POSIX)
-            settings.write_bytes(final)
-            if os.name != "nt":
-                os.chmod(settings, 0o600)
-        edit = FileEdit(str(settings), backup_path, sha_before, hashlib.sha256(final).hexdigest())
+        edit = FileEdit(str(settings), backup_path, sha_before, None)  # its sha_after once the env block is planned
         applied = {
             "env": sorted(env),
             "options": asdict(options),
@@ -475,11 +582,37 @@ class ClaudeCode:
             "route": {"kind": route.kind, "summary": route.summary},
         }
         record = Record(self.id, time.time(), [edit], applied)
+        # Recorded before each step, so that an apply cut short leaves an undo for what it did: until settings.json
+        # holds what the record says, the undo removes the plugin and takes out Latet's values alone.
         _require_selection(prepared)
-        records = load_records()
-        records[self.id] = record
+        _save(record)
+        # 1. The plugin, from a local marketplace (the claude CLI edits settings.json itself).
         _require_selection(prepared)
-        save_records(records)
+        market = self.prepare_marketplace()
+        _require_selection(prepared)
+        add = self._claude("plugin", "marketplace", "add", str(market))
+        if add.get("outcome") != "ok" and "already" not in str(add.get("message", "")).lower():
+            raise PluginRefused("claude plugin marketplace add", f'"{market}"')
+        self._claude("plugin", "marketplace", "update", "latet")
+        install = self._claude("plugin", "install", "latet@latet")
+        if install.get("outcome") != "ok" and "already" not in str(install.get("message", "")).lower():
+            raise PluginRefused("claude plugin install", "latet@latet")
+        self._claude("plugin", "update", "latet@latet")
+        # 2. The env block: ANTHROPIC_BASE_URL and the bridge settings.
+        _require_selection(prepared)
+        final = merge.claude_merge(_json_text(settings), env).encode("utf-8")
+        edit.sha_after = hashlib.sha256(final).hexdigest()
+        _require_selection(prepared)
+        _save(record)
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        if connection is not None or not settings.is_symlink():
+            # the route and the bridge token (it opens the daemon's engine): the person's alone, whatever mode it had
+            # (Claude Code writes it 0644)
+            write_atomic(settings, final.decode("utf-8"), private=True)
+        else:  # a dotfiles link on this computer: written through, and what it names made private (POSIX)
+            write_agent_file(settings, final)
+            if os.name != "nt":
+                os.chmod(settings, 0o600)
         if binding is not None:
             claude_bridge._publish_binding(binding)
         if connection is not None and platform is not None:
@@ -516,12 +649,14 @@ class ClaudeCode:
         settings = Path(edit.path)
         current = settings.read_bytes() if settings.exists() else None
         untouched = current is not None and hashlib.sha256(current).hexdigest() == edit.sha_after
+        if not untouched:
+            _json_text(settings)  # refused before the plugin is removed: what is Latet's in it cannot be taken out
         if shutil.which("claude"):
             self._claude("plugin", "uninstall", "latet@latet")
             self._claude("plugin", "marketplace", "remove", "latet")
         if untouched:
             if edit.backup:
-                settings.write_bytes(saved if saved is not None else b"")
+                write_agent_file(settings, saved if saved is not None else b"")
                 outcome = "restored"
             else:
                 settings.unlink(missing_ok=True)
@@ -530,15 +665,17 @@ class ClaudeCode:
             previous = record.data.get("previous")
             if previous is None and edit.backup:  # an older install: what it replaced is in its backup
                 previous = _backup_env(Path(edit.backup))
-            text = settings.read_text("utf-8")
-            text = merge.claude_unmerge(text, record.data.get("env", []), previous, record.data.get("written"))
+            found = _json_text(settings)  # read again: the claude CLI writes in it
+            text = merge.claude_unmerge(found, record.data.get("env", []), previous, record.data.get("written"))
             data = json.loads(text)
             data.get("enabledPlugins", {}).pop("latet@latet", None)
             data.get("extraKnownMarketplaces", {}).pop("latet", None)
             for key in ("enabledPlugins", "extraKnownMarketplaces"):
                 if key in data and not data[key]:
                     data.pop(key)
-            settings.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", "utf-8")
+            # One an apply cut short never wrote, or emptied since, holds nothing of Latet's: left as it is.
+            if data != (json.loads(found) if found.strip() else {}):
+                write_agent_file(settings, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
             outcome = "edited since: removed Latet settings only"
         else:
             outcome = "missing"
@@ -554,9 +691,14 @@ class ClaudeCode:
         settings = self.settings_path()
         if _settings is None and not settings.exists():
             return "not applied"
-        data = json.loads(settings.read_text("utf-8")) if _settings is None else _settings
-        env = data.get("env", {})
-        plugin = data.get("enabledPlugins", {}).get("latet@latet")
+        try:
+            data = json.loads(settings.read_text("utf-8")) if _settings is None else _settings
+            env, plugins = data.get("env", {}), data.get("enabledPlugins", {})
+        except (OSError, ValueError, AttributeError):  # a hand edit left a mistake in it
+            return UNREADABLE
+        if not isinstance(env, dict) or not isinstance(plugins, dict):
+            return UNREADABLE
+        plugin = plugins.get("latet@latet")
         port = load_config().port
         record = load_records().get(self.id)
         local = record is not None and (record.data.get("route") or {}).get("kind") == "local"
@@ -632,9 +774,12 @@ class Codex:
             name = Path(edit.path).name
             info = edits.get(name)
             text = texts.get(name, "")
-            texts[name] = (
-                merge.codex_unmerge(text, info["previous"], info["overrides"]) if info else merge.codex_unmerge(text)
-            )
+            with contextlib.suppress(ValueError, TOMLKitError):  # one it cannot read stays: the route says why
+                texts[name] = (
+                    merge.codex_unmerge(text, info["previous"], info["overrides"])
+                    if info
+                    else merge.codex_unmerge(text)
+                )
         return texts
 
     def route(self, config: Config, chatgpt: bool | None = None, register: Registrar | None = None) -> CodexRoute:
@@ -645,6 +790,7 @@ class Codex:
         naming = register or _naming(config, "codex")
         return detect_codex(self.original_texts(), config, chatgpt, naming, address=wrappers.base_url(config))
 
+    @_never_undone_alone
     def apply(self, config: Config | None = None, chatgpt: bool | None = None) -> Record:
         """Codex routed through Latet for good, in the files that write its addresses. On a computer connected to a
         Latet server they hold the address of the identity's space, a secret like the token: private on POSIX, and
@@ -669,47 +815,48 @@ class Codex:
             # would go around Latet. Otherwise this route is dropped: the files are read again once undone.
             if (ahead := self.route(config, chatgpt, register)).problem:
                 raise RouteProblem(ahead.problem)
-            self.revert()
+            self.revert(whole=True)
         route = self.route(config, chatgpt, register)
         if route.problem:
             raise RouteProblem(route.problem)
         by_file = {name: keys for name, keys in route.edits.items() if keys}  # a profile's in its own file
-        files, edits = [], {}
-        for name, overrides in by_file.items():
-            path = home / name
-            previous = merge.codex_previous(path.read_text("utf-8") if path.exists() else "", overrides)
-            change = lambda text, o=overrides: merge.codex_merge(text, o)  # noqa: E731
-            files.append(edit_text(path, change, private=connection is not None))
-            edits[name] = {"overrides": overrides, "previous": previous}
-            if connection is not None:
-                self.said.append(_address_said(path, connection.url))
+        edits: dict[str, dict] = {}
         data = {
             "edits": edits,
             "route": {"summary": route.summary},
             "openai_base_url": route.edits.get("config.toml", {}).get("openai_base_url"),
         }
-        record = Record(self.id, time.time(), files, data)
-        records = load_records()
-        records[self.id] = record
-        save_records(records)
+        record = Record(self.id, time.time(), [], data)
+        for name, overrides in by_file.items():
+            path = home / name
+            previous = merge.codex_previous(path.read_text("utf-8") if path.exists() else "", overrides)
+            edits[name] = {"overrides": overrides, "previous": previous}
+            change = lambda text, o=overrides: merge.codex_merge(text, o)  # noqa: E731
+            edit_text(path, change, private=connection is not None, before=_recording(record))
+            if connection is not None:
+                self.said.append(_address_said(path, connection.url))
+        if not record.files:  # nothing to write: applied all the same
+            _save(record)
         return record
 
-    def revert(self) -> str:
+    def revert(self, *, whole: bool = False) -> str:
+        """``whole``: nothing is undone where one of the files cannot be."""
         records_preflight(write=True)
         records = load_records()
         record = records.get(self.id)
         if record is None:
             return "not applied"
         edits = record.data.get("edits") or {}
-        outcomes = []
-        for edit in record.files:
+
+        def unmerged(text: str, edit: FileEdit) -> str:
             info = edits.get(Path(edit.path).name)
             if info is None:  # an older install: only its openai_base_url
-                outcomes.append(restore(edit, merge.codex_unmerge))
-            else:
-                outcomes.append(
-                    restore(edit, lambda text, i=info: merge.codex_unmerge(text, i["previous"], i["overrides"]))
-                )
+                return merge.codex_unmerge(text)
+            return merge.codex_unmerge(text, info["previous"], info["overrides"])
+
+        if whole:
+            _undone(record, unmerged, "TOML", check=True)
+        outcomes = _undone(record, unmerged, "TOML")
         records.pop(self.id)
         save_records(records)
         return ", ".join(outcomes) or "nothing to undo"
@@ -767,24 +914,61 @@ class OpenCode:
         info.notes.append(Note("opencode-api-keys-only"))
         return info
 
+    def original_text(self) -> str:
+        """The config file as the undo would leave it: Latet's addresses out, what they replaced back."""
+        path = self.config_path()
+        text = path.read_text("utf-8") if path.exists() else ""
+        record = load_records().get(self.id)
+        if record is None:
+            return text
+        return merge.opencode_unmerge(text, record.data.get("previous"), record.data.get("written"))
+
+    def unroutable(self, config: Config) -> str | None:
+        """Why Latet cannot stand in front of OpenCode, or None: a provider's ``baseURL`` that is not Latet's (a
+        gateway), which Latet's own would replace, sending OpenCode's requests to the provider itself; or a config file
+        it cannot read."""
+        server = wrappers.server_base()
+        try:
+            found = merge.opencode_previous(self.original_text())
+        except (OSError, ValueError) as exc:  # a mistake left by a hand edit, say: the parser names only its place
+            why = described(exc) if isinstance(exc, OSError) else str(exc)
+            return f"OpenCode's {self.config_path().name} cannot be read ({why}): fix it, then try again"
+        for provider, url in found.items():
+            if isinstance(url, str) and not is_latet(url, config.port, server):
+                return (
+                    f"provider.{provider}.options.baseURL in OpenCode's {self.config_path().name} sends to "
+                    f"{_host(url)}: Latet sends OpenCode's requests to the provider itself, around that address; "
+                    "remove it to route OpenCode through Latet"
+                )
+        return None
+
+    @_never_undone_alone
     def apply(self, config: Config | None = None) -> Record:
         """OpenCode routed through Latet for good, in its config file. On a computer connected to a Latet server it
         holds the address of the identity's space: private on POSIX, and said in ``said``."""
         records_preflight(write=True)
+        config = config or load_config()
         self.said = []
         path = self.config_path()
         root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
         if (connection := wrappers.connected()) is not None and (link := _linked(path, root)) is not None:
             raise _left_as_it_is("OpenCode", link, "latet opencode")  # nothing written, the undo included
-        records = load_records()
-        if self.id in records:
+        # Asked before the undo, so that a re-apply refused leaves the install whole.
+        if (problem := self.unroutable(config)) is not None:
+            raise RouteProblem(problem)
+        if self.id in load_records():
             self.revert()
+        previous = merge.opencode_previous(path.read_text("utf-8") if path.exists() else "")
         overrides = wrappers.opencode_overrides(config)["provider"]
         urls = {provider: overrides[provider]["options"]["baseURL"] for provider in self.PROVIDERS}
-        edit = edit_text(path, lambda text: merge.opencode_merge(text, urls), private=connection is not None)
-        record = Record(self.id, time.time(), [edit], {"providers": list(self.PROVIDERS)})
-        records[self.id] = record
-        save_records(records)
+        # What it replaced, given back on undo, and its own addresses, to keep one you changed since.
+        data = {"providers": list(self.PROVIDERS), "previous": previous, "written": urls}
+        record = Record(self.id, time.time(), [], data)
+
+        def change(text: str) -> str:
+            return merge.opencode_merge(text, urls)
+
+        edit_text(path, change, private=connection is not None, before=_recording(record))
         if connection is not None:
             self.said.append(_address_said(path, connection.url))
         return record
@@ -796,17 +980,21 @@ class OpenCode:
         if record is None:
             return "not applied"
 
-        outcome = ", ".join(restore(f, merge.opencode_unmerge) for f in record.files)
+        previous, written = record.data.get("previous"), record.data.get("written")
+        outcomes = _undone(record, lambda text, _: merge.opencode_unmerge(text, previous, written), "JSON")
         records.pop(self.id)
         save_records(records)
-        return outcome
+        return ", ".join(outcomes)
 
     def status(self) -> str:
         path = self.config_path()
         if not path.exists():
             return "not applied"
-        data = jsonc.loads(path.read_text("utf-8"))
-        urls = [data.get("provider", {}).get(p, {}).get("options", {}).get("baseURL", "") for p in self.PROVIDERS]
+        try:
+            data = jsonc.loads(path.read_text("utf-8"))
+            urls = [data.get("provider", {}).get(p, {}).get("options", {}).get("baseURL", "") for p in self.PROVIDERS]
+        except (OSError, ValueError, AttributeError):  # a hand edit left a mistake in it
+            return UNREADABLE
         port, server = load_config().port, wrappers.server_base()
         if all(isinstance(u, str) and is_latet(u, port, server) for u in urls):
             return "applied"
@@ -856,5 +1044,33 @@ class GeminiCli:
 
 
 ALL = {"claude": ClaudeCode(), "codex": Codex(), "opencode": OpenCode()}
+
+
+def still_led(agent: ClaudeCode | Codex | OpenCode) -> Path | None:
+    """The first file of ``agent``'s settings that sends it to Latet (an address of Latet's anywhere in it) or turns
+    Latet's plugin on, whoever wrote it. None where there is none, or where it cannot be read."""
+    read = tomllib.loads if isinstance(agent, Codex) else jsonc.loads
+    files = [agent.settings_path() if isinstance(agent, ClaudeCode) else agent.config_path()]
+    if isinstance(agent, Codex):  # its profiles too
+        files = [files[0].parent / name for name in codex_texts(files[0].parent)]
+    server = None
+    with contextlib.suppress(Exception):  # a connection that cannot be read names no address
+        server = wrappers.server_base()
+    port = load_config().port
+
+    def leads(value: Any) -> bool:
+        if isinstance(value, dict):
+            return bool(value.get("latet@latet")) or any(map(leads, value.values()))
+        if isinstance(value, list):
+            return any(map(leads, value))
+        return isinstance(value, str) and is_latet(value, port, server)
+
+    for file in files:
+        with contextlib.suppress(OSError, ValueError):
+            if leads(read(file.read_text("utf-8"))):
+                return file
+    return None
+
+
 # Agents Latet protects when they are started with its command, which it never edits for good.
 WRAPPED = {"gemini": GeminiCli()}

@@ -35,7 +35,9 @@ suoi valori. Tre cose lo sfruttano:
   frammento `"key": value` dentro un altro testo, come una riga di log, in base alla sua chiave.
 
 Un testo di più di 2.000.000 di caratteri non viene letto per le sue strutture; le chiavi che le tue
-regole di campo nominano vi vengono cercate comunque.
+regole di campo nominano vi vengono cercate comunque, e dove conta come dati (la modalità dati
+rigorosa, o un file o un indirizzo che una regola nomina) ognuna delle sue righe è mascherata per
+intero.
 
 ## Colonne segrete
 

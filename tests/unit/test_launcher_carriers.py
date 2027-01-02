@@ -11,8 +11,7 @@ from latet import wrappers
 from latet.cli.main import app
 from latet.config import Config
 
-from .test_gemini_wrapper import gemini_home  # noqa: F401 - fixture
-from .test_wrapper_routes import REAL_RUN, launched  # noqa: F401 - fixture
+from .test_wrapper_routes import REAL_RUN
 
 KEY = "latet_lk_" + "A" * 43
 OLD = "latet_lk_" + "B" * 43
@@ -60,7 +59,7 @@ def _source_headers(table, env):
 
 @pytest.mark.parametrize("agent", ["codex", "copilot"])
 @pytest.mark.parametrize("capacity", [False, True], ids=["owned", "capacity"])
-def test_other_carrier_cli_ack_before_publication(launched, monkeypatch, agent, capacity):  # noqa: F811
+def test_other_carrier_cli_ack_before_publication(launched, monkeypatch, agent, capacity):
     _, _, tmp_path = launched
     monkeypatch.setattr(wrappers, "_codex_policy_paths", lambda: (tmp_path / "absent-policy.toml",))
     monkeypatch.setattr(wrappers, "codex_version", lambda exe="codex": (0, 162, 0))
@@ -172,7 +171,7 @@ def test_other_carrier_cli_ack_before_publication(launched, monkeypatch, agent, 
     ],
     ids=["responses", "anthropic", "websocket"],
 )
-def test_unqualified_copilot_carriers_do_not_open(launched, monkeypatch, selection):  # noqa: F811
+def test_unqualified_copilot_carriers_do_not_open(launched, monkeypatch, selection):
     runs, _, _ = launched
     for name in ("COPILOT_PROVIDER_WIRE_API", "COPILOT_PROVIDER_TRANSPORT", "COPILOT_PROVIDER_BASE_URL"):
         monkeypatch.delenv(name, raising=False)
@@ -297,7 +296,7 @@ def _record_codex_invocation(launch_fixture, monkeypatch, text, version):
     return calls, children[0]
 
 
-def test_codex_carrier_does_not_repurpose_ordinary_environment(launched, monkeypatch):  # noqa: F811
+def test_codex_carrier_does_not_repurpose_ordinary_environment(launched, monkeypatch):
     # First generated pair conflicts with an inactive provider's ordinary map;
     # second conflicts with an actual inherited variable in different case.
     nonce = "C" * 32
@@ -334,7 +333,7 @@ def test_codex_carrier_does_not_repurpose_ordinary_environment(launched, monkeyp
     assert KEY not in private and KEY not in json.dumps(argv)
 
 
-def test_legacy_codex_without_actual_profile_never_opens(launched, monkeypatch):  # noqa: F811
+def test_legacy_codex_without_actual_profile_never_opens(launched, monkeypatch):
     text = _configuration().replace("https://llm.acme.example/v1", f"{BASE}/acme")
     calls, (argv, env, private) = _record_codex_invocation(launched, monkeypatch, text, (0, 110, 0))
     # codex_argv's legacy success returns OPENAI_BASE_URL and no generated
@@ -471,8 +470,8 @@ def _remaining_carrier_invocation(launch_fixture, settings_home, monkeypatch, ag
 @pytest.mark.parametrize("agent", ["opencode", "gemini"])
 @pytest.mark.parametrize("capacity", [False, True], ids=["owned", "capacity"])
 def test_remaining_carriers_cli_ack_before_publication(
-    launched,  # noqa: F811
-    gemini_home,  # noqa: F811
+    launched,
+    gemini_home,
     monkeypatch,
     agent,
     capacity,
@@ -481,7 +480,7 @@ def test_remaining_carriers_cli_ack_before_publication(
 
 
 @pytest.mark.parametrize("blocked", ["policy-opencode", "dynamic-opencode", "policy-gemini"])
-def test_remaining_carrier_unknowns_start_without_new_key(launched, gemini_home, monkeypatch, blocked):  # noqa: F811
+def test_remaining_carrier_unknowns_start_without_new_key(launched, gemini_home, monkeypatch, blocked):
     agent = "gemini" if blocked.endswith("gemini") else "opencode"
     _remaining_carrier_invocation(launched, gemini_home, monkeypatch, agent, blocked=blocked)
 
@@ -518,7 +517,7 @@ def test_remaining_carrier_source_grammar_preserves_ordinary_values():
     assert wrappers.opencode_routed_content(malformed, BASE) == malformed
 
 
-def test_generic_run_stays_keyless_and_scrubs_controlled_containers(launched, monkeypatch):  # noqa: F811
+def test_generic_run_stays_keyless_and_scrubs_controlled_containers(launched, monkeypatch):
     monkeypatch.setenv("GEMINI_CLI_CUSTOM_HEADERS", f"X-Company: kept,{HEADER}:{OLD}")
     monkeypatch.setenv(
         "OPENCODE_CONFIG_CONTENT", '{"provider":{"openai":{"options":{"headers":{"x-latet-launch-key":"old"}}}}}'
@@ -553,7 +552,7 @@ def test_opencode_named_source_inventory_does_not_misread_false_flag(tmp_path, m
     assert tmp_path / ".opencode" in directories
 
 
-def test_gemini_settings_route_escape_stays_keyless(launched, gemini_home, monkeypatch):  # noqa: F811
+def test_gemini_settings_route_escape_stays_keyless(launched, gemini_home, monkeypatch):
     _remaining_carrier_invocation(launched, gemini_home, monkeypatch, "gemini", blocked="escape-gemini")
     # Same selected scope, exact existing canonical-path proof; no URL resolver.
     base = BASE + "/u/own"

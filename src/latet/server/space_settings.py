@@ -67,6 +67,7 @@ import psycopg
 from cryptography.exceptions import InvalidTag
 
 from latet.config import Config
+from latet.logline import PacedBy, since
 from latet.protection import move_to_ask, moves_a_value
 from latet.server.db import DatabaseError
 from latet.server.sealing import Sealer
@@ -195,18 +196,14 @@ class Unopened:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.counts: dict[tuple[str, str], int] = {}
-        self._said: dict[tuple[str, str], float] = {}
-        self._unsaid: dict[tuple[str, str], int] = {}
+        self._said = PacedBy(SAY_EVERY)
 
     def met(self, identity: str, kind: str) -> None:
-        now, which = time.monotonic(), (identity, kind)
+        which = (identity, kind)
         with self._lock:
             self.counts[which] = self.counts.get(which, 0) + 1
-            self._unsaid[which] = self._unsaid.get(which, 0) + 1
-            said = self._said.get(which)
-            if said is not None and now - said < SAY_EVERY:
-                return
-            self._said[which], count, self._unsaid[which] = now, self._unsaid[which], 0
+        if not (count := self._said.due(which)):
+            return
         name, then = _KINDS.get(kind, (kind, "it is not used"))
         log.warning(
             "what the database keeps of %s's %s cannot be read (written or moved there by hand, sealed with another "
@@ -214,7 +211,7 @@ class Unopened:
             identity,
             name,
             then,
-            f"; {count} times since the line before" if count > 1 else "",
+            since(count, semicolon=True),
         )
 
 

@@ -27,12 +27,14 @@ from latet.engine.stored import HOLD_SECONDS, StoredVault
 from latet.gateway import ws
 from latet.gateway.approvals import Decision
 from latet.gateway.capture import Capture
-from latet.gateway.mediate import Mediator, WSResponseRewriter
+from latet.gateway.mediate import Mediator
+from latet.gateway.response_transforms import WSResponseRewriter
 from latet.gateway.routes import RouteTable, Upstream
 
 from ..conftest import ROOT_KEY
-from ..unit.test_request_outcomes import EMAIL, _Client, _until
+from ..unit.test_request_outcomes import EMAIL, _Client
 from ..unit.test_stored_vault import _many, _Store
+from ..waiting import until_async
 from .support import listening
 
 pytestmark = pytest.mark.server  # a server's test: CI's job with the services runs it (test_services_guard)
@@ -145,11 +147,11 @@ async def test_a_turn_holds_until_its_last_event_is_restored_and_then_lets_go(pe
     socket = _Socket(mediator, provider)
     try:
         socket.turn(f"write to {EMAIL}")
-        await _until(lambda: provider.waiting == 1)
+        await until_async(lambda: provider.waiting == 1)
         assert _held(vault) == 1  # held while its answer is awaited
         provider.open(0)
-        await _until(lambda: bool(socket.seen("response.completed")))
-        await _until(lambda: _held(vault) == 0)
+        await until_async(lambda: bool(socket.seen("response.completed")))
+        await until_async(lambda: _held(vault) == 0)
         assert at_end == [1] and not socket.task.done()  # let go after its end was restored, the socket still open
         assert EMAIL in socket.restored()
     finally:
@@ -169,20 +171,20 @@ async def test_a_superseded_turn_whose_hold_expired_lets_go_of_its_own_never_the
     socket = _Socket(mediator, provider)
     try:
         socket.turn(f"write to {EMAIL}")
-        await _until(lambda: provider.waiting == 1)
+        await until_async(lambda: provider.waiting == 1)
         first = vault._sessions[next(iter(vault._sessions))]
         clock[0] += HOLD_SECONDS + 1  # its hold expires
         socket.turn(f"and again to {EMAIL}")
-        await _until(lambda: any(hold is not first for hold in vault._sessions.values()))
+        await until_async(lambda: any(hold is not first for hold in vault._sessions.values()))
         assert _held(vault) == 1  # the newer turn's own hold
         provider.open(0)  # the first turn's end
-        await _until(lambda: len(socket.seen("response.completed")) == 1)
+        await until_async(lambda: len(socket.seen("response.completed")) == 1)
         await asyncio.sleep(0.05)
         assert _held(vault) == 1  # the newer hold kept while its answer is awaited
-        await _until(lambda: provider.waiting == 2)
+        await until_async(lambda: provider.waiting == 2)
         provider.open(1)
-        await _until(lambda: len(socket.seen("response.completed")) == 2)
-        await _until(lambda: _held(vault) == 0)
+        await until_async(lambda: len(socket.seen("response.completed")) == 2)
+        await until_async(lambda: _held(vault) == 0)
         assert EMAIL in socket.restored()
     finally:
         await socket.end()
@@ -203,8 +205,8 @@ async def test_a_blocked_turn_lets_go_of_its_hold_as_its_refusal_is_answered(per
     socket = _Socket(mediator, provider)
     try:
         socket.turn(f"write to {EMAIL}")
-        await _until(lambda: bool(socket.seen("error")))
-        await _until(lambda: _held(vault) == 0, 2)
+        await until_async(lambda: bool(socket.seen("error")))
+        await until_async(lambda: _held(vault) == 0, seconds=2)
         assert not socket.task.done() and provider.got == []  # refused: the socket open, nothing sent
     finally:
         await socket.end()
@@ -250,7 +252,7 @@ async def test_a_turn_cut_short_mid_answer_lets_go_as_the_socket_ends(person, ho
     socket = _Socket(mediator, provider)
     try:
         socket.turn(f"write to {EMAIL}")
-        await _until(lambda: provider.waiting == 1)
+        await until_async(lambda: provider.waiting == 1)
         assert _held(vault) == 1
         if how == "its space closes":
             socket.task.cancel()
@@ -269,14 +271,14 @@ async def test_a_failed_answer_lets_go_at_its_end_and_an_error_mid_answer_does_n
     socket = _Socket(mediator, provider)
     try:
         socket.turn(f"write to {EMAIL}")
-        await _until(lambda: provider.waiting == 1)
+        await until_async(lambda: provider.waiting == 1)
         provider.open(0)
-        await _until(lambda: bool(socket.seen("error")))
+        await until_async(lambda: bool(socket.seen("error")))
         await asyncio.sleep(0.05)
         assert _held(vault) == 1  # an error mid-answer: still held
         provider.open(1)
-        await _until(lambda: bool(socket.seen("response.failed")))
-        await _until(lambda: _held(vault) == 0)
+        await until_async(lambda: bool(socket.seen("response.failed")))
+        await until_async(lambda: _held(vault) == 0)
     finally:
         await socket.end()
         provider.close()
@@ -292,21 +294,21 @@ async def test_a_later_turn_restores_from_the_durable_store_what_left_memory_aft
     socket = _Socket(mediator, provider)
     try:
         socket.turn(f"write to {EMAIL}")
-        await _until(lambda: provider.waiting == 1)
+        await until_async(lambda: provider.waiting == 1)
         provider.open(0)
-        await _until(lambda: _held(vault) == 0)
+        await until_async(lambda: _held(vault) == 0)
         entity = vault.by_original(EMAIL)
         assert entity is not None
         _many(vault, 500)
         if not person:
             assert vault.in_memory(entity.id) is None  # out of memory once released
         socket.turn("and once more, please")
-        await _until(lambda: provider.waiting == 2)
+        await until_async(lambda: provider.waiting == 2)
         provider.open(1)
-        await _until(lambda: len(socket.seen("response.completed")) == 2)
+        await until_async(lambda: len(socket.seen("response.completed")) == 2)
         deltas = [event["delta"] for event in socket.seen("response.output_text.delta")]
         assert len(deltas) == 2 and EMAIL in deltas[1]  # the earlier fake, restored in the later answer
-        await _until(lambda: _held(vault) == 0)
+        await until_async(lambda: _held(vault) == 0)
     finally:
         await socket.end()
         provider.close()
@@ -349,10 +351,10 @@ async def test_instances_turns_release_after_restore_and_reload_evicted_values(i
             socket = _Socket(mediator, provider)
             try:
                 socket.turn(f"write to {EMAIL}")
-                await _until(lambda: provider.waiting == 1)
+                await until_async(lambda: provider.waiting == 1)
                 assert _held(vault) == 1 and releases == []
                 provider.open(0)
-                await _until(lambda: len(socket.seen("response.completed")) == 1 and _held(vault) == 0)
+                await until_async(lambda: len(socket.seen("response.completed")) == 1 and _held(vault) == 0)
                 entity = await asyncio.to_thread(vault.by_original, EMAIL)
                 assert entity is not None
                 assert len(releases) == 1 and at_end == [1] and EMAIL in socket.restored()
@@ -369,10 +371,10 @@ async def test_instances_turns_release_after_restore_and_reload_evicted_values(i
 
                 patch.setattr(runtime.store, "_read", reading)
                 socket.turn("once more, please")
-                await _until(lambda: provider.waiting == 2)
+                await until_async(lambda: provider.waiting == 2)
                 assert _held(vault) == 1 and len(releases) == 1
                 provider.open(1)
-                await _until(lambda: len(socket.seen("response.completed")) == 2 and _held(vault) == 0)
+                await until_async(lambda: len(socket.seen("response.completed")) == 2 and _held(vault) == 0)
                 assert [event["delta"] for event in socket.seen("response.output_text.delta")] == [
                     f"write to {EMAIL}",
                     f"write to {EMAIL}",
@@ -404,7 +406,7 @@ async def test_repeated_terminal_errors_keep_one_connection_owner_and_release_ea
     try:
         for n in range(12):
             socket.turn(f"write to {EMAIL}" if n == 0 else "retry please")
-            await _until(lambda n=n: len(socket.seen("error")) == n + 1)
+            await until_async(lambda n=n: len(socket.seen("error")) == n + 1)
             assert _held(vault) == 1  # independent of retry count, still protects a possible continuation
             assert len(releases) == n  # successful replacement owns before old generation releases
             assert [event["delta"] for event in socket.seen("response.output_text.delta")] == [f"write to {EMAIL}"] * (
@@ -434,19 +436,19 @@ async def test_supersede_preserves_late_old_and_new_restoration_under_one_curren
     monkeypatch.setattr(mediator, "left", sent)
     try:
         socket.turn(f"write to {EMAIL}")
-        await _until(lambda: provider.waiting == 1)
+        await until_async(lambda: provider.waiting == 1)
         fake_text = json.loads(provider.got[0])["input"]
         late["response"]["output"] = [{"type": "message", "content": [{"type": "output_text", "text": fake_text}]}]
         socket.turn("please continue")
-        await _until(lambda: len(left) == 2)
+        await until_async(lambda: len(left) == 2)
         assert _held(vault) == 1  # replacement covers the conversation before superseded owner releases
         provider.open(0)
-        await _until(lambda: len(socket.seen("response.completed")) == 1 and provider.waiting == 2)
+        await until_async(lambda: len(socket.seen("response.completed")) == 1 and provider.waiting == 2)
         first = socket.seen("response.completed")[0]
         assert first["response"]["output"][0]["content"][0]["text"] == f"write to {EMAIL}"
         assert _held(vault) == 1  # old completion cannot release the newer generation
         provider.open(1)
-        await _until(lambda: len(socket.seen("response.completed")) == 2 and _held(vault) == 0)
+        await until_async(lambda: len(socket.seen("response.completed")) == 2 and _held(vault) == 0)
         assert [event["delta"] for event in socket.seen("response.output_text.delta")] == [f"write to {EMAIL}"] * 2
     finally:
         await socket.end()
@@ -470,14 +472,14 @@ async def test_a_completion_during_send_releases_pending_without_publishing_an_o
 
     async def completed_before_return(*args: Any) -> Any:
         result = await send(*args)
-        await _until(lambda: bool(socket.seen("response.completed")))
+        await until_async(lambda: bool(socket.seen("response.completed")))
         return result
 
     monkeypatch.setattr(mediator.engine, "release", released)
     monkeypatch.setattr(ws.request_transport, "send_frame", completed_before_return)
     try:
         socket.turn(f"write to {EMAIL}")
-        await _until(lambda: bool(socket.seen("response.completed")) and _held(vault) == 0)
+        await until_async(lambda: bool(socket.seen("response.completed")) and _held(vault) == 0)
         assert EMAIL in socket.restored() and len(releases) == 1
     finally:
         await socket.end()
@@ -506,16 +508,16 @@ async def test_a_refused_replacement_releases_an_old_owner_completed_during_its_
         if attempted == 1:
             return await send(*args)
         provider.open(0)
-        await _until(lambda: bool(socket.seen("response.completed")))
+        await until_async(lambda: bool(socket.seen("response.completed")))
         return ws.SendRefusal("client")
 
     monkeypatch.setattr(mediator.engine, "release", released)
     monkeypatch.setattr(ws.request_transport, "send_frame", refused_after_old_end)
     try:
         socket.turn(f"write to {EMAIL}")
-        await _until(lambda: provider.waiting == 1)
+        await until_async(lambda: provider.waiting == 1)
         socket.turn("replacement")
-        await _until(lambda: bool(socket.seen("error")))
+        await until_async(lambda: bool(socket.seen("error")))
         assert _held(vault) == 0 and len(releases) == 2
         assert EMAIL in socket.restored() and len(provider.got) == 1 and not socket.task.done()
     finally:

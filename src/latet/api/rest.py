@@ -2,7 +2,7 @@
 
 Access: ``latet dashboard`` asks the daemon (with the local token) for a one-time code and opens
 ``/_latet/ui/login?code=...``, which sets an HttpOnly, SameSite=Strict session cookie. Every API
-call needs that cookie; calls that change something also need the ``X-Latet-UI: 1`` header, which
+call needs that cookie; every call but a GET also needs the ``X-Latet-UI: 1`` header, which
 a page from another origin cannot send without a CORS preflight that is never answered.
 """
 
@@ -22,7 +22,7 @@ import time
 import unicodedata
 import weakref
 from collections import Counter, defaultdict
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -30,7 +30,7 @@ from statistics import quantiles
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeGuard, cast
 
 from pydantic import ValidationError
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import BaseRoute, Route
 from starlette.types import Receive, Scope, Send
@@ -62,6 +62,7 @@ from latet.engine.response_guard import latet_key
 from latet.engine.stored import UNREAD, StoredVault, VaultUnread
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, MaskingError, Vault
+from latet.engine.wellformed import well_formed
 from latet.floor import BelowFloor, FloorUnavailable, company_decides, unavailable
 from latet.gateway.approvals import NOT_YOURS, Change, MaskError, NotYours, Waits
 from latet.gateway.approved_parts import ISSUED_BY, ApprovalsFull, ApprovedPart, NotRenewable, approval_state
@@ -82,8 +83,9 @@ from latet.gateway.profile_ids import profile_label
 from latet.gateway.recorder import original_range, reconstruct, replacement_dicts, restored_source
 from latet.gateway.request_audit import MAX_SNAPSHOT_BYTES, RequestAudit, SnapshotWork
 from latet.gateway.stopping import app_stopping
-from latet.http_inputs import bounded_body, same_etag
-from latet.logline import Paced, described
+from latet.http_inputs import bounded_body, json_object, same_etag
+from latet.http_inputs import error as _error
+from latet.logline import Paced, described, since
 from latet.projects import (
     IN_CLEAR_REASON,
     PROJECT_FILE,
@@ -163,6 +165,8 @@ _FORGET_UNDONE = "the key's vault could not be changed now, and nothing was forg
 _FORGET_REFUSED = "this API key's space cannot forget a value now, and nothing was forgotten"
 # The longest search of an API key's vault the Vault page sends (its words are looked up in PostgreSQL).
 SEARCH_LONGEST = 200
+# The largest body of a search of the vault: room for the longest value one looks for, such as a private key.
+SEARCH_BYTES = 65_536
 # Media types the dashboard's files need that Python's guess may not know (Windows knows no .woff2).
 _UI_MEDIA = {".woff2": "font/woff2", ".woff": "font/woff"}
 COOKIE = "latet_session"
@@ -189,7 +193,7 @@ _SECURITY_HEADERS = {
     "x-frame-options": "DENY",
     "referrer-policy": "no-referrer",
 }
-# An image of a batch waiting in the Live Reviewer, opened by itself: nothing in it runs, nothing is loaded by it.
+# An image a request carried, opened by itself: nothing in it runs, nothing is loaded by it.
 _SANDBOXED = "default-src 'none'; sandbox"
 _NOT_BUILT = """<!doctype html><meta charset="utf-8"><title>Latet</title>
 <body style="font-family:system-ui;margin:3rem;max-width:40rem">
@@ -352,7 +356,7 @@ def ui_file(web: Path, rel: str) -> Response:
 class _SseResponse(StreamingResponse):
     """Close the event iterator even when a send fails before it starts, and release its subscription once."""
 
-    def __init__(self, events: AsyncGenerator[bytes, None], done: Callable[[], None]) -> None:
+    def __init__(self, events: AsyncGenerator[bytes, None], done: Callable[[], object]) -> None:
         self.events, self.done = events, done
         super().__init__(
             events, media_type="text/event-stream", headers={"cache-control": "no-store", "x-accel-buffering": "no"}
@@ -388,7 +392,7 @@ async def _next_event(queue: asyncio.Queue[Any], stopping: asyncio.Event | None)
     return _STOPPING if stopping is not None and stopping.is_set() else _QUIET
 
 
-def _sse(queue: asyncio.Queue[Any], done: Callable[[], None], stopping: asyncio.Event | None) -> StreamingResponse:
+def _sse(queue: asyncio.Queue[Any], done: Callable[[], object], stopping: asyncio.Event | None) -> StreamingResponse:
     """Server-sent events from ``queue``: an exchange summary, or an ``(event, payload)`` pair. They end, as an answer
     ends, when the app is stopping (``stopping``): a stop does not wait for a dashboard, which connects again later."""
     closed = False
@@ -601,10 +605,6 @@ async def _within(request: Request, limit: int) -> bytearray | None:
     """The request's body, ``limit`` bytes at most, read into one buffer and no further: None past it (a
     ``content-length`` over it says so before anything is read)."""
     return await bounded_body(request, limit)
-
-
-def _error(message: str, status: int) -> JSONResponse:
-    return JSONResponse({"error": message}, status_code=status)
 
 
 def _acting(request: Request) -> str | None:
@@ -825,18 +825,22 @@ def approved_view(
     }
 
 
+def _image(raw: bytes, cache: str) -> Response:
+    """An image a request carried, served on the dashboard's origin as what its bytes decode as (``media_of``), never
+    as its request declared it, and as bytes to save when they are no image Latet reads (an SVG is a page), under a
+    policy that lets nothing in it run."""
+    headers = {"cache-control": cache, "x-content-type-options": "nosniff", "content-security-policy": _SANDBOXED}
+    return Response(raw, media_type=media_of(raw) or "application/octet-stream", headers=headers)
+
+
 async def image_response(found: tuple[str, str] | None, run: Callable[..., Awaitable[Any]]) -> Response:
     """An image of a batch waiting in the Live Reviewer, as its queue gives it (base64 and its media type), decoded in
-    ``run``'s threads (a batch's images weigh 16 MiB, which would hold the event loop); 404 when there is none. Served
-    as what its bytes decode as (``media_of``), never as its request declared it, and as bytes to save when they are no
-    image Latet reads (an SVG is a page), under a policy that lets nothing in it run: a decider of the company opens
-    another person's images on the dashboard's origin (the final security review's dashboard N1)."""
+    ``run``'s threads (a batch's images weigh 16 MiB, which would hold the event loop); 404 when there is none. A
+    decider of the company opens another person's images here."""
     if found is None:
         return _error("not found", 404)
     data, _declared = found
-    raw = await run(base64.b64decode, data)
-    headers = {"cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": _SANDBOXED}
-    return Response(raw, media_type=media_of(raw) or "application/octet-stream", headers=headers)
+    return _image(await run(base64.b64decode, data), "no-store")
 
 
 def _refused_items(exc: SharedItemsError) -> JSONResponse:
@@ -876,11 +880,7 @@ def _percentiles(values: list[float]) -> dict[str, float | None]:
 def _parsed(body: bytes | bytearray) -> dict[str, Any] | None:
     """``body`` as a JSON object (an empty one: ``{}``); None for anything else: not JSON, nested deeper than Python
     reads, not an object."""
-    try:
-        data = json.loads(body or b"{}")
-    except (ValueError, RecursionError):
-        return None
-    return data if isinstance(data, dict) else None
+    return json_object(body, empty_is_object=True)
 
 
 def _stats_of(parts: Iterable[Iterable[dict[str, Any]]], most: int | None = None) -> dict[str, Any]:
@@ -1244,6 +1244,7 @@ class Dashboard:
             Route(f"{API}/sessions", guarded(self.sessions), methods=["GET"]),
             Route(f"{API}/reviews", guarded(self.reviews), methods=["GET"]),
             Route(f"{API}/vault", guarded(self.vault), methods=["GET"]),
+            Route(f"{API}/vault/search", guarded(self.search_vault), methods=["POST"]),
             Route(f"{API}/vault/{{id}}/reveal", guarded(self.reveal), methods=["POST"]),
             Route(f"{API}/vault/{{id}}", guarded(self.forget), methods=["DELETE"]),
             Route(f"{API}/config", guarded(self.get_config), methods=["GET"]),
@@ -1331,6 +1332,8 @@ class Dashboard:
                 return _error("missing X-Latet-UI header", 403)
             try:
                 response = await handler(request)
+            except ClientDisconnect:  # gone while its body was read, as a search typed over: nothing to say
+                return Response(status_code=400)
             except Exception as exc:
                 # By its handler's name, its type and its frames (where it failed), never its words: they can quote
                 # what was sent (a setting refused quotes its value), and the path can hold a project's id, a hash of
@@ -1485,14 +1488,16 @@ class Dashboard:
         return await self._decide_change(change_id, request)
 
     async def changes(self, request: Request) -> Response:
-        return JSONResponse({"changes": self.rt.mediator.approvals.pending_changes()})
+        return JSONResponse({"changes": await self._in_pool(self.rt.mediator.approvals.pending_changes)})
 
     async def decide_change(self, request: Request) -> Response:
         """``{action: "approve" | "reject"}`` for a change to your settings that lowers protection."""
         return await self._decide_change(request.path_params["id"], request)
 
     async def _decide_change(self, change_id: str, request: Request) -> Response:
-        action = (await self._json(request) or {}).get("action")
+        if isinstance(data := await self._object(request), Response):
+            return data
+        action = data.get("action")
         if action not in ("approve", "reject"):
             return _error("action is approve or reject", 400)
         # In an API key's space, the person working there: who undid it, in how it ended alone (never to approve).
@@ -1601,8 +1606,10 @@ class Dashboard:
             return _error(_NO_CARD, 404)
         if (unread := await self._parts_fresh()) is not None:
             return unread
+        if isinstance(data := await self._object(request), Response):
+            return data
         try:
-            chosen = chosen_parts(await self._json(request) or {})
+            chosen = chosen_parts(data)
         except AnyTextChosen:
             return _coded(ANY_TEXT_WORDS, 400, "any-text")
         if chosen is None:
@@ -1762,7 +1769,9 @@ class Dashboard:
             return await self._computer_destinations(request)
         if (refused := self._sandboxed("a destination (its only model is the pretend one)")) is not None:
             return refused
-        items = (await self._json(request) or {}).get("destinations")
+        if isinstance(data := await self._object(request), Response):
+            return data
+        items = data.get("destinations")
         shape = DESTINATIONS_SHAPE
         if not isinstance(items, list) or not 0 < len(items) <= 20:
             return _error(shape, 400)
@@ -1810,7 +1819,7 @@ class Dashboard:
                 log.warning(
                     "server dashboard work did not finish (%s)%s",
                     described(exc),
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
         return JSONResponse({"error": _UNANSWERED}, status_code=503, headers={"retry-after": "1"})
 
@@ -1932,7 +1941,9 @@ class Dashboard:
             return refused
         if not self._local_token(request):
             return _error("unauthorized", 401)
-        values = (await self._json(request) or {}).get("values")
+        if isinstance(data := await self._object(request), Response):
+            return data
+        values = data.get("values")
         if not isinstance(values, list) or not all(isinstance(v, str) for v in values) or len(values) > 1000:
             return _error("values: a list of strings", 400)
         vault = self.rt.built.vault
@@ -2137,11 +2148,8 @@ class Dashboard:
         found = await self._in_pool(store.image, request.path_params["id"]) if store is not None else None
         if found is None:
             return _error("not found", 404)
-        media, data = found
-        headers = {"cache-control": "private, max-age=86400, immutable", "x-content-type-options": "nosniff"}
-        return Response(
-            data, media_type=media if media.startswith("image/") else "application/octet-stream", headers=headers
-        )
+        _declared, data = found
+        return _image(data, "private, max-age=86400, immutable")
 
     # --- strict data mode, guided -------------------------------------------------------------------
 
@@ -2275,19 +2283,34 @@ class Dashboard:
         return JSONResponse({"items": await self._in_pool(store.sessions, limit)})
 
     async def vault(self, request: Request) -> Response:
-        q = request.query_params.get("q", "").strip().lower()
-        etype = request.query_params.get("type", "").strip().upper()
-        eclass = request.query_params.get("class", "").strip().upper()
+        return await self._vault_found(request.query_params)
+
+    async def search_vault(self, request: Request) -> Response:
+        """``vault``, a read all the same, its fields in a JSON body: what is searched can be a real value, and a proxy
+        in front of a server logs the addresses it is asked for. The dashboard asks for every page so."""
+        data = await self._object(request, SEARCH_BYTES)
+        if isinstance(data, Response):
+            return data
+        words = ("q", "type", "class")
+        if not all(isinstance(data.get(name, ""), str) for name in words):
+            return _error("q, type and class are text", 400)
+        fields = (*words, "page", "per_page")
+        return await self._vault_found({name: well_formed(str(data[name])) for name in fields if name in data})
+
+    async def _vault_found(self, asked: Mapping[str, str]) -> Response:
+        q = asked.get("q", "").strip().lower()
+        etype = asked.get("type", "").strip().upper()
+        eclass = asked.get("class", "").strip().upper()
         try:
-            page = max(1, int(request.query_params.get("page", "1")))
-            per_page = max(10, min(200, int(request.query_params.get("per_page", "50"))))
+            page = max(1, int(asked.get("page", "1")))
+            per_page = max(10, min(200, int(asked.get("per_page", "50"))))
         except ValueError:
             return _error("invalid page", 400)
         vault = self.rt.built.vault
         if isinstance(vault, StoredVault) and self._key_space():
             # An API key's (Latet Enterprise: its space): its store pages it, its search never reading the whole vault
             # (a person's, held whole or by parts since 0.11, is paged by its store's own search: ``_vault_page``).
-            searched = request.query_params.get("q", "").strip()
+            searched = asked.get("q", "").strip()
             if len(searched) > SEARCH_LONGEST:
                 return _error(f"a search of the vault is {SEARCH_LONGEST} characters at most", 400)
             try:
@@ -2436,9 +2459,11 @@ class Dashboard:
         # In a thread, as its twins: the runtime's lock is held for seconds by a save or a catch-up of the vault, and on
         # a server the forgetting is a transaction of PostgreSQL; the event loop serves every identity meanwhile.
         def forgotten() -> Response:
-            if self.rt.forget(request.path_params["id"]) is None:
+            gone = self.rt.forget(request.path_params["id"])
+            if gone is None:
                 return _error("not found", 404)
-            return JSONResponse({"ok": True})
+            # ``copies``: a copy `latet upgrade` took may still hold it. Said without the value.
+            return JSONResponse({"ok": True} if gone.copies is None else {"ok": True, "copies": gone.copies})
 
         if self.rt.gateway.work is not None:
             return await self._saved(forgotten)
@@ -2583,8 +2608,8 @@ class Dashboard:
         active = any(d.id == "ner" for d in self.rt.built.masker.detectors)
         return {"runtime": ner.runtime_available(), "model": ner.is_installed(self.rt.data), "active": active}
 
-    async def _json(self, request: Request) -> dict[str, Any] | None:
-        """The request's body as a JSON object; None for none that is one, or past ``_MAX_BODY``. Read into one buffer
+    async def _json(self, request: Request, limit: int = _MAX_BODY) -> dict[str, Any] | None:
+        """The request's body as a JSON object; None for none that is one, or past ``limit`` bytes. Read into one buffer
         (no copy of what was read at each part), and parsed in a worker thread past ``PARSED_ON_LOOP`` bytes: every
         handler's, the settings' and the rules' included."""
 
@@ -2598,7 +2623,7 @@ class Dashboard:
                 turn = self._turn("body")
                 await turn.acquire()
         try:
-            body = await _within(request, _MAX_BODY)
+            body = await _within(request, limit)
             if body is None:
                 return None
             if len(body) > PARSED_ON_LOOP:
@@ -2608,6 +2633,12 @@ class Dashboard:
         finally:
             if turn is not None:
                 turn.release()
+
+    async def _object(self, request: Request, limit: int = _MAX_BODY) -> dict[str, Any] | Response:
+        """The request's body as a JSON object (``{}`` when it is empty), or a 400 to answer when it is anything else
+        or past ``limit`` bytes: a field missing from a body that was not read never stands for "all" or a default."""
+        data = await self._json(request, limit)
+        return _error("invalid body", 400) if data is None else data
 
     async def rules_export(self, request: Request) -> Response:
         """Your rules as a file, for a colleague; ``?project=``: your own settings for that project."""
@@ -2780,7 +2811,7 @@ class Dashboard:
                 "the settings of %s could not be kept (%s)%s",
                 self.rt.identity.id if self.rt.identity is not None else "an identity",
                 described(exc),
-                f" ({count} times since the line before)" if count > 1 else "",
+                since(count),
             )
         unkept = _refused_save(UNKEPT_SETTINGS, 503, "settings_unavailable")
         unkept.headers["retry-after"] = "1"  # nothing was kept: the same save may be made again
@@ -2815,9 +2846,8 @@ class Dashboard:
         return etag
 
     async def put_config(self, request: Request) -> Response:
-        data = await self._json(request)
-        if data is None:
-            return _error("invalid body", 400)
+        if isinstance(data := await self._object(request), Response):
+            return data
         if isinstance(etag := self._etag(data), Response):
             return etag
         editable = ("profile", "pii", "id_regions", "phone_regions", "include_private_ips", "terms", "allow_values")
@@ -2896,8 +2926,9 @@ class Dashboard:
         return refused[0] if refused else answer
 
     async def allow(self, request: Request) -> Response:
-        data = await self._json(request)
-        value = (data or {}).get("value")
+        if isinstance(data := await self._object(request), Response):
+            return data
+        value = data.get("value")
         if not isinstance(value, str) or not value.strip():
             return _error("value required", 400)
 
@@ -2910,7 +2941,8 @@ class Dashboard:
         return await self._apply(allowed, acting=request.scope.get(ACTING))
 
     async def terms(self, request: Request) -> Response:
-        data = await self._json(request) or {}
+        if isinstance(data := await self._object(request), Response):
+            return data
         value, etype = data.get("value"), data.get("type") or "CUSTOM"
         if not isinstance(value, str) or not value.strip() or not isinstance(etype, str):
             return _error("value required", 400)
@@ -2946,7 +2978,8 @@ class Dashboard:
         return cached[1]
 
     async def playground(self, request: Request) -> Response:
-        data = await self._json(request) or {}
+        if isinstance(data := await self._object(request), Response):
+            return data
         text = data.get("text")
         if not isinstance(text, str):
             return _error("text required", 400)
@@ -3069,7 +3102,9 @@ class Dashboard:
 
     async def add_project(self, request: Request) -> Response:
         """A project by its folder, before any session there (to give it settings first)."""
-        path = (await self._json(request) or {}).get("path")
+        if isinstance(data := await self._object(request), Response):
+            return data
+        path = data.get("path")
         if not isinstance(path, str) or not path.strip() or len(path) > 4096:
             return _error("path required", 400)
         if self.rt.projects is None:
@@ -3083,9 +3118,8 @@ class Dashboard:
         project = await self._in_pool(self._find_project, request.path_params["id"])
         if project is None:
             return _error("not found", 404)
-        data = await self._json(request)
-        if data is None:
-            return _error("invalid body", 400)
+        if isinstance(data := await self._object(request), Response):
+            return data
         if isinstance(etag := self._etag(data), Response):
             return etag
         data = {key: value for key, value in data.items() if key != "etag"}
@@ -3145,7 +3179,8 @@ class Dashboard:
             return _error("the container does not write in your projects", 403)
         if not await asyncio.to_thread(Path(project.root).is_dir):
             return _error("the project folder is not on this machine", 400)
-        data = await self._json(request) or {}
+        if isinstance(data := await self._object(request), Response):
+            return data
         settings, tag = data.get("settings"), data.get("tag", "")
         if not isinstance(settings, dict):
             return _error("settings required", 400)
@@ -3228,7 +3263,8 @@ class Dashboard:
     async def test_recognizer(self, request: Request) -> Response:
         """The recognizer editor's Try it: what `latet rules test` reports, and what it finds in a
         text typed there (nothing is kept)."""
-        data = await self._json(request) or {}
+        if isinstance(data := await self._object(request), Response):
+            return data
         entry, text = data.get("recognizer"), data.get("text")
         if not isinstance(entry, dict):
             return _error("recognizer required", 400)
@@ -3296,7 +3332,8 @@ class Dashboard:
         if shared is not None and not shared.llm_review.enabled:
             # Its server would be the default one, on the server's own port: nothing of what answers there is shown.
             return _error("the local reviewer is off: its administrator sets it up for everyone on this server", 409)
-        data = await self._json(request) or {}
+        if isinstance(data := await self._object(request), Response):
+            return data
         text = data.get("text") or SAMPLE
         if not isinstance(text, str) or len(text) > _MAX_PLAYGROUND:
             return _error("text too long", 413)
@@ -3344,7 +3381,8 @@ class Dashboard:
             return JSONResponse({"source": "server", "variable": None, "stored": None})
         stored = None
         if request.method == "PUT":
-            data = await self._json(request) or {}
+            if isinstance(data := await self._object(request), Response):
+                return data
             key = data.get("key")
             if (
                 not isinstance(key, str)
@@ -3372,7 +3410,8 @@ class Dashboard:
         theirs = "the local reviewer's certificate, which its administrator sets for everyone"
         if (refused := self._sandboxed("the local reviewer's server") or self._on_server(theirs)) is not None:
             return refused
-        data = await self._json(request) or {}
+        if isinstance(data := await self._object(request), Response):
+            return data
         url = data.get("url")
         if not isinstance(url, str) or not url.startswith("https://"):
             return _error("an https:// address is required", 400)
@@ -3399,7 +3438,8 @@ class Dashboard:
 
         if (refused := self._sandboxed("the local reviewer")) is not None:
             return refused
-        data = await self._json(request) or {}
+        if isinstance(data := await self._object(request), Response):
+            return data
         description = data.get("description")
         if not isinstance(description, str) or not description.strip():
             return _error("description required", 400)
@@ -3675,7 +3715,7 @@ class Dashboard:
 
     async def approvals(self, request: Request) -> Response:
         queue = self.rt.mediator.approvals
-        return JSONResponse({"batches": await queue.pending(), "viewers": queue.viewers})
+        return JSONResponse({"batches": await queue.pending(), "viewers": await self._in_pool(queue.backend.viewers)})
 
     async def approvals_stream(self, request: Request) -> Response:
         """The queue, live: a ``snapshot`` first, then ``pending``, ``settled`` and ``viewers`` events. It
@@ -3687,7 +3727,8 @@ class Dashboard:
     async def decide(self, request: Request) -> Response:
         """``{action: "approve" | "reject", masks?: [{item, start, end, category}], images?: [{item,
         rects?: [[x0, y0, x1, y1]], withhold?}]}`` for one batch."""
-        data = await self._json(request) or {}
+        if isinstance(data := await self._object(request), Response):
+            return data
         action, masks, images = data.get("action"), data.get("masks") or [], data.get("images") or []
         if action not in ("approve", "reject") or not isinstance(masks, list) or not isinstance(images, list):
             return _error("action is approve or reject; masks and images lists", 400)
@@ -3719,10 +3760,15 @@ class Dashboard:
         return await image_response(found, self._in_pool)
 
     async def approve_all(self, request: Request) -> Response:
-        """``{project?}``: every batch waiting, or only those of one project (null: of no project)."""
-        data = await self._json(request) or {}
-        project = data.get("project")
+        """``{project?, ids?}``: every batch waiting, or only those of one project (null: of no project), or only those
+        of ``ids`` (what the page showed) that still wait. One of ``ids`` that is not waiting for the caller is ignored
+        and not said: the answer counts those approved alone."""
+        if isinstance(data := await self._object(request), Response):
+            return data
+        project, ids = data.get("project"), data.get("ids")
         if "project" in data and project is not None and not isinstance(project, str):
             return _error("project is a project id or null", 400)
+        if "ids" in data and not (isinstance(ids, list) and all(isinstance(batch_id, str) for batch_id in ids)):
+            return _error("ids is a list of the ids of texts waiting", 400)
         queue = self.rt.mediator.approvals
-        return JSONResponse({"approved": await queue.approve_all(project, every="project" not in data)})
+        return JSONResponse({"approved": await queue.approve_all(project, every="project" not in data, ids=ids)})

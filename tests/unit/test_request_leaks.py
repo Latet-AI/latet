@@ -39,10 +39,14 @@ from latet.gateway.approvals import Decision
 from latet.gateway.capture import Capture
 from latet.gateway.forward import Forwarder
 from latet.gateway.mediate import Mediator
+from latet.gateway.recorder import Recorder
 from latet.gateway.request_transport import SendRefusal
 from latet.gateway.routes import RouteTable, Upstream
+from latet.storage.exchanges import ExchangeStore
 
+from ..conftest import ROOT_KEY
 from .test_request_outcomes import CHAT, EMAIL, HEADERS, OPENAI, _chat, _mediator
+from .test_request_transport import _Recorder
 
 SSE = b'data: {"choices":[{"index":0,"delta":{"content":"noted"}}]}\n\ndata: [DONE]\n\n'
 
@@ -112,9 +116,9 @@ class _Provider:
         return httpx.Response(self.status, headers=headers, stream=self.answers[-1])
 
 
-def _forwarder(mediator: Mediator, provider: _Provider) -> Forwarder:
+def _forwarder(mediator: Mediator, provider: _Provider, recorder: _Recorder | None = None) -> Forwarder:
     client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
-    return Forwarder(RouteTable([OPENAI]), Capture(None), client, mediator)
+    return Forwarder(RouteTable([OPENAI]), Capture(None), client, mediator, cast(Any, recorder))
 
 
 def _request(body: bytes) -> Request:
@@ -205,6 +209,73 @@ async def test_a_restored_stream_whose_headers_cannot_be_written_releases_its_ho
     await forwarder.client.aclose()
 
 
+@pytest.mark.parametrize("step", ["response_transform", "written"])
+@pytest.mark.parametrize("streams", [True, False], ids=["streamed", "whole"])
+async def test_an_answer_whose_restoring_cannot_be_set_up_is_closed_and_its_hold_released(monkeypatch, step, streams):
+    """An error raised as the answer's restoring (``Mediator.response_transform``) or the reading of what the model
+    writes (``Mediator.written``) is set up, before anything of the answer is handed on: the error goes on, the
+    provider's answer closed and the hold released with garbage collection off, the renewer ended; sent once."""
+    mediator = _mediator()
+    seam = _Seam(mediator, monkeypatch)
+    provider = _Provider()
+    forwarder = _forwarder(mediator, provider)
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError(f"{step} broke")
+
+    monkeypatch.setattr(mediator, step, broken)
+    gc.disable()
+    try:
+        with pytest.raises(RuntimeError, match=f"{step} broke"):
+            await forwarder.handle(_request(_stream_body() if streams else _chat(f"write to {EMAIL}")))
+        assert len(seam.holds) == 1 and seam.releases == seam.holds
+        assert len(provider.answers) == 1 and provider.answers[0].closed
+    finally:
+        gc.enable()
+    for _ in range(4):
+        await asyncio.sleep(0)
+    assert all(task.done() for task in _renewers())
+    assert len(provider.sent) == 1 and EMAIL.encode() not in provider.sent[0].content
+    await forwarder.client.aclose()
+
+
+@pytest.mark.parametrize("step", ["response_transform", "written"])
+@pytest.mark.parametrize("streams", [True, False], ids=["streamed", "whole"])
+async def test_an_answer_whose_restoring_cannot_be_set_up_is_recorded_once_as_incomplete(
+    monkeypatch, tmp_path, step, streams
+):
+    """The same failure, with a history and a capture kept: the request reached its provider, so it is recorded once,
+    with the provider's status and its answer omitted as incomplete, and its capture's exchange ends once with that
+    answer's status, omitted, never twice and never left open."""
+    mediator = _mediator()
+    _Seam(mediator, monkeypatch)
+    provider = _Provider()
+    store = ExchangeStore(tmp_path / "history.db", ROOT_KEY)
+    recorder = Recorder(store, engine=mediator.engine)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+    forwarder = Forwarder(RouteTable([OPENAI]), Capture(tmp_path / "capture"), client, mediator, recorder)
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError(f"{step} broke")
+
+    monkeypatch.setattr(mediator, step, broken)
+    with pytest.raises(RuntimeError, match=f"{step} broke"):
+        await forwarder.handle(_request(_stream_body() if streams else _chat(f"write to {EMAIL}")))
+    recorder.close()
+    [row] = store.list()[0]
+    assert row["status"] == 200 and "error" in row["flags"]
+    detail = store.detail(row["id"])
+    assert detail is not None and detail["response"]["omitted"] == "response-incomplete"
+    store.close()
+    [captured] = (tmp_path / "capture").iterdir()
+    records = [json.loads(line) for line in captured.read_text(encoding="utf-8").splitlines()]
+    answer = [
+        (r["t"], r.get("status", r.get("reason", r.get("error")))) for r in records if r["t"] not in ("open", "request")
+    ]
+    assert answer == [("response", 200), ("omitted", "response-incomplete"), ("end", "response-error")]
+    await client.aclose()
+
+
 async def test_an_unstarted_stream_passed_as_it_came_closes_its_answer(monkeypatch):
     """(a), an answer Latet passes on unrestored (an error's stream): its hold handed on to the response with the
     request's freeze (02dbf660), as a restored stream's is; the response, never started, closes the provider's answer
@@ -253,19 +324,21 @@ async def test_a_stream_cut_short_mid_way_releases_its_hold_and_closes_its_answe
 
 async def test_an_error_after_the_masking_held_releases_its_hold(monkeypatch):
     """The review's M-7: anything raised in the masking step once it held (here its final check) lets the hold go
-    there, since no request will own it; the error goes on as before, nothing sent."""
+    there, since no request will own it; the request is refused as one whose conversation could not be read, with its
+    row, nothing sent."""
     mediator = _mediator()
     seam = _Seam(mediator, monkeypatch)
-    provider = _Provider()
-    forwarder = _forwarder(mediator, provider)
+    provider, recorder = _Provider(), _Recorder()
+    forwarder = _forwarder(mediator, provider, recorder)
 
     def broken(prepared: Any) -> None:
         raise RuntimeError("the final check broke")
 
     monkeypatch.setattr(mediator, "_check", broken)
-    with pytest.raises(RuntimeError, match="final check"):
-        await forwarder.handle(_request(_chat(f"write to {EMAIL}")))
+    response = await forwarder.handle(_request(_chat(f"write to {EMAIL}")))
     assert len(seam.holds) == 1 and seam.releases == seam.holds and provider.sent == []
+    assert response.status_code == 503 and EMAIL.encode() not in bytes(response.body)
+    assert [(row.block_code, row.status) for row in recorder.finished] == [("conversation-unread", 503)]
     await forwarder.client.aclose()
 
 

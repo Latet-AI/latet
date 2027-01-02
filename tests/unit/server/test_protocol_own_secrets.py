@@ -7,7 +7,7 @@ import pytest
 
 from latet.engine import wellformed
 from latet.engine.types import SlotKind
-from latet.gateway.mediate import SSETransform, WSResponseRewriter
+from latet.gateway.response_transforms import SSETransform, WSResponseRewriter
 
 from ..test_latet_secrets import ROUTE, TOKENS, URL
 from ..test_protocol_buffering import _arguments, _delta, _finish, _start, _wire

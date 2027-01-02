@@ -13,7 +13,8 @@ import pytest
 from latet.api.rest import API, Dashboard
 from latet.config import TermConfig
 
-from .support import URL, listening, until
+from ..waiting import until_async
+from .support import URL, listening
 
 pytestmark = pytest.mark.server
 
@@ -80,7 +81,7 @@ async def test_forty_real_deletes_wait_for_own_save_without_holding_a_colleagues
         ) as client:
             try:
                 saving = asyncio.create_task(asyncio.to_thread(own.update_config, change))
-                await until(lambda: save_entered.is_set() or saving.done())
+                await until_async(lambda: save_entered.is_set() or saving.done(), seconds=5.0)
                 if saving.done():
                     saving.result()
                 assert save_entered.is_set() and not saving.done()
@@ -90,13 +91,13 @@ async def test_forty_real_deletes_wait_for_own_save_without_holding_a_colleagues
                     for identifier in identifiers
                 ]
                 await asyncio.wait_for(all_handlers.wait(), 5)
-                await until(first_forget.is_set)
+                await until_async(first_forget.is_set, seconds=5.0)
                 assert sorted(handlers) == sorted(identifiers)
                 assert all(not request.done() for request in deletes)
                 assert not release_save.is_set() and not saving.done()
 
                 building = asyncio.create_task(server.spaces.runtime(daniel))
-                await until(lambda: build_entered.is_set() or building.done())
+                await until_async(lambda: build_entered.is_set() or building.done(), seconds=5.0)
                 if building.done():
                     building.result()
                 assert build_entered.is_set(), "the real colleague build did not enter while the save was held"

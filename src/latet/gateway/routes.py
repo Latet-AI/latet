@@ -39,10 +39,7 @@ class Resolved:
 
     url: str
     host: str  # for the record: where it went
-    shape: str | None = None  # a cloud's model call (`bedrock`, `bedrock-count`, `vertex`): checked, never rewritten
-    region: str | None = None
     signing: Any = None  # who signs it for Amazon when Latet does (an AWS profile, or a session's credentials)
-    path: str | None = None  # the path to record, when the one sent holds a key no record may keep
 
 
 @dataclass(frozen=True, slots=True)

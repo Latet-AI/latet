@@ -2,9 +2,6 @@
 a computer and a server (E0b) give differently. Each file takes one subject; a fixture or a helper that only one of
 them uses stays in it."""
 
-import asyncio
-import time
-
 import pytest
 
 from latet.config import Config, IdentityConfig, LiveReview
@@ -36,10 +33,3 @@ def _text_waiting(**kwargs):
     item = {"kind": "user_text", "path": None, "tool": None, "original": "call Ada Byron", "masked": "call Ada Byron",
             "replacements": [], "suggestions": [], "failed": None}  # fmt: skip
     return Batch("cc:s", None, "claude-code", [item], **kwargs)
-
-
-async def _until(condition, seconds=5):
-    deadline = time.monotonic() + seconds
-    while not condition():
-        assert time.monotonic() < deadline, f"not within {seconds} seconds"
-        await asyncio.sleep(0.01)

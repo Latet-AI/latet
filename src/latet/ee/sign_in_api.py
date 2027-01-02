@@ -33,14 +33,21 @@ from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from latet.ee.oidc import _LOOPBACK_ISSUERS, _loopback, secret_bound
+from latet.ee.oidc import _loopback, secret_bound
 from latet.ee.people import Changing, LastAdmin
 from latet.ee.people_api import connect_command
 from latet.ee.routes import VIA, EeRoute, Refused, Who, json_body
 from latet.ee.scim import BASE, DAY, MOST_DAYS
 from latet.ee.server import DatabaseSecrets, DatabaseSettings, settings_in
-from latet.ee.settings import DEFAULT_SECRET, SSO_SECRETS, SsoSettings, _field_names, mapping_problem
-from latet.logline import Paced
+from latet.ee.settings import (
+    DEFAULT_SECRET,
+    LOOPBACK_NAMES,
+    SSO_SECRETS,
+    SsoSettings,
+    _field_names,
+    mapping_problem,
+)
+from latet.logline import Paced, since
 from latet.server import egress
 
 if TYPE_CHECKING:
@@ -143,7 +150,7 @@ def _codes_too_many() -> str:
 
 def _said(paced: Paced, line: str) -> None:
     if count := paced.due():
-        log.warning("%s%s", line, f" ({count} times since the line before)" if count > 1 else "")
+        log.warning("%s%s", line, since(count))
 
 
 def issuer_problem(issuer: str) -> str | None:
@@ -152,7 +159,7 @@ def issuer_problem(issuer: str) -> str | None:
     another name than the issuer names it by (``PinnedTransport`` refuses both when it connects); None otherwise. A name
     is judged when the server connects."""
     host = urlsplit(issuer).hostname or ""
-    if host in _LOOPBACK_ISSUERS:  # Keycloak by hand on the server's own machine
+    if host in LOOPBACK_NAMES:  # Keycloak by hand on the server's own machine
         return None
     if _loopback(host):
         return _UNREACHED

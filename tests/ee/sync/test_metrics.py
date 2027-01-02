@@ -4,11 +4,11 @@ by kind and how they ended; never a source's name, a term's type or a term."""
 
 import time
 
-from latet.ee.events.locks import MemoryLocks
 from latet.ee.sync.metrics import EVERY, TermMetrics
 from latet.ee.sync.records import SourceError
 from latet.server.metrics import Metrics
 
+from ..memory_stores import MemoryLocks
 from .fakes import Clock, make_sync, sources
 from .test_service import CUSTOMERS, PROJECTS
 

@@ -64,7 +64,7 @@ class PgTermStore:
     def apply(
         self, source: str, terms: Sequence[tuple[str, str]], now: float, *, most: int | None = None, conn: Any = None
     ) -> tuple[int, int]:
-        """As `MemoryTermStore.apply`, under ``_ONE_WRITER``: new terms added (the first spelling the run gives), those
+        """A run of ``source``, under ``_ONE_WRITER``: new terms added (the first spelling the run gives), those
         back in the source no longer gone, those it no longer gives marked gone; a term already kept keeps its row (its
         value and when it was first seen) whatever its spelling now. With ``most``, `TooMany` before anything is written
         when the rows kept and the new ones would pass it. A row the last `terms()` could not open that the source gives
@@ -215,8 +215,8 @@ class PgTermStore:
             )
 
     def forget_runs(self, names: Iterable[str], *, conn: Any = None) -> None:
-        """As `MemoryTermStore.forget_runs`: the rows of ``names`` in ee_term_runs, their last runs and the syncs asked
-        for of them, deleted."""
+        """The rows of ``names`` in ee_term_runs, their last runs and the syncs asked for of them, deleted: each runs at
+        the next look."""
         if conn is None:
             with self._db.transaction() as own:
                 self.forget_runs(names, conn=own)
@@ -229,8 +229,9 @@ class PgTermStore:
         return {str(source): Run(**run) for source, run in rows}
 
     def ask(self, names: Iterable[str], by: str | None, now: float, *, conn: Any = None) -> None:
-        """As `MemoryTermStore.ask`: a source whose last run began at ``now`` or after has it already. The row a run
-        is keeping is locked by the upsert, which reads it as that run committed it."""
+        """A sync of each of ``names`` asked for at ``now`` by ``by``, which the next run of each takes; a source whose
+        last run began at ``now`` or after has it already. The row a run is keeping is locked by the upsert, which reads
+        it as that run committed it."""
         if conn is None:
             with self._db.transaction() as own:
                 self.ask(names, by, now, conn=own)

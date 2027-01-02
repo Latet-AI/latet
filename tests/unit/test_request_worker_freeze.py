@@ -14,13 +14,15 @@ from latet.engine.types import SlotKind
 from latet.gateway import outcome, request_policy, request_profiles, request_transport
 from latet.gateway.approvals import Decision, ImageDecision
 from latet.gateway.coverage import Envelope, EnvelopeProof, envelope_of, frame_envelope, inventory
-from latet.gateway.mediate import LiveItem, Prepared
+from latet.gateway.mediate import LiveItem
+from latet.gateway.prepared import Prepared
 from latet.gateway.recorder import Outcome, Recorder
 from latet.gateway.routes import Upstream
 from latet.protocols.base import ImageRef, JsonRef
 
 from ..fake_ocr import FakeOcr
-from .test_request_outcomes import EMAIL, OPENAI, _chat, _envelope, _mediator, _prepared, _strict, _until
+from ..waiting import until_async
+from .test_request_outcomes import EMAIL, OPENAI, _chat, _envelope, _mediator, _prepared, _strict
 from .test_request_ws_guard import _Quick
 
 # An HTTP request's decision is finalized as the forwarder finalizes it, with its envelope's proof (``_strict``): the
@@ -210,7 +212,7 @@ async def test_a_foreign_socket_is_refused_before_spending_the_frame(field, valu
         authorized = request_transport.validate_frame(again, arena, envelope, policy, connections[0])
         assert isinstance(authorized, request_transport.AuthorizedFrame)
         assert await request_transport.send_frame(connections[0], authorized) is None
-        await _until(lambda: server.got == [_FRAME])
+        await until_async(lambda: server.got == [_FRAME])
     finally:
         for socket in connections:
             socket.transport.abort()
@@ -303,7 +305,7 @@ async def test_ws_count_only_review_keeps_the_baseline_compact_wire_representati
     relay = asyncio.create_task(ws.relay(client.socket, routes, Capture(None), mediator))
     try:
         client.incoming.put_nowait({"type": "websocket.receive", "text": raw})
-        await _until(lambda: bool(upstream.got))
+        await until_async(lambda: bool(upstream.got))
         assert upstream.got == ['{"type":"response.create","model":"m","input":"hello"}']
     finally:
         client.incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})

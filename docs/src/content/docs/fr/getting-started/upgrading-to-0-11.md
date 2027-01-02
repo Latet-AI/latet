@@ -121,9 +121,9 @@ WebP d'origine y est refusée aussi : exportez-la en PNG. Les requêtes que Late
 autres) envoient les images réécrites, sans leurs métadonnées, et ne voient pas ces refus.
 
 **Un projet où Latet est désactivé** n'envoie rien : voir [plus bas](#un-projet-où-latet-est-désactivé).
-**`latet serve --passthrough`** n'existe plus : l'option reste cachée pendant toute la 0.11, et la
-commande s'arrête aussitôt avec un message, pour qu'un service qui la nomme encore s'arrête là où vous le voyez.
-Retirez-la de la commande du service, ou du script qui démarre Latet.
+**`latet serve --passthrough`** ne transmet plus rien sans le masquer : un service qui nomme encore
+l'option démarre Latet avec chaque requête masquée, et une ligne de sa sortie dit que l'option ne
+fait rien. Retirez-la de la commande du service, ou du script qui démarre Latet.
 
 **Un dossier nommé par une requête ne fait qu'ajouter de la protection :** voir
 [Les dossiers qu'une requête nomme](#les-dossiers-quune-requête-nomme).
@@ -425,14 +425,11 @@ jamais une valeur :
 - les projets où Latet est désactivé (les requêtes de chacun seront refusées) ;
 - la reconnaissance de texte non installée, ou désactivée par `ocr: off` (chaque requête portant
   une image sera refusée) ;
-- `--passthrough` dans une entrée qui démarre Latet à l'ouverture de session ;
-- les appels vus dans votre historique qu'aucun profil ne couvre, par leur méthode et leur modèle de
-  route, jamais leur chemin ;
+- les requêtes de votre historique refusées pour un appel que Latet ne prend pas en charge, par
+  destination, jamais leur chemin ;
 - vos exceptions permanentes ;
 - les agents lancés par Latet dont les requêtes sont arrivées sans leur clé de lancement, avec l'agent
   et sa version.
-
-Le daemon dit la même chose dans son journal à son premier démarrage en 0.11.
 
 ## Installer la reconnaissance de texte
 
@@ -660,7 +657,7 @@ s'appliquerait alors sans attendre votre approbation. Si vous en avez choisi un,
 que la mise à jour vers la 0.11 a faite, qui contient les deux fichiers tels qu'ils étaient avant :
 `latet upgrade --to` la propose en revenant en arrière (elle se trouve dans le dossier de données,
 dans `backups/before-<version>-<heure>`, dont le nom reprend la version installée, par exemple
-`before-0.19.7-…`). Sans cette copie (la 0.11 installée par le script
+`before-0.20.0-…`). Sans cette copie (la 0.11 installée par le script
 d'installation, qui n'en fait aucune), retirez la clé des deux fichiers avant de revenir en arrière :
 les lignes `request_profile:` de `config.yaml`, et chaque membre `"request_profile": "…"` de
 `config.reviewed.json`, en le laissant en JSON valide.

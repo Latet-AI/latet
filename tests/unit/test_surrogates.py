@@ -248,6 +248,17 @@ def test_each_generator_of_the_module_is_weighed_here():
     assert {etype for etype, g in module.items() if g not in drawn} == at_random
 
 
+@pytest.mark.parametrize(
+    ("etype", "value"),
+    [("IBAN", "IT6"), ("IBAN", "DE89 3704 0044 0532 013"), ("IT_VAT_CODE", "0764352056")],
+)
+def test_a_generator_with_no_fake_of_a_values_length_says_so_as_a_value_error(etype, value):
+    """The vault then draws the value's shape (``Vault._generate``): an assert said it, which `python -O` drops, and a
+    fake of another length came back."""
+    with pytest.raises(ValueError, match=r"length|digits"):
+        GENERATORS[etype](value, Drbg(KEY, b"seed"))
+
+
 def _keys(n: int) -> list[bytes]:
     return [hashlib.sha256(f"install {i}".encode()).digest() for i in range(n)]
 

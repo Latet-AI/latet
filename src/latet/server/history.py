@@ -45,7 +45,7 @@ import zstandard
 from cryptography.exceptions import InvalidTag
 
 from latet.engine.modules import module_of
-from latet.logline import Paced
+from latet.logline import Paced, since
 from latet.server.sealing import DERIVE, KEYED, Sealer, derived
 from latet.storage.exchanges import (
     ExchangeRecord,
@@ -554,7 +554,7 @@ class PgHistoryStore:
                     "the history of %s could not make room (%s): it is tried again at its next exchange%s",
                     self.identity,
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             return
         if freed:
@@ -564,7 +564,7 @@ class PgHistoryStore:
                 "the history of %s was counted again from what it keeps: its count said more, rows having gone some "
                 "other way than through Latet%s",
                 self.identity,
-                f" ({count} times since the line before)" if count > 1 else "",
+                since(count),
             )
 
     def _recounted(self, conn: Connection[Any]) -> bool:
@@ -595,7 +595,7 @@ class PgHistoryStore:
             "make room%s",
             self.identity,
             self.limit,
-            f" ({said} times since the line before)" if said > 1 else "",
+            since(said),
         )
 
     def reviews(self, limit: int = 100, session: str | None = None) -> list[dict[str, Any]]:

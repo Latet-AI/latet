@@ -498,7 +498,7 @@ def _no_daemon(monkeypatch):
     """No daemon answers here, whatever runs on this computer's port: the doctor's line says no count of cards."""
     from latet.service import daemon
 
-    monkeypatch.setattr(daemon, "status", lambda port=None: SimpleNamespace(running=False))
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False))
 
 
 ASKED_HERE = "`unknown_members: ask`: new request members and values wait for your approval in the dashboard (ask)"

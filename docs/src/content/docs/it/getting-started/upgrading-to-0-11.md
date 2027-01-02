@@ -119,9 +119,9 @@ anche un'immagine WebP originale: esportala come PNG. Le richieste che Latet ris
 altri) inviano le immagini riscritte, senza metadati, e non vedono questi rifiuti.
 
 **Un progetto in cui Latet è disattivato** non invia niente: vedi [sotto](#un-progetto-in-cui-latet-è-disattivato).
-**`latet serve --passthrough`** non esiste più: l'opzione resta nascosta per tutta la 0.11, e fa
-terminare subito il comando con un messaggio, così un servizio che la nomina ancora si ferma dove lo vedi. Toglila dal
-comando del servizio, o dallo script che avvia Latet.
+**`latet serve --passthrough`** non inoltra più niente senza mascherarlo: un servizio che nomina
+ancora l'opzione avvia Latet con ogni richiesta mascherata, e una riga nel suo output dice che
+l'opzione non fa niente. Toglila dal comando del servizio, o dallo script che avvia Latet.
 
 **Una cartella nominata da una richiesta aggiunge solo protezione:** vedi
 [Le cartelle che una richiesta nomina](#le-cartelle-che-una-richiesta-nomina).
@@ -416,14 +416,11 @@ un valore:
 - i progetti in cui Latet è disattivato (le richieste di ciascuno verranno rifiutate);
 - il riconoscimento del testo non installato, o disattivato con `ocr: off` (ogni richiesta con
   un'immagine verrà rifiutata);
-- `--passthrough` in una voce che avvia Latet all'accesso;
-- le chiamate viste nella tua cronologia che nessun profilo copre, per metodo e modello di percorso,
-  mai il loro percorso;
+- le richieste della tua cronologia rifiutate per una chiamata che Latet non supporta, per
+  destinazione, mai il loro percorso;
 - le tue eccezioni permanenti;
 - gli agenti avviati da Latet le cui richieste sono arrivate senza la loro chiave di avvio, con
   l'agente e la sua versione.
-
-Il daemon dice lo stesso nel suo log al primo avvio con la 0.11.
 
 ## Installare il riconoscimento del testo
 
@@ -646,7 +643,7 @@ non ci fossero impostazioni approvate: una modifica a `config.yaml` si applicher
 attendere la tua approvazione. Se ne hai scelto uno, ripristina la copia che l'aggiornamento alla 0.11 ha
 fatto, che contiene i due file com'erano prima: `latet upgrade --to` la propone mentre torna indietro
 (si trova nella cartella dei dati, in `backups/before-<versione>-<ora>`, e prende il nome dalla versione
-installata, per esempio `before-0.19.7-…`). Senza quella copia (la 0.11
+installata, per esempio `before-0.20.0-…`). Senza quella copia (la 0.11
 installata con l'installer, che non ne fa), togli la chiave da entrambi i file prima di tornare
 indietro: le righe `request_profile:` da `config.yaml`, e ogni membro `"request_profile": "…"` da
 `config.reviewed.json`, lasciandolo un JSON valido.

@@ -45,8 +45,6 @@ ADMINISTRATION_KEPT = frozenset(
     {
         "latet.server.machines._within",  # the machines' body reader, bounded
         "runtime._lock",  # an API key's settings runtime's lock, held while its change is approved
-        "server._ended",  # what Valkey kept for an identity, ended when its space closes
-        "server._clean",  # and cleaned up again at the beat, when Valkey failed
     }
 )
 

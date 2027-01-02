@@ -6,8 +6,9 @@ description: Lascia che il tuo agente guardi e modifichi le impostazioni di Late
 :::caution[Un guardrail, non una serratura]
 Permette a un agente di aiutarti a configurare Latet e i tuoi progetti senza ridurre la protezione
 per errore. Non può resistere a un agente deciso ad aggirarlo, o a uno ingannato da una prompt
-injection: l'agente viene eseguito con il tuo utente. Un vero confine richiede di più, come Latet in
-esecuzione con un altro utente o su un altro computer: vedi [quanto vale](#come-se-ne-accorge-latet-e-quanto-vale).
+injection: l'agente viene eseguito con il tuo utente. Un vero confine richiede di più: Latet su un
+server, con un altro utente o su un altro computer. Vedi
+[quanto vale](#come-se-ne-accorge-latet-e-quanto-vale).
 :::
 
 Puoi chiedere al tuo agente di configurare Latet per te:
@@ -101,8 +102,8 @@ Sono protezioni contro gli errori, non serrature:
 - **Un agente viene eseguito con il tuo utente.** Uno deciso a farlo, o ingannato da un testo che ha letto (una
   prompt injection), può rimuovere le sue variabili, leggere i file che legge Latet, e approvare la
   propria modifica tramite l'interfaccia locale del daemon. Latet non può impedire ciò che può fare il
-  tuo account utente: per questo serve Latet in esecuzione con un altro utente, o su un altro
-  computer ([Latet su un server](../server/)).
+  tuo account utente: per questo serve [Latet su un server](../server/), con un altro utente o su un
+  altro computer.
 
 Per un agente che supervisioni, questo basta: non può indebolire Latet per errore, e vedi ogni
 modifica che riduce la protezione prima che si applichi. Vedi [Sicurezza](../../security/) per il

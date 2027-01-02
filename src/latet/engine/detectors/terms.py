@@ -7,7 +7,7 @@ import itertools
 import re
 import unicodedata
 from bisect import bisect_right
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, KeysView, Mapping
 from dataclasses import dataclass, replace
 from typing import ClassVar, Final
 
@@ -299,6 +299,11 @@ class _Alternation:
                 if self.memory >= RE2_MEMORY:
                     raise  # too large for any budget: the build fails, as it did before budgets were sized
                 self.memory = min(RE2_MEMORY, self.memory * 2)  # never a term left out: more room
+
+    @property
+    def terms(self) -> KeysView[str]:
+        """Its terms, in its own table."""
+        return self._lookup.keys()
 
     def _key(self, value: str) -> str:
         return value if self._case else value.casefold()

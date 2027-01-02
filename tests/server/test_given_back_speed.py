@@ -152,7 +152,7 @@ def _stepped(vault: Vault, strict: str, result: str) -> tuple[list[float], str, 
 
     session = mediator.engine.session("stepped")
     mediator.engine.show(session, [strict])
-    assert mediator.engine.step_open(session)
+    assert mediator.engine.last_step.step_open(session)
     steps: list[float] = []
     text, written = "", 0
     try:

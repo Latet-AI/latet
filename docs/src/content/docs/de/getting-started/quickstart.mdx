@@ -108,6 +108,10 @@ Ein direkt gestartetes `claude` läuft nicht über Latet: Das tut nur der Wrappe
    Er sagt auch, wie Sie alles wieder entfernen: `latet global-uninstall`. Optionen ändern die
    Standardwerte, etwa `--agents claude --no-autostart`; `--yes` wendet alles an, ohne zu fragen.
 
+   Ein Agent, der sich nicht einrichten lässt, hält den Rest nicht auf: Die fehlgeschlagenen Agenten
+   stehen am Ende, jeder mit dem Grund und dem Befehl für einen neuen Versuch, und der Befehl endet
+   mit dem Code 1.
+
 2. **Starten Sie Ihre Agenten neu**, damit sie die neue Konfiguration übernehmen. Ab jetzt läuft
    jede Sitzung über Latet, im Terminal und in der IDE.
 

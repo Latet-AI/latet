@@ -73,9 +73,10 @@ un reinicio y cuando reanudas una conversación días más tarde:
 - **Qué cambia un valor ficticio:**
   - **otra clave raíz**, en un equipo nuevo o tras perder el almacén de credenciales: valores
     ficticios nuevos, y los antiguos de una conversación reanudada ya no se restauran. Traslada la
-    caja fuerte junto con su clave:
-    [`latet backup latet.backup --vault`](../export-import/#tu-instalación-para-otro-equipo) y
-    después `latet restore latet.backup` en el otro equipo;
+    caja fuerte junto con su clave: [`latet backup latet.backup
+    --vault`](../export-import/#tu-instalación-para-otro-equipo) y después `latet restore
+    latet.backup` en el otro equipo. Si no encuentra ninguna clave raíz para esa caja fuerte, Latet
+    no se inicia, y dice qué hacer;
   - **un valor que dejas pasar** sale en claro a partir de entonces, mientras que el historial
     conserva su valor ficticio.
 - **Qué no lo cambia:** *Olvidar* en la caja fuerte. El mismo valor vuelve a recibir el mismo valor

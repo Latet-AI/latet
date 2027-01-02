@@ -2,6 +2,7 @@ import atexit
 import base64
 import contextlib
 import errno
+import json
 import os
 import shutil
 import sys
@@ -233,6 +234,73 @@ def chmod_refused(monkeypatch):
         raise PermissionError(errno.EPERM, "Operation not permitted", os.fspath(path))
 
     monkeypatch.setattr(os, "chmod", refused)
+
+
+@pytest.fixture
+def launched(tmp_path, monkeypatch):
+    """What the agent was started with: its arguments, its variables and its settings file (read while
+    it runs: it is gone after)."""
+    from latet import wrappers
+    from latet.integrations.routes import ROUTE_VARS
+
+    for var in ROUTE_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LATET_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("LATET_CONFIG", str(tmp_path / "config.yaml"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    (tmp_path / "claude").mkdir()
+    (tmp_path / "codex").mkdir()
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("latet.cli.main._ensure_daemon", lambda **_kwargs: None)
+    monkeypatch.setattr(wrappers, "codex_version", lambda exe="codex": (0, 161, 0))
+    monkeypatch.setattr(wrappers, "codex_uses_chatgpt", lambda exe="codex": False)
+    # OpenCode at its verified carrier (P2-8a, `latet.launch_carriers`): never this computer's `opencode --version`.
+    monkeypatch.setattr(wrappers, "opencode_version", lambda exe="opencode": (1, 19, 5), raising=False)
+    monkeypatch.setattr(wrappers, "_codex_policy_paths", lambda: (tmp_path / "absent-policy.toml",))
+    runs: list[dict] = []
+
+    def run(argv, env, **_kwargs):
+        settings = argv[argv.index("--settings") + 1] if "--settings" in argv else None
+        content = json.loads(Path(settings).read_text("utf-8")) if settings else None
+        profile_path = profile_text = None
+        if argv[0] == "codex" and "--profile" in argv:
+            name = argv[argv.index("--profile") + 1]
+            if name.startswith("latet-"):
+                profile_path = tmp_path / "codex" / f"{name}.config.toml"
+                profile_text = profile_path.read_text("utf-8")
+        runs.append(
+            {
+                "argv": argv,
+                "env": env,
+                "settings": settings,
+                "content": content,
+                "profile_path": profile_path,
+                "profile_text": profile_text,
+            }
+        )
+        return 0
+
+    monkeypatch.setattr(wrappers, "run", run)
+
+    def no_launch(*_args, **_kwargs):
+        from latet.launch_session import LaunchControlUnavailable
+
+        raise LaunchControlUnavailable()
+
+    # Existing wrapper controls never dial a daemon after lifecycle wiring.
+    # The two causal/green carrier rows override these exact thin adapters.
+    monkeypatch.setattr(wrappers, "_launch_call", no_launch, raising=False)
+    monkeypatch.setattr(
+        wrappers, "_launch_hold", lambda *_args, **_kwargs: pytest.fail("nothing to hold"), raising=False
+    )
+    # No test dials a daemon: the one that hands AWS credentials over replaces this below.
+    monkeypatch.setattr(wrappers, "hold_aws_session", lambda session, config=None: pytest.fail("nothing to hold"))
+    added: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        wrappers, "destination_for", lambda url, agent, config=None, **_kwargs: added.append((url, agent)) or "acme"
+    )
+    return runs, added, tmp_path
 
 
 @pytest.fixture

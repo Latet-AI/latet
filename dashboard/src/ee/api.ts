@@ -44,7 +44,6 @@ export const reportsApi = {
   siem: (signal?: AbortSignal) => get<SiemView>('/ee/siem', signal),
   saveSiem: (outputs: SiemOutputSettings[], secrets: Record<string, string | null>, etag: string) =>
     send<SiemView>('PUT', '/ee/siem', { outputs, secrets, etag }),
-  siemSecret: (name: string, secret: string | null) => send<{ ok: boolean }>('PUT', '/ee/siem/secret', { name, secret }),
   testSiem: (name: string) => send<SiemTest>('POST', '/ee/siem/test', { name }),
 }
 
@@ -78,8 +77,6 @@ export const peopleApi = {
   enable: (person: string) => send<PersonChange>('POST', at(`/people/${part(person)}/enable`)),
   groups: (signal?: AbortSignal) => get<{ groups: Group[] }>(at('/groups'), signal),
   addGroup: (name: string) => send<{ group: GroupHead }>('POST', at('/groups'), { name }),
-  /** A group made here only (409 for one from the provider). */
-  renameGroup: (group: string, name: string) => send<{ group: GroupHead }>('PUT', at(`/groups/${part(group)}`), { name }),
   removeGroup: (group: string) => send<{ ok: true; scim_tokens?: string[] }>('DELETE', at(`/groups/${part(group)}`)),
   join: (group: string, person: string) => send<PersonChange>('POST', at(`/groups/${part(group)}/members`), { person }),
   leave: (group: string, person: string) => send<PersonChange>('DELETE', at(`/groups/${part(group)}/members/${part(person)}`)),

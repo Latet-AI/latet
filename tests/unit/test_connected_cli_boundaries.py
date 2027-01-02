@@ -56,7 +56,7 @@ def doctor_here(computer, quiet, monkeypatch):
         "check_engine",
         "check_recognizers",
         "check_exceptions",
-        "check_upgrade",
+        "check_coverage",
         "check_ner",
         "check_ocr",
         "check_reviewer",

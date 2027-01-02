@@ -1285,7 +1285,11 @@
       "consequence": "Desaparece de todo el historial: las peticiones anteriores muestran el valor ficticio en su lugar, y las respuestas que contienen el valor ficticio ya no se restauran. Si el valor vuelve a aparecer, se enmascara de nuevo, con el mismo valor ficticio, salvo que ese ya esté en la conversación.",
       "consequenceKey": "En el espacio de una clave de API se olvida como lo olvida `latet server keys forget`: sale de la caja fuerte de la clave, de las peticiones de su historial que lo contienen y de las respuestas recordadas del revisor local, y el registro de administración anota que lo olvidaste. Si el valor vuelve a aparecer, recibe un valor ficticio nuevo.",
       "confirm": "Olvidar",
-      "done": "Valor {{type}} olvidado."
+      "done": "Valor {{type}} olvidado.",
+      "copies": {
+        "later": "Una copia de la caja fuerte que hizo `latet upgrade` está en uso y puede contener todavía un valor olvidado. Cuando queda libre, Latet lo quita de ella en unas horas, y siempre antes de que esa copia se restaure.",
+        "kept": "Una copia de la caja fuerte que hizo `latet upgrade` puede contener todavía un valor olvidado: Latet no pudo ni limpiarla ni borrarla. Borra de `backups`, en la carpeta de datos de Latet, las carpetas `before-...` y `.before-...` que no necesites, y deja las demás."
+      }
     },
     "empty": {
       "title": "La caja fuerte está vacía",
@@ -1822,12 +1826,14 @@
       "installed": "Instalado",
       "version": "Versión",
       "status": "A través de Latet",
-      "statusHelp": "A través de Latet: Sí significa que las peticiones del agente pasan por Latet y salen enmascaradas; En parte, que solo una parte de los ajustes de Latet está en su sitio, así que algunas peticiones pueden ir al proveedor sin protección; No, que van todas. Para En parte y No, las notas del agente dan el comando que lo corrige; No instalado significa que el agente no está en este equipo. Con latet gemini significa que sus peticiones pasan por Latet cuando se inicia con ese comando, la única forma en que Gemini CLI toma la dirección de Latet.",
+      "statusHelp": "A través de Latet: Sí significa que las peticiones del agente pasan por Latet y salen enmascaradas; En parte, que solo una parte de los ajustes de Latet está en su sitio, así que algunas peticiones pueden ir al proveedor sin protección; No, que van todas. Para En parte y No, las notas del agente dan el comando que lo corrige; No instalado significa que el agente no está en este equipo. Con latet gemini significa que sus peticiones pasan por Latet cuando se inicia con ese comando, la única forma en que Gemini CLI toma la dirección de Latet. Ajustes ilegibles significa que el archivo de ajustes del agente tiene un error que impide a Latet leerlo, por ejemplo tras una edición a mano: corrige el archivo.",
       "notes": "Notas",
       "applied": "Sí",
       "partial": "En parte",
       "wrapper": "Con latet gemini",
       "notApplied": "No",
+      "unreadable": "Ajustes ilegibles",
+      "unreadableFix": "Su archivo de ajustes tiene un error que impide a Latet leerlo, por ejemplo una coma de más: corrige el archivo.",
       "notInstalled": "No instalado",
       "fix": "Para que pase por Latet, ejecuta:",
       "empty": "No se ha encontrado ningún agente en este equipo.",
@@ -1903,6 +1909,7 @@
       "portUnusable": "{{port}} está {{reason}}: `latet global-install` mueve Latet a un puerto libre",
       "portReserved": "reservado por Windows ({{start}}-{{end}})",
       "portInUse": "en uso por otro programa",
+      "portAnothersLatet": "en uso por el Latet de otra cuenta",
       "portNotAllowed": "bloqueado por el sistema",
       "checkMasking": "Autoprueba del enmascaramiento",
       "engineOk": "valores enmascarados y restaurados: {{count}} (perfil {{profile}})",

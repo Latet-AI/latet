@@ -17,7 +17,6 @@ from latet.ee.events.store import (
     GAP,
     OTHER,
     SLACK,
-    MemoryEvents,
     QueueState,
     UnreadableQueue,
     gap_event,
@@ -25,6 +24,8 @@ from latet.ee.events.store import (
     span_of,
 )
 from latet.events import make_event
+
+from ..memory_stores import MemoryEvents
 
 T0 = 1_790_000_000.0  # 2026-09-21T14:13:20Z
 HOUR = 3600.0

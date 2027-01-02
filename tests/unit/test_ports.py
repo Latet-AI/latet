@@ -1,8 +1,12 @@
+import contextlib
+import itertools
 import socket
 import subprocess
 import sys
+import threading
 import time
 import tomllib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -237,22 +241,24 @@ def test_the_dynamic_range_is_read_in_any_language(monkeypatch, text, expected):
 
 
 def test_a_port_has_one_of_four_findings(monkeypatch):
-    monkeypatch.setattr(ports.os, "name", "nt")
     monkeypatch.setattr(
         ports,
         "excluded_ranges",
         lambda: (ports.ExcludedRange(5241, 5340, False), ports.ExcludedRange(50000, 50059, True)),
     )
-    monkeypatch.setattr(ports, "dynamic_range", lambda: (1024, 65534))
-    assert [ports.reservation(port) for port in (5283, 50001, 6655)] == ["held", "reserved", "at-risk"]
-    monkeypatch.setattr(ports, "dynamic_range", lambda: (49152, 65535))
-    assert ports.reservation(6655) == "safe"
-    monkeypatch.setattr(ports.os, "name", "posix")
-    assert ports.reservation(5283) == "safe"
+    with monkeypatch.context() as system:  # for the calls alone: pytest's own paths are made with the real one
+        system.setattr(ports.os, "name", "nt")
+        system.setattr(ports, "dynamic_range", lambda: (1024, 65534))
+        found = [ports.reservation(port) for port in (5283, 50001, 6655)]
+        system.setattr(ports, "dynamic_range", lambda: (49152, 65535))
+        found.append(ports.reservation(6655))
+        system.setattr(ports.os, "name", "posix")
+        found.append(ports.reservation(5283))
+    assert found == ["held", "reserved", "at-risk", "safe", "safe"]
 
 
 def test_an_administered_range_never_makes_a_port_unusable(monkeypatch):
-    monkeypatch.setattr(daemon, "status", lambda port=None: SimpleNamespace(running=False))
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False))
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -320,7 +326,7 @@ def test_global_install_moves_past_ranges_latet_did_not_reserve(monkeypatch):
 
 
 def test_free_busy_and_reserved_ports(listener, monkeypatch):
-    monkeypatch.setattr(daemon, "status", lambda port=None: SimpleNamespace(running=False))
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False))
     busy = ports.probe(listener)
     assert not busy.usable and busy.reason == "in use by another program"
     monkeypatch.setattr(ports, "excluded_ranges", lambda: (ports.ExcludedRange(listener - 1, listener + 1, False),))
@@ -361,7 +367,7 @@ def test_a_probe_that_meets_itself_is_no_program(monkeypatch):
 def test_a_program_listening_on_every_address_holds_the_port_too(listener_everywhere, monkeypatch):
     """On macOS a bind to 127.0.0.1 with SO_REUSEADDR succeeds beside a program that listens on every address: the
     daemon would start there and take that program's connections to 127.0.0.1. The port is in use all the same."""
-    monkeypatch.setattr(daemon, "status", lambda port=None: SimpleNamespace(running=False))
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False))
     busy = ports.probe(listener_everywhere)
     assert not busy.usable and busy.reason == "in use by another program"
 
@@ -387,9 +393,11 @@ def test_the_port_is_bound_as_the_daemon_binds_it(monkeypatch, system):
         def close(self):
             pass
 
-    monkeypatch.setattr(ports.socket, "socket", Recorder)
-    monkeypatch.setattr(ports.os, "name", system)
-    assert ports._bind_error(5283) is None
+    with monkeypatch.context() as bound:  # for the call alone: pytest's own paths are made with the real name
+        bound.setattr(ports.socket, "socket", Recorder)
+        bound.setattr(ports.os, "name", system)
+        error = ports._bind_error(5283)
+    assert error is None
     assert (socket.SO_REUSEADDR in calls) == (system == "posix")
     assert calls[-1] == ("127.0.0.1", 5283)
 
@@ -400,7 +408,7 @@ def test_a_port_latet_already_listens_on_is_usable(listener, monkeypatch):
 
 
 def test_choose_skips_unusable_ports(listener, monkeypatch):
-    monkeypatch.setattr(daemon, "status", lambda port=None: SimpleNamespace(running=False))
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False))
     free = ports.free_port(listener, below=listener + 50)
     assert free.usable and free.port != listener
     monkeypatch.setattr(ports, "probe", lambda port: ports.PortState(port, False, "in use by another program"))
@@ -408,13 +416,24 @@ def test_choose_skips_unusable_ports(listener, monkeypatch):
         ports.free_port(49000)
 
 
-def test_start_answers_at_once_when_the_port_is_taken(tmp_path, monkeypatch):
+def _started_on_a_taken_port(tmp_path, monkeypatch) -> tuple[daemon.Status, float]:
+    """``daemon.start()`` with its port in use by another program: what it answered, and in how many seconds."""
     monkeypatch.setenv("LATET_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False, port=5283))
     monkeypatch.setattr(ports, "probe", lambda port: ports.PortState(port, False, "in use by another program"))
     started = time.monotonic()
     current = daemon.start()
-    assert time.monotonic() - started < 2
+    return current, time.monotonic() - started
+
+
+@pytest.mark.timing
+def test_start_answers_at_once_when_the_port_is_taken(tmp_path, monkeypatch):
+    _, took = _started_on_a_taken_port(tmp_path, monkeypatch)
+    assert took < 2
+
+
+def test_start_says_the_port_is_in_use_by_another_program(tmp_path, monkeypatch):
+    current, _ = _started_on_a_taken_port(tmp_path, monkeypatch)
     assert not current.running and current.reason == "in use by another program"
 
 
@@ -545,6 +564,105 @@ def test_global_install_moves_past_windows_block(monkeypatch):
     new, moved = admin._install_port(5283, None)
     assert new == 5341 and moved is not None and "5283 is reserved by Windows (5241-5340)" in moved
     assert [port for port in probed if 5284 <= port <= 5340] == []
+
+
+def _one_below_is_free(monkeypatch):
+    """The port to move to, found with no look above: the one a test's program is on may be past 49151, where the
+    looking ends."""
+    monkeypatch.setattr(ports, "choose", lambda current, ours=(): ports.PortState(current - 1, True, "free"))
+
+
+@pytest.mark.parametrize("roots", [True, False])
+def test_global_install_never_moves_the_port_for_roots_daemon_that_does_not_answer(
+    listener, tmp_path, monkeypatch, capsys, roots
+):
+    """The agents would follow to another port, for one that is free once root's has ended."""
+    import typer
+
+    from latet.cli import admin
+
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "daemon.pid").write_text("4242")
+    monkeypatch.setenv("LATET_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(daemon, "roots_there", lambda status: roots and status.pid == 4242)
+    if not roots:  # another program's
+        _one_below_is_free(monkeypatch)
+        new, moved = admin._install_port(listener, None)
+        assert new == listener - 1 and moved is not None and "in use by another program" in moved
+        return
+    with pytest.raises(typer.Exit) as stopped:
+        admin._install_port(listener, None)
+    said = " ".join(capsys.readouterr().err.split())
+    assert stopped.value.exit_code == 1 and "another program" not in said
+    assert f"Nothing changed: root's Latet, started by an earlier `sudo`, is still on 127.0.0.1:{listener}" in said
+    assert "`sudo kill 4242` ends it" in said
+
+
+@contextlib.contextmanager
+def _answering(answer):
+    """A program that answers each GET on a local port by ``answer(its number, from 1)``, the status and the body of
+    what it says; None: it says nothing to that one for as long as it is asked."""
+    asked, over = itertools.count(1), threading.Event()
+
+    class Answer(BaseHTTPRequestHandler):
+        def do_GET(self):
+            said = answer(next(asked))
+            if said is None:
+                over.wait(30)
+                return
+            status, body = said
+            self.send_response(status)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    try:
+        yield server.server_port
+    finally:
+        over.set()
+        server.shutdown()
+        server.server_close()
+
+
+def test_global_install_takes_what_answers_as_no_latet_for_another_program_wherever_roots_runs(tmp_path, monkeypatch):
+    """`daemon.pid` names a Latet of root's that is not on this port (changed since, or the number taken again): its
+    `sudo kill` would end that one and free nothing."""
+    from latet.cli import admin
+
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "daemon.pid").write_text("4242")
+    monkeypatch.setenv("LATET_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(daemon, "roots_own", lambda pid: pid == 4242)
+    _one_below_is_free(monkeypatch)
+    with _answering(lambda _n: (404, b"not found")) as port:
+        new, moved = admin._install_port(port, None)
+        assert new == port - 1 and moved is not None and "in use by another program" in moved
+
+
+@pytest.mark.parametrize("roots", [True, False])
+def test_global_install_keeps_the_port_of_a_latet_that_answers_the_second_time(tmp_path, monkeypatch, roots):
+    """Busy for a moment as the port was looked at, root's or the person's own: it is there and answers, so nothing is
+    to be ended and the agents follow nowhere."""
+    from latet.cli import admin
+
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "daemon.pid").write_text("4242")
+    monkeypatch.setenv("LATET_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(daemon, "roots_own", lambda pid: roots and pid == 4242)
+    asked = []
+
+    def answer(number):
+        asked.append(number)
+        return None if number == 1 else (200, b'{"name": "latet", "version": "0.19.7"}')
+
+    with _answering(answer) as port:
+        assert admin._install_port(port, None) == (port, None)
+    assert asked[:2] == [1, 2]
 
 
 def test_global_install_with_no_free_port_says_what_is_true_now(monkeypatch, capsys):

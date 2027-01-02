@@ -56,7 +56,7 @@ _COLUMNS = {
     "project": "project", "code": "code", "decider": "decider",
 }  # fmt: skip
 _COUNTED_COLUMNS = _COLUMNS | {"category": "category"}
-# ``sums``' arithmetic (``MemoryEvents.sums``'): the events are their own rows (category ''), the values
+# ``sums``' arithmetic (``EventStore.sums``): the events are their own rows (category ''), the values
 # the kinds' rows; with a kind of value chosen (``category = %s`` among the conditions), its rows alone.
 _EVERY_KIND = sql.SQL(
     "COALESCE(SUM(events) FILTER (WHERE category = ''), 0) AS n_exchanges,"
@@ -115,7 +115,7 @@ _TAKE_SENT = (
     "DELETE FROM ee_siem_queue q USING unnest(%s::bigint[], %s::text[]) AS d (seq, event)"
     " WHERE q.output = %s AND q.seq = d.seq AND q.event = d.event"
 )
-# A batch refused for good: never an event of the administration log in it (I5: one refused holds the queue).
+# A batch refused for good: never an event of the administration log in it (one refused holds the queue).
 _DROP = "DELETE FROM ee_siem_queue WHERE output = %s AND seq = ANY(%s) AND type <> 'admin'"
 # The lock of one output's queue (``_queue_lock``), the first statement of a collapse and of a skip: two instances'
 # never collapse one queue past its bound, nor skip its head while it collapses.
@@ -129,7 +129,7 @@ _COLLAPSED = (  # the bound's collapse (round 3): FAIL in the status until the o
     "INSERT INTO ee_siem_state (output, collapsed) VALUES (%s, %s) ON CONFLICT (output) DO UPDATE SET"
     " collapsed = excluded.collapsed"
 )
-# A queue kept short (I5, I13): the oldest `apps` events first, then the oldest of the others but `admin`.
+# A queue kept short: the oldest `apps` events first, then the oldest of the others but `admin`.
 _TRIM_APPS = (
     "DELETE FROM ee_siem_queue WHERE seq IN"
     " (SELECT seq FROM ee_siem_queue WHERE output = %s AND type = 'apps' ORDER BY seq LIMIT %s)"
@@ -158,10 +158,10 @@ _FAILED = (
     " retry_at = excluded.retry_at, tries = ee_siem_state.tries + 1, blocked = excluded.blocked,"
     " held_to = excluded.held_to"
 )
-# The gap markers waiting (R4-1): read on the parsed JSON, every output, no `type` filter, so that no way of writing a
-# row escapes; a row that is not JSON fails the cast, which `markers()` raises as UnreadableQueue. A queue holds
-# millions of rows when receivers are gone (about 1.5 s of casts a million): it is read a page of the primary key at a
-# time, MARKERS_PAGE rows each, every row of each page cast, the pages one snapshot.
+# The gap markers waiting: read on the parsed JSON, every output, no `type` filter, so that no way of writing a row
+# escapes; a row that is not JSON fails the cast, which `markers()` raises as UnreadableQueue. A queue holds millions of
+# rows when receivers are gone (about 1.5 s of casts a million): it is read a page of the primary key at a time,
+# MARKERS_PAGE rows each, every row of each page cast, the pages one snapshot.
 MARKERS_PAGE = 500_000
 _SNAPSHOT = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
 _PAGE_END = "SELECT max(seq) FROM (SELECT seq FROM ee_siem_queue WHERE seq > %s ORDER BY seq LIMIT %s) AS page"
@@ -298,7 +298,7 @@ class PgEvents:
         category: str | None = None,
         limit: int | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
-        """``MemoryEvents.sums`` in one statement: the sums with ``FILTER``, ranked with ``ORDER BY`` (the keys in
+        """``EventStore.sums`` in one statement: the sums with ``FILTER``, ranked with ``ORDER BY`` (the keys in
         the ``C`` collation, as every instance and Python order them) and cut with ``LIMIT``, how many keys there were
         from ``COUNT(*) OVER ()``: a report reads what it shows, never every row of its period."""
         names = counted(by, where, limit)
@@ -413,7 +413,8 @@ class PgEvents:
         return (row[0] if row is not None else None) == expected
 
     def swap_job(self, name: str, at: float, note: str, *, expected: str | None) -> bool:
-        """As in memory: the note written only while it is still ``expected``, in one transaction (``_still``)."""
+        """The job's note written only while it is still ``expected``, in one transaction (``_still``): False, and
+        nothing written, when another instance moved it meanwhile."""
         with self.db.transaction() as conn:
             if not self._still(conn, name, expected):
                 return False
@@ -448,10 +449,11 @@ class PgEvents:
         at: float,
         noted: Callable[[Any], None] | None = None,
     ) -> bool:
-        """As in memory, in one transaction: the job's row is made first when there is none, then read as this
-        transaction's own (``FOR UPDATE``), so that two instances that both read no note (a page that outlived its
-        lease) never both queue it: the second waits for the first's commit and finds its note. ``noted`` writes the
-        gap's entry of the log last, in the same transaction (R3-1), after this transaction's own locks, as a
+        """The `admin` events of a page of the administration log queued and the last entry read noted, at once and only
+        while the note is still ``expected``, in one transaction: the job's row is made first when there is none, then
+        read as this transaction's own (``FOR UPDATE``), so that two instances that both read no note (a page that
+        outlived its lease) never both queue it: the second waits for the first's commit and finds its note. ``noted``
+        writes the gap's entry of the log last, in the same transaction, after this transaction's own locks, as a
         collapse does."""
         with self.db.transaction() as conn:
             if not self._still(conn, job, expected):
@@ -475,9 +477,9 @@ class PgEvents:
         keep: int | None = None,
         noted: Noting | None = None,
     ) -> tuple[int, int, int] | None:
-        """As in memory: past ``most`` (one at least), the oldest `admin` rows become one marker in the place of the
-        oldest until ``keep`` wait, and ``noted`` writes the log's entry naming its range in the same transaction
-        (R3-1). Under the output's lock, taken first: two instances' collapses never count the same rows."""
+        """Past ``most`` (one at least), the oldest `admin` rows become one marker in the place of the oldest until
+        ``keep`` wait, and ``noted`` writes the log's entry naming its range in the same transaction. Under the output's
+        lock, taken first: two instances' collapses never count the same rows."""
         with self.db.transaction() as conn:
             conn.execute(_LOCK_OUTPUT, (_queue_lock(self.db.schema, output),))
             counted = conn.execute(
@@ -506,11 +508,10 @@ class PgEvents:
         return spans[0][0], spans[-1][1], total
 
     def skip(self, output: str, *, origin: str, at: float, conn: Any = None, held_only: bool = False) -> Skipped | None:
-        """As in memory: the refused run at the head dropped and counted, and the entry the queue waits at behind a
-        marker of its own (R2-12; Task 7's fix round 2), the queue no longer held; in ``conn``'s transaction when
-        given, where the caller writes `siem.skipped` (R3-1), else in one of its own. Under the output's lock, taken
-        first, as a collapse is; the output's state read there, its row held to the end (``held_only``: None unless
-        ``blocked`` or ``held_to`` is set, Task 10's route)."""
+        """The refused run at the head dropped and counted, and the entry the queue waits at behind a marker of its own,
+        the queue no longer held; in ``conn``'s transaction when given, where the caller writes `siem.skipped`, else in
+        one of its own. Under the output's lock, taken first, as a collapse is; the output's state read there, its row
+        held to the end (``held_only``: None unless ``blocked`` or ``held_to`` is set)."""
         if conn is None:
             with self.db.transaction() as own:
                 return self.skip(output, origin=origin, at=at, conn=own, held_only=held_only)
@@ -557,12 +558,12 @@ class PgEvents:
         return Skipped(first, last, count, dropped)
 
     def markers(self) -> list[tuple[str, dict[str, Any]]]:
-        """As in memory (R4-1): selected on the parsed JSON, across every output and with no `type` filter, so that no
-        way of writing a row escapes; a row that is not JSON makes PostgreSQL's cast fail, raised as
-        ``UnreadableQueue``, as is one Python cannot read. Read rarely (`latet server log verify`): a page of the
-        primary key at a time (``MARKERS_PAGE`` rows, each a statement well within the statements' bound, every row of
-        it cast), all of them in one snapshot (REPEATABLE READ), so that a row moved meanwhile is neither missed nor
-        read twice."""
+        """Every event waiting in every queue whose `outcome` is `siem.gap`, each with its output, in the order they
+        were queued: selected on the parsed JSON, across every output and with no `type` filter, so that no way of
+        writing a row escapes; a row that is not JSON makes PostgreSQL's cast fail, raised as ``UnreadableQueue``, as is
+        one Python cannot read. Read rarely (`latet server log verify`): a page of the primary key at a time
+        (``MARKERS_PAGE`` rows, each a statement well within the statements' bound, every row of it cast), all of them
+        in one snapshot (REPEATABLE READ), so that a row moved meanwhile is neither missed nor read twice."""
         found: list[tuple[str, dict[str, Any]]] = []
         try:
             with self.db.transaction() as conn:
@@ -591,9 +592,9 @@ class PgEvents:
         return [(int(seq), json.loads(event), str(event)) for seq, event in rows]
 
     def done(self, output: str, seqs: Sequence[int], *, at: float, texts: Sequence[str] | None = None) -> None:
-        """Delivered: these rows leave the queue (by their places: one made visible meanwhile with a lower place
-        stays), and the failure, if any, is over. With ``texts``, as in memory: a row leaves only while it holds the
-        text it held when it was read."""
+        """Delivered: these rows leave the queue (by their places: one made visible meanwhile with a lower place stays),
+        and the failure, if any, is over. With ``texts`` (each row's text as ``peek_rows`` read it): a row leaves only
+        while it holds the text it held when it was read."""
         with self.db.transaction() as conn:
             if texts is None:
                 conn.execute(_TAKE, (output, list(seqs)))
@@ -604,7 +605,8 @@ class PgEvents:
             conn.execute(_OK, (output, at))
 
     def drop(self, output: str, seqs: Sequence[int], why: str) -> int:
-        """As in memory: never an event of the administration log (I5)."""
+        """A batch the receiver refused for good taken off and counted as dropped, but never an event of the
+        administration log."""
         with self.db.transaction() as conn:
             taken = conn.execute(_DROP, (output, list(seqs))).rowcount
             conn.execute(_DROPPED, (output, taken, why))
@@ -622,7 +624,7 @@ class PgEvents:
         return (row[0], int(row[1])) if row is not None else (None, 0)
 
     def trim(self, output: str, limit: int) -> int:
-        """As in memory: ``apps`` first, ``admin`` never (I5, I13)."""
+        """The queue kept to ``limit`` events: ``apps`` first, ``admin`` never; how many went, counted as dropped."""
         with self.db.transaction() as conn:
             counted = conn.execute("SELECT count(*) FROM ee_siem_queue WHERE output = %s", (output,)).fetchone()
             excess = (int(counted[0]) if counted is not None else 0) - limit

@@ -103,15 +103,6 @@ def captured_logs(format: str = "json", level: str = "info") -> Iterator[io.Stri
         yield stream
 
 
-async def until(check: Callable[[], object], seconds: float = 5.0) -> None:
-    """Wait for ``check()`` to hold: what one instance publishes takes a moment to reach the others."""
-    for _ in range(int(seconds / 0.02)):
-        if check():
-            return
-        await asyncio.sleep(0.02)
-    raise AssertionError("not within the time")
-
-
 def scanned_once(keys: Iterable[bytes], most: int) -> set[bytes]:
     """The keys a Valkey SCAN returns (``scan_iter``), each once, ``most`` of them at most: SCAN may return a key more
     than once, as its documentation says, and does when other tests write to Valkey meanwhile. Read as they come, the

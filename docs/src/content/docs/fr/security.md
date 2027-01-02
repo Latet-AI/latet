@@ -144,8 +144,8 @@ Voir [Projets](../concepts/projects/#de-confiance-et-déclarés).
   contre les erreurs, pas un verrou. Un agent s'exécute sous votre compte : un agent résolu à contourner
   ce garde-fou, ou trompé par une injection de prompt, peut donc lire ce que lit Latet et, par
   l'interface locale du daemon, ouvrir une session du tableau de bord et approuver sa propre
-  modification, ou la carte que sa propre requête a ouverte. Une vraie frontière exige que Latet
-  s'exécute sous un autre utilisateur, ou sur une autre machine ([Latet sur un serveur](../concepts/server/)),
+  modification, ou la carte que sa propre requête a ouverte. Une vraie frontière exige
+  [Latet sur un serveur](../concepts/server/), sous un autre utilisateur ou sur une autre machine,
   où une carte ne s'approuve que dans la session où la personne s'est connectée. Voir
   [Les agents et vos réglages](../concepts/agents-and-settings/).
 - **Une nouveauté, une fois approuvée.** Sous `unknown_members: ask`, une personne décide de ce qu'une
@@ -306,10 +306,24 @@ dans `backups/before-<version>-<heure>` dans le dossier de données de Latet
   quelles, leurs valeurs scellées avec la clé de cette machine, qui n'est pas copiée ; le dossier
   est lisible par vous seul.
 - **Elles suivent ce que vous retirez**, tant que Latet 0.9.10 ou une version plus récente tourne.
-  *Oublier* retire une valeur de chaque copie, effacer
-  l'historique efface aussi le leur, et leur historique n'est pas gardé plus longtemps que le
-  vôtre. Une copie qui ne peut pas être nettoyée est supprimée, ou mise de côté et plus jamais
-  proposée.
+  *Oublier* retire une valeur de chaque copie, effacer l'historique efface aussi le leur, et leur
+  historique n'est pas gardé plus longtemps que le vôtre. D'une copie qu'un autre programme utilise,
+  ce que vous avez retiré disparaît dans les heures qui suivent sa libération, tant que Latet
+  tourne, et toujours avant que cette copie soit restaurée. Une copie qui ne peut pas être nettoyée
+  est supprimée, ou mise de côté et plus jamais proposée. Une copie ne peut garder ce qui a été
+  retiré que si Latet ne peut ni la nettoyer ni la supprimer, si elle est illisible ou hors
+  d'atteinte, si un plantage l'a interrompue pendant qu'elle était faite (la mise à jour suivante la
+  supprime), ou si rien ne peut être écrit à côté des copies (un disque plein, par exemple) pendant
+  qu'une autre tâche de Latet travaille dessus. daemon.log nomme les copies que Latet n'a pas pu
+  nettoyer.
+- **Le tableau de bord dit quand une copie peut encore contenir une valeur oubliée.** Après un
+  *Oublier*, un avis s'affiche alors sur la page Coffre-fort. Si la copie est en cours
+  d'utilisation, fermez le programme qui l'utilise, ou attendez : Latet la nettoie la prochaine fois
+  qu'il travaille sur les copies. Si une copie peut garder la valeur, supprimez de `backups`, dans
+  le dossier de données de Latet, les dossiers `before-<version>-<heure>` dont vous n'avez pas
+  besoin, et ceux dont le nom commence par `.before-` : chacun est une copie, que `latet upgrade` ne
+  pourra plus restaurer. Les autres dossiers qui s'y trouvent sont les réglages de vos agents
+  d'avant Latet : laissez-les, car `latet global-uninstall` et `latet disconnect` en ont besoin.
 - **Trois au plus, et revenir en arrière vous appartient.** Restaurer une copie n'est proposé que
   dans un terminal à vous, et un agent ne peut pas lancer `latet upgrade --to` vers une version
   plus ancienne.

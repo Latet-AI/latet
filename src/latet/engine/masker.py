@@ -32,7 +32,7 @@ from latet.engine.detectors.terms import (
     is_locked,
     long_enough,
 )
-from latet.engine.escapes import read_escaped
+from latet.engine.escapes import composed_or_not, read_escaped
 from latet.engine.known import Matched, PartedValues
 from latet.engine.merge import carve_around, meeting, merge_spans
 from latet.engine.modules import AGAIN, module_of
@@ -40,12 +40,13 @@ from latet.engine.surrogates.data.names import PUBLIC_MAIL_DOMAINS
 from latet.engine.surrogates.generators import Drbg, email_domain, written_email
 from latet.engine.types import EntityClass, MaskedText, Policy, Replacement, SlotKind, Span
 from latet.engine.vault import MaskingError, Vault
-from latet.logline import Paced
+from latet.logline import Paced, PacedBy, since
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class ExtraValue:
-    """A value to mask besides what the detectors find: one the local reviewer reported."""
+    """A value to mask besides what the detectors find: one the local reviewer reported. Printed, it shows its type
+    alone: it holds the value."""
 
     value: str
     etype: str
@@ -194,7 +195,7 @@ class Masker:
         self.addressed = addressed | typed
         # Fakes for the types of the user's own recognizers: masker by masker, as projects have their own.
         self.generators = dict(generators or {})
-        self._skips: dict[str, Paced] = {}  # each detector's texts not read, as the log says them
+        self._skips = PacedBy()  # each detector's texts not read, as the log says them
         self._joining = threading.local()  # the call ``joined`` reads, in each thread
         self._unjoined = Paced()  # joined readings that failed, their texts read alone, as the log says them
         self._strict: bool | None = None  # ``masks_as_strict``, read once
@@ -247,7 +248,7 @@ class Masker:
             if (span.start, span.end) in places:
                 continue
             found = text[span.start : span.end]
-            if value_wins(_composed_or_not(found, span.value)):
+            if value_wins(composed_or_not(found, span.value)):
                 continue
             places.add((span.start, span.end))
             out.append(span)
@@ -298,7 +299,7 @@ class Masker:
         places = sorted((r.start, r.end) for r in replacements if r.policy != Policy.ALLOW)
         starts = [start for start, _ in places]
         reach = list(accumulate((end for _, end in places), max))  # the furthest end of the places begun up to each
-        known = self._known_values(text)
+        known = self.known_values(text)
         locked: list[Span] | None = None  # the company's terms in ``text``, read once, where a value let through is met
         for span in read_escaped(text, lambda t: list(known.detect(t, DetectContext()))):
             at = bisect.bisect_right(starts, span.start) - 1
@@ -332,7 +333,7 @@ class Masker:
     def masks_as_strict(self) -> bool:
         """Whether its rules mask values by the field they sit in, as strict data mode does: the mode on, a field rule,
         a file or an address a rule names (``FieldDetector.masks_as_strict``). What opens the last step of masking in
-        a project (``Engine.step_open``). Read once: a masker's detectors are its rules, and new rules make a new
+        a project (``LastStep.step_open``). Read once: a masker's detectors are its rules, and new rules make a new
         masker (``Engine.use``)."""
         strict = self._strict
         if strict is None:
@@ -341,10 +342,10 @@ class Masker:
 
     def clear_fields(self, text: str, field: str | None) -> list[tuple[int, int]]:
         """Where ``text`` holds a value a field rule of yours keeps in clear (`mask: false`,
-        ``FieldDetector.clear_fields``): what the last step of masking never reads (``Engine.given_back``)."""
+        ``FieldDetector.clear_fields``): what the last step of masking never reads (``LastStep.given_back``)."""
         return [place for d in self.detectors if isinstance(d, FieldDetector) for place in d.clear_fields(text, field)]
 
-    def _known_values(self, text: str | None = None) -> PartedValues:
+    def known_values(self, text: str | None = None) -> PartedValues:
         """The vault's values, as a detector: what every masking and every check reads, those it answers for ``text``
         (``_matched``; none given: those it holds whatever the text). A vault that lacks a value another process keeps
         (``Vault.lacking``) refuses each with its words: only its own detector would find that value, and no text leaves
@@ -417,7 +418,7 @@ class Masker:
         """What the detectors find in ``text`` (one reading of a text), and the vault's values ``known`` (those the
         vault answers for the text, ``_matched``; none given: those it holds whatever the text)."""
         spans: list[Span] = []
-        for detector in [*self.detectors, known if known is not None else self._known_values()]:
+        for detector in [*self.detectors, known if known is not None else self.known_values()]:
             if detector.id in skip or (only is not None and detector.id not in only):
                 continue
             try:
@@ -579,8 +580,11 @@ class Masker:
             raise
         except Exception as exc:  # by its type: its words can quote a text; each text read alone meets it, or not
             if count := self._unjoined.due():
-                many = f" ({count} since the line before)" if count > 1 else ""
-                log.info("a call's texts read joined failed (%s), and were read alone%s", type(exc).__name__, many)
+                log.info(
+                    "a call's texts read joined failed (%s), and were read alone%s",
+                    type(exc).__name__,
+                    since(count, times=False),
+                )
             return None
         if weaker.degraded:
             return None
@@ -602,12 +606,8 @@ class Masker:
     def _skipped(self, detector: str, why: str) -> None:
         """A detector that did not read a text, in the log: its first time at once, then once a minute with how many,
         since a client sends as many texts as it likes (the reason, fixed words, is the last one's)."""
-        paced = self._skips.get(detector) or self._skips.setdefault(detector, Paced())
-        count = paced.due()
-        if count == 1:
-            log.info("%s did not read a text: %s", detector, why)
-        elif count > 1:
-            log.info("%s did not read a text: %s (%d since the line before)", detector, why, count)
+        if count := self._skips.due(detector):
+            log.info("%s did not read a text: %s%s", detector, why, since(count, times=False))
 
     def mask(
         self,
@@ -1105,13 +1105,6 @@ def _forms(text: str, span: Span) -> set[str]:
     return {text[span.start : span.end], span.of(text)}
 
 
-def _composed_or_not(found: str, reads: str | None) -> set[str]:
-    """How a text found as a fake is written and how it reads, each composed and decomposed too: the fakes and the
-    values are matched in both forms, and the vault keeps each in one."""
-    forms = {found} if reads is None else {found, reads}
-    return forms | {unicodedata.normalize(how, form) for form in forms if not form.isascii() for how in ("NFC", "NFD")}
-
-
 def _own_domains(text: str, through: list[Span]) -> list[tuple[int, int]]:
     """Where the domain of each address of ``through`` (let through) is written, after its last `@`: the address
     brings it along (``Masker._repeats``), and there it stays the address's, found as a repeat or as a value the vault
@@ -1328,8 +1321,3 @@ def _extra_spans(text: str, extra: Sequence[ExtraValue]) -> list[Span]:
         detector = KnownValuesDetector(values, min_length=2, rule=rule)
         spans += read_escaped(text, lambda t, d=detector: list(d.detect(t, DetectContext())))
     return spans
-
-
-def strongest_class(replacements: Iterable[Replacement]) -> EntityClass | None:
-    classes = [r.eclass for r in replacements]
-    return max(classes) if classes else None

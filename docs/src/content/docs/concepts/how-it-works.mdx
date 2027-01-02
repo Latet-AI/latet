@@ -65,9 +65,10 @@ when you resume a conversation days later:
   is gone.
 - **What changes a surrogate:**
   - **another root key**, on a new machine or a lost credential store: new surrogates, and the old
-    ones in a resumed conversation are no longer restored. Move the vault with its key:
-    [`latet backup latet.backup --vault`](../export-import/#your-installation-for-another-machine),
-    then `latet restore latet.backup` there;
+    ones in a resumed conversation are no longer restored. Move the vault with its key: [`latet
+    backup latet.backup --vault`](../export-import/#your-installation-for-another-machine), then
+    `latet restore latet.backup` there. Where it finds no root key at all for the vault there, Latet
+    does not start, and says what to do;
   - **a value you let through** leaves in clear from then on, while the history keeps its surrogate.
 - **What does not:** *Forget* in the vault. The same value gets the same surrogate again.
 

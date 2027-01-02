@@ -157,21 +157,13 @@ class PinnedTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         try:
-            url, host, extensions = await egress.pin(str(request.url), holder=self._holder, inside=True)
+            await egress.pin_request(request, holder=self._holder, inside=True)
         except egress.EgressRefused:
             raise SendError(NOT_REACHED) from None
-        request.url = httpx.URL(url)
-        request.headers["host"] = host
-        request.extensions = {**request.extensions, **extensions}
         return await self._sent.handle_async_request(request)
 
     async def aclose(self) -> None:
         await self._sent.aclose()
-
-
-def _visible(text: str) -> bool:
-    """Visible ASCII, code points 32 to 126: what a header's value is sent in (I8)."""
-    return all(32 <= ord(c) <= 126 for c in text)
 
 
 def _filled(text: str, secret: str | None, name: str, *, address: bool = False) -> str:
@@ -187,7 +179,7 @@ def _filled(text: str, secret: str | None, name: str, *, address: bool = False) 
 def _header(value: str, name: str) -> str:
     """A header's value as sent: one line of visible ASCII, or SendError (held: the secret is set again), never
     httpx's UnicodeEncodeError nor a second header (I8)."""
-    if not _visible(value):
+    if not egress.visible_ascii(value):
         raise SendError(
             f"its secret cannot go in a header: a header's value is visible ASCII (set it again: `latet server siem "
             f"secret {name}`)"

@@ -14,7 +14,6 @@ from ...server.test_new_parts_space import provider
 from ..licenses import at
 from ..people.server_support import API, BY_HAND, SERVER_TESTS, UI, add_person, end_trial, license, on_trial, paused
 from .test_new_parts_company import approved_by_security, asking, codex, decide, listed, machine, waited
-from .test_routes import company  # noqa: F401 - the fixture: Emily asks, Mark and Daniel are security, Alice audits
 
 pytestmark = SERVER_TESTS
 
@@ -57,8 +56,8 @@ def _unusable(cluster) -> None:
 
 
 @pytest.mark.parametrize("state", [*DECIDING, "trial-ended", "invalid", "removed"])
-def test_licence_states(company, monkeypatch, state):  # noqa: F811
-    cluster, emily, mark, _, _ = company
+def test_licence_states(company_of_four, monkeypatch, state):
+    cluster, emily, mark, _, _ = company_of_four
     sent = provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     if state == "trial-ended":

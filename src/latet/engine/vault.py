@@ -186,7 +186,7 @@ class Entity:
     id: str
     etype: str
     eclass: EntityClass
-    original: str
+    original: str = field(repr=False)  # never in a log line
     surrogate: str
     counter: int
     created: float
@@ -484,7 +484,7 @@ class Vault:
         self._by_id: dict[str, Entity] = {}
         # How many times an entity memory held under its id was replaced by another or let go of (under the lock, once
         # it is): where it has not moved, each entity read from memory before is still the one it holds
-        # (``Engine._conversation_reads``). A value learnt anew moves the version, not this.
+        # (``LastStep._conversation_reads``). A value learnt anew moves the version, not this.
         self.swaps = 0
         self._on_insert = on_insert
         self._on_rule = on_rule
@@ -954,6 +954,15 @@ class Vault:
         if then_compile:
             self.compile_marks()
 
+    @contextlib.contextmanager
+    def between_forgets(self) -> Iterator[None]:
+        """While it is open, no Forget (``forgetting``) is half done, out of memory and not yet of the store: each has
+        ended before it, or begins after it. Entered as ``forgetting`` is, and never on the event loop: it waits for
+        one under way. Nothing is looked up inside it, only kept (``intern``): a server's vault makes its memory current
+        before a lookup (``StoredVault.refresh``), its marks too (``marks_caught_up``), which takes this lock again."""
+        with self._marks_lock:
+            yield
+
     def is_marked(self, entity_id: str) -> bool:
         """Whether the entry of ``entity_id`` is marked as given back to an agent (``mark``). Read with no lock, as the
         other lookups are."""
@@ -1295,34 +1304,12 @@ class Vault:
                     found = self._learn_rule(found, rule)
                 return found
             reads = reads if reads is not None and reads != original else None
-            domain_surrogate = None
-            if etype == "EMAIL":
-                domain = email_domain(reads or original)
-                if domain and domain.lower() not in PUBLIC_MAIL_DOMAINS:
-                    dom = self.intern("DOMAIN", EntityClass.PII, domain.lower(), context, rule)
-                    domain_surrogate = dom.surrogate
+            domain_surrogate = self._domain_fake(etype, reads or original, context, rule)
             whole = restored_whole(etype, eclass)
             refused = 0  # fakes the store refused: another process's
-            for counter, candidate in self._draws(etype, eclass, original, domain_surrogate, generate, reads):
-                loose = (original, candidate)  # the value and the fake as they read, for ``_loose_taken``
-                if reads is not None:
-                    # As it reads, the fake is none of the values the vault knows nor of their fakes, nor in the text,
-                    # as any fake is none: the model would read a real name, or write one that comes back as another
-                    # value (the reviewer named in the same text as the fake reads).
-                    if (
-                        _shows(candidate, reads)
-                        or self._taken(candidate)
-                        or (context and _occurs(candidate, context, whole))
-                    ):
-                        continue
-                    loose = (reads, candidate)
-                    candidate = written_like(candidate, original, reads)
-                if (
-                    _shows(candidate, original)
-                    or self._taken(candidate)
-                    or (context and _occurs(candidate, context, whole))
-                    or self._loose_taken(etype, *loose)
-                ):
+            for counter, drawn in self._draws(etype, eclass, original, domain_surrogate, generate, reads):
+                candidate = self._accepted(etype, drawn, original, reads, context, whole)
+                if candidate is None:
                     continue
                 entity = Entity(
                     id=self.entity_id(etype, original),
@@ -1349,6 +1336,41 @@ class Vault:
                 return entity
             raise MaskingError(f"no collision-free surrogate for a {etype}")
 
+    def _domain_fake(self, etype: str, value: str, context: str, rule: str | None) -> str | None:
+        """The fake of an e-mail address's domain, which the address's fake keeps; None for another type, and for a
+        public provider's domain, which stays as it is."""
+        if etype != "EMAIL":
+            return None
+        domain = email_domain(value)
+        if not domain or domain.lower() in PUBLIC_MAIL_DOMAINS:
+            return None
+        return self.intern("DOMAIN", EntityClass.PII, domain.lower(), context, rule).surrogate
+
+    def _accepted(
+        self, etype: str, candidate: str, original: str, reads: str | None, context: str, whole: bool
+    ) -> str | None:
+        """``candidate``, drawn for ``original`` (from what it reads, ``reads``, where it is written in escapes), as it
+        is kept: written in the escapes ``original`` is written in; None where it is refused, as one that shows the
+        value, one the vault knows (a value's or a fake's), one in the text (``context``), or one whose loose keys are
+        taken."""
+        loose = (original, candidate)  # the value and the fake as they read, for ``_loose_taken``
+        if reads is not None:
+            # As it reads, the fake is none of the values the vault knows nor of their fakes, nor in the text, as any
+            # fake is none: the model would read a real name, or write one that comes back as another value (the
+            # reviewer named in the same text as the fake reads).
+            if _shows(candidate, reads) or self._taken(candidate) or (context and _occurs(candidate, context, whole)):
+                return None
+            loose = (reads, candidate)
+            candidate = written_like(candidate, original, reads)
+        if (
+            _shows(candidate, original)
+            or self._taken(candidate)
+            or (context and _occurs(candidate, context, whole))
+            or self._loose_taken(etype, *loose)
+        ):
+            return None
+        return candidate
+
     def _redraw(self, entity: Entity, keep: Callable[[Entity, Entity], Entity | None]) -> None:
         """``entity``, whose fake shows its value, given the fake its value gets now, as ``intern`` draws it (a fake
         shown by none of the vault's strings, a value's or a fake's, nor showing its own), kept by ``keep`` in place of
@@ -1357,21 +1379,16 @@ class Vault:
         the value meanwhile, and the vault forgets it too. Its id stays (the same value), so that the texts and the
         history that name it find it again. When no fake can be drawn, the old one stays, and the log says so by the
         entry's id."""
-        domain_surrogate = None
-        if entity.etype == "EMAIL":
-            domain = email_domain(entity.original)
-            if domain and domain.lower() not in PUBLIC_MAIL_DOMAINS:
-                domain_surrogate = self.intern("DOMAIN", EntityClass.PII, domain.lower(), rule=entity.rule).surrogate
-        refused = 0
+        etype, eclass, original = entity.etype, entity.eclass, entity.original
         _, value = as_read(entity)
-        for counter, candidate in self._draws(entity.etype, entity.eclass, entity.original, domain_surrogate, None):
-            if (
-                _shows(candidate, entity.original)
-                or self._taken(candidate)
-                or self._loose_taken(entity.etype, value, candidate)
-            ):
+        reads = value if value != original else None
+        domain_surrogate = self._domain_fake(etype, reads or original, "", entity.rule)
+        refused = 0
+        for counter, candidate in self._draws(etype, eclass, original, domain_surrogate, None, reads):
+            fake = self._accepted(etype, candidate, original, reads, "", whole=False)  # no text: nothing occurs in it
+            if fake is None:
                 continue
-            drawn = replace(entity, surrogate=candidate, counter=counter)
+            drawn = replace(entity, surrogate=fake, counter=counter)
             try:
                 kept = keep(entity, drawn)
             except FakeTaken:
@@ -1507,7 +1524,7 @@ class Vault:
         if generator is not None:
             try:
                 return generator(original, rng)
-            except (ValueError, AssertionError, IndexError):  # no fake of its kind (every name would show it)
+            except (ValueError, IndexError):  # no fake of its kind (every name would show it)
                 drawn = secret_shape if eclass == EntityClass.SECRET else shape  # a secret's: of its runs' kinds
                 return drawn(original, Drbg(self._k_sur, seed + b"\x00shape"))
         if eclass == EntityClass.STRUCT:

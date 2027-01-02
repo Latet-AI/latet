@@ -91,11 +91,11 @@ _NOTHING: _Held = ((), ())  # what most texts hold, shared
 class Known(Protocol):
     """What Latet's own vault and history say about one value, asked inside the scan so that no value leaves it."""
 
-    def since(self, etype: str, value: str) -> datetime | None:
+    def since(self, value: str) -> datetime | None:
         """The date Latet's vault first saw the value, or None where it does not know it."""
         ...
 
-    def masked_in(self, etype: str, value: str) -> dict[str, datetime]:
+    def masked_in(self, value: str) -> dict[str, datetime]:
         """The agents' session ids whose requests Latet's history shows the value masked in, each with the time of the
         first of them."""
         ...
@@ -264,8 +264,8 @@ def _finding(
     confirmed = 0
     types = secret.shown()
     etype = types[0]
-    since = _aware(known.since(etype, value)) if known else None
-    masked = {session: _aware(at) for session, at in known.masked_in(etype, value).items()} if known else {}
+    since = _aware(known.since(value)) if known else None
+    masked = {session: _aware(at) for session, at in known.masked_in(value).items()} if known else {}
     for (_, session_id), session in secret.sessions.items():
         if session_id in masked:
             if _from(session.first, masked[session_id]):  # masked there from its first sight of the value on

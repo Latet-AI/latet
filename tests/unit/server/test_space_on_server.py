@@ -7,7 +7,6 @@ import hmac
 import ipaddress
 import json
 import threading
-import time
 from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -34,6 +33,7 @@ from latet.server.spaces import _reapply
 from latet.state import IdentityRef, local_backends
 
 from ...conftest import ROOT_KEY
+from ...waiting import until
 from .conftest import EMILY, SHARED, URL, MemorySettings, as_identity
 
 API = "/_latet/api/v1"
@@ -47,6 +47,21 @@ OUTSIDE = ipaddress.ip_address("1.2.3.4")
 
 def _client(rt, identity_id=EMILY.id):
     return TestClient(as_identity(create_app(rt.gateway), identity_id), base_url=URL)
+
+
+def _bodies_read(app, read: list[str]):
+    """``app``, noting the method of each request whose body it has read whole (``read``)."""
+
+    async def noting(scope, receive, send):
+        async def receiving():
+            message = await receive()
+            if message["type"] == "http.request" and not message.get("more_body", False):
+                read.append(scope["method"])
+            return message
+
+        await app(scope, receiving, send)
+
+    return noting
 
 
 def _put(c, path, body):
@@ -803,7 +818,8 @@ def test_a_dashboards_saves_take_one_work_thread_at_a_time(space, monkeypatch):
 
     monkeypatch.setattr(rt, "update_config", holding)
     answers: list[httpx.Response] = []
-    with _client(rt) as c:
+    read: list[str] = []
+    with TestClient(_bodies_read(as_identity(create_app(rt.gateway), EMILY.id), read), base_url=URL) as c:
         etag = c.get(f"{API}/config").json()["etag"]  # two saves of one page, as two tabs read alike
 
         def save(profile: str) -> None:
@@ -813,7 +829,9 @@ def test_a_dashboards_saves_take_one_work_thread_at_a_time(space, monkeypatch):
         for one in saves:
             one.start()
         assert entered.wait(5)
-        time.sleep(0.5)  # the other save came meanwhile: it waits for its turn
+        # The other save came meanwhile: its body read, it goes to its turn with nothing else to wait for first.
+        until(lambda: read.count("PUT") == 2, seconds=5.0)
+        assert inside[0] == 1 and answers == []  # one save in a thread, the other waiting for its turn
         held.set()
         for one in saves:
             one.join(10)

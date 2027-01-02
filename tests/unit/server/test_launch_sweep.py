@@ -18,6 +18,7 @@ from latet.server.launch_mutations import (
     LaunchMutations,
     MutationAdmission,
     OpenOutcome,
+    ResidentLaunch,
     TerminalIntent,
 )
 from latet.server.launch_records import Entry, LaunchUnavailable, Operation, Reason, State
@@ -112,6 +113,11 @@ class _SweepAuthority:
     def __getattr__(self, name: str) -> None:
         self.calls[name] += 1
         raise AssertionError(f"unexpected authority call: {name}")
+
+    def overdue(self, cursor: bytes | None, limit: int) -> tuple[tuple[bytes, str], ...]:
+        self.calls["overdue"] += 1
+        self.bad_arguments += (cursor, limit) != (None, 16)
+        return ()
 
     def expired_locators(self, cursor: bytes | None, limit: int) -> tuple[bytes, ...]:
         self.calls["expired_locators"] += 1
@@ -398,9 +404,9 @@ async def _blocked_drain(monkeypatch: pytest.MonkeyPatch, *, local: bool) -> Non
     ledger.require_drained()
     if local:
         assert ticket.outcome is not outcome
-        assert authority.calls == {"expired_locators": 1, "terminal_control": 1}
+        assert authority.calls == {"overdue": 1, "expired_locators": 1, "terminal_control": 1}
     else:
-        assert authority.calls == {"expired_locators": 1, "snapshot": 1}
+        assert authority.calls == {"overdue": 1, "expired_locators": 1, "snapshot": 1}
         assert ledger.retained_bytes == base and ledger.issuer_bytes(_ISSUER) == 0
         assert ledger._slots[ticket.slot] is None and ticket.issuer is None and ticket.outcome is None
         assert sweep._pg == _LOCATOR
@@ -412,3 +418,98 @@ async def test_blocked_discovery_drain_joins_actual_store_work(monkeypatch: pyte
 
 async def test_blocked_local_drain_preserves_paid_intent(monkeypatch: pytest.MonkeyPatch) -> None:
     await _blocked_drain(monkeypatch, local=True)
+
+
+_KEPT = 6 * 60.0  # a launch's minute, and the five in which its operation in doubt is its owner's alone
+
+
+def _lost(launch_id: bytes) -> OpenOutcome:
+    operation = Ticket(_ISSUER, _LOCATOR, launch_id, b"e" * 16, b"o" * 16, launch_id, Operation.HOLD, 1, 1, 2, None)
+    return OpenOutcome("unavailable", retained=Completion(operation, WireResult(RemoteResult.UNKNOWN), settled=False))
+
+
+async def test_a_slot_kept_for_a_lost_reply_is_given_back_once_any_instance_may_have_settled_its_launch() -> None:
+    """Its launch can be claimed here again and its identity is charged nothing for it; before then it is kept."""
+    ledger = LaunchMutations()
+    base, launch_id = ledger.retained_bytes, b"i" * 16
+    authority = cast(LaunchAuthority, _SweepAuthority(launch_id))
+    sweep = LaunchSweep()
+    sweep._pg_next = False  # a local beat first
+    ticket = _detach(ledger, launch_id, _lost(launch_id))
+    again = ledger.reserve(lambda: True)
+    assert again is not None and again.attach(_ISSUER, lambda _added: None) and not again.identify(launch_id)
+
+    ticket.kept -= _KEPT - 5
+    sweep.tick(authority, _spaces(ledger))
+    _assert_paid(ledger, ticket, launch_id)
+    ticket.kept -= 5
+    sweep._pg_next = False
+    sweep.tick(authority, _spaces(ledger))
+    assert ledger._slots[ticket.slot] is None and ticket.outcome is None
+    assert again.identify(launch_id)
+    again.end_ingress()
+    assert ledger.retained_bytes == base and ledger.issuer_bytes(_ISSUER) == 0
+
+
+async def test_a_slot_the_sweep_or_a_request_still_works_with_is_kept_however_old(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An end the sweep can still carry out is carried out, never dropped for its age; a request's slot is its own, and
+    so is a hold's until it has ended."""
+    ledger = LaunchMutations()
+    launch_id = b"i" * 16
+    authority = _SweepAuthority(launch_id)
+    sweep = LaunchSweep()
+    sweep._pg_next = False
+    work = _capture_store(monkeypatch, 1)
+    intent = TerminalIntent(_ISSUER, launch_id, _GENERATION)
+    ticket = _detach(ledger, launch_id, OpenOutcome("unavailable", retained=intent))
+    request = ledger.reserve(lambda: True)
+    assert request is not None and request.attach(_ISSUER, lambda _added: None) and request.identify(b"r" * 16)
+    request.outcome = _lost(b"r" * 16)
+    held = ledger.reserve(lambda: True)
+    assert held is not None and held.attach(_ISSUER, lambda _added: None) and held.identify(b"h" * 16)
+    held.outcome, held.driver = _lost(b"h" * 16), cast(ResidentLaunch, SimpleNamespace())
+    held.end_ingress()
+    for old in (ticket, request, held):
+        old.kept -= 2 * _KEPT
+    try:
+        sweep.tick(cast(LaunchAuthority, authority), _spaces(ledger))
+        assert sweep._active is ticket and len(work) == 1
+        for kept in (request, held):
+            assert ledger._slots[kept.slot] is kept and kept.claimed and kept.outcome is not None
+        await _join_actual(work[0])
+        await ticket.wait()
+        assert authority.calls == {"terminal_control": 1} and authority.bad_arguments == 0
+    finally:
+        request.end_ingress()
+        held.detach_driver()
+        await _join_store(ledger, work, None)
+
+
+async def test_a_ledger_full_of_lost_replies_finds_expired_launches_again_once_they_are_old(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full ledger leaves the sweep no slot to look for expired launches with: it frees itself."""
+    ledger = LaunchMutations()
+    base = ledger.retained_bytes
+    authority = _SweepAuthority(b"i" * 16)
+    sweep = LaunchSweep()
+    work = _capture_store(monkeypatch, 1)
+    tickets = [_detach(ledger, n.to_bytes(16, "big"), _lost(n.to_bytes(16, "big"))) for n in range(1024)]
+    try:
+        for _ in range(2):  # one beat for each half of the sweep
+            sweep.tick(cast(LaunchAuthority, authority), _spaces(ledger))
+        assert not authority.calls and ledger.reserve(lambda: True) is None
+        for ticket in tickets:
+            ticket.kept -= _KEPT
+        for _ in range(3):
+            sweep.tick(cast(LaunchAuthority, authority), _spaces(ledger))
+        assert len(work) == 1
+        await _join_actual(work[0])
+        if (discovery := sweep._active) is not None:
+            await discovery.wait()
+        assert authority.calls == {"overdue": 1, "expired_locators": 1} and authority.bad_arguments == 0
+        assert ledger.retained_bytes == base and ledger.issuer_bytes(_ISSUER) == 0
+    finally:
+        await _join_store(ledger, work, None)

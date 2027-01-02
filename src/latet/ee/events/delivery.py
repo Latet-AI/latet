@@ -25,6 +25,7 @@ from latet.ee.events.metrics import NO_METRICS, EventMetrics
 from latet.ee.events.siem import Output, SecretElsewhere, SendError, default_context, make_output, send_test
 from latet.ee.events.store import ADMIN_KEPT, NEVER_DROPPED, SLACK, Noting, QueueState, SiemQueue
 from latet.ee.settings import SiemOutput
+from latet.logline import PacedBy
 
 log = logging.getLogger(__name__)
 
@@ -123,7 +124,7 @@ class SiemDelivery:
         self._built_at = float("-inf")
         self._known: set[str] | None = None  # the outputs the last round saw: one gone since was removed (R2-1)
         self._trimmed: dict[str, float] = {}
-        self._said: dict[str, float] = {}
+        self._said = PacedBy(SAID_EVERY)
         self.budget = budget
         self._first = 0  # where among the outputs the next round begins (each round one past the last's beginning)
         self._closed = False
@@ -401,7 +402,6 @@ class SiemDelivery:
             taken = self.queue.forget(removed)
             for name in removed:
                 self._trimmed.pop(name, None)
-                self._count(self.metrics.queued, name, 0)
             log.info("SIEM outputs removed: %d events waiting for them dropped", taken)
         self._known = set(wanted)
         return wanted
@@ -423,7 +423,5 @@ class SiemDelivery:
     def _say(self, what: str, message: str, *args: object) -> None:
         """A warning said once a minute at most for each ``what`` (an exception by its type alone: R14): a store that
         does not answer is said, never a line a round."""
-        now = time.monotonic()
-        if now - self._said.get(what, float("-inf")) >= SAID_EVERY:
-            self._said[what] = now
+        if self._said.due(what):
             log.warning(message, *args)

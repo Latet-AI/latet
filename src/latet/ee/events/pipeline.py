@@ -23,6 +23,7 @@ from latet.ee.events.metrics import NO_METRICS, EventMetrics
 from latet.ee.events.schema import NotAnEvent, checked, epoch
 from latet.ee.events.store import MOST_PROJECTS, NEVER_DROPPED, OTHER, REQUESTS, EventStore
 from latet.ee.settings import EnterpriseSettings
+from latet.logline import PacedBy
 
 log = logging.getLogger(__name__)
 
@@ -217,7 +218,7 @@ class EventPipeline:
         self._projects: dict[tuple[str, int], set[str]] = {}  # each identity's projects of each hour (M6)
         self._projects_hour = 0  # the latest hour weighed: when it moves on, the hours before the one it left go
         self._overflowed = 0  # events of the batch being shaped counted under OTHER: counted once it is written
-        self._said: dict[str, float] = {}  # when each kind of warning was said last
+        self._said = PacedBy(SAID_EVERY)  # each kind of warning
         self._stop = threading.Event()
         self.look()
         self._thread = threading.Thread(target=self._run, name="latet-events", daemon=True)
@@ -292,9 +293,7 @@ class EventPipeline:
     def _say(self, what: str, message: str, *args: object) -> None:
         """A warning said once a minute at most for each ``what``: a database that does not answer is said, never a
         line an event."""
-        now = time.monotonic()
-        if now - self._said.get(what, float("-inf")) >= SAID_EVERY:
-            self._said[what] = now
+        if self._said.due(what):
             log.warning(message, *args)
 
     def look(self) -> None:

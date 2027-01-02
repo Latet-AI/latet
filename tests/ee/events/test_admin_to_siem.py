@@ -15,10 +15,10 @@ import pytest
 from latet.ee.events import admin as admin_module
 from latet.ee.events.admin import AdminForwarder, admin_event
 from latet.ee.events.gaps import accounted, check, recorded
-from latet.ee.events.locks import MemoryLocks
 from latet.ee.events.schema import iso
-from latet.ee.events.store import MemoryEvents, gap_event
+from latet.ee.events.store import gap_event
 
+from ..memory_stores import MemoryEvents, MemoryLocks
 from .fakes import HEAD, Clock, Entry, FakeAudit
 
 T0 = 1_790_000_000.0

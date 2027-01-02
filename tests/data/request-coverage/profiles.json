@@ -5270,7 +5270,8 @@
       "policy": 400,
       "coverage_limit": 422,
       "required_state_unavailable": 503,
-      "contract": "coverage.ENVELOPE_STATUSES; explicit category, independent of error words; masking400/decoding413 unchanged"
+      "too_large": 413,
+      "contract": "coverage.ENVELOPE_STATUSES; explicit category, independent of error words; too-large 413 for a body or a WebSocket turn past the bound; a masking failure 400"
     },
     "destination_profile_selectors": {
       "field": "Destination.request_profile",

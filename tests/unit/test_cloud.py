@@ -22,7 +22,7 @@ VERTEX = "/projects/p/locations/{}/publishers/anthropic/models/claude-opus-5-5:s
 def test_bedrock_turns_go_to_the_region_s_runtime():
     path = "/bedrock/us-east-1/model/us.anthropic.claude-sonnet-4-5-20250929-v1:0/invoke-with-response-stream"
     resolved = BedrockUpstream().resolve("POST", path, "")
-    assert resolved is not None and resolved.shape == "bedrock" and resolved.region == "us-east-1"
+    assert resolved is not None and resolved.signing is None and shape_of("POST", path) == "bedrock"
     assert resolved.host == "bedrock-runtime.us-east-1.amazonaws.com"
     assert resolved.url == (
         "https://bedrock-runtime.us-east-1.amazonaws.com"
@@ -38,15 +38,19 @@ def test_a_model_arn_reaches_bedrock_as_sent():
 
 def test_the_model_list_goes_to_the_control_plane():
     resolved = BedrockUpstream().resolve("GET", "/bedrock/eu-west-1/inference-profiles", "type=SYSTEM_DEFINED")
-    assert resolved is not None and resolved.shape is None
+    assert resolved is not None
     assert resolved.url == "https://bedrock.eu-west-1.amazonaws.com/inference-profiles?type=SYSTEM_DEFINED"
     one = BedrockUpstream().resolve("GET", f"/bedrock/us-east-1/inference-profiles/{ENCODED_ARN}", "")
     assert one is not None and one.url == f"https://bedrock.us-east-1.amazonaws.com/inference-profiles/{ENCODED_ARN}"
 
 
 def test_a_token_count_is_its_own_shape():
-    resolved = BedrockUpstream().resolve("POST", "/bedrock/us-east-1/model/x/count-tokens", "")
-    assert resolved is not None and resolved.shape == "bedrock-count"
+    path = "/bedrock/us-east-1/model/x/count-tokens"
+    resolved = BedrockUpstream().resolve("POST", path, "")
+    assert (
+        resolved is not None and resolved.url == "https://bedrock-runtime.us-east-1.amazonaws.com/model/x/count-tokens"
+    )
+    assert shape_of("POST", path) == "bedrock-count"
 
 
 @pytest.mark.parametrize(
@@ -78,8 +82,9 @@ def test_what_latet_cannot_read_has_no_route(method, path):
 )
 def test_vertex_goes_to_the_request_s_location(location, host):
     assert vertex_host(location) == host
-    resolved = VertexUpstream().resolve("POST", "/vertex/v1" + VERTEX.format(location), "")
-    assert resolved is not None and resolved.shape == "vertex" and resolved.host == host
+    path = "/vertex/v1" + VERTEX.format(location)
+    resolved = VertexUpstream().resolve("POST", path, "")
+    assert resolved is not None and resolved.host == host and shape_of("POST", path) == "vertex"
     assert resolved.url == f"https://{host}/v1" + VERTEX.format(location)
 
 
@@ -149,7 +154,7 @@ GEMINI = "/projects/p/locations/{}/publishers/google/models/gemini-3-pro:streamG
 )
 def test_vertex_routes_googles_own_calls_to_their_location(method, path, query, url):
     resolved = VertexUpstream().resolve(method, path, query)
-    assert resolved is not None and resolved.url == url and resolved.shape is None
+    assert resolved is not None and resolved.url == url and shape_of(method, path) is None
 
 
 def test_vertex_sends_googles_calls_to_the_tests_fake_too():
@@ -191,14 +196,12 @@ def test_a_signed_route_names_its_profile_and_its_key():
     resolved = BedrockUpstream().resolve("POST", f"/bedrock/eu-west-1/profile/work/{KEY}/model/x/invoke", "")
     assert resolved is not None and resolved.signing == Signing("eu-west-1", profile="work", key=KEY)
     assert resolved.url == "https://bedrock-runtime.eu-west-1.amazonaws.com/model/x/invoke"
-    assert resolved.path == "/bedrock/eu-west-1/model/x/invoke"  # what a record keeps: no key
 
 
 def test_a_session_route_names_its_session():
     resolved = BedrockUpstream().resolve("GET", f"/bedrock/eu-west-1/session/{KEY}/inference-profiles", "")
     assert resolved is not None and resolved.signing == Signing("eu-west-1", session=KEY)
     assert resolved.url == "https://bedrock.eu-west-1.amazonaws.com/inference-profiles"
-    assert resolved.path == "/bedrock/eu-west-1/inference-profiles"
 
 
 @pytest.mark.parametrize(

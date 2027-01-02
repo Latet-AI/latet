@@ -1766,11 +1766,20 @@ async function approvalsWideKeepsTheQueue(helpers) {
 // ---------------------------------------------------------------------------------------------------------------
 // Keyboard shortcuts, off until turned on (the plan's Task 7).
 
-/** The ids of the texts waiting in the mock's queue. */
+/** The ids of the texts waiting in the mock's queue, read as the page reads them: the stream's first event has them all. */
 async function waitingIds(app) {
   return app(async (base) => {
     const { api } = await import(`${base}/src/api/client.ts`)
-    return (await api.approvals()).batches.map((batch) => batch.id)
+    return new Promise((resolve) => {
+      const close = api.approvalsStream(
+        (event) => {
+          if (event.type !== 'snapshot') return
+          close()
+          resolve(event.batches.map((batch) => batch.id))
+        },
+        () => {},
+      )
+    })
   })
 }
 
@@ -2345,9 +2354,10 @@ async function protectedAgentsPageSaysWhatItAnswers({ page, open, app }) {
 /**
  * A vault of more than a thousand values (?mock-big-vault) in pages, as GitHub draws them: fifty rows, the page links
  * with the current one marked, the page in the address, "51–100 of …" on the second page, Next to the third, and a
- * search back to the first page.
+ * search back to the first page. What is searched is a real value: it is never in the address, and an address of
+ * before that holds one (`q`) opens the page without it and loses it.
  */
-async function vaultIsPagedLikeGitHub({ page, open, app }) {
+async function vaultIsPagedLikeGitHub({ page, open, go, app }) {
   await open('/vault?mock-big-vault')
   const nav = page.getByRole('navigation', { name: await word(app, 'pagination.label'), exact: true })
   await nav.waitFor()
@@ -2362,8 +2372,14 @@ async function vaultIsPagedLikeGitHub({ page, open, app }) {
   await nav.getByRole('link', { name: await word(app, 'pagination.next'), exact: true }).click()
   await page.waitForURL(/[?&]page=3(&|$)/)
   await page.getByRole('searchbox').fill('example')
-  await page.waitForURL((url) => !url.searchParams.has('page') && url.searchParams.get('q') === 'example')
+  await page.waitForURL((url) => !url.searchParams.has('page'))
   await nav.locator('[aria-current="page"]', { hasText: /^1$/ }).waitFor()
+  assert.equal(page.url().includes('example'), false, `the search is in the address: ${page.url()}`)
+  await go('/live')
+  await go('/vault?mock-big-vault&type=EMAIL&q=example')
+  await page.waitForURL((url) => !url.searchParams.has('q'))
+  assert.equal(new URL(page.url()).searchParams.get('type'), 'EMAIL', 'the type filter was dropped from the address')
+  assert.equal(await page.getByRole('searchbox').inputValue(), '')
 }
 
 /**
@@ -2412,6 +2428,24 @@ async function vaultAddressKeepsThePageTheDaemonAnswered({ page, open, go, app }
   await page.goBack()
   await page.waitForURL((url) => !url.searchParams.has('type'))
   assert.equal(new URL(page.url()).searchParams.has('page'), false)
+}
+
+/**
+ * A Forget that may leave the value in a copy of the vault (`?mock-copies=kept`: one a later cleaning does not take
+ * away) says so on the page, until it is dismissed: nothing else tells the person to delete the copy.
+ */
+async function vaultForgetSaysThatACopyMayKeepTheValue({ page, open, app }) {
+  await open('/vault?mock-copies=kept')
+  const rows = page.locator('table.data-table tbody tr')
+  await rows.first().waitFor()
+  const words = (await word(app, 'vault.forget.copies.kept')).replaceAll('`', '')
+  const notice = page.getByRole('status').filter({ hasText: words })
+  assert.equal(await notice.count(), 0, 'the notice shows before anything is forgotten')
+  await rows.first().getByRole('button', { name: await word(app, 'vault.forget.action') }).click()
+  await page.getByRole('dialog').getByRole('button', { name: await word(app, 'vault.forget.confirm'), exact: true }).click()
+  await notice.waitFor()
+  await notice.getByRole('button', { name: await word(app, 'common.dismiss'), exact: true }).click()
+  await notice.waitFor({ state: 'detached' })
 }
 
 /**
@@ -2498,6 +2532,7 @@ const CHECKS = [
   strictDataModeTakesFilesAndAddresses,
   vaultIsPagedLikeGitHub,
   vaultAddressKeepsThePageTheDaemonAnswered,
+  vaultForgetSaysThatACopyMayKeepTheValue,
   projectNoticesAreWordedInEveryLanguage,
   protectedAgentsPageSaysWhatItAnswers,
   rulesFieldsFitInLongerLanguages,

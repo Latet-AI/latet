@@ -36,14 +36,14 @@ def descriptor(service):
 
 
 def test_service_acl_accepts_only_its_complete_protected_policy(service, descriptor):
-    assert service.acl_problem(descriptor, "unused") is None
+    assert service.acl_problem(descriptor) is None
     writable = replace(
         descriptor,
         entries=(*descriptor.entries[:2], replace(descriptor.entries[2], mask=service.MODIFY)),
     )
-    assert service.acl_problem(writable, "unused", writable=True) is None
-    assert service.acl_problem(writable, "unused") is not None
-    assert service.acl_problem(descriptor, "unused", writable=True) is not None
+    assert service.acl_problem(writable, writable=True) is None
+    assert service.acl_problem(writable) is not None
+    assert service.acl_problem(descriptor, writable=True) is not None
 
 
 @pytest.mark.parametrize(
@@ -69,12 +69,12 @@ def test_service_acl_refuses_incomplete_foreign_or_ambiguous_metadata(service, d
             entry, flags={"inherited": 19, "child-only": 11}.get(changed, 3), kind=1 if changed == "deny" else 0
         )
         descriptor = replace(descriptor, entries=(*descriptor.entries[:2], replacement))
-    assert service.acl_problem(descriptor, "unused") is not None
+    assert service.acl_problem(descriptor) is not None
 
 
 def test_acl_text_localized_names_and_unreadable_metadata_never_authorize(service):
     for value in ("", "BUILTIN\\Administrators:(F)", "Administratoren:(F)", None):
-        assert service.acl_problem(value, "unused") is not None
+        assert service.acl_problem(value) is not None
 
 
 USERS, CREATOR_OWNER = "S-1-5-32-545", "S-1-3-0"

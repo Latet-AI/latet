@@ -14,7 +14,17 @@ import pytest
 from starlette.testclient import TestClient
 
 from latet import runtime as runtime_module
-from latet.config import Config, IdentityConfig, Profile, ProjectEntry, TermConfig, load_config, save_config
+from latet.config import (
+    NO_ALIASES,
+    OUT_OF_RANGE,
+    Config,
+    IdentityConfig,
+    Profile,
+    ProjectEntry,
+    TermConfig,
+    load_config,
+    save_config,
+)
 from latet.edition import Community
 from latet.engine.types import SlotKind
 from latet.gateway.app import create_app
@@ -463,7 +473,9 @@ def test_a_config_yaml_that_is_not_yaml_is_a_value_error_that_says_where_and_nev
     for load in (lambda: load_config(path), LocalSettings(path, tmp_path / "data").load):
         with pytest.raises(ValueError, match="is not valid YAML") as raised:
             load()
-        assert str(raised.value) == f"{path} is not valid YAML (line {line}, column {column})"
+        place = f" (line {line}, column {column})"  # alone, or after a reason of Latet's own
+        whys = ("", f": {NO_ALIASES}", f": {OUT_OF_RANGE}")
+        assert str(raised.value) in [f"{path} is not valid YAML{why}{place}" for why in whys]
         shown = "".join(traceback.format_exception(raised.value))  # as a traceback shows it: the chained errors too
         assert "Mercury" not in shown and "Labs" not in shown
 

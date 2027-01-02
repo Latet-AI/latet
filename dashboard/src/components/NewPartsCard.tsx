@@ -6,22 +6,25 @@
 // no more; a card that waits for someone else (your security team, the administration) shows no decision. Values and
 // names are text on the page, never in a tooltip or an accessibility name.
 
-import { useEffect, useRef, useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, api } from '../api/client'
 import type { CardView, PartView, RefusedView } from '../api/types'
 import { useApprovals } from '../lib/approvals-context'
-import { DECIDE_AFTER_MS } from '../lib/approvalsView'
+import { useDecideGuard } from '../lib/approvalsView'
 import { formatRelative } from '../lib/format'
 import {
   agentWords,
   approveAllOf,
   approvingAnyText,
+  approvingPart,
   offersAnyText,
   PART_KIND_LABEL,
   partShown,
   profileWords,
+  REFUSE_ALL,
   shapeWords,
+  type CardDecision,
   type NewPartsState,
 } from '../lib/newParts'
 import { useFormat } from '../lib/useFormat'
@@ -30,32 +33,19 @@ import { Icon } from './Icon'
 import { useToast } from './Toast'
 import { EmptyState, ErrorState, errorText, InlineCodeText, Loading } from './ui'
 
-/** What a card's decision is: the card whole, or the parts of those indices alone; of the parts approved, those
- * approved for any text at their place (`any_text`). */
-export interface CardDecision {
-  action: 'approve' | 'refuse'
-  parts?: number[]
-  any_text?: number[]
-}
-
-const REFUSE_ALL: CardDecision = { action: 'refuse' }
-/** One part approved alone: the card ends, its other parts wait again at their next request. */
-const approvingPart = (index: number): CardDecision => ({ action: 'approve', parts: [index] })
-
 const WAITING_FOR: Record<Exclude<CardView['waiting_for'], 'you'>, string> = {
   security: tk('newParts.card.waitingSecurity'),
   administration: tk('newParts.card.waitingAdministration'),
   controllers: tk('newParts.card.waitingControllers'),
 }
 
+/** What PartWhat says of a part. */
+type PartSaid = Pick<PartView, 'kind' | 'holder' | 'shown'> & { place: string | null } & Partial<Pick<PartView, 'leaf' | 'length' | 'example'>>
+
 /** What a part is and what was sent of it, as a card and the approvals list say it. A place that is null is not
  * shown: a new field on a company card whose values are not opened (Latet Enterprise), whose place can be names the
  * client chose. */
-export function PartWhat({
-  part,
-}: {
-  part: Pick<PartView, 'kind' | 'holder' | 'shown'> & { place: string | null } & Partial<Pick<PartView, 'leaf' | 'length' | 'example'>>
-}) {
+export function PartWhat({ part }: { part: PartSaid }) {
   const { t } = useTranslation()
   const shown = partShown({ kind: part.kind, shown: part.shown, leaf: part.leaf ?? 'string', length: part.length ?? null })
   return (
@@ -87,28 +77,39 @@ export function PartWhat({
   )
 }
 
-function PartRow({
+/**
+ * One part of a card, yours or one your company's security team or a key's controllers decide (Latet Enterprise): what
+ * it is, who met it, and its own approvals. `note` is said under what it is, `children` under who met it, and a
+ * `data-` attribute given is the row's.
+ */
+export function PartRow({
   part,
   shared,
   onApprove,
   onApproveAnyText,
   busy,
+  note,
+  children,
+  ...data
 }: {
-  part: PartView
+  part: PartSaid & Pick<PartView, 'index' | 'people' | 'requests' | 'alone'>
   /** The card is many people's (your company's): a part only one person met is marked so. */
   shared: boolean
-  /** Approves this part alone (a card of several parts, decided by you); undefined: no button. */
+  /** Approves this part alone (a card of several parts, which you decide); undefined: no button. */
   onApprove: (() => void) | undefined
-  /** Approves any text at this part's place (a new field holding a text, decided by you); undefined: no button. */
+  /** Approves any text at this part's place (a new field holding a text, which you decide); undefined: no button. */
   onApproveAnyText: (() => void) | undefined
   busy: boolean
-}) {
+  note?: ReactNode
+  children?: ReactNode
+} & { [attribute: `data-${string}`]: string | number }) {
   const { t } = useTranslation()
   const met = t('newParts.met', { people: t('newParts.people', { count: part.people }), requests: t('newParts.requests', { count: part.requests }) })
   return (
-    <li className="flex flex-wrap items-start gap-x-4 gap-y-2 px-3 py-2.5">
+    <li className="flex flex-wrap items-start gap-x-4 gap-y-2 px-3 py-2.5" {...data}>
       <div className="min-w-0 flex-1 space-y-1">
         <PartWhat part={part} />
+        {note}
         <p className="flex flex-wrap items-center gap-2 text-meta text-ink-3">
           <span>{met}</span>
           {shared && part.alone && (
@@ -117,6 +118,7 @@ function PartRow({
             </span>
           )}
         </p>
+        {children}
       </div>
       {(onApprove || onApproveAnyText) && (
         <div className="flex flex-wrap justify-end gap-2">
@@ -331,16 +333,12 @@ export function NewPartsPanel({ state }: { state: NewPartsState }) {
   const toast = useToast()
   const [busy, setBusy] = useState<NewPartsBusy | null>(null)
   const [errors, setErrors] = useState<Record<string, string>>({})
-  const shownAt = useRef(0)
-  const order = state.cards.map((card) => card.id).join(' ')
-  useEffect(() => {
-    shownAt.current = performance.now()
-  }, [order])
+  const mayDecide = useDecideGuard(state.cards.map((card) => card.id).join(' '))
   const { reload, drop, asked } = state
   const { reloadCards } = useApprovals()
 
   const decide = async (card: CardView, decision: CardDecision) => {
-    if (busy || performance.now() - shownAt.current < DECIDE_AFTER_MS) return
+    if (busy || !mayDecide()) return
     setBusy({ id: card.id, action: decision.action })
     setErrors(({ [card.id]: _gone, ...rest }) => rest)
     try {

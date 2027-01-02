@@ -127,7 +127,7 @@ const REFUSALS: Record<string, RefusalCategory> = {
   'coverage-limit': 'limit',
   'too-large': 'limit',
   busy: 'limit',
-  'conversation-unread': 'limit',
+  'conversation-unread': 'state',
   'envelope-state-unavailable': 'state',
   'settings-changed': 'settings',
   'masking-failed': 'masking',

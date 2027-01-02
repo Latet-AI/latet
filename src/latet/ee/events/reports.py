@@ -144,11 +144,6 @@ def report_viewer(*, roles: Collection[Any], member_of: Collection[str], people:
     return None
 
 
-def reads_audit(roles: Collection[Any]) -> bool:
-    """Whether someone with ``roles`` reads the administration log: auditors, the security role, administrators."""
-    return can(roles, "audit.read")
-
-
 @dataclass
 class Names:
     """How a report names what it shows: groups and identities by name, an identity's kind, people as the log kept

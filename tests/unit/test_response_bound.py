@@ -29,8 +29,10 @@ from latet.engine.masker import MaskReport
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, Vault
 from latet.gateway.app import GatewayConfig, create_app
-from latet.gateway.mediate import RESTORED_EVENTS_AT_ONCE, REWRITE, JSONTransform, Mediator, Prepared, SSETransform
+from latet.gateway.mediate import REWRITE, Mediator
+from latet.gateway.prepared import Prepared
 from latet.gateway.recorder import ResponseCapture
+from latet.gateway.response_transforms import RESTORED_EVENTS_AT_ONCE, JSONTransform, SSETransform
 from latet.gateway.routes import Upstream
 from latet.protocols import sse as sse_module
 from latet.protocols.codec import MEMBERS_KEPT
@@ -361,11 +363,11 @@ def test_a_piece_of_many_small_events_is_trimmed_once_and_each_event_copied_once
         assert not within, (copies.trims, len(feeds), copies.copied, len(stream))
 
 
-def test_the_dashboards_capture_keeps_what_it_is_handed_and_reads_it_in_the_recorders_thread():
-    """What the forwarder hands it on the event loop is only kept: a chunk of tens of thousands of tiny events was read
-    there in one go (0.4 s for 4 MiB, once its parser looked for each end once). The recorder reads it (``settle``).
-    A well-formed stream (its message and its block started, then stopped): bare deltas are an answer whose shape the
-    bounded capture cannot tell, which it drops as ambiguous (02dbf660)."""
+@pytest.fixture(scope="module")
+def a_large_stream() -> tuple[bytes, int]:
+    """A gzipped stream of tens of thousands of tiny events (4 MiB), and how many deltas it holds. A well-formed stream
+    (its message and its block started, then stopped): bare deltas are an answer whose shape the bounded capture cannot
+    tell, which it drops as ambiguous."""
 
     def sse(kind: str, data: dict) -> bytes:
         return f"event: {kind}\ndata: {json.dumps(data)}\n\n".encode()
@@ -382,14 +384,27 @@ def test_the_dashboards_capture_keeps_what_it_is_handed_and_reads_it_in_the_reco
     )
     event = b'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a"}}\n\n'
     count = 4 * 2**20 // len(event)
-    wire = gzip.compress(
-        start + event * count + stop
-    )  # before the clock starts: the test's own setup, not what it weighs
+    return gzip.compress(start + event * count + stop), count
+
+
+@pytest.mark.timing
+def test_the_dashboards_capture_keeps_what_it_is_handed(a_large_stream):
+    """What the forwarder hands it on the event loop is only kept: a chunk of tens of thousands of tiny events was read
+    there in one go (0.4 s for 4 MiB, once its parser looked for each end once)."""
+    wire, _ = a_large_stream
     capture = ResponseCapture("anthropic", "text/event-stream", "gzip")
     started = time.perf_counter()
     capture.feed(wire)
     capture.end()
     assert time.perf_counter() - started < 0.05  # kept, not read
+
+
+def test_the_dashboards_capture_reads_what_it_was_handed_in_the_recorders_thread(a_large_stream):
+    """The recorder reads what the capture kept (``settle``): every delta of the chunk."""
+    wire, count = a_large_stream
+    capture = ResponseCapture("anthropic", "text/event-stream", "gzip")
+    capture.feed(wire)
+    capture.end()
     capture.settle()
     assert "".join(capture.text) == "a" * count and not capture.broken
 

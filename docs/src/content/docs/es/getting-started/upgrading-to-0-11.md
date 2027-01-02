@@ -117,9 +117,9 @@ también se rechaza una imagen WebP original: expórtala como PNG. Las peticione
 
 **Un proyecto en el que Latet está desactivado** no envía nada: consulta
 [más abajo](#un-proyecto-en-el-que-latet-está-desactivado). **`latet serve --passthrough`** ya no
-existe: la opción sigue oculta durante toda la 0.11 y termina enseguida con un mensaje, para que un
-servicio que todavía la nombre se detenga donde lo veas. Quítala del comando del servicio, o del
-script que arranca Latet.
+reenvía nada sin enmascararlo: un servicio que todavía nombre la opción arranca Latet con cada
+petición enmascarada, y una línea de su salida dice que la opción no hace nada. Quítala del comando
+del servicio, o del script que arranca Latet.
 
 **Una carpeta que nombra una petición solo añade protección:** consulta
 [Las carpetas que nombra una petición](#las-carpetas-que-nombra-una-petición).
@@ -409,14 +409,11 @@ un valor:
 - los proyectos en los que Latet está desactivado (las peticiones de cada uno se rechazarán);
 - el reconocimiento de texto sin instalar, o desactivado con `ocr: off` (cada petición con una
   imagen se rechazará);
-- `--passthrough` en una entrada que inicia Latet al arrancar la sesión;
-- las llamadas vistas en tu historial que ningún perfil cubre, por su método y su plantilla de ruta,
-  nunca su ruta concreta;
+- las peticiones de tu historial rechazadas por una llamada que Latet no admite, por destino, nunca
+  su ruta concreta;
 - tus excepciones permanentes;
 - los agentes que Latet lanzó cuyas peticiones llegaron sin su clave de lanzamiento, con el agente y
   su versión.
-
-El daemon dice lo mismo en su registro la primera vez que arranca con la 0.11.
 
 ## Instalar el reconocimiento de texto
 
@@ -639,7 +636,7 @@ hubiera ajustes aprobados: un cambio en `config.yaml` se aplicaría entonces sin
 aprobación. Si elegiste uno, restaura la copia que hizo la actualización a la 0.11, que contiene los
 dos archivos tal como estaban antes: `latet upgrade --to` la ofrece al volver atrás (está en la
 carpeta de datos, en `backups/before-<versión>-<hora>`, con el nombre de la versión instalada, por
-ejemplo `before-0.19.7-…`). Sin esa copia (la 0.11 instalada con el
+ejemplo `before-0.20.0-…`). Sin esa copia (la 0.11 instalada con el
 instalador, que no hace ninguna), quita la clave de los dos archivos antes de volver atrás: las líneas
 `request_profile:` de `config.yaml`, y cada miembro `"request_profile": "…"` de
 `config.reviewed.json`, dejándolo como JSON válido.

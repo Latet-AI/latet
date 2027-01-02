@@ -34,7 +34,9 @@ ses valeurs. Trois mécanismes s'en servent :
   fragment `"key": value` dans un autre texte, comme une ligne de journal, d'après sa clé.
 
 Un texte de plus de 2 000 000 caractères n'est pas lu pour ses structures ; les clés que vos règles
-de champ nomment y sont cherchées quand même.
+de champ nomment y sont cherchées quand même, et là où il compte comme données (le mode données
+strict, ou un fichier ou une adresse qu'une règle nomme), chacune de ses lignes est masquée en
+entier.
 
 ## Colonnes secrètes
 

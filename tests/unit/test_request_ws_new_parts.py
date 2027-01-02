@@ -480,9 +480,9 @@ async def test_a_frame_without_a_destination_never_uses_approvals(site_of, decis
 
 
 async def test_the_history_and_the_log_keep_codes_never_the_value(site_of, tmp_path, caplog):
-    """R-79: a frame that waits and the same frame once approved are recorded by their codes and their pass's category
-    (``approved``), the log by Latet's words; the new value is in neither, nor in the close of a connection a revoke
-    ended."""
+    """R-79: a frame that waits, the same frame once approved and the one a revoke ended its connection at are recorded
+    by their codes and their pass's category (``approved``), the log by Latet's words; the new value is in neither, nor
+    in the close of that connection."""
     import logging
 
     from latet.gateway.recorder import Recorder
@@ -502,7 +502,7 @@ async def test_the_history_and_the_log_keep_codes_never_the_value(site_of, tmp_p
             assert closed["type"] == "websocket.close" and closed["code"] == 1008
         assert recorder.drain(5)
         rows = store.list()[0]
-        assert sorted(row["block_reason"] or "" for row in rows) == ["", PARTS_WAITING]
+        assert sorted(row["block_reason"] or "" for row in rows) == ["", PARTS_WAITING, "settings-changed"]
         passed = next(row for row in rows if not row["block_reason"])
         assert "approved" in passed["passes"]
         kept = json.dumps([*rows, *(store.detail(row["id"]) for row in rows)], default=str)

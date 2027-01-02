@@ -75,7 +75,7 @@ from latet.gateway.cards import (
 )
 from latet.gateway.parts_service import chosen_parts
 from latet.gateway.profile_ids import profile_label
-from latet.logline import Paced
+from latet.logline import Paced, since
 
 if TYPE_CHECKING:
     from latet.ee.approvals import CentralApprovals
@@ -835,7 +835,7 @@ class NewPartsApi:
                 log.warning(
                     "whether the security team renews approvals now could not be read (%s): none is offered%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             return False
 

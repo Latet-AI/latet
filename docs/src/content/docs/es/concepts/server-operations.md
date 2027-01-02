@@ -322,7 +322,12 @@ ficticio:
   proveedor donde se aplica, o se rechaza, nunca con una respuesta `503`.
 - **Las claves de lanzamiento** de los agentes que Latet lanzó en equipos conectados: un registro
   sellado de 16 KiB como máximo por cada lanzamiento abierto en ese momento, como máximo 64 a la vez
-  por identidad.
+  por identidad. Cuando se pierde la respuesta de Valkey sobre un lanzamiento, o su instancia se para a
+  medias, el lanzamiento conserva su plaza entre las 64 durante unos seis minutos; después, cualquier
+  instancia lo termina y libera la plaza. PostgreSQL guarda una pequeña entrada de cada lanzamiento,
+  solo con identificadores, horas y hashes con clave, como máximo 256 por identidad y 4.096 para todo
+  el servidor: desaparece cuando se confirma la salida del agente, o un día después del fin del
+  lanzamiento.
 - **Las excepciones de petición usadas con el historial desactivado**: una fila por instancia e
   identidad, solo con identificadores y números, actualizada cuando la instancia revisa sus espacios y borrada 30
   segundos después de que la instancia se detiene. Valkey tal como lo entrega el perfil de Compose no
@@ -819,8 +824,9 @@ latet env --key-file program.key --server https://latet.acme.lan
 Las variables mostradas llevan la clave de ruta: mantenlas tan secretas como la clave, nunca en un repositorio ni
 en un perfil compartido. Solo el primer token de la clave tiene estas direcciones: un token creado con
 `keys add-token` no tiene ninguna, tenga los permisos que tenga, y solo llama a la API para aplicaciones.
-`latet env` pregunta al servidor de qué tipo es el token: para un token así no muestra ninguna variable
-y lo dice.
+`latet env` pregunta al servidor de qué tipo es el token: para un token así lo dice, falla y no
+muestra las direcciones del servidor sino las de este equipo, para que ninguna petición del programa
+llegue sin enmascarar a su proveedor.
 
 El programa debe confiar en el certificado del servidor: uno de una autoridad en la que ya confía, o el
 certificado añadido a sus propios ajustes de confianza.
@@ -916,5 +922,7 @@ Haz copias de seguridad de PostgreSQL, la clave maestra correspondiente y la con
 del despliegue, con controles de acceso adecuados. Prueba la restauración en un entorno aislado antes
 de confiar en la copia. Restaurar una base de datos antigua puede restaurar también
 autorizaciones antiguas: reconcilia credenciales y revocaciones antes de reabrir el
-servicio. La conservación del historial y su borrado desde el panel no eliminan copias
-de seguridad ni la caja fuerte. Vigila esos almacenes por separado.
+servicio. Los agentes que estaban en marcha con una clave de lanzamiento se rechazan hasta que se
+vuelven a iniciar; uno configurado a mano o iniciado con `latet run` sigue funcionando. La
+conservación del historial y su borrado desde el panel no eliminan copias de seguridad ni la caja
+fuerte. Vigila esos almacenes por separado.

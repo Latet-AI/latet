@@ -19,8 +19,10 @@ import pytest
 from latet.bridge.api import Bridge, numbers_back
 from latet.config import Config, FieldRule, IdentityConfig, ProjectEntry
 from latet.engine.build import build
+from latet.engine.last_step import GATED_KINDS
 from latet.engine.marks import MarkKind, Wanted
-from latet.engine.pipeline import GATED_KINDS, Engine, Session
+from latet.engine.pipeline import Engine
+from latet.engine.session import Session
 from latet.engine.types import EntityClass
 from latet.engine.vault import Vault
 from latet.gateway.mediate import Mediator
@@ -99,14 +101,14 @@ def _in(engine: Engine, folder: str | None, key: str = "cc:s1") -> Session:
 def test_the_step_is_closed_without_marks():
     engine = _engine()
     session = _in(engine, WORK)
-    assert not engine.step_open(session)  # strict data mode, but no value given back
+    assert not engine.last_step.step_open(session)  # strict data mode, but no value given back
     _marked(engine, CODE)
-    assert engine.step_open(session)
+    assert engine.last_step.step_open(session)
     # The applications API marks nothing and its step never runs (``Session(kept=False)``), nor where marks are off.
-    assert not engine.step_open(Session("apps", kept=False))
+    assert not engine.last_step.step_open(Session("apps", kept=False))
     off = _engine(marks_on=False)
     off.vault.mark([_id(off, CODE)])
-    assert not off.step_open(_in(off, WORK))
+    assert not off.last_step.step_open(_in(off, WORK))
 
 
 def test_closed_in_a_project_that_masks_no_structure_whose_conversation_was_shown_none():
@@ -115,22 +117,22 @@ def test_closed_in_a_project_that_masks_no_structure_whose_conversation_was_show
     session = _in(engine, OSS)
     engine.show(session, [_id(engine, EMAIL)])  # a personal value shown: no strict one
     assert session.strict_shown == 0
-    assert not engine.step_open(session)  # whatever another project masks
+    assert not engine.last_step.step_open(session)  # whatever another project masks
     # Nor with field rules that mask nothing: a field kept in clear, a secret's (its values are never marked).
     for rule in (FieldRule(name="sku", mask=False), FieldRule(name="password", secret=True)):
         other = _engine(_config(projects=[ProjectEntry(path=OSS, fields=[rule])]))
         _marked(other, CODE)
-        assert not other.step_open(_in(other, OSS))
+        assert not other.last_step.step_open(_in(other, OSS))
 
 
 def test_open_in_a_strict_project():
     engine = _engine()
     _marked(engine, CODE)
-    assert engine.step_open(_in(engine, WORK))
+    assert engine.last_step.step_open(_in(engine, WORK))
     # And everywhere strict data mode is on by the global rules (the profile `max` turns it on).
     strict = _engine(_config(profile="max"))
     _marked(strict, CODE)
-    assert strict.step_open(_in(strict, OSS))
+    assert strict.last_step.step_open(_in(strict, OSS))
 
 
 def test_open_in_a_project_with_a_field_rule():
@@ -138,18 +140,18 @@ def test_open_in_a_project_with_a_field_rule():
     file's that a rule names."""
     engine = _engine()
     _marked(engine, CODE)
-    assert engine.step_open(_in(engine, ROWS, "cc:rows"))
-    assert engine.step_open(_in(engine, FILES, "cc:files"))
+    assert engine.last_step.step_open(_in(engine, ROWS, "cc:rows"))
+    assert engine.last_step.step_open(_in(engine, FILES, "cc:files"))
 
 
 def test_open_where_the_conversation_was_shown_a_marked_class_value():
     engine = _engine()
     _marked(engine, CODE)
     session = _in(engine, OSS)
-    assert not engine.step_open(session)
+    assert not engine.last_step.step_open(session)
     engine.show(session, [_id(engine, CODE)])
     assert session.strict_shown == 1
-    assert engine.step_open(session)
+    assert engine.last_step.step_open(session)
     engine.show(session, [_id(engine, CODE), _id(engine, EMAIL)])  # shown again, and a personal value: counted once
     assert session.strict_shown == 1
 
@@ -157,20 +159,20 @@ def test_open_where_the_conversation_was_shown_a_marked_class_value():
 def test_open_for_a_session_with_no_project_where_any_project_is_strict():
     engine = _engine()
     _marked(engine, CODE)
-    assert engine.step_open(_in(engine, None))  # a sub-agent's: strict where any project is
+    assert engine.last_step.step_open(_in(engine, None))  # a sub-agent's: strict where any project is
     plain = _engine(_config(projects=[ProjectEntry(path=OFF, data="strict", enabled=False)]))  # off: it masks nothing
     _marked(plain, CODE)
     session = _in(plain, None)
-    assert not plain.step_open(session)
+    assert not plain.last_step.step_open(session)
     # New settings that turn strict data mode on in a project open it at once; a project worked out since counts too.
     projects = plain.scopes
     assert isinstance(projects, Projects)
     projects.use(_config(projects=[ProjectEntry(path=ROWS, fields=[FieldRule(name="sku")])]), None)
-    assert plain.step_open(session)
+    assert plain.last_step.step_open(session)
     projects.use(_config(), None)
-    assert not plain.step_open(session)
+    assert not plain.last_step.step_open(session)
     projects.use(_config(profile="max"), None)
-    assert plain.step_open(session)
+    assert plain.last_step.step_open(session)
 
 
 def test_closed_where_latet_is_off():
@@ -179,7 +181,7 @@ def test_closed_where_latet_is_off():
     session = _in(engine, OFF)
     engine.show(session, [_id(engine, CODE)])
     assert session.strict_shown == 1
-    assert not engine.step_open(session)
+    assert not engine.last_step.step_open(session)
 
 
 def test_phones_and_cards_are_read_whatever_the_gate():
@@ -190,7 +192,7 @@ def test_phones_and_cards_are_read_whatever_the_gate():
     _marked(engine, PHONE, CARD)
     session = _in(engine, OSS)
     engine.show(session, [_id(engine, PHONE), _id(engine, CARD)])
-    assert session.strict_shown == 0 and not engine.step_open(session)
+    assert session.strict_shown == 0 and not engine.last_step.step_open(session)
     digits = Wanted(frozenset({"digits"}), None)
     found = engine.vault.marks.find("SMS to 393475551234, card 4539148803436467", digits)
     assert {hit.entity_id for hit in found} == {_id(engine, PHONE), _id(engine, CARD)}

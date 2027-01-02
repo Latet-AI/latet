@@ -58,16 +58,6 @@ def trusting(cert: Path) -> ssl.SSLContext:
     return context
 
 
-def until(predicate, timeout: float = 10.0) -> bool:
-    """Wait for ``predicate`` to hold: senders and receivers work on threads of their own."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.02)
-    return False
-
-
 def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

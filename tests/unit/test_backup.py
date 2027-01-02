@@ -189,5 +189,5 @@ def test_a_backups_settings_that_are_not_yaml_restore_nothing_and_are_never_quot
         _restored_config(settings.encode(), [])
     assert stopped.value.exit_code == 1
     said = capsys.readouterr()
-    assert "Nothing was restored: its settings are not valid YAML (line " in said.out + said.err
+    assert "Nothing was restored: its settings are not valid YAML" in said.out and "(line " in said.out
     assert "Mercury" not in said.out + said.err

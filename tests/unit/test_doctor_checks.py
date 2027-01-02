@@ -13,7 +13,7 @@ from latet.service import autostart, daemon
 @pytest.fixture
 def stopped(computer, monkeypatch):
     """No daemon running here, Latet not started at login, outside the container."""
-    monkeypatch.setattr(daemon, "status", lambda port=None: SimpleNamespace(running=False))
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False))
     monkeypatch.setattr(autostart, "installed", lambda: False)
     monkeypatch.setattr("latet.config.in_container", lambda: False)
     return computer
@@ -113,6 +113,13 @@ RESERVED = ("port-reserved", {"start": "5241", "end": "5340"})
             "5283 is in use by another program: `latet global-install` moves Latet to a free port",
         ),
         (
+            "in use by another account's Latet",
+            "safe",
+            None,
+            ("port-unusable", {"port": "5283", "reason": ("port-anothers-latet", {})}),
+            "5283 is in use by another account's Latet: `latet global-install` moves Latet to a free port",
+        ),
+        (
             "not allowed",
             "safe",
             None,
@@ -135,6 +142,7 @@ RESERVED = ("port-reserved", {"start": "5241", "end": "5340"})
         "held",
         "held-by-latet-port",
         "in-use",
+        "anothers-latet",
         "not-allowed",
         "unknown",
     ],

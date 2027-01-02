@@ -316,8 +316,9 @@ export function routeApprovals(method: Method, path: string, body: unknown): unk
   }
   if (method === 'GET' && path === '/approvals') return { batches: structuredClone(batches), viewers: listeners.size }
   if (method === 'POST' && path === '/approvals/approve-all') {
-    const filter = body && typeof body === 'object' && 'project' in body ? (body as { project: string | null }) : null
-    const chosen = batches.filter((b) => b.decides !== 'security' && (filter === null || b.project === filter.project))
+    const { project, ids } = (body ?? {}) as { project?: string | null; ids?: string[] }
+    const named = (b: Batch) => (project === undefined || b.project === project) && (ids === undefined || ids.includes(b.id))
+    const chosen = batches.filter((b) => b.decides !== 'security' && named(b))
     for (const batch of chosen) {
       settle(batch.id, 'approved')
       for (const listener of decisions) listener({ kind: 'batch', id: batch.id, action: 'approve', masks: [] })

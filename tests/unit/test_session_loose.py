@@ -11,8 +11,9 @@ import json
 from latet.config import Config, Profile
 from latet.engine.build import build_masker
 from latet.engine.loose import loose_key, national_key
-from latet.engine.pipeline import Engine, Session
+from latet.engine.pipeline import Engine
 from latet.engine.rehydrate import Annotator, Restore, StreamRehydrator, restore_text
+from latet.engine.session import Session
 from latet.engine.stored import StoredVault, on_a_loop
 from latet.engine.surrogates.layout import fill_like
 from latet.engine.types import EntityClass, SlotKind

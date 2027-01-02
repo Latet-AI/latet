@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar
 import psycopg
 from psycopg import sql
 
-from latet.gateway.launch_keys import BINDING_BYTES, BINDINGS, ENTRIES, IDENTITY_LIVE
+from latet.gateway.launch_keys import BINDING_BYTES, BINDINGS, ENTRIES, IDENTITY_LIVE, TOMBSTONE_SECONDS
 from latet.server.launch_binding import (
     Binding,
     BindingAddress,
@@ -35,11 +35,13 @@ from latet.server.launch_records import (
     Reason,
     Registry,
     State,
+    _require,
     advance,
     check_launch_registry,
     columns,
     deadline,
     exact_bytes,
+    log_failure,
     names,
     read,
     uint,
@@ -54,11 +56,17 @@ if TYPE_CHECKING:
 
 _NOW = "floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint"
 _T = TypeVar("_T")
-
-
-def _require(condition: bool) -> None:
-    if not condition:
-        raise LaunchUnavailable()
+# An end without a confirmed exit frees a launch's binding and keeps its entry until it is retired, so an identity's
+# entries are capped apart from its live bindings, in the registry's own proportion: one identity cannot take every
+# entry of the server.
+IDENTITY_ENTRIES = IDENTITY_LIVE * ENTRIES // BINDINGS
+# How long past its launch's deadline an operation whose end nobody learned (Valkey's reply lost, its instance gone
+# midway) is left to its owner, before any instance settles it: well past the minute its SET can last in Valkey.
+DOUBT_US = 300_000_000
+# How long a launch that ended without its exit confirmed keeps its entry, its key refused, before any instance retires
+# it: as long as on a computer. Its key is then one the server does not know, and is refused as it was: the server keeps
+# its launches in its database, so it never forgets one that is alive.
+FINISHED_US = int(TOMBSTONE_SECONDS) * 1_000_000
 
 
 def _now(conn: psycopg.Connection[Any]) -> int:
@@ -81,7 +89,7 @@ class Receipt:
 
 @dataclass(frozen=True, slots=True, repr=False)
 class Decision:
-    state: Literal["claimed", "refused", "unavailable", "live"]
+    state: Literal["ended", "refused", "unavailable", "live"]
     receipt: Receipt | None = None
     binding: Binding | None = None
 
@@ -156,6 +164,17 @@ class Completion:
     wire: WireResult
     settled: bool
     receipt: Receipt | None = None
+
+    @property
+    def published(self) -> bool:
+        """Settled with its receipt, its binding set in Valkey and no cleanup pending: what an open or a control
+        answers as done."""
+        return (
+            self.settled
+            and self.receipt is not None
+            and self.wire.remote == RemoteResult.SET
+            and self.wire.cleanup_pending is None
+        )
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -273,17 +292,17 @@ class LaunchAuthority:
 
     def _ticket(self, row: Entry, operation: bytes, kind: Operation, target: int, payload: bytes | None) -> Ticket:
         return Ticket(
-            row.issuer,
-            row.locator,
-            row.launch_id,
-            row.epoch,
-            self._owner,
-            operation,
-            kind,
-            advance(row.op_seq),
-            row.generation,
-            target,
-            payload,
+            issuer=row.issuer,
+            locator=row.locator,
+            launch_id=row.launch_id,
+            epoch=row.epoch,
+            owner=self._owner,
+            operation=operation,
+            kind=kind,
+            sequence=advance(row.op_seq),
+            base=row.generation,
+            target=target,
+            payload_digest=payload,
         )
 
     @staticmethod
@@ -312,28 +331,28 @@ class LaunchAuthority:
         digest = binding.digest(self._keys.auth, issuer, locator, launch_id)
         blob = codec.seal(self._key(locator), address, verifier, binding)
         candidate = Entry(
-            locator,
-            launch_id,
-            issuer,
-            self._keys.epoch,
-            0,
-            0,
-            0,
-            State.PENDING,
-            0,
-            True,
-            digest,
-            None,
-            None,
-            Reason.NONE,
-            False,
-            False,
-            Operation.NONE,
-            None,
-            None,
-            None,
-            None,
-            None,
+            locator=locator,
+            launch_id=launch_id,
+            issuer=issuer,
+            epoch=self._keys.epoch,
+            revision=0,
+            generation=0,
+            op_seq=0,
+            state=State.PENDING,
+            deadline_us=0,
+            binding_reserved=True,
+            binding_digest=digest,
+            published_token=None,
+            published_blob_digest=None,
+            terminal_reason=Reason.NONE,
+            disclosure_possible=False,
+            exit_confirmed=False,
+            op_kind=Operation.NONE,
+            op_id=None,
+            op_owner=None,
+            op_base_gen=None,
+            op_target_gen=None,
+            op_payload_digest=None,
         )
         ticket = self._ticket(candidate, operation, Operation.OPEN, 0, _hash(blob))
 
@@ -347,7 +366,7 @@ class LaunchAuthority:
             fresh = counter is None
             if counter is None:
                 counter = Issuer(issuer, self._keys.epoch, 0, 0, 0)
-            if counter.bindings >= IDENTITY_LIVE:
+            if counter.bindings >= IDENTITY_LIVE or counter.entries >= IDENTITY_ENTRIES:
                 raise LaunchCapacity()
             now = _now(conn)
             write(
@@ -381,7 +400,8 @@ class LaunchAuthority:
             self._reserve(publication, reserve)
         except (LaunchUnavailable, LaunchCapacity):
             raise
-        except Exception:
+        except Exception as exc:
+            log_failure("open reservation", exc)
             raise ReservationUncertain(publication) from None
         return publication
 
@@ -454,12 +474,91 @@ class LaunchAuthority:
         with self._db.connection() as conn:
             return [row[0] for row in conn.execute(query, (cursor if cursor is not None else b"", limit))]
 
+    def overdue(self, cursor: bytes | None, limit: int) -> list[tuple[bytes, str]]:
+        """One ordered page of the launches that time alone settles (``settle``), each by its locator and its issuer,
+        as the rows say them: ``settle`` proves them."""
+        query = sql.SQL(
+            "SELECT locator, issuer FROM launch_entry WHERE (op_kind <> 0 AND deadline_us <= {now} - %s"
+            " OR NOT binding_reserved AND (exit_confirmed OR deadline_us <= {now} - %s))"
+            " AND locator > %s ORDER BY locator LIMIT %s"
+        ).format(now=sql.SQL(_NOW))
+        after = cursor if cursor is not None else b""
+        with self._db.connection() as conn:
+            return conn.execute(query, (DOUBT_US, FINISHED_US, after, limit)).fetchall()
+
+    def settle(self, issuer: str, locator: bytes) -> bool:
+        """What time alone does to a launch, in one transaction, whichever instance admitted its operation.
+
+        One whose operation is in doubt ``DOUBT_US`` past its deadline ends: expired (one that had ended keeps its
+        reason), its binding and its place in the counts free. Whatever its SET still does in Valkey grants nothing: a
+        launch is live by its row alone, an ended one never is again, and its owner finds an operation that is not its
+        own. One that finished is retired: at once when its agent's exit is confirmed, or ``FINISHED_US`` later.
+
+        False: nothing to do, another instance having done it, say."""
+
+        def settle(conn: psycopg.Connection[Any], registry: Registry, retry: bool) -> bool:
+            counter, row = self._locked(conn, locator, issuer)
+            if counter is None or row is None:
+                return False
+            now = _now(conn)
+            if row.op_kind != Operation.NONE and row.deadline_us + DOUBT_US <= now:
+                ended = _terminal(_clear(row), Reason.EXPIRED)
+                registry, counter = self._unbind(conn, registry, counter, ended, now)
+                if row.exit_confirmed:
+                    self._remove(conn, registry, counter, row)
+            elif not row.binding_reserved and (row.exit_confirmed or row.deadline_us + FINISHED_US <= now):
+                self._remove(conn, registry, counter, row)
+            else:
+                return False
+            return True
+
+        return self._transaction(settle)
+
+    def _unbind(
+        self, conn: psycopg.Connection[Any], registry: Registry, counter: Issuer, row: Entry, now: int
+    ) -> tuple[Registry, Issuer]:
+        """Save an ended launch without its binding, its place in both counts free: the counts as they are then. No
+        column says when it finished: its deadline does from here on, never earlier than ``now``, and ``FINISHED_US`` is
+        counted from it."""
+        _require(row.binding_reserved and registry.bindings > 0 and counter.bindings > 0)
+        registry = replace(registry, bindings=registry.bindings - 1, revision=advance(registry.revision))
+        counter = replace(counter, bindings=counter.bindings - 1, revision=advance(counter.revision))
+        write(conn, counter, self._keys, self._schema)
+        write(conn, registry, self._keys, self._schema)
+        freed = replace(row, binding_reserved=False, published_token=None, published_blob_digest=None)
+        self._save(conn, replace(freed, deadline_us=max(row.deadline_us, now)))
+        return registry, counter
+
+    def _remove(self, conn: psycopg.Connection[Any], registry: Registry, counter: Issuer, row: Entry) -> None:
+        """Delete a finished launch's entry, its place in both counts free; an identity's count goes with its last."""
+        _require(registry.entries > 0 and counter.entries > 0)
+        result = conn.execute("DELETE FROM launch_entry WHERE locator = %s", (row.locator,))
+        _require(result.rowcount == 1)
+        if counter.entries == 1:
+            _require(counter.bindings == 0)
+            result = conn.execute("DELETE FROM launch_identity WHERE issuer = %s", (row.issuer,))
+            _require(result.rowcount == 1)
+        else:
+            write(
+                conn,
+                replace(counter, entries=counter.entries - 1, revision=advance(counter.revision)),
+                self._keys,
+                self._schema,
+            )
+        write(
+            conn,
+            replace(registry, entries=registry.entries - 1, revision=advance(registry.revision)),
+            self._keys,
+            self._schema,
+        )
+
     def _binding(self, receipt: Receipt, codec: BindingCodec) -> tuple[bytes, Binding, bytes]:
         address = receipt.address
         key = self._key(address.locator)
         try:
             blob = self._bus.client.getrange(key, 0, BINDING_BYTES)
-        except Exception:
+        except Exception as exc:
+            log_failure("binding read from Valkey", exc)
             raise LaunchUnavailable() from None
         _require(
             type(blob) is bytes
@@ -477,9 +576,9 @@ class LaunchAuthority:
         try:
             _require(exact_bytes(locator, 32) and exact_bytes(verifier, 32))
             row, now = self._snapshot(locator)
-            if row is None:
-                return Decision("claimed")
-            if row.issuer != issuer or row.state != State.LIVE or row.deadline_us <= now:
+            if row is None or row.issuer != issuer or row.state == State.TERMINAL or row.deadline_us <= now:
+                return Decision("ended")  # or forgotten since, or never this identity's: told apart to nobody
+            if row.state != State.LIVE:
                 return Decision("refused")
             receipt = _receipt(row)
             expected, binding, _blob = self._binding(receipt, codec)
@@ -513,7 +612,8 @@ class LaunchAuthority:
             self._reserve(publication, reserve)
         except LaunchUnavailable:
             raise
-        except Exception:
+        except Exception as exc:
+            log_failure("hold, refresh or recovery reservation", exc)
             raise ReservationUncertain(publication) from None
         return publication
 
@@ -540,22 +640,6 @@ class LaunchAuthority:
             raise LaunchUnavailable()
         verifier, binding, _blob = self._binding(_receipt(row), codec)
         return self._replace(row, Operation.HOLD, binding, verifier, codec)
-
-    def reserve_recovery(
-        self, issuer: str, locator: bytes, generation: int, binding: Binding, verifier: bytes, codec: BindingCodec
-    ) -> Publication:
-        _require(exact_bytes(locator, 32) and uint(generation) and exact_bytes(verifier, 32))
-        row, now = self._snapshot(locator)
-        if (
-            row is None
-            or row.issuer != issuer
-            or row.generation != generation
-            or row.deadline_us <= now
-            or row.state != State.LIVE
-            or row.op_kind != Operation.NONE
-        ):
-            raise LaunchUnavailable()
-        return self._replace(row, Operation.RECOVER, binding, verifier, codec)
 
     def recover_current(
         self,
@@ -661,8 +745,9 @@ class LaunchAuthority:
             if located is None:
                 return None
             _, row = self._locked(conn, located[0], issuer)
-            _require(row is not None and row.launch_id == launch_id)
-            if row is None or (generation is not None and row.generation != generation):
+            if row is None or row.launch_id != launch_id:
+                raise LaunchUnavailable()
+            if generation is not None and row.generation != generation:
                 return None
             if generation is not None and row.op_target_gen is not None and row.op_target_gen > generation:
                 raise TerminalContended()
@@ -701,17 +786,17 @@ class LaunchAuthority:
                 return None
             if retry and row.op_id == operation and row.op_owner == self._owner and row.op_kind == Operation.DELETE:
                 return Ticket(
-                    issuer,
-                    locator,
-                    row.launch_id,
-                    row.epoch,
-                    self._owner,
-                    operation,
-                    Operation.DELETE,
-                    row.op_seq,
-                    row.generation,
-                    row.generation,
-                    None,
+                    issuer=issuer,
+                    locator=locator,
+                    launch_id=row.launch_id,
+                    epoch=row.epoch,
+                    owner=self._owner,
+                    operation=operation,
+                    kind=Operation.DELETE,
+                    sequence=row.op_seq,
+                    base=row.generation,
+                    target=row.generation,
+                    payload_digest=None,
                 )
             if launch_id is not None and row.op_kind != Operation.NONE:
                 return None
@@ -731,6 +816,8 @@ class LaunchAuthority:
         except Exception as error:
             ambiguous = isinstance(error, _TransactionUncertain) or not isinstance(error, LaunchUnavailable)
             if owned is not None and ambiguous:
+                if not isinstance(error, LaunchUnavailable):  # a typed answer, unlogged as in an open
+                    log_failure("cleanup reservation", error)
                 raise ReservationUncertain(owned) from None
             raise
         if ticket is None:
@@ -806,22 +893,10 @@ class LaunchAuthority:
                 return None
             updated = _clear(row)
             if outcome == RemoteResult.DELETE:
-                _require(ticket.kind == Operation.DELETE and row.state == State.TERMINAL and row.binding_reserved)
-                _require(registry.bindings > 0 and counter.bindings > 0)
-                updated = replace(updated, binding_reserved=False, published_token=None, published_blob_digest=None)
-                write(
-                    conn,
-                    replace(counter, bindings=counter.bindings - 1, revision=advance(counter.revision)),
-                    self._keys,
-                    self._schema,
-                )
-                write(
-                    conn,
-                    replace(registry, bindings=registry.bindings - 1, revision=advance(registry.revision)),
-                    self._keys,
-                    self._schema,
-                )
-            elif row.deadline_us <= now and row.state != State.TERMINAL:
+                _require(ticket.kind == Operation.DELETE and row.state == State.TERMINAL)
+                self._unbind(conn, registry, counter, updated, now)
+                return None
+            if row.deadline_us <= now and row.state != State.TERMINAL:
                 updated = _terminal(updated, Reason.EXPIRED)
             elif outcome == RemoteResult.NOT_SUBMITTED and ticket.kind == Operation.OPEN:
                 updated = _terminal(updated, Reason.FAILED)
@@ -872,26 +947,7 @@ class LaunchAuthority:
             )
             if not row.exit_confirmed and not original:
                 return False
-            _require(registry.entries > 0 and counter.entries > 0)
-            result = conn.execute("DELETE FROM launch_entry WHERE locator = %s", (locator,))
-            _require(result.rowcount == 1)
-            if counter.entries == 1:
-                _require(counter.bindings == 0)
-                result = conn.execute("DELETE FROM launch_identity WHERE issuer = %s", (issuer,))
-                _require(result.rowcount == 1)
-            else:
-                write(
-                    conn,
-                    replace(counter, entries=counter.entries - 1, revision=advance(counter.revision)),
-                    self._keys,
-                    self._schema,
-                )
-            write(
-                conn,
-                replace(registry, entries=registry.entries - 1, revision=advance(registry.revision)),
-                self._keys,
-                self._schema,
-            )
+            self._remove(conn, registry, counter, row)
             return True
 
         return self._transaction(retire)

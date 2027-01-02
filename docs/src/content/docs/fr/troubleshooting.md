@@ -33,8 +33,9 @@ latet start
 ```
 
 `latet status` affiche `running: Latet 0.10.3 on 127.0.0.1:5283 (masking), pid 12345` quand le daemon
-tourne, ou `not running` sinon. Si vous voulez plutôt cesser d'utiliser Latet, lancez d'abord
-`latet global-uninstall` : il remet vos agents comme ils étaient. Voir
+tourne, ou `not running` sinon. S'il dit que Latet `does not answer: it may be busy`, Latet tourne
+mais il est occupé : relancez la commande dans un instant. Si vous voulez plutôt cesser d'utiliser
+Latet, lancez d'abord `latet global-uninstall` : il remet vos agents comme ils étaient. Voir
 [Désinstallation](../getting-started/uninstall/).
 
 ### Claude Code dit que Latet a retenu du contenu
@@ -585,6 +586,13 @@ nomme `latet reserve-port`. Pour choisir un port vous-même, lancez
 `latet global-install --port 6655`. `latet serve --port <port>` ne change le port que pour une seule
 exécution au premier plan.
 
+**Le Latet d'un autre compte utilise le port.** Chaque compte d'une machine a son propre Latet, avec
+son coffre-fort et ses règles, et un port n'en accueille qu'un. `latet start` et `latet status`
+disent alors que le port est `in use by another account's Latet`, et `latet global-install` déplace
+le vôtre sur un port libre de la même façon. Jusque-là, vos agents peuvent atteindre le Latet de
+l'autre compte à la place du vôtre, et ce compte peut alors lire ce qu'ils envoient : ne les
+utilisez pas avant ce déplacement.
+
 ### Latet tourne dans Docker et les agents ne peuvent pas le joindre
 
 Lancez `docker exec latet latet status`, puis vérifiez que le port est publié sur `127.0.0.1` et
@@ -713,7 +721,7 @@ reste où elle est.
 `latet upgrade` copie le coffre-fort, l'historique et les réglages avant de changer quoi que ce soit.
 Quand cette copie est impossible, ou que le disque n'a pas de place pour elle et pour l'installation
 (il dit combien de place il lui faut), il dit pourquoi et s'arrête : rien
-n'a été installé et le daemon n'a pas été arrêté. Faites de la place, ou supprimez des copies plus
+n'a été installé, et le daemon, s'il tournait, est relancé. Faites de la place, ou supprimez des copies plus
 anciennes dans `backups` dans le dossier de données de Latet, et relancez-le.
 
 ### Impossible de trouver la dernière version

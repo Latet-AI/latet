@@ -15,21 +15,24 @@ import { useTranslation } from 'react-i18next'
 import { ApiError } from '../../api/client'
 import { AnyText, StateCell } from '../../components/ApprovedParts'
 import { Icon, StatusGlyph } from '../../components/Icon'
-import { PartWhat } from '../../components/NewPartsCard'
+import { PartRow } from '../../components/NewPartsCard'
 import { useToast } from '../../components/Toast'
 import { EmptyState, ErrorState, errorText, Loading } from '../../components/ui'
 import { tk } from '../../i18n'
-import { DECIDE_AFTER_MS } from '../../lib/approvalsView'
+import { useDecideGuard } from '../../lib/approvalsView'
 import { formatRelative } from '../../lib/format'
 import { useMe } from '../../lib/me'
 import {
   approvingAnyText,
+  approvingPart,
   companyApprovalActions,
   endingSoon,
   offersAnyText,
   PART_KIND_LABEL,
   profileWords,
+  REFUSE_ALL,
   usePolled,
+  type CardDecision,
 } from '../../lib/newParts'
 import { companySignInNeeded } from '../../lib/refused'
 import type { AsyncState } from '../../lib/useAsync'
@@ -40,18 +43,6 @@ import type { CompanyApproval, DeciderCard, DeciderPart } from '../types'
 import { CompanySignInWay } from './CompanyWay'
 import { useEnterpriseReadOnly } from './TrialEnded'
 
-/** A card's decision: the card whole (`parts` left out: refused whole), or the parts of those indices alone; of the
- * parts approved, those approved for any text at their place (`any_text`). */
-export interface PartsDecision {
-  action: 'approve' | 'refuse'
-  parts?: number[]
-  any_text?: number[]
-}
-
-const REFUSE_ALL: PartsDecision = { action: 'refuse' }
-/** One part approved alone: the card ends, its other parts wait again at their next request. */
-const approvingPart = (index: number): PartsDecision => ({ action: 'approve', parts: [index] })
-
 /** Whom a card's approval reaches, as its header says it. */
 function scopeWords(t: (key: string, options?: Record<string, unknown>) => string, card: DeciderCard): string {
   const name = card.owner_name ?? card.owner ?? ''
@@ -60,6 +51,8 @@ function scopeWords(t: (key: string, options?: Record<string, unknown>) => strin
   return t('ee.companyApprovals.parts.forPerson', { name })
 }
 
+/** A part of a card that waits for you, with what only a decider is told of it: a new field whose place is hidden, and
+ * a part the requesters' rule keeps from you. */
 function DeciderPartRow({
   part,
   card,
@@ -69,53 +62,30 @@ function DeciderPartRow({
 }: {
   part: DeciderPart
   card: DeciderCard
-  /** Approves this part alone (a card of several parts, which you may approve); undefined: no button. */
   onApprove: (() => void) | undefined
-  /** Approves any text at this part's place (a new field holding a text, which you may approve); undefined: none. */
   onApproveAnyText: (() => void) | undefined
   busy: boolean
 }) {
   const { t } = useTranslation()
-  const met = t('newParts.met', { people: t('newParts.people', { count: part.people }), requests: t('newParts.requests', { count: part.requests }) })
   // A new field's name and place show with the card's values alone, which only the security team opens.
   const hidden = part.kind === 'member' && part.place === null && card.waiting_for === 'security'
   return (
-    <li className="flex flex-wrap items-start gap-x-4 gap-y-2 px-3 py-2.5" data-decider-part={part.index}>
-      <div className="min-w-0 flex-1 space-y-1">
-        <PartWhat part={{ ...part, shown: part.shown ?? null, length: null }} />
-        {hidden && <p className="text-meta text-ink-3">{t('ee.companyApprovals.parts.fieldHidden')}</p>}
-        <p className="flex flex-wrap items-center gap-2 text-meta text-ink-3">
-          <span>{met}</span>
-          {card.scope_kind === 'company' && part.alone && (
-            <span className="tag border-warn/60 bg-warn/12 text-ink" data-alone>
-              {t('newParts.alone')}
-            </span>
-          )}
+    <PartRow
+      part={{ ...part, shown: part.shown ?? null, length: null }}
+      shared={card.scope_kind === 'company'}
+      onApprove={onApprove}
+      onApproveAnyText={onApproveAnyText}
+      busy={busy}
+      note={hidden && <p className="text-meta text-ink-3">{t('ee.companyApprovals.parts.fieldHidden')}</p>}
+      data-decider-part={part.index}
+    >
+      {!part.may_approve && !part.nobody && (
+        <p className="flex items-start gap-1.5 text-meta text-ink-2" data-requesters>
+          <Icon name="info" size={13} className="mt-px flex-none" />
+          {t('ee.companyApprovals.parts.requesters')}
         </p>
-        {!part.may_approve && !part.nobody && (
-          <p className="flex items-start gap-1.5 text-meta text-ink-2" data-requesters>
-            <Icon name="info" size={13} className="mt-px flex-none" />
-            {t('ee.companyApprovals.parts.requesters')}
-          </p>
-        )}
-      </div>
-      {(onApprove || onApproveAnyText) && (
-        <div className="flex flex-wrap justify-end gap-2">
-          {onApprove && (
-            <button type="button" className="btn btn-sm" disabled={busy} onClick={onApprove}>
-              <Icon name="check" size={13} />
-              {t('newParts.card.approve')}
-            </button>
-          )}
-          {onApproveAnyText && (
-            <button type="button" className="btn btn-sm" disabled={busy} onClick={onApproveAnyText} data-any-text={part.index}>
-              <Icon name="check" size={13} />
-              {t('newParts.card.approveAnyText')}
-            </button>
-          )}
-        </div>
       )}
-    </li>
+    </PartRow>
   )
 }
 
@@ -139,7 +109,7 @@ export function CompanyPartsCard({
   signIn: boolean
   readOnly: boolean
   onOpen: () => void
-  onDecide: (decision: PartsDecision) => void
+  onDecide: (decision: CardDecision) => void
 }) {
   const { t } = useTranslation()
   const fmt = useFormat()
@@ -266,10 +236,19 @@ export function notOurs(list: Pick<AsyncState<unknown>, 'error'>): boolean {
 
 /**
  * The cards that wait for you (`list`: `useCompanyNewParts`), the values you opened (kept until the card leaves the
- * list), and the decisions. A card is decided only once the list has shown DECIDE_AFTER_MS as it is. `quiet`: the page
- * says nothing waits already, so no card's absence is said again here.
+ * list), and the decisions. A card is decided only once the list, and what shows above it on its page (`above`: the
+ * ids of what waits there), have shown DECIDE_AFTER_MS as they are. `quiet`: the page says nothing waits already, so no
+ * card's absence is said again here.
  */
-export function CompanyNewParts({ list, quiet = false }: { list: AsyncState<{ cards: DeciderCard[] }>; quiet?: boolean }) {
+export function CompanyNewParts({
+  list,
+  above = '',
+  quiet = false,
+}: {
+  list: AsyncState<{ cards: DeciderCard[] }>
+  above?: string
+  quiet?: boolean
+}) {
   const { t } = useTranslation()
   const toast = useToast()
   const readOnly = useEnterpriseReadOnly()
@@ -281,10 +260,7 @@ export function CompanyNewParts({ list, quiet = false }: { list: AsyncState<{ ca
   const [approvedRound, setApprovedRound] = useState(0)
   const cards = list.data?.cards ?? []
   const order = cards.map((card) => card.id).join(' ')
-  const shownAt = useRef(0)
-  useEffect(() => {
-    shownAt.current = performance.now()
-  }, [order])
+  const mayDecide = useDecideGuard(`${above} ${order}`)
   // A card that left the list leaves what was opened of it.
   useEffect(() => {
     const listed = new Set(order.split(' '))
@@ -317,8 +293,8 @@ export function CompanyNewParts({ list, quiet = false }: { list: AsyncState<{ ca
     }
   }
 
-  const decide = async (card: DeciderCard, decision: PartsDecision) => {
-    if (busy || performance.now() - shownAt.current < DECIDE_AFTER_MS) return
+  const decide = async (card: DeciderCard, decision: CardDecision) => {
+    if (busy || !mayDecide()) return
     setBusy({ id: card.id, action: decision.action })
     setErrors(({ [card.id]: _gone, ...rest }) => rest)
     try {

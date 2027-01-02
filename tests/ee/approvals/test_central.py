@@ -13,16 +13,7 @@ import threading
 import pytest
 
 from latet.config import Config, IdentityConfig, LiveReview, Profile
-from latet.ee.approvals import (
-    APPROVED_UNAPPLIED,
-    LOST_AFTER,
-    MOST_NAMED,
-    RECONCILE_EVERY,
-    CentralApprovals,
-    MemoryRecords,
-    Row,
-    View,
-)
+from latet.ee.approvals import APPROVED_UNAPPLIED, LOST_AFTER, MOST_NAMED, RECONCILE_EVERY, CentralApprovals, Row, View
 from latet.ee.roles import Role
 from latet.ee.settings import ApprovalsSettings
 from latet.gateway import approvals as approvals_module
@@ -31,6 +22,7 @@ from latet.runtime import make_runtime
 from latet.server.shared import SettingsRefused
 
 from ...conftest import ROOT_KEY
+from ..memory_stores import MemoryRecords
 from .stand_ins import FakeDirectory, Served, Spaces
 
 TEXT = "Send the overdue notice to laura.bennett@whitfield.co.uk about Project Falcon"

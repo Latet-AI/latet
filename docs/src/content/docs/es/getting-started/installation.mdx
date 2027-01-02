@@ -8,6 +8,9 @@ description: Instala Latet con el instalador de una línea, o ejecútalo desde u
 - Windows, Linux o macOS en un Mac con chip de Apple. Un Mac con Intel no es compatible:
   cryptography, que Latet necesita, no publica un paquete listo para los Mac con Intel. No necesitas
   permisos de administrador: todo se instala en tu cuenta de usuario.
+- Ejecuta los comandos de Latet con tu usuario, sin `sudo`: lo que escriben en tu carpeta personal
+  pertenecería a root, y tu propio Latet no podría modificarlo. Solo los comandos de un servidor,
+  `latet server`, pueden necesitarlo: ejecútalos con `sudo -H`.
 - Python 3.12, 3.13 o 3.14, las versiones con las que se prueba Latet. No tienes que instalarlo
   tú: [uv](https://docs.astral.sh/uv/) descarga uno cuando hace falta.
 - Al menos un agente admitido: [Claude Code](../../agents/claude-code/),
@@ -122,7 +125,7 @@ instalador: su propio `latet upgrade` podría dejarlo sin poder arrancar.
 parte de una petición, y rechaza llamadas que la 0.10 enviaba sin leerlas. Antes de actualizar,
 `latet doctor` enumera lo que se detendrá.
 
-Antes de detener el daemon, `latet upgrade` copia lo que la nueva versión puede cambiar al abrirlo: la
+Una vez detenido el daemon, `latet upgrade` copia lo que la nueva versión puede cambiar al abrirlo: la
 caja fuerte, el historial y tus ajustes (`config.yaml` y los ajustes que aprobaste por
 última vez), en `backups/before-<versión>-<hora>` en la carpeta de datos de Latet, y dice dónde en una
 línea. Los valores de la copia siguen cifrados con la clave de este equipo, que no se copia. Se

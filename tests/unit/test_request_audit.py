@@ -21,11 +21,14 @@ from latet.engine.vault import Entity, Vault
 from latet.engine.verifier import Verifier
 from latet.gateway import body_selectors
 from latet.gateway.cloud import _AccessRedactor
-from latet.gateway.mediate import VERIFY, Mediator, Prepared
+from latet.gateway.mediate import VERIFY, Mediator
 from latet.gateway.outbound import server_calls, stand_ins
+from latet.gateway.prepared import Prepared
 from latet.server.logs import RequestLog
 
 from .. import thread_pools
+from ..retained import trace as trace
+from ..retained import traced
 
 ROOT_KEY = b"\x07" * 32
 TOOL = "P25_PRIVATE_REMOTE_TOOL_61937"
@@ -1430,104 +1433,15 @@ def audit_space(tmp_path):
         spaces._index_executor.shutdown(wait=True)
 
 
+# What a snapshot's largest work leaves of its charge (``request_audit.SNAPSHOT_WORK_BYTES``), its request's own memory
+# counted too: work that grows fails here while its charge still covers it.
+WORK_SPARE = 224 * 1024
+
+
 def _audit_record(**changes):
     from latet.gateway.request_audit import SafeDecisionRecord
 
     return SafeDecisionRecord(**({"source": 1, "outcome": 1, "coverage": 1, "attempts": 1, "answered": 1} | changes))
-
-
-def _owned_audit_shape(owner, *queued_inputs):
-    """Actual owned graph; server clients/mediator/context referents are borrowed."""
-    import contextvars
-    import sys
-    import threading
-    import traceback
-    import types
-    from collections import OrderedDict, deque
-    from concurrent.futures import Future
-
-    from starlette.datastructures import MutableHeaders
-
-    from latet.api.rest import (
-        _PublicationInput,
-        _RequestStatusResponse,
-        _StatusInput,
-        _StatusSubmission,
-        _StatusTerminal,
-    )
-    from latet.gateway.request_audit import (
-        ExceptionReference,
-        RequestAudit,
-        Reservation,
-        SafeDecisionRecord,
-        SnapshotWork,
-        _D2Counts,
-        _Entry,
-        _ProjectionScope,
-        _Status,
-        _SweepLease,
-    )
-
-    seen = set()
-    from latet.server.live import ValkeyRequestStatus
-    from latet.server.spaces import _AuditFence, _StatusSweep
-
-    owned_types = (
-        ExceptionReference,  # the references an audit keeps (minors after 0.11, item 10)
-        RequestAudit,
-        Reservation,
-        SafeDecisionRecord,
-        SnapshotWork,
-        _D2Counts,
-        _Entry,
-        _ProjectionScope,
-        _Status,
-        _SweepLease,
-        _StatusSubmission,
-        _StatusTerminal,
-    )
-
-    def size(value):
-        if id(value) in seen or isinstance(value, (types.FunctionType, types.MethodType, type)):
-            return 0
-        seen.add(id(value))
-        total = sys.getsizeof(value)
-        if isinstance(value, (dict, OrderedDict)):
-            total += sum(size(k) + size(v) for k, v in value.items())
-        elif isinstance(value, (list, tuple, deque, set, frozenset)):
-            total += sum(size(v) for v in value)
-        elif type(value) in (Future, threading.Condition, _RequestStatusResponse, MutableHeaders):
-            total += size(vars(value))
-        elif type(value) in (_StatusInput, _PublicationInput):
-            total += sum(size(getattr(value, slot)) for slot in type(value).__slots__ if slot != "_mediator")
-        elif type(value) is _StatusSweep:
-            total += sum(
-                size(getattr(value, slot)) for slot in type(value).__slots__ if slot not in ("_loop", "__weakref__")
-            )
-        elif type(value) is asyncio.Handle:
-            total += size(value._callback) + size(value._args) + size(value._context) + size(value._source_traceback)
-        elif type(value) is contextvars.Context:
-            total += sum(size(key) + size(item) for key, item in value.items())
-        elif type(value) is traceback.FrameSummary:
-            total += sum(size(getattr(value, slot)) for slot in traceback.FrameSummary.__slots__)
-        elif type(value) is ValkeyRequestStatus:
-            total += sum(
-                size(getattr(value, slot)) for slot in type(value).__slots__ if slot not in ("_bus", "_script")
-            )
-            if value._script is not None:
-                # Existing shared client and immutable module script text are
-                # borrowed. Count the actual per-transport Script shell/dict/SHA.
-                total += sys.getsizeof(value._script) + sys.getsizeof(vars(value._script))
-                total += size(value._script.sha)
-        elif type(value) is _AuditFence:
-            total += sys.getsizeof(value.locks) + sys.getsizeof(value.check)
-        elif type(value) in owned_types:
-            total += sum(size(getattr(value, slot)) for slot in type(value).__slots__ if slot != "_ceiling")
-            if type(value) is RequestAudit and type(value._ceiling) is _AuditFence:
-                total += size(value._ceiling)
-        return total
-
-    return size(owner) + sum(size(value) for value in queued_inputs if value is not None)
 
 
 def test_real_empty_audit_base_is_in_runtime_and_first_space_weigh(audit_space):
@@ -1573,17 +1487,18 @@ def test_audit_schema_rejects_nonfinite_or_inconsistent_facts_without_copy(chang
     assert audit.retained_bytes == 0
 
 
-def test_audit_event_and_status_caps_keep_cumulative_counts_and_native_full_shape():
+def test_audit_event_and_status_caps_keep_cumulative_counts_and_native_full_shape(trace):
     import json
 
     from latet.gateway.request_audit import MAX_BYTES, MAX_EVENTS, RequestAudit, new_exception_reference
 
+    memory = trace()
     audit = RequestAudit()
-    assert _owned_audit_shape(audit) <= audit.retained_bytes
+    assert memory.grown() <= audit.retained_bytes
     for _ in range(128):
         reservation = audit.reserve_exception(new_exception_reference(1, 1))
         assert reservation is not None
-        assert _owned_audit_shape(audit) <= audit.retained_bytes
+        assert memory.grown() <= audit.retained_bytes
         assert audit.finalize(reservation, _audit_record())
     for bucket in range(8):
         assert audit.record(_audit_record(), bucket=bucket)
@@ -1592,21 +1507,22 @@ def test_audit_event_and_status_caps_keep_cumulative_counts_and_native_full_shap
     assert len(audit._events) == MAX_EVENTS and len(audit._statuses) == 136
     assert audit._statuses[0].uses == MAX_EVENTS + 101
     assert audit.retained_bytes <= MAX_BYTES == 1024 * 1024
-    assert _owned_audit_shape(audit) <= audit.retained_bytes
+    assert memory.grown() <= audit.retained_bytes
     assert all(len(entry.payload) <= 4096 and json.loads(entry.payload)[0] == 1 for entry in audit._events.values())
     replacement = audit.reserve_exception(new_exception_reference(2, 1))
     assert replacement is not None and audit.partial
     assert len(audit._statuses) == 136
-    assert _owned_audit_shape(audit) <= audit.retained_bytes
+    assert memory.grown() <= audit.retained_bytes
     audit.abandon(replacement)
     audit.close()
     audit.close()
     assert audit.retained_bytes == 0 and not audit._events and not audit._statuses
 
 
-def test_active_reservations_survive_capacity_close_and_cancel_until_actual_finalizer():
+def test_active_reservations_survive_capacity_close_and_cancel_until_actual_finalizer(trace):
     from latet.gateway.request_audit import MAX_BYTES, RequestAudit, new_exception_reference
 
+    memory = trace()
     audit = RequestAudit()
     reservations = []
     for bucket in range(8):
@@ -1619,7 +1535,7 @@ def test_active_reservations_survive_capacity_close_and_cancel_until_actual_fina
     while (reservation := audit.reserve_exception(reference)) is not None:
         reservations.append(reservation)
     assert len(audit._statuses) == 136 and audit.active == len(reservations)
-    assert audit.retained_bytes <= MAX_BYTES and _owned_audit_shape(audit) <= audit.retained_bytes
+    assert audit.retained_bytes <= MAX_BYTES and memory.grown() <= audit.retained_bytes
     before = audit.retained_bytes
     assert not audit.record(_audit_record()) and audit.retained_bytes == before
     audit.close()
@@ -1687,7 +1603,9 @@ def test_an_exceptions_status_reference_is_its_identitys_own_and_never_evicted_w
     assert first.retained_bytes == second.retained_bytes == others.retained_bytes == 0
 
 
-def test_an_exceptions_status_reference_is_charged_to_its_audit_and_let_go_with_its_status(tmp_path, monkeypatch):
+def test_an_exceptions_status_reference_is_charged_to_its_audit_and_let_go_with_its_status(
+    tmp_path, monkeypatch, trace
+):
     """The reference is charged to its audit's retained bytes when it is made, inside the audit's own budget (no other
     memory manager, RC-R1), and freed when its status row goes. With the audit's budget full no reference is made and
     the request is not sent: 503, as when its status cannot be reserved."""
@@ -1712,19 +1630,21 @@ def test_an_exceptions_status_reference_is_charged_to_its_audit_and_let_go_with_
 
     from .test_request_project_binding import _acme, _acme_chat, _Provider, _team
 
+    memory = trace()
     audit = RequestAudit()
     base = audit.retained_bytes
     same = _exception_row("x0123456789")
     key = _used_under(audit, same)
     charged = audit.retained_bytes - base - STATUS_BYTES  # what its audit keeps beyond the status row: its reference
     assert charged > 0, "the exception's reference is not charged to its audit"
-    assert _owned_audit_shape(audit) <= audit.retained_bytes
+    assert memory.grown() <= audit.retained_bytes
     assert _used_under(audit, same) == key and audit.retained_bytes == base + STATUS_BYTES + charged  # charged once
     for n in range(EXCEPTION_SLOTS):  # as many other exceptions as the audit has status rows: its row goes first
         _used_under(audit, _exception_row(f"x{n + 1:010x}"))
     assert key not in audit._statuses
     assert audit.retained_bytes == base + EXCEPTION_SLOTS * (STATUS_BYTES + charged)  # its reference went with it
-    assert _owned_audit_shape(audit) <= audit.retained_bytes
+    assert memory.grown() <= audit.retained_bytes
+    memory.stop()
     assert _used_under(audit, same) != key  # its next use is counted under a reference made again
     audit.close()
     assert audit.retained_bytes == 0
@@ -2222,31 +2142,9 @@ async def test_cancelled_actual_mediator_worker_keeps_reservation_until_worker_f
     assert audit.retained_bytes == 0 and audit.active == 0 and reservation._owner is None
 
 
-def test_maximum_finite_event_encoding_and_compact_sparse_containers_fit_precharge(monkeypatch):
-    import sys
-
-    from latet.gateway import request_audit as module
-
-    audit = module.RequestAudit()
-    original = module.json.dumps
-    observed = []
-
-    def encoded(value, **kwargs):
-        text = original(value, **kwargs)
-
-        def shape(v):
-            if type(v) is tuple:
-                return sys.getsizeof(v) + sum(shape(x) for x in v)
-            return sys.getsizeof(v)
-
-        # Conservative duplicate input scalar accounting plus actual Unicode
-        # output and future ASCII allocation, during the full event reservation.
-        transient = shape(value) + sys.getsizeof(text) + sys.getsizeof(text.encode("ascii"))
-        observed.append((_owned_audit_shape(audit) + transient, audit.retained_bytes))
-        return text
-
-    monkeypatch.setattr(module.json, "dumps", encoded)
-    record = _audit_record(
+def _maximum_record(module, count):
+    """A record of the longest event, each of its five counts ``count``."""
+    return _audit_record(
         attempts=2,
         answered=2,
         status=599,
@@ -2256,24 +2154,96 @@ def test_maximum_finite_event_encoding_and_compact_sparse_containers_fit_prechar
         method=9,
         route=8,
         profile=4,
-        inspected=65536,
-        checked=65536,
-        removed=65536,
-        authorized=65536,
-        opaque=65536,
+        **{field: count for field in ("inspected", "checked", "removed", "authorized", "opaque")},
         rules=tuple((code, 1) for code in (*range(1, 7), 8)),  # 7 retired (legacy-0.10), 8 exceptions
     )
-    for _ in range(1024):
+
+
+@pytest.mark.parametrize("count", [65536, (1 << 63) - 1])
+def test_maximum_finite_event_encoding_and_compact_sparse_containers_fit_precharge(monkeypatch, trace, count):
+    """The most the audit takes while it makes each event of a full table, the event's input, text and bytes among it,
+    is within what it is charged as the event is encoded; and what it keeps, within its charge after, also as its table
+    empties. The first event and its status row are within their own reserve."""
+    from latet.gateway import request_audit as module
+
+    original, charged = module.json.dumps, 0
+
+    def encoded(value, **kwargs):
+        nonlocal charged
+        charged = audit.retained_bytes
+        return original(value, **kwargs)
+
+    monkeypatch.setattr(module.json, "dumps", encoded)
+    record = _maximum_record(module, count)
+    memory = trace()
+    audit = module.RequestAudit()
+    empty = memory.grown()
+    for index in range(module.MAX_EVENTS):
+        memory.restart_peak()
         assert audit.record(record)
-    assert observed and all(native <= charged for native, charged in observed)
-    assert _owned_audit_shape(audit) <= audit.retained_bytes <= module.MAX_BYTES
-    # Make the dictionary sparse with actual ended evictions, checking retained
-    # capacity after every deletion rather than measuring only a full table.
-    for slot in list(audit._events)[:-1]:
-        audit._discard(slot)
-        assert _owned_audit_shape(audit) <= audit.retained_bytes
+        peak = memory.peak()
+        assert peak <= charged and memory.grown() <= audit.retained_bytes
+        if index == 0:
+            assert charged == module.BASE_BYTES + module.EVENT_RESERVE_BYTES + module.STATUS_BYTES
+            assert peak - empty <= charged - module.BASE_BYTES
+    assert audit.retained_bytes <= module.MAX_BYTES
+    while len(audit._events) > 1:
+        audit._discard(next(iter(audit._events)))
+        assert memory.grown() <= audit.retained_bytes
     audit.close()
     assert audit.retained_bytes == 0
+
+
+def test_an_events_reserve_pays_for_the_longest_event_it_may_become(monkeypatch, trace):
+    """The room an event needs is checked once, against its reserve: an event as long as an event may be is charged no
+    more than that when it is kept, and keeps no more than its charge."""
+    from latet.gateway import request_audit as module
+
+    charged = 0
+
+    def longest(value, **kwargs):
+        nonlocal charged
+        charged = audit.retained_bytes
+        return "1" * module.MAX_EVENT_BYTES
+
+    monkeypatch.setattr(module.json, "dumps", longest)
+    record = _audit_record()
+    memory = trace()
+    audit = module.RequestAudit()
+    assert audit.record(record)
+    [entry] = audit._events.values()
+    assert len(entry.payload) == module.MAX_EVENT_BYTES
+    assert module.MAX_EVENT_BYTES < memory.grown() <= audit.retained_bytes <= charged
+    audit.close()
+
+
+def test_a_status_row_keeps_at_most_half_its_charge(trace):
+    """A row's charge leaves it as much again, as an exception's reference's does (``REFERENCE_BYTES``). Measured with
+    counts at their maximum, where the audit's table of rows has just grown and each row has the largest share of it,
+    against as many events of one row."""
+    from latet.gateway import request_audit as module
+
+    def grown(rows):
+        memory = trace()
+        audit = module.RequestAudit()
+        reference = module.new_exception_reference(module.MAX_COUNTER - 86, 7)
+        for index in range(86):
+            if rows > 1:
+                reference = module.new_exception_reference(module.MAX_COUNTER - index, 7)
+            reservation = audit.reserve_exception(reference)
+            assert reservation is not None and audit.finalize(reservation, _audit_record())
+        for row in audit._statuses.values():
+            row.uses, row.attempts, row.answers = (int(str(module.MAX_COUNTER - one)) for one in range(3))
+        reference = reservation = row = None
+        kept, charged = memory.grown(), audit.retained_bytes
+        memory.stop()
+        assert len(audit._statuses) == rows and len(audit._events) == 86
+        audit.close()
+        return kept, charged
+
+    (many, many_charged), (one, one_charged) = grown(86), grown(1)
+    assert many_charged - one_charged == 85 * module.STATUS_BYTES
+    assert 2 * (many - one) <= 85 * module.STATUS_BYTES
 
 
 def test_failed_reservation_allocation_and_failed_finalization_preserve_ownership(monkeypatch):
@@ -2463,40 +2433,14 @@ def test_event_component_counters_accept_full_finite_range_without_arbitrary_655
     assert audit.retained_bytes == 0
 
 
-def test_all_maximum_component_counters_fit_actual_native_event_encoding_precharge(monkeypatch):
-    import sys
-
+def test_all_maximum_component_counters_are_admitted():
     from latet.gateway import request_audit as module
 
     audit = module.RequestAudit()
-    original, native = module.json.dumps, []
-
-    def encoded(value, **kwargs):
-        text = original(value, **kwargs)
-
-        def shape(v):
-            return sys.getsizeof(v) + (sum(shape(item) for item in v) if type(v) is tuple else 0)
-
-        # Same conservative actual held input/output accounting as the first
-        # native witness, now with every component at the approved 63-bit max.
-        native.append(
-            (
-                _owned_audit_shape(audit) + shape(value) + sys.getsizeof(text) + sys.getsizeof(text.encode("ascii")),
-                audit.retained_bytes,
-            )
-        )
-        return text
-
-    monkeypatch.setattr(module.json, "dumps", encoded)
-    record = _audit_record(
-        **{field: module.MAX_COUNTER for field in ("inspected", "checked", "removed", "authorized", "opaque")}
-    )
     try:
-        assert audit.record(record), "all finite MAX_COUNTER components must be admitted"
-        assert native and all(held <= charged for held, charged in native)
+        assert audit.record(_maximum_record(module, module.MAX_COUNTER)), "all finite counts must be admitted"
         [entry] = audit._events.values()
         assert len(entry.payload) <= module.MAX_EVENT_BYTES
-        assert _owned_audit_shape(audit) <= audit.retained_bytes <= module.MAX_BYTES
     finally:
         audit.close()
     assert audit.retained_bytes == 0
@@ -2624,12 +2568,10 @@ def test_snapshot_unavailable_never_allocates_or_publishes_uncharged_work(audit_
     assert audit.retained_bytes == before
 
 
-def test_snapshot_full_schema_native_raw_decoded_output_and_integer_shapes_fit(monkeypatch):
-    import sys
-    import tracemalloc
-
+def test_snapshot_full_schema_native_raw_decoded_output_and_integer_shapes_fit(trace):
     from latet.gateway import request_audit as module
 
+    memory = trace()
     audit = module.RequestAudit()
     for _ in range(128):
         reservation = audit.reserve_exception(module.new_exception_reference(module.MAX_COUNTER, 7))
@@ -2639,43 +2581,20 @@ def test_snapshot_full_schema_native_raw_decoded_output_and_integer_shapes_fit(m
     for row in audit._statuses.values():
         row.uses = row.attempts = row.answers = module.MAX_COUNTER
     audit._sequence = audit._overflow = module.MAX_COUNTER
-    _owned_audit_shape(audit)  # load exact helper imports before allocation tracing
-    assert not tracemalloc.is_tracing()
-    tracemalloc.start()
     work = audit.reserve_snapshot()
     assert work is not None
-    observed = []
-    original = module.json.dumps
-
-    def encoded(value, **kwargs):
-        text = original(value, **kwargs)
-        observed.append(
-            (
-                _owned_audit_shape(audit) + sys.getsizeof(text) + sys.getsizeof(text.encode("ascii")),
-                audit.retained_bytes,
-            )
-        )
-        return text
-
-    monkeypatch.setattr(module.json, "dumps", encoded)
+    charged = audit.retained_bytes
+    memory.restart_peak()
     try:
         assert work.build(removed_headers=module.MAX_COUNTER)
-        assert observed and all(native <= charged for native, charged in observed)
         assert len(work._projection["local"]["counts"]) == 136 and len(work.encoded) <= 32768
-        assert _owned_audit_shape(audit) <= audit.retained_bytes <= module.MAX_BYTES
         decoded = work.decode()
         assert decoded is work._decoded and len(decoded["local"]["counts"]) == 136
-        assert _owned_audit_shape(audit) <= audit.retained_bytes
         # Final encoded output is a separate owned stage, not a detached return.
         assert work.encode_output(decoded)
         assert work.output is not None and len(work.output) <= 32768
-        assert _owned_audit_shape(audit) <= audit.retained_bytes
-        del decoded
-        held = _owned_audit_shape(audit)
-        current, peak = tracemalloc.get_traced_memory()
-        assert held + max(0, peak - current) <= audit.retained_bytes
+        assert memory.peak() <= charged == audit.retained_bytes <= module.MAX_BYTES
     finally:
-        tracemalloc.stop()
         work.close()
         audit.close()
     assert audit.retained_bytes == 0
@@ -2944,7 +2863,7 @@ async def test_me_unavailable_audit_preserves_success_and_all_existing_fields(au
 
 
 @pytest.mark.parametrize("ending", ["normal", "cancel", "exception"])
-async def test_actual_me_asgi_send_finally_owns_status_through_stall_close_and_all_endings(audit_space, ending):
+async def test_actual_me_asgi_send_finally_owns_status_through_stall_close_and_all_endings(audit_space, trace, ending):
     from starlette.applications import Starlette
 
     from latet.api.rest import Dashboard
@@ -2963,12 +2882,13 @@ async def test_actual_me_asgi_send_finally_owns_status_through_stall_close_and_a
             if ending == "exception":
                 raise RuntimeError(TOOL)
 
+    memory, charged = trace(), audit.retained_bytes
     task = asyncio.create_task(app(_status_asgi_scope(dashboard), _status_receive, send))
     try:
         await asyncio.wait_for(entered.wait(), 5)
         work = audit._snapshot
         assert work is not None and work._body and audit.protects_idle and audit.active == 0
-        assert _owned_audit_shape(audit) <= audit.retained_bytes
+        assert memory.grown() <= audit.retained_bytes - charged
         assert not audit.try_retire_if_idle()
         runtime.close()
         assert audit.retained_bytes > 0 and audit._snapshot is work
@@ -3072,8 +2992,7 @@ async def test_me_cancelled_waiter_keeps_actual_native_submission_until_future_e
     assert work._submission is None and work._body is None and work._response is None
 
 
-async def test_maximum_me_snapshot_future_response_and_encoding_combined_native_shape(audit_space):
-    import tracemalloc
+async def test_maximum_me_snapshot_future_response_and_encoding_combined_native_shape(audit_space, trace):
     from types import SimpleNamespace
 
     from starlette.applications import Starlette
@@ -3083,6 +3002,7 @@ async def test_maximum_me_snapshot_future_response_and_encoding_combined_native_
 
     _spaces, _space, runtime = audit_space
     audit = runtime.request_audit
+    memory, charged = trace(), audit.retained_bytes
     for _ in range(128):
         reservation = audit.reserve_exception(new_exception_reference(MAX_COUNTER, 7))
         assert reservation is not None and audit.finalize(reservation, _audit_record())
@@ -3099,9 +3019,7 @@ async def test_maximum_me_snapshot_future_response_and_encoding_combined_native_
             session=SimpleNamespace(me=lambda: {"chapter": "x" * 60000}), routes=lambda guarded: []
         ),
     )
-    _owned_audit_shape(audit)  # warm additive helper imports before tracing
     entered, release = asyncio.Event(), asyncio.Event()
-    observed = []
 
     async def send(message):
         if message["type"] == "http.response.body":
@@ -3113,24 +3031,16 @@ async def test_maximum_me_snapshot_future_response_and_encoding_combined_native_
             decoded = work.decode()
             assert work.encode_output(decoded)
             del decoded
-            observed.append((_owned_audit_shape(audit), audit.retained_bytes))
             entered.set()
             await release.wait()
 
     app = Starlette(routes=dashboard.routes())
-    assert not tracemalloc.is_tracing()
-    baseline_owned = _owned_audit_shape(audit)
-    tracemalloc.start()
+    memory.restart_peak()
     task = asyncio.create_task(app(_status_asgi_scope(dashboard), _status_receive, send))
     try:
         await asyncio.wait_for(entered.wait(), 5)
-        held = _owned_audit_shape(audit)
-        current, peak = tracemalloc.get_traced_memory()
-        assert held + max(0, peak - current) <= audit.retained_bytes
-        assert baseline_owned + peak <= audit.retained_bytes
-        assert observed and all(native <= charged for native, charged in observed)
+        assert memory.peak() <= audit.retained_bytes - charged - WORK_SPARE
     finally:
-        tracemalloc.stop()
         release.set()
         await task
     await asyncio.to_thread(runtime.mediator.executor.shutdown, wait=True)
@@ -3414,9 +3324,7 @@ def test_d2_directory_fixed22_record_bound_and_order():
     assert _d2_directory(raw[::-1]) is None
 
 
-def test_d2_full_work_raw_decoded_fold_and_combined_output_native_shape():
-    import tracemalloc
-
+def test_d2_full_work_raw_decoded_fold_and_combined_output_native_shape(trace):
     from latet.gateway.request_audit import (
         MAX_COUNTER,
         RequestAudit,
@@ -3426,6 +3334,7 @@ def test_d2_full_work_raw_decoded_fold_and_combined_output_native_shape():
         new_exception_reference,
     )
 
+    memory = trace()
     audit = RequestAudit()
     for _ in range(128):
         reservation = audit.reserve_exception(new_exception_reference(MAX_COUNTER, 7))
@@ -3436,10 +3345,8 @@ def test_d2_full_work_raw_decoded_fold_and_combined_output_native_shape():
         row.uses = row.attempts = row.answers = MAX_COUNTER
     audit._sequence = audit._overflow = MAX_COUNTER
     work = audit.reserve_snapshot()
+    memory.restart_peak()
     assert work is not None and work.claim_worker() and work.build(removed_headers=MAX_COUNTER, server=True)
-    assert not tracemalloc.is_tracing()
-    baseline = _owned_audit_shape(audit)
-    tracemalloc.start()
     decoded = server = None
     try:
         work._d2_payload = _d2_encode(work._projection["local"])
@@ -3461,14 +3368,9 @@ def test_d2_full_work_raw_decoded_fold_and_combined_output_native_shape():
         assert work._projection["server"]["overflow"] == MAX_COUNTER
         decoded = work.decode()
         assert decoded is not None and work.encode_output(decoded)
-        held = _owned_audit_shape(audit)
-        current, peak = tracemalloc.get_traced_memory()
-        assert held <= audit.retained_bytes
-        assert held + max(0, peak - current) <= audit.retained_bytes
-        assert baseline + peak <= audit.retained_bytes
+        assert memory.peak() <= audit.retained_bytes - WORK_SPARE
     finally:
         decoded = server = None
-        tracemalloc.stop()
         work.worker_finished()
         work.close()
         audit.close()
@@ -3681,14 +3583,17 @@ def _attach_d2_protocol_fixture(runtime, *, failure=None, maximum=False, prefix=
 def test_bound_status_descriptor_fits_standing_base_and_stays_borrowed(audit_space):
     from types import SimpleNamespace
 
-    from latet.gateway.request_audit import BASE_BYTES
+    from latet.gateway.request_audit import BASE_BYTES, RequestAudit
 
     spaces, space, runtime = audit_space
     audit = runtime.request_audit
     bus = SimpleNamespace(prefix="latet_t_0123456789:", client=object())
     assert audit.bind_status(bus, "u_aaaaaaaaaa", "0123456789ab")
     assert audit.retained_bytes == BASE_BYTES == runtime.request_retained_bytes == 4096
-    assert _owned_audit_shape(audit) <= BASE_BYTES
+    with traced() as memory:
+        bound = RequestAudit()
+        assert bound.bind_status(bus, "u_aaaaaaaaaa", "0123456789ab")
+        assert memory.grown() <= BASE_BYTES
     spaces._weighed(space)
     assert space.retained == BASE_BYTES
     assert not audit.bind_status(bus, "u_aaaaaaaaaa", "0123456789ab")  # descriptor cannot be rebound live
@@ -3782,7 +3687,7 @@ async def test_authenticated_me_attaches_per_work_d2_and_preserves_ack_and_local
 
 
 @pytest.mark.parametrize("ending", ["normal", "cancel", "send-error"])
-async def test_attached_me_d2_transport_lives_through_actual_asgi_finally(audit_space, ending):
+async def test_attached_me_d2_transport_lives_through_actual_asgi_finally(audit_space, trace, ending):
     from starlette.applications import Starlette
 
     from latet.api.rest import Dashboard
@@ -3802,6 +3707,7 @@ async def test_attached_me_d2_transport_lives_through_actual_asgi_finally(audit_
             if ending == "send-error":
                 raise RuntimeError("owned send error")
 
+    memory, charged = trace(), audit.retained_bytes
     task = asyncio.create_task(
         Starlette(routes=dashboard.routes())(_status_asgi_scope(dashboard), _status_receive, send)
     )
@@ -3812,7 +3718,7 @@ async def test_attached_me_d2_transport_lives_through_actual_asgi_finally(audit_
         transport = work._d2_transport
         assert transport is not None and not transport._closed and work._d2_counts is not None
         assert work._submission.future.done() and audit.protects_idle and not audit.try_retire_if_idle()
-        assert _owned_audit_shape(audit) <= audit.retained_bytes
+        assert memory.grown() <= audit.retained_bytes - charged
         runtime.close()
         assert work._owner is audit and audit.retained_bytes > 0
         if ending == "cancel":
@@ -3955,8 +3861,7 @@ async def test_attached_d2_native_future_cancel_and_callback_fault_keep_ownershi
             work.close()
 
 
-async def test_attached_maximum_d2_me_future_asgi_and_all_representations_native_shape(audit_space):
-    import tracemalloc
+async def test_attached_maximum_d2_me_future_asgi_and_all_representations_native_shape(audit_space, trace):
     from types import SimpleNamespace
 
     from starlette.applications import Starlette
@@ -3966,6 +3871,7 @@ async def test_attached_maximum_d2_me_future_asgi_and_all_representations_native
 
     _spaces, _space, runtime = audit_space
     audit = runtime.request_audit
+    memory, charged = trace(), audit.retained_bytes
     for _ in range(128):
         reservation = audit.reserve_exception(new_exception_reference(MAX_COUNTER, 7))
         assert reservation is not None and audit.finalize(reservation, _audit_record())
@@ -4002,21 +3908,15 @@ async def test_attached_maximum_d2_me_future_asgi_and_all_representations_native
             entered.set()
             await release.wait()
 
-    baseline = _owned_audit_shape(audit)
-    assert not tracemalloc.is_tracing()
-    tracemalloc.start()
+    memory.restart_peak()
     task = asyncio.create_task(
         Starlette(routes=dashboard.routes())(_status_asgi_scope(dashboard), _status_receive, send)
     )
     try:
         await asyncio.wait_for(entered.wait(), 5)
-        held = _owned_audit_shape(audit)
-        current, peak = tracemalloc.get_traced_memory()
-        assert held + max(0, peak - current) <= audit.retained_bytes
-        assert baseline + peak <= audit.retained_bytes
+        assert memory.peak() <= audit.retained_bytes - charged - WORK_SPARE
         assert len(audit._snapshot._body) <= 98304 and len(audit._snapshot.encoded) <= 32768
     finally:
-        tracemalloc.stop()
         release.set()
         await task
     await asyncio.to_thread(runtime.mediator.executor.shutdown, wait=True)
@@ -4689,9 +4589,8 @@ async def test_carrier_clears_foreign_context_and_mediator_outside_a_before_q_re
         work.close()
 
 
-async def test_maximum_owned_carrier_queue_callback_and_asgi_native_graph(audit_space, monkeypatch):
+async def test_maximum_owned_carrier_queue_callback_and_asgi_native_graph(audit_space, monkeypatch, trace):
     import threading
-    import tracemalloc
     import weakref
     from types import SimpleNamespace
 
@@ -4702,6 +4601,7 @@ async def test_maximum_owned_carrier_queue_callback_and_asgi_native_graph(audit_
 
     _spaces, _space, runtime = audit_space
     audit, pool = runtime.request_audit, runtime.mediator.executor
+    memory, charged = trace(), audit.retained_bytes
     for _ in range(128):
         reservation = audit.reserve_exception(new_exception_reference(MAX_COUNTER, 7))
         assert reservation is not None and audit.finalize(reservation, _audit_record())
@@ -4758,9 +4658,7 @@ async def test_maximum_owned_carrier_queue_callback_and_asgi_native_graph(audit_
             entered.set()
             await release.wait()
 
-    baseline = _owned_audit_shape(audit)
-    assert not tracemalloc.is_tracing()
-    tracemalloc.start()
+    memory.restart_peak()
     task = asyncio.create_task(
         Starlette(routes=dashboard.routes())(_status_asgi_scope(dashboard), _status_receive, send)
     )
@@ -4775,21 +4673,14 @@ async def test_maximum_owned_carrier_queue_callback_and_asgi_native_graph(audit_
         carrier = references[0]()
         work = audit._snapshot
         assert carrier is not None and carrier._work is work and not work._native and work._queued
-        held = _owned_audit_shape(audit, carrier)
-        current, peak = tracemalloc.get_traced_memory()
-        assert held + max(0, peak - current) <= audit.retained_bytes
-        assert baseline + peak <= audit.retained_bytes
+        assert memory.peak() <= audit.retained_bytes - charged - WORK_SPARE
         carrier = None  # no test queue-input borrow survives the Q-ending observation
         release_terminal.set()
         await asyncio.wait_for(entered.wait(), 5)
-        held = _owned_audit_shape(audit, references[0]())
-        current, peak = tracemalloc.get_traced_memory()
-        assert held + max(0, peak - current) <= audit.retained_bytes
-        assert baseline + peak <= audit.retained_bytes
+        assert memory.peak() <= audit.retained_bytes - charged - WORK_SPARE
         assert len(work._body) <= 98304 and len(work.encoded) <= 32768
     finally:
         run_body.set()
-        tracemalloc.stop()
         carrier = None
         release_terminal.set()
         release.set()
@@ -4906,15 +4797,11 @@ def test_prepaid_scope_slot_is_not_evicted_by_other_record_or_exception_admissio
     assert audit.retained_bytes == 0
 
 
-def test_prepaid_projection_maximum_record_json_and_failure_alias_native_shape(monkeypatch):
-    import tracemalloc
-
+def test_prepaid_projection_maximum_record_json_and_failure_alias_native_shape(trace):
     from latet.gateway import request_audit as module
 
+    memory = trace()
     audit = module.RequestAudit()
-    baseline = _owned_audit_shape(audit)
-    assert not tracemalloc.is_tracing()
-    tracemalloc.start()
     scope = record = None
     try:
         scope = audit._reserve_projection(1)
@@ -4940,16 +4827,8 @@ def test_prepaid_projection_maximum_record_json_and_failure_alias_native_shape(m
             status=599,
         )
         assert scope.commit(record)
-        current, peak = tracemalloc.get_traced_memory()
-        tracemalloc.stop()  # graph-inspection helper allocations are not producer-owned
-        native = (
-            _owned_audit_shape(audit) + __import__("sys").getsizeof(record) + __import__("sys").getsizeof(record.rules)
-        )
-        native += sum(__import__("sys").getsizeof(pair) for pair in record.rules)
-        assert native + max(0, peak - current) <= audit.retained_bytes
-        assert baseline + peak <= audit.retained_bytes
+        assert memory.peak() <= audit.retained_bytes
     finally:
-        tracemalloc.stop()
         record = None
         if scope is not None:
             scope.close()
@@ -5212,7 +5091,8 @@ async def test_actual_ws_frame_once_owner_and_unknown_execution(audit_space, mon
     from latet.gateway.capture import Capture
     from latet.gateway.routes import RouteTable, Upstream
 
-    from .test_request_outcomes import _Client, _until
+    from ..waiting import until_async
+    from .test_request_outcomes import _Client
 
     _spaces, _space, runtime = audit_space
     audit = runtime.request_audit
@@ -5262,7 +5142,7 @@ async def test_actual_ws_frame_once_owner_and_unknown_execution(audit_space, mon
         ws.relay(client.socket, routes, Capture(None), runtime.mediator, request_audit=audit)
     )
     try:
-        await _until(lambda: len(_producer_events(audit)) == 1)
+        await until_async(lambda: len(_producer_events(audit)) == 1)
         [handshake] = _producer_events(audit)
         assert handshake[2:5] == [2, 1, 1] and handshake[17:20] == [1, 1, 101]
         if mode != "disconnect":
@@ -5280,12 +5160,12 @@ async def test_actual_ws_frame_once_owner_and_unknown_execution(audit_space, mon
                 with pytest.raises(asyncio.CancelledError):
                     await relaying
             else:
-                await _until(lambda: len(_producer_events(audit)) == 2)
+                await until_async(lambda: len(_producer_events(audit)) == 2)
                 if mode in ("normal", "busy"):
                     client.incoming.put_nowait(
                         {"type": "websocket.receive", "text": json.dumps({"type": "response.cancel"})}
                     )
-                    await _until(lambda: len(_producer_events(audit)) == 3)
+                    await until_async(lambda: len(_producer_events(audit)) == 3)
         if not relaying.done():
             client.incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
             await asyncio.wait_for(relaying, 5)
@@ -5511,9 +5391,10 @@ def test_prepaid_projection_baseexception_releases_after_frames_end(monkeypatch,
 
 
 @pytest.mark.parametrize("existing", [False, True])
-def test_prepaid_projection_count_allocation_failure_is_atomic(monkeypatch, existing):
+def test_prepaid_projection_count_allocation_failure_is_atomic(monkeypatch, trace, existing):
     from latet.gateway import request_audit as module
 
+    memory = trace()
     audit = module.RequestAudit()
     if existing:
         assert audit.record(_audit_record(), bucket=1)
@@ -5537,19 +5418,17 @@ def test_prepaid_projection_count_allocation_failure_is_atomic(monkeypatch, exis
         assert (row.uses, row.attempts, row.answers) == before
     assert audit.partial and audit.overflow == 1
     scope.close()
-    assert not audit.protects_idle and _owned_audit_shape(audit) <= audit.retained_bytes
+    assert not audit.protects_idle and memory.grown() <= audit.retained_bytes
     audit.close()
     assert audit.retained_bytes == 0
 
 
 @pytest.mark.parametrize("full", [False, True])
 @pytest.mark.parametrize("failed", [False, True])
-def test_prepaid_projection_full_owned_graph_totalpeak_and_chained_failure(monkeypatch, full, failed):
-    import sys
-    import tracemalloc
-
+def test_prepaid_projection_full_owned_graph_totalpeak_and_chained_failure(monkeypatch, trace, full, failed):
     from latet.gateway import request_audit as module
 
+    memory = trace()
     audit = module.RequestAudit()
     if full:
         for _ in range(128):
@@ -5586,7 +5465,6 @@ def test_prepaid_projection_full_owned_graph_totalpeak_and_chained_failure(monke
         status=599,
     )
     held = audit.retained_bytes
-    baseline = _owned_audit_shape(audit, record)
     original = module.json.dumps
     aliases = []
     failure = None
@@ -5609,51 +5487,20 @@ def test_prepaid_projection_full_owned_graph_totalpeak_and_chained_failure(monke
         return text
 
     monkeypatch.setattr(module.json, "dumps", encoding)
-    assert not tracemalloc.is_tracing()
-    tracemalloc.start()
-    try:
-        accepted = scope.commit(record)
-        current, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    # No helper allocation contaminates TOTALpeak. Count every retained scalar,
-    # rule pair, JSON input tuple, Unicode/ASCII result and scope/container; the
-    # exception traceback/frame shells and their local dicts are explicit too.
-    native = _owned_audit_shape(audit, record, aliases)
-    if failure is not None:
-        seen = set()
-        pending = [failure]
-        frame_bytes = 0
-        while pending:
-            error = pending.pop()
-            if id(error) in seen:
-                continue
-            seen.add(id(error))
-            frame_bytes += sys.getsizeof(error) + sys.getsizeof(error.args)
-            if error.__cause__ is not None:
-                pending.append(error.__cause__)
-            if error.__context__ is not None:
-                pending.append(error.__context__)
-            traceback = error.__traceback__
-            while traceback is not None:
-                frame_bytes += sys.getsizeof(traceback) + sys.getsizeof(traceback.tb_frame)
-                # f_locals values alias the already charged exact record/JSON
-                # objects or borrowed test/global functions; count dict capacity.
-                frame_bytes += sys.getsizeof(traceback.tb_frame.f_locals)
-                traceback = traceback.tb_next
-        native += frame_bytes
+    memory.restart_peak()
+    # Its record, its input, text and bytes, kept here, and a failure's exceptions with their frames are all counted.
+    accepted = scope.commit(record)
+    peak = memory.peak()
     assert accepted is (not failed) and audit.retained_bytes == held
-    assert native + max(0, peak - current) <= held
-    assert baseline + peak <= held
+    assert peak <= held
     assert held <= module.MAX_BYTES and len(audit._events) <= module.MAX_EVENTS
     # Test-owned exception/frame/JSON aliases end OUTSIDE A, before settlement.
     if failure is not None:
         failure.__traceback__ = failure.__context__ = failure.__cause__ = None
-    error = traceback = None  # release test borrows of chained frame aliases too
     failure = record = None
     aliases.clear()
     scope.close()
-    assert not audit.protects_idle and _owned_audit_shape(audit) <= audit.retained_bytes
+    assert not audit.protects_idle and memory.grown() <= audit.retained_bytes
     audit.close()
     assert audit.retained_bytes == 0
 
@@ -5835,12 +5682,11 @@ async def test_actual_http_audit_interruption_keeps_original_receipt_and_answer_
     assert audit.retained_bytes == 4096 and audit._projection is None and not audit.protects_idle
 
 
-def test_prepaid_projection_actual_concurrent_close_keeps_live_charge():
+def test_prepaid_projection_actual_concurrent_close_keeps_live_charge(trace):
     import threading
 
     from latet.gateway import request_audit as module
 
-    audit = module.RequestAudit()
     ready, release = threading.Event(), threading.Event()
     scopes, results, errors = [], [], []
 
@@ -5862,6 +5708,8 @@ def test_prepaid_projection_actual_concurrent_close_keeps_live_charge():
                 scope.close()
 
     worker = threading.Thread(target=projecting, name="p25-owned-projection")
+    memory = trace()
+    audit = module.RequestAudit()
     worker.start()
     try:
         assert ready.wait(5) and scopes
@@ -5871,7 +5719,7 @@ def test_prepaid_projection_actual_concurrent_close_keeps_live_charge():
         assert audit._reserve_projection(2) is None
         audit.close()
         assert audit._events[scopes[0]._slot].reservation is scopes[0]
-        assert _owned_audit_shape(audit) <= audit.retained_bytes
+        assert memory.grown() <= audit.retained_bytes
         assert audit.retained_bytes == module.BASE_BYTES + module.EVENT_RESERVE_BYTES + module.STATUS_BYTES
     finally:
         release.set()
@@ -6365,45 +6213,36 @@ async def test_ambiguous_sweep_wake_failure_stops_without_early_refund(audit_spa
     spaces.shutdown()
 
 
-async def test_sweep_two_handles_empty_work_full_native_graph_fits_same_lease(audit_space):
+async def test_sweep_two_handles_empty_work_full_native_graph_fits_same_lease(audit_space, trace):
     import contextvars
     import sys
-    import tracemalloc
-
-    from latet.api.rest import _PublicationInput
-    from latet.gateway.request_audit import SWEEP_BYTES, SnapshotWork
-    from latet.server.spaces import _StatusSweep
-
-    spaces, _space, runtime = audit_space
-    audit, loop = runtime.request_audit, asyncio.get_running_loop()
-    baseline = _owned_audit_shape(audit)
-    assert not tracemalloc.is_tracing()
-    tracemalloc.start()
-    lease = audit._reserve_sweep()
-    sweep = _StatusSweep(lease, spaces, loop, sys.maxsize, sys.maxsize - 1)
     import weakref
 
+    from latet.api.rest import _PublicationInput
+    from latet.gateway.request_audit import SWEEP_BYTES, RequestAudit, SnapshotWork
+    from latet.server.spaces import _StatusSweep
+
+    spaces, _space, _runtime = audit_space
+    loop, memory = asyncio.get_running_loop(), trace()
+    audit = RequestAudit()
+    base, charged = memory.grown(), audit.retained_bytes
+    memory.restart_peak()
+    lease = audit._reserve_sweep()
+    sweep = _StatusSweep(lease, spaces, loop, sys.maxsize, sys.maxsize - 1)
     spaces._status_sweep = weakref.ref(sweep)
-    handle1 = asyncio.Handle(sweep, (), loop, context=contextvars.Context())
-    handle2 = asyncio.Handle(sweep, (), loop, context=contextvars.Context())
+    running = asyncio.Handle(sweep, (), loop, context=contextvars.Context())
+    waiting = asyncio.Handle(sweep, (), loop, context=contextvars.Context())
     empty = SnapshotWork(audit)
     empty._owner = None  # actual terminal empty-shell shape, no buffer or refund claim
     empty_input = _PublicationInput.__new__(_PublicationInput)
     empty_input._work = empty_input._context = empty_input._mediator = empty_input._sweep = None
     empty_input._armed = False
-    current, peak = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
     # A concurrent close can still borrow the weak marker after the carrier
     # clears it; include that empty-shell overlap rather than discounting it.
     marker = weakref.ref(empty)
-    native = _owned_audit_shape(audit, sweep, handle1, handle2, empty, empty_input, marker, spaces._status_sweep)
-    dimensions = dict(baseline=baseline, native=native, current=current, peak=peak, retained=audit.retained_bytes)
-    assert native - baseline <= SWEEP_BYTES, dimensions
-    assert baseline + peak <= audit.retained_bytes, dimensions
-    assert native + max(0, peak - current) <= audit.retained_bytes, dimensions
-    handle1 = handle2 = None
-    sweep = empty = empty_input = marker = None
-    lease = None
+    assert marker() is empty and memory.peak() - base <= SWEEP_BYTES == audit.retained_bytes - charged
+    del running, waiting
+    sweep = empty = empty_input = lease = None
     assert not audit._sweep and audit.retained_bytes == 4096
 
 
@@ -7221,7 +7060,8 @@ async def test_history_coverage_actual_ws_turn_is_recorded_as_over_http(tmp_path
     from latet.gateway.routes import RouteTable, Upstream
     from latet.storage.exchanges import ExchangeStore
 
-    from .test_request_outcomes import _Client, _until
+    from ..waiting import until_async
+    from .test_request_outcomes import _Client
 
     _spaces, _space, runtime = audit_space
     store = ExchangeStore(tmp_path / "hc-ws.db", ROOT_KEY)
@@ -7278,7 +7118,7 @@ async def test_history_coverage_actual_ws_turn_is_recorded_as_over_http(tmp_path
         )
     )
     try:
-        await _until(lambda: len(_producer_events(runtime.request_audit)) == 1)
+        await until_async(lambda: len(_producer_events(runtime.request_audit)) == 1)
         assert not store.list()[0], "a handshake must not invent a history row"
         payload = json.dumps(
             {
@@ -7295,16 +7135,20 @@ async def test_history_coverage_actual_ws_turn_is_recorded_as_over_http(tmp_path
             with pytest.raises(asyncio.CancelledError):
                 await task
         else:
-            await _until(lambda: len(_producer_events(runtime.request_audit)) >= 2)
+            await until_async(lambda: len(_producer_events(runtime.request_audit)) >= 2)
             if mode == "supersede":
                 client.incoming.put_nowait({"type": "websocket.receive", "text": payload})
-                await _until(lambda: len(_producer_events(runtime.request_audit)) >= 3)
+                await until_async(lambda: len(_producer_events(runtime.request_audit)) >= 3)
             client.incoming.put_nowait({"type": "websocket.receive", "text": json.dumps({"type": "response.cancel"})})
             client.incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
             await asyncio.wait_for(task, 5)
         assert await asyncio.to_thread(recorder.drain, 5)
         rows, _ = store.list()
-        assert bool(rows) is (mode != "refused"), "preserve the actual recorder row denominator"
+        assert rows
+        if mode == "refused":  # each frame read and not sent, why alone (``forward.record_refusal``)
+            _hc_assert_public(rows, "unknown")
+            assert {row["block_reason"] for row in rows} == {"coverage-limit"}, rows
+            return
         _hc_assert_public(rows, "complete-accounting")
         for row in rows:
             assert row["passes"] == [] and str(row["profile"]).endswith(".ws-envelope-1"), row

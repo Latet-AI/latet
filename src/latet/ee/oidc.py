@@ -24,7 +24,6 @@ import ipaddress
 import json
 import logging
 import math
-import re
 import secrets
 import ssl
 import time
@@ -45,10 +44,11 @@ from starlette.routing import BaseRoute, Route
 from latet.api.rest import COOKIE, SESSION_TTL
 from latet.ee.license import Standing, State
 from latet.ee.people import NOT_YOURS, USER_NAME_LENGTH, NotYours, Taken, group_key
+from latet.ee.settings import LOOPBACK_NAMES, secure_address
 from latet.ee.work import working
 from latet.events import make_event
 from latet.gateway import request_transport
-from latet.logline import Paced, described
+from latet.logline import Paced, described, since
 from latet.server import egress
 from latet.server.identities import NAME_LENGTH, EmailTaken, clean
 from latet.server.live import Via
@@ -68,7 +68,6 @@ log = logging.getLogger(__name__)
 # would make the client secret a signing key, and "none" is no signature.
 _RSA = ("RS256", "RS384", "RS512", "PS256", "PS384", "PS512")
 _CURVES = {"P-256": "ES256", "P-384": "ES384", "P-521": "ES512"}
-ALGORITHMS = (*_RSA, *_CURVES.values(), "EdDSA")
 _PRIVATE = frozenset({"d", "p", "q", "dp", "dq", "qi", "oth", "k"})  # a JWK's private members: never read
 CLAIMS = ("iss", "aud", "exp", "iat", "sub")  # what every ID token carries (OpenID Connect Core 1.0, 2)
 LEEWAY = 120  # seconds the server's clock and the provider's may differ
@@ -87,8 +86,6 @@ TOKEN_ERRORS = frozenset(
     }
 )
 _SAID = 200  # characters of a value of the provider's quoted for an administrator
-# A host of numbers alone (decimal, octal or hex, dotted or not), which inet_aton reads as an IPv4 address.
-_NUMBERS = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)(?:\.(?:0x[0-9a-f]*|[0-9]+))*")
 _IDENTITY = ("", "identity")  # the content encodings read: none
 REQUEST_SECONDS = 20.0  # a request to the provider, its connection and its whole answer: past it, refused
 _PORTS = {"https": 443, "http": 80}
@@ -211,13 +208,6 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def secure_address(url: str) -> bool:
-    """An issuer Latet may be given: https, or http on this computer (Keycloak in Docker, for a test). Its twin in the
-    sign-in settings is ``SsoSettings._issuer``."""
-    parts = urlsplit(url)
-    return parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1"))
-
-
 def _loopback(host: str) -> bool:
     """A name or an address of this computer, as written (resolving a name is the egress checks' part). Numbers that
     are not an address written the usual way (``127.1``, ``2130706433``, ``0x7f000001``, ``0``, leading zeros) count
@@ -228,7 +218,7 @@ def _loopback(host: str) -> bool:
     try:
         address = ipaddress.ip_address(name)
     except ValueError:
-        return _NUMBERS.fullmatch(name) is not None
+        return egress.written_as_number(name)
     mapped = address.ipv4_mapped if isinstance(address, ipaddress.IPv6Address) else None
     return address.is_loopback or address.is_unspecified or (mapped is not None and mapped.is_loopback)
 
@@ -514,8 +504,6 @@ def within_domains(email: str, domains: Iterable[str]) -> bool:
 
 # --- reaching the provider ----------------------------------------------------------------------------------------
 
-_LOOPBACK_ISSUERS = ("localhost", "127.0.0.1", "::1")  # an issuer on this computer (Keycloak by hand), as written
-
 
 class PinnedTransport(httpx.AsyncBaseTransport):
     """How the server reaches the identity provider (R10): each request is sent to the address ``egress.pin`` resolves
@@ -538,21 +526,17 @@ class PinnedTransport(httpx.AsyncBaseTransport):
 
     def _here_allowed(self, parts: SplitResult) -> bool:
         """Whether a request to this computer may go: the issuer is on it, and the request is at its origin."""
-        return self._issuer.hostname in _LOOPBACK_ISSUERS and _origin(parts) == _origin(self._issuer)
+        return self._issuer.hostname in LOOPBACK_NAMES and _origin(parts) == _origin(self._issuer)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        url = str(request.url)
         try:
-            parts = urlsplit(url)
+            parts = urlsplit(str(request.url))
             if _loopback(parts.hostname or "") and not self._here_allowed(parts):
                 raise egress.EgressRefused("this computer, which only an issuer on it leads to")
-            pinned, host, extensions = await egress.pin(url, holder="sso", inside=True)
+            await egress.pin_request(request, holder="sso", inside=True)
         except (egress.EgressRefused, ValueError) as exc:
             # The words name no value of the request: the log says the error's type and the host (``_described``).
             raise httpx.ConnectError("the provider's address is refused", request=request) from exc
-        request.url = httpx.URL(pinned)
-        request.headers["host"] = host
-        request.extensions = {**request.extensions, **extensions}
         return await self._sent.handle_async_request(request)
 
     async def aclose(self) -> None:
@@ -714,7 +698,7 @@ def _busy(status: int, seconds: float) -> HTMLResponse:
 
 def _said(paced: Paced, line: str, *args: object) -> None:
     if count := paced.due():
-        log.warning(line + ("%s"), *args, f" ({count} times since the line before)" if count > 1 else "")
+        log.warning(line + ("%s"), *args, since(count))
 
 
 class Oidc:
@@ -787,7 +771,7 @@ class Oidc:
 
     async def status(self, request: Request) -> Response:
         try:
-            ready = await in_work(self.ready)
+            ready = await in_work(self.ready, then="the sign-in page offers no single sign-on")
         except StoresUnavailable:
             ready = False
         if not ready:  # the sign-in page shows the terminal's way alone
@@ -1073,7 +1057,8 @@ class Oidc:
         except SignInError as exc:
             log.warning("single sign-on refused: %s", exc.detail)  # fixed words, an error's type and host (L3)
             with contextlib.suppress(StoresUnavailable):
-                await in_work(self._record, exc.identity, "refused", exc.code)
+                unkept = "the refused sign-in is not recorded"
+                await in_work(self._record, exc.identity, "refused", exc.code, then=unkept)
             return _back(exc.code)
         except StoresUnavailable:
             return _back("unavailable")

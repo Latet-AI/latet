@@ -216,7 +216,7 @@ async def test_server_status_lists_an_exception_the_company_did_not_approve_once
     from latet.server.space_settings import listed_exceptions
 
     from ..floors import CompanyFloor, FloorEdition
-    from .support import until
+    from ..waiting import until_async
 
     class Deciding(CompanyFloor):
         decides_exceptions = True
@@ -236,7 +236,7 @@ async def test_server_status_lists_an_exception_the_company_did_not_approve_once
     assert listed_exceptions(server.db) == permanent
     edition.locked = Deciding()
     server.spaces.floor_changed()  # as the edition tells the spaces of a new policy
-    await until(lambda: listed_exceptions(server.db) != permanent)
+    await until_async(lambda: listed_exceptions(server.db) != permanent, seconds=5.0)
     assert [row.id for row in runtime.gateway.request_exceptions] == [ours.id]
     assert listed_exceptions(server.db) == [{**permanent[0], "state": "forbidden"}, permanent[1]]
     # Built anew on that floor (another instance's space, or this one's next build), it is indexed so at once.

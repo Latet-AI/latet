@@ -7,7 +7,7 @@ description: Laissez votre agent consulter et modifier les réglages de Latet. C
 Ce mécanisme permet à un agent de vous aider à configurer Latet et vos projets sans réduire la
 protection par erreur. Il ne résiste pas à un agent déterminé à le contourner, ni à un agent trompé
 par une injection de prompt : l'agent s'exécute sous votre compte. Une vraie frontière demande
-davantage, comme un Latet qui s'exécute sous un autre utilisateur ou sur une autre machine : voir
+davantage : Latet sur un serveur, sous un autre utilisateur ou sur une autre machine. Voir
 [ce que cela vaut](#comment-latet-le-sait-et-ce-que-cela-vaut).
 :::
 
@@ -104,9 +104,8 @@ Ce sont des garde-fous contre les erreurs, pas des verrous :
 - **Un agent s'exécute sous votre compte.** Un agent qui le veut vraiment, ou qui est trompé par un
   texte qu'il a lu (une injection de prompt), peut supprimer ses variables, lire les fichiers que lit
   Latet, et approuver sa propre modification par l'interface locale du daemon. Latet ne peut pas
-  empêcher ce que votre propre compte utilisateur peut faire : il faudrait pour cela que Latet
-  s'exécute sous un autre utilisateur, ou sur une autre machine
-  ([Latet sur un serveur](../server/)).
+  empêcher ce que votre propre compte utilisateur peut faire : il faut pour cela
+  [Latet sur un serveur](../server/), sous un autre utilisateur ou sur une autre machine.
 
 Pour un agent que vous supervisez, cela suffit : il ne peut pas affaiblir Latet par erreur, et vous
 voyez chaque modification qui réduit la protection avant qu'elle ne s'applique. Voir

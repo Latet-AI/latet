@@ -19,7 +19,8 @@ from latet.server.vault import PgVaultStore
 
 from ..conftest import ROOT_KEY
 from ..unit.test_unmask_checked import _learn
-from .support import listening, until
+from ..waiting import until_async
+from .support import listening
 
 pytestmark = pytest.mark.server
 
@@ -59,8 +60,8 @@ def test_the_typed_amount_and_unread_history_cross_instances(buses):
 
 
 def _step_holds(runtime, entity_id: str) -> bool:
-    """Whether what the last step of masking read of a conversation (``Engine._step_reads``) holds ``entity_id``'s."""
-    return any(entity_id in read.of for read in runtime.built.engine._step_reads.values())
+    """Whether what the last step of masking read of a conversation (``LastStep._step_reads``) holds ``entity_id``'s."""
+    return any(entity_id in read.of for read in runtime.built.engine.last_step._step_reads.values())
 
 
 async def test_a_forget_drops_what_the_step_read_on_every_instance(instances, monkeypatch):
@@ -73,7 +74,7 @@ async def test_a_forget_drops_what_the_step_read_on_every_instance(instances, mo
         here, there = await a.spaces.runtime(emily), await b.spaces.runtime(emily)
         code = (await asyncio.to_thread(here.built.vault.intern, "DATA", EntityClass.STRUCT, CODE)).id  # its id alone
         assert await asyncio.to_thread(here.built.vault.mark, [code]) == [code]
-        await until(lambda: code in there.built.vault.marks)
+        await until_async(lambda: code in there.built.vault.marks, seconds=5.0)
         for runtime in (here, there):  # a conversation shown the code, and a model's text read by the step
             session = runtime.built.engine.session("cc:s1")
             runtime.built.engine.show(session, [code])
@@ -84,7 +85,7 @@ async def test_a_forget_drops_what_the_step_read_on_every_instance(instances, mo
             assert _step_holds(runtime, code)
         assert await asyncio.to_thread(here.forget, code) is not None
         assert not _step_holds(here, code)
-        await until(lambda: there.built.vault.get(code) is None)
+        await until_async(lambda: there.built.vault.get(code) is None, seconds=5.0)
         assert not _step_holds(there, code)
 
 
@@ -99,7 +100,7 @@ async def test_a_step_that_reads_the_entry_while_its_forget_asks_postgresql_keep
         here, there = await a.spaces.runtime(emily), await b.spaces.runtime(emily)
         code = (await asyncio.to_thread(here.built.vault.intern, "DATA", EntityClass.STRUCT, CODE)).id  # its id alone
         assert await asyncio.to_thread(here.built.vault.mark, [code]) == [code]
-        await until(lambda: code in there.built.vault.marks)
+        await until_async(lambda: code in there.built.vault.marks, seconds=5.0)
         session = there.built.engine.session("cc:s1")
         there.built.engine.show(session, [code])
         store = b.spaces._spaces[emily.id].parts.vault
@@ -120,6 +121,6 @@ async def test_a_step_that_reads_the_entry_while_its_forget_asks_postgresql_keep
 
         monkeypatch.setattr(store, "load_entity", load_entity)
         assert await asyncio.to_thread(here.forget, code) is not None
-        await until(lambda: there.built.vault.get(code) is None and bool(stepped))
+        await until_async(lambda: there.built.vault.get(code) is None and bool(stepped), seconds=5.0)
         assert stepped == [True]  # the step read it from memory, the vault not forgetting it yet
-        await until(lambda: not _step_holds(there, code))
+        await until_async(lambda: not _step_holds(there, code), seconds=5.0)

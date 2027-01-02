@@ -20,6 +20,7 @@ from latet.server import audit as audit_module
 from latet.server.audit import AuditLog, ChainCheck, anchor_tag, entry_hash
 from latet.server.db import Database, migrate
 
+from ..waiting import until
 from .conftest import AUDIT_KEY, DATABASE, dump, lose_pins
 
 pytestmark = pytest.mark.server
@@ -56,16 +57,6 @@ def _chain(log, clock, count=4):
 
 def _head(entry):
     return (entry.id, entry.hash)
-
-
-def _until(check, seconds=20.0):
-    """Whether ``check()`` came true within ``seconds``: asked again until it does (an effect on another connection)."""
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if check():
-            return True
-        time.sleep(0.02)
-    return False
 
 
 def _waiting(db, lock):
@@ -772,7 +763,7 @@ def test_two_prunes_at_once_both_succeed_in_sessions_that_default_to_a_stricter_
                 # The chain is busy: both prunes arrive, and wait.
                 holder.execute("SELECT pg_advisory_xact_lock(%s)", (log._lock,))
                 futures = [pool.submit(log.prune, 365) for _ in range(2)]
-                assert _until(lambda: _waiting(db, log._lock) == 2)
+                until(lambda: _waiting(db, log._lock) == 2, seconds=20.0)
             finally:
                 holder.close()  # closing rolls back: the lock is let go and both go on
             try:
@@ -1018,7 +1009,7 @@ def test_the_chains_lock_is_held_by_an_entry_in_the_callers_transaction_until_it
         with db.transaction() as conn:
             log.record("admin:a_first00000", "person.added", "u_emilycarte", conn=conn)
             second = pool.submit(log.record, "server", "server.started")
-            assert _until(lambda: _waiting(db, log._lock) == 1)  # it waits for the lock this transaction took
+            until(lambda: _waiting(db, log._lock) == 1, seconds=20.0)  # it waits for the lock this transaction took
             assert not second.done()
         second.result(timeout=30)
     finally:

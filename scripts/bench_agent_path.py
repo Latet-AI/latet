@@ -315,10 +315,11 @@ def side(repeats: int) -> dict[str, Any]:
     import latet
     from latet.config import Config, Profile
     from latet.engine.build import build_masker
-    from latet.engine.pipeline import Engine, Session
+    from latet.engine.pipeline import Engine
+    from latet.engine.session import Session, Verdicts
     from latet.engine.types import EntityClass
     from latet.engine.vault import Vault
-    from latet.gateway.mediate import SSETransform
+    from latet.gateway.response_transforms import SSETransform
     from latet.protocols import rewrite
     from latet.protocols.rewrite import RestoreContext
 
@@ -367,7 +368,6 @@ def side(repeats: int) -> dict[str, Any]:
                 json_restores=engine.restores(session, json_mode=True),
                 remember=engine.remember_model_output,
             )
-        current: frozenset[str] = frozenset()
         text_restores = engine.restores(session, json_mode=False)
         json_restores = engine.restores(session, json_mode=True)
         tries: dict[str, Any] = {}
@@ -385,8 +385,7 @@ def side(repeats: int) -> dict[str, Any]:
             text_restores=text_restores,
             json_restores=json_restores,
             remember=engine.remember_model_output,
-            current=current,
-            number_scope=engine.number_scope(session, current),
+            number_scope=engine.number_scope(session),
             guard=guard,
             **tries,
         )
@@ -462,7 +461,7 @@ def side(repeats: int) -> dict[str, Any]:
         # Where the time goes, written beside the gate: the same restores with no loose pattern (every verdict unsafe,
         # under an epoch of its own: the restores are made again without them), the plugin's with no judgment either.
         verdicts, epoch = session.loose_safe, session.loose_epoch
-        session.loose_safe, session.loose_epoch = {}, -1
+        session.loose_safe, session.loose_epoch = Verdicts({}, {}), -1
         if ahead:
             engine.ready_restores(session)  # made with their tries, as ``stream`` finds its own
         out["stream, loose off"] = timed(lambda: stream(False), repeats)
@@ -649,7 +648,7 @@ def step_side(repeats: int) -> dict[str, Any]:
     if branch:
         # The step alone, strict data mode on, on the engine's thread (here this one): the time spent in the mediator's
         # two readings of it, around the whole masking of the result; what it read before dropped for each.
-        from latet.engine.pipeline import WeighedLRU
+        from latet.engine.cache import WeighedLRU
 
         m = mediator(Profile.MAX)
         session = m.engine.session("bench")

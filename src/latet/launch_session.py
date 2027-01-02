@@ -125,7 +125,6 @@ _WHY = {
     "gemini-acp": "Gemini CLI in ACP mode takes its address and headers from the editor that starts it, so Latet "
     "gives it no launch key",
     "launch-capacity": "too many launched agents hold a launch key right now, and this one starts without one",
-    "launch-unavailable": "Latet could not open a launch key for this session (it did not answer in time)",
 }
 
 

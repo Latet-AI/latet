@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { api } from '../../api/client'
@@ -23,11 +23,9 @@ import { DocsWhyLink } from '../DocsLinks'
 import { flagDetail, REVIEW_DETAIL_LABEL } from '../../lib/labels'
 import { useFormat } from '../../lib/useFormat'
 import { useDeploymentKey, useMe } from '../../lib/me'
-import { savedChangePending } from '../../lib/refused'
+import { useSettingsAction } from '../../lib/useSettingsAction'
 import { Icon } from '../Icon'
 import { ANCHORS } from '../rules'
-import { useToast } from '../Toast'
-import { errorText } from '../ui'
 import { chooseValue } from '../ValueScope'
 
 // Where in Rules each kind of block can be changed.
@@ -380,23 +378,10 @@ function fakeNameHelps(why: BlockExplanation): boolean {
 /** Auto mode's reviewer: change what of your identity reaches it, from now on. */
 function ChangeReview({ change, label, done, note }: { change: Partial<AutoModeReview>; label: string; done: string; note?: string }) {
   const { t } = useTranslation()
-  const toast = useToast()
-  const { reloadConfig } = useMe()
-  const [state, setState] = useState<'idle' | 'busy' | 'done' | 'pending'>('idle')
+  const [state, run] = useSettingsAction()
   if (state === 'done') return <p className="mt-2 text-ink">{done}</p>
   if (state === 'pending') return <p className="mt-2 text-warn-ink">{t('errors.settingsSavedChangePending')}</p>
-  const apply = async () => {
-    setState('busy')
-    try {
-      await api.changeConfig((config) => ({ auto_mode_review: { ...config.auto_mode_review, ...change } }))
-      setState('done')
-    } catch (error) {
-      toast.show(errorText(t, error), 'fail')
-      const pending = savedChangePending(error)
-      setState(pending ? 'pending' : 'idle')
-      if (pending) reloadConfig()
-    }
-  }
+  const apply = () => run(() => api.changeConfig((config) => ({ auto_mode_review: { ...config.auto_mode_review, ...change } })))
   return (
     <>
       <button type="button" className="btn mt-2" disabled={state === 'busy'} onClick={() => void apply()}>
@@ -457,23 +442,10 @@ export function OutboundCard({ detail, blocked }: { detail: ExchangeDetail; bloc
 
 function NotSensitive({ value, projectId }: { value: OutboundValue; projectId: string | null }) {
   const { t } = useTranslation()
-  const toast = useToast()
-  const { reloadConfig } = useMe()
-  const [state, setState] = useState<'idle' | 'busy' | 'done' | 'pending'>('idle')
+  const [state, run] = useSettingsAction()
   if (state === 'done') return <li className="text-ink">{t('exchange.why.outbound.allowed', { value: value.value })}</li>
   if (state === 'pending') return <li className="text-warn-ink">{t('errors.settingsSavedChangePending')}</li>
-  const allow = async () => {
-    setState('busy')
-    try {
-      await chooseValue({ kind: 'allow', value: value.value }, projectId)
-      setState('done')
-    } catch (error) {
-      toast.show(errorText(t, error), 'fail')
-      const pending = savedChangePending(error)
-      setState(pending ? 'pending' : 'idle')
-      if (pending) reloadConfig()
-    }
-  }
+  const allow = () => run(() => chooseValue({ kind: 'allow', value: value.value }, projectId))
   return (
     <li className="flex flex-wrap items-center gap-2">
       <button type="button" className="btn" disabled={state === 'busy'} onClick={() => void allow()}>

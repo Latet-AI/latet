@@ -5,8 +5,7 @@ clock, as E5's tests have them."""
 
 import pytest
 
-from latet.ee.sync.store import MemoryTermStore
-
+from ..memory_stores import MemoryTermStore
 from ..people.server_support import Clock, start, stop
 from ..servers import services
 

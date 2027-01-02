@@ -5,14 +5,18 @@ This module is NOT part of the initial backend-free job.
 
 import hashlib
 import json
+import logging
 import time
 from collections import Counter
 from types import SimpleNamespace
 
 import pytest
 
+from latet.logline import PacedBy
 from latet.server.history import PgHistoryStore
 from latet.storage.exchanges import ExchangeRecord
+
+from ..retained import trace as trace
 
 pytestmark = pytest.mark.server
 
@@ -459,22 +463,19 @@ def test_d2_actual_atomic_numeric_row_and_owned_four_families(bus, d2_observer):
 
 
 @pytest.mark.parametrize("distinct", [False, True], ids=("all-max-wire", "distinct-near-max-native"))
-def test_d2_actual_maximum_legal_schema_persistent_native_and_owned_work(bus, distinct):
+def test_d2_actual_maximum_legal_schema_persistent_native_and_owned_work(bus, trace, distinct):
     """Synthetic closed protocol schema; actual Lua/native keys, never a producer/authority claim."""
-    import tracemalloc
-
     from latet.gateway.request_audit import RequestAudit
     from latet.server.live import ValkeyRequestStatus
 
-    from ..unit.test_request_audit import _d2_maximum_local, _owned_audit_shape
+    from ..unit.test_request_audit import WORK_SPARE, _d2_maximum_local
 
+    memory = trace()
     audit = RequestAudit()
     work = audit.reserve_snapshot()
     assert work is not None and work.claim_worker() and work.build(server=True)
     work._projection["local"] = _d2_maximum_local(distinct)
-    baseline = _owned_audit_shape(audit)  # warm exact helper imports BEFORE tracing
-    assert not tracemalloc.is_tracing()
-    tracemalloc.start()
+    memory.restart_peak()
     transport = decoded = None
     try:
         transport = ValkeyRequestStatus(bus, "u_aaaaaaaaaa", "0123456789ab")
@@ -489,13 +490,8 @@ def test_d2_actual_maximum_legal_schema_persistent_native_and_owned_work(bus, di
         assert decoded["server"]["removed_headers"] == decoded["local"]["removed_headers"]
         persistent = sum(bus.client.memory_usage(key, samples=0) for key in transport._keys)
         assert persistent <= 65536  # exact key allocations ONLY, not Lua/Valkey transient peak
-        native = _owned_audit_shape(audit)
-        current, peak = tracemalloc.get_traced_memory()
-        assert native <= audit.retained_bytes
-        assert native + max(0, peak - current) <= audit.retained_bytes
-        assert baseline + peak <= audit.retained_bytes
+        assert memory.peak() <= audit.retained_bytes - WORK_SPARE
     finally:
-        tracemalloc.stop()
         decoded = transport = None
         work.worker_finished()
         work.close()
@@ -504,10 +500,12 @@ def test_d2_actual_maximum_legal_schema_persistent_native_and_owned_work(bus, di
 
 
 @pytest.mark.parametrize("acknowledged", [True, False], ids=("ack-then-read-fails", "real-write-lost-reply"))
-def test_d2_actual_ack_is_distinct_from_row_existence_and_unavailable_read(bus, monkeypatch, acknowledged):
+def test_d2_actual_ack_is_distinct_from_row_existence_and_unavailable_read(bus, monkeypatch, caplog, acknowledged):
     from latet.gateway.request_audit import RequestAudit
+    from latet.server import live
     from latet.server.live import ValkeyRequestStatus
 
+    monkeypatch.setattr(live, "_FAILED", PacedBy())  # said at once, whatever another test said before
     audit = RequestAudit()
     work = audit.reserve_snapshot()
     assert work is not None and work.claim_worker() and work.build(removed_headers=7, server=True)
@@ -522,7 +520,10 @@ def test_d2_actual_ack_is_distinct_from_row_existence_and_unavailable_read(bus, 
             return result
 
         monkeypatch.setattr(ValkeyRequestStatus, "_call", called)
-        assert transport.publish(work) is acknowledged
+        with caplog.at_level(logging.WARNING, logger="latet.server.live"):
+            assert transport.publish(work) is acknowledged
+        said = [record.getMessage() for record in caplog.records if record.name == "latet.server.live"]
+        assert said == ([] if acknowledged else ["publishing the request status in Valkey failed (ConnectionError)"])
         assert bus.client.exists(transport._keys[3]) == 1  # lost ACK NEVER means no row
         bus.client.set(transport._keys[0], b"malformed-reservation")
         assert not transport.aggregate(work)
@@ -1026,6 +1027,7 @@ def test_d2_native_prefix128_large_small_large(bus, tmp_path, d2_observer):
         h.close()
 
 
+@pytest.mark.timing  # its rows live 25 s, and production takes none that would live past 30
 @pytest.mark.parametrize("global_limit", [False, True], ids=("contributors64", "reservations1024"))
 def test_d2_native_capacity_boundaries(bus, tmp_path, global_limit, d2_observer):
     h = _D2Native(bus, tmp_path, d2_observer)

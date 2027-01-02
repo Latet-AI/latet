@@ -5,6 +5,7 @@ of another identity's; the bounds server settings, the wait never shorter than t
 whose text could not be read: nothing is sent unread. A computer reads as before."""
 
 import base64
+import contextlib
 import io
 import math
 import threading
@@ -39,7 +40,8 @@ from latet.vision.pool import (
     usable_cpus,
 )
 
-from ..fake_ocr import ModelSession, blank_image, lines_map, long_lines_map, nothing_read, stand_in_ocr
+from ..fake_ocr import ModelSession, blank_image, lines_map, long_lines_map, nothing_read, queued, stand_in_ocr
+from ..waiting import until
 
 SETTINGS = {"url": "https://latet.acme.lan", "database_url": "postgresql://latet@127.0.0.1/latet",
             "valkey_url": "redis://127.0.0.1:6379/0"}  # fmt: skip
@@ -48,15 +50,6 @@ SETTINGS = {"url": "https://latet.acme.lan", "database_url": "postgresql://latet
 def _held(go: threading.Event, **options):
     """A reader whose detector waits for ``go`` (``started`` says a read began)."""
     return stand_in_ocr(det=ModelSession(lines_map, go=go), **options)
-
-
-def _until(done, seconds: float = 5.0) -> bool:
-    ends = time.monotonic() + seconds
-    while time.monotonic() < ends:
-        if done():
-            return True
-        time.sleep(0.01)
-    return done()
 
 
 def _ref(image) -> ImageRef:
@@ -69,6 +62,24 @@ def _ref(image) -> ImageRef:
 def _space(pool, wait: float = 10.0, budget: float = 10.0) -> ImageMasking:
     """An identity's space's images, read through ``pool`` as a server's space reads them."""
     return ImageMasking(SpaceReads(pool, wait=wait, budget=budget), space=True)
+
+
+def _asking(space: ImageMasking) -> list[int]:
+    """The reads that asked for the turn of ``space``'s identity, each noted (its thread) as it asks. The turn is
+    private (``SpaceReads._mine``), and a read that waits for it shows nowhere else."""
+    reads = space.ocr
+    turn, asked = reads._mine, []
+
+    class Noted:
+        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+            asked.append(threading.get_ident())
+            return turn.acquire(blocking, timeout)
+
+        def release(self) -> None:
+            turn.release()
+
+    reads._mine = Noted()
+    return asked
 
 
 def _heights(pool) -> list[int]:
@@ -127,10 +138,10 @@ def test_reads_take_the_free_readers_in_the_order_they_asked():
 
     waiting = threading.Thread(target=read, args=("waiting",))
     waiting.start()
-    time.sleep(0.2)  # it waits first
+    until(lambda: queued(pool) == 1, seconds=5.0)  # it waits first
     again = threading.Thread(target=read, args=("again",))
     again.start()
-    time.sleep(0.2)
+    until(lambda: queued(pool) == 2, seconds=5.0)  # behind it
     go.set()
     for thread in (holder, waiting, again):
         thread.join(10)
@@ -150,7 +161,7 @@ def test_a_read_asking_again_at_once_for_a_reader_waits_behind_the_one_that_was_
 
     other = threading.Thread(target=waiting)
     other.start()
-    assert _until(lambda: len(pool._turns._queue) == 1)
+    until(lambda: queued(pool) == 1, seconds=5.0)
     image = blank_image()  # made first: Pillow lets other threads run while it fills an image
     pool._turns.release()
     pool.read(image, wait=5)  # at once, before the other thread has run
@@ -159,27 +170,46 @@ def test_a_read_asking_again_at_once_for_a_reader_waits_behind_the_one_that_was_
     assert order == ["waiting", "again"]
 
 
-def test_at_most_sixteen_reads_for_each_reader_wait_and_one_more_is_refused_at_once():
-    """T22.14: each read that waits holds its image and its request's body; past sixteen for each reader, one more is
-    refused at once, its image's pixels never made ready."""
+@contextlib.contextmanager
+def _sixteen_reads_waiting_for_the_one_reader():
+    """A pool of one reader, held by a read, and sixteen more reads waiting for it: yields the pool."""
     go = threading.Event()
     pool = OcrPool([_held(go)])
     holder = threading.Thread(target=pool.read, args=(blank_image(),))
     holder.start()
-    assert pool.readers[0]._det.started.wait(5)
-    waiting = [threading.Thread(target=pool.read, args=(blank_image(),), kwargs={"wait": 10}) for _ in range(16)]
-    for thread in waiting:
-        thread.start()
-    assert _until(lambda: len(pool._turns._queue) == 16)
-    made_ready: list[str] = []
-    image = SimpleNamespace(width=300, height=200, convert=lambda mode: made_ready.append(mode))
-    started = time.monotonic()
-    with pytest.raises(OcrBusy):
-        pool.read(image, wait=2)
-    assert time.monotonic() - started < 0.5 and made_ready == []
-    go.set()
-    for thread in (holder, *waiting):
-        thread.join(10)
+    waiting: list[threading.Thread] = []
+    try:
+        assert pool.readers[0]._det.started.wait(5)
+        waiting = [threading.Thread(target=pool.read, args=(blank_image(),), kwargs={"wait": 10}) for _ in range(16)]
+        for thread in waiting:
+            thread.start()
+        until(lambda: queued(pool) == 16, seconds=5.0)
+        yield pool
+    finally:
+        go.set()
+        for thread in (holder, *waiting):
+            thread.join(10)
+
+
+def test_at_most_sixteen_reads_for_each_reader_wait_and_one_more_is_refused_its_pixels_never_made_ready():
+    """Each read that waits holds its image and its request's body; past sixteen for each reader, one more is refused,
+    its image's pixels never made ready."""
+    with _sixteen_reads_waiting_for_the_one_reader() as pool:
+        made_ready: list[str] = []
+        image = SimpleNamespace(width=300, height=200, convert=lambda mode: made_ready.append(mode))
+        with pytest.raises(OcrBusy):
+            pool.read(image, wait=2)
+        assert made_ready == []
+
+
+@pytest.mark.timing
+def test_a_read_past_the_sixteen_that_wait_for_a_reader_is_refused_at_once():
+    with _sixteen_reads_waiting_for_the_one_reader() as pool:
+        image = SimpleNamespace(width=300, height=200, convert=lambda mode: None)
+        started = time.monotonic()
+        with pytest.raises(OcrBusy):
+            pool.read(image, wait=2)
+        assert time.monotonic() - started < 0.5
 
 
 class _Endless:
@@ -201,13 +231,20 @@ class _Endless:
         return lines_map(inputs)
 
 
-def test_a_read_is_ended_at_its_budget_in_the_middle_of_a_run_and_gives_its_reader_back():
-    """T22.4: a run of the models is ended at the read's budget (``RunOptions.terminate``), not at its own end."""
+@pytest.mark.timing
+def test_a_read_is_ended_at_its_budget_in_the_middle_of_a_run():
+    """A run of the models is ended at the read's budget (``RunOptions.terminate``), not at its own end."""
     pool = OcrPool([stand_in_ocr(det=_Endless())])
     started = time.monotonic()
     with pytest.raises(OcrTooLong):
         pool.read(blank_image(), budget=0.2)
     assert time.monotonic() - started < 1
+
+
+def test_a_read_ended_at_its_budget_in_the_middle_of_a_run_gives_its_reader_back():
+    pool = OcrPool([stand_in_ocr(det=_Endless())])
+    with pytest.raises(OcrTooLong):
+        pool.read(blank_image(), budget=1)  # the run has begun by then, on a slow computer too
     assert pool.read(blank_image(), wait=1, budget=5).text == ""  # its reader given back
 
 
@@ -218,14 +255,14 @@ def test_a_read_waiting_behind_one_past_its_budget_is_served_within_the_budget_a
 
     def first() -> None:
         try:
-            pool.read(blank_image(), budget=0.2)
+            pool.read(blank_image(), budget=1)  # the run has begun by then, on a slow computer too
         except OcrTooLong as exc:
             ended.append(exc)
 
     holder = threading.Thread(target=first)
     holder.start()
     assert det.started.wait(5)
-    assert pool.read(blank_image(), wait=0.2 + 1, budget=5).text == ""  # never OcrBusy
+    assert pool.read(blank_image(), wait=1 + 1, budget=5).text == ""  # never OcrBusy
     holder.join(5)
     assert len(ended) == 1
 
@@ -243,9 +280,9 @@ def test_the_deadline_is_checked_before_the_first_tile_and_before_a_tiles_detect
         with pytest.raises(OcrTooLong):
             spent.read(blank_image(), budget=0.0)
     assert spent._det.runs == 0
-    slow = stand_in_ocr(det=ModelSession(lines_map, seconds=0.3))  # a run that ignores its end
+    slow = stand_in_ocr(det=ModelSession(lines_map, seconds=1.3))  # a run that ignores its end
     with pytest.raises(OcrTooLong):
-        slow.read(blank_image(), budget=0.1)
+        slow.read(blank_image(), budget=1)  # the run has begun by then, on a slow computer too
     assert slow._det.runs == 1 and processed == []
 
 
@@ -281,6 +318,7 @@ def test_one_identitys_reads_wait_behind_each_other_and_never_ahead_of_another_i
     go = threading.Event()
     pool = OcrPool([_held(go), _held(go)])
     emily, daniel = _space(pool), _space(pool)
+    asked = _asking(emily)
     done: list[str] = []
 
     def read(space: ImageMasking, name: str, height: int) -> None:
@@ -289,14 +327,14 @@ def test_one_identitys_reads_wait_behind_each_other_and_never_ahead_of_another_i
 
     first = threading.Thread(target=read, args=(emily, "emily-1", 200))  # read 192 high
     first.start()
-    assert _until(lambda: _heights(pool) == [192])  # Emily's first holds a reader
+    until(lambda: _heights(pool) == [192], seconds=5.0)  # Emily's first holds a reader
     second = threading.Thread(target=read, args=(emily, "emily-2", 232))  # 224
     second.start()
-    time.sleep(0.2)  # Emily's second waits for her first, not for a reader
+    until(lambda: len(asked) == 2, seconds=5.0)  # Emily's second waits for her first, not for a reader
     theirs = threading.Thread(target=read, args=(daniel, "daniel", 264))  # 256
     theirs.start()
-    assert _until(lambda: sorted(_heights(pool)) == [192, 256])  # the free reader went to Daniel...
-    time.sleep(0.2)
+    until(lambda: sorted(_heights(pool)) == [192, 256], seconds=5.0)  # the free reader went to Daniel...
+    time.sleep(0.2)  # a window, not a wait: both readers are held, nothing may change in it
     assert sorted(_heights(pool)) == [192, 256]  # ...and none to Emily's second
     go.set()
     for thread in (first, second, theirs):
@@ -318,18 +356,20 @@ class _OneByOne:
         return lines_map(inputs)
 
 
+@pytest.mark.timing
 def test_an_identitys_wait_counts_its_own_turn_and_a_free_reader_together():
     """Emily's second image waits for her first, which ends 0.8 s later, and then for the one reader, which Daniel took
     meanwhile: it is refused within her one wait of 2 s, never a wait for each."""
     hers, theirs = threading.Event(), threading.Event()
     pool = OcrPool([stand_in_ocr(det=_OneByOne(hers, theirs))])
     emily, daniel = _space(pool, wait=2.0), _space(pool)
+    asked = _asking(emily)
     first = threading.Thread(target=emily.work, args=(_ref(blank_image(height=200)),))
     first.start()
     assert pool.readers[0]._det.started.wait(5)  # Emily's first holds the one reader
     daniels = threading.Thread(target=daniel.work, args=(_ref(blank_image(height=232)),))
     daniels.start()
-    time.sleep(0.2)  # Daniel waits for it
+    until(lambda: queued(pool) == 1, seconds=5.0)  # Daniel waits for it
     got: dict = {}
 
     def second() -> None:
@@ -339,7 +379,9 @@ def test_an_identitys_wait_counts_its_own_turn_and_a_free_reader_together():
 
     again = threading.Thread(target=second)
     again.start()
-    time.sleep(0.8)  # her second waits for her first
+    until(lambda: len(asked) == 2, seconds=5.0)  # her second waits for her first...
+    time.sleep(0.8)  # ...which ends 0.8 s later
+    assert queued(pool) == 1  # Daniel still waits for the reader
     hers.set()  # her first ends: Daniel takes the reader, and her second waits for it
     again.join(5)
     assert got["work"].state == WITHHELD and got["work"].reason == BUSY
@@ -357,7 +399,7 @@ def test_a_spaces_two_threads_share_its_one_bounded_turn():
     mine = _space(pool, wait=0.5)
     engine = threading.Thread(target=mine.work, args=(_ref(blank_image(height=200)),))
     engine.start()
-    assert _until(lambda: len(_heights(pool)) == 1)
+    until(lambda: len(_heights(pool)) == 1, seconds=5.0)
     got: list = []
     bridge = threading.Thread(target=lambda: got.append(mine.work(_ref(blank_image(height=232)))))
     bridge.start()

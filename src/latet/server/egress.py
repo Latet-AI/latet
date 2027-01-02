@@ -44,6 +44,7 @@ import asyncio
 import contextlib
 import ipaddress
 import itertools
+import re
 import socket
 import threading
 import time
@@ -51,6 +52,8 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
 from typing import Any
 from urllib.parse import SplitResult, urlsplit, urlunsplit
+
+import httpx
 
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 Resolver = Callable[[str, int], list[Address]]
@@ -106,6 +109,8 @@ _NAT64_KNOWN = (0xC00000AA, 0xC00000AB)
 NAT64_RETRY = 60.0  # seconds after a discovery that did not answer began, before the next is made
 NAT64_REFRESH = 600.0  # seconds after a discovery answered, before the next is made (nobody waits for it)
 _NUMBERS = itertools.count(1)  # the names of the lookups' threads
+# A host of numbers alone (decimal, octal or hex, dotted or not), which inet_aton reads as an IPv4 address.
+_AS_NUMBER = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)(?:\.(?:0x[0-9a-f]*|[0-9]+))*")
 # RFC 6052: the places of the four bytes of the IPv4 address that an IPv6 address carries under a NAT64 prefix of each
 # length. The byte at place 8 (bits 64 to 71) is zero, and comes after the prefix but for one of 96 bits.
 _V4_PLACES = {
@@ -421,6 +426,17 @@ def literal(host: str) -> Address | None:
         return None
 
 
+def written_as_number(host: str) -> bool:
+    """Whether ``host`` is numbers alone, decimal, octal or hex, dotted or not (``127.1``, ``2130706433``,
+    ``0x7f000001``, ``0``, leading zeros): the system's resolver reads them as an IPv4 address, whichever it is."""
+    return _AS_NUMBER.fullmatch(host.lower()) is not None
+
+
+def visible_ascii(text: str) -> bool:
+    """Visible ASCII, code points 32 to 126: what an HTTP header's value is sent in."""
+    return all(32 <= ord(c) <= 126 for c in text)
+
+
 def checked(extensions: Mapping[str, Any], host: str) -> tuple[str, ...]:
     """The addresses a connection to ``host``, the address ``pin`` put in a URL, tries in turn: the ones ``pin`` handed
     with it (``ADDRESSES``), all checked by the lookup that chose ``host``, when they are addresses written as numbers
@@ -532,3 +548,13 @@ async def pin(url: str, *, holder: str | None = None, inside: bool = False) -> t
     extensions: dict[str, Any] = {"sni_hostname": host} if parts.scheme == "https" else {}
     extensions[ADDRESSES] = tuple(str(a) for a in found[:ADDRESSES_TRIED])
     return pinned, parts.netloc.rpartition("@")[2], extensions
+
+
+async def pin_request(request: httpx.Request, *, holder: str | None, inside: bool) -> None:
+    """``request`` sent where ``pin`` checks now: its URL's host replaced by the address, its ``Host`` header and TLS's
+    name the ones written, and the addresses the connection may try handed with it. Raises EgressRefused, the request
+    left as it was."""
+    url, host, extensions = await pin(str(request.url), holder=holder, inside=inside)
+    request.url = httpx.URL(url)
+    request.headers["host"] = host
+    request.extensions = {**request.extensions, **extensions}

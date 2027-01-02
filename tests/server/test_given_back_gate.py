@@ -40,14 +40,14 @@ def test_strict_shown_and_history_unread_cross_instances(buses):
     assert vault.mark([code.id]) == [code.id]
     session = one.session("cc:s1")
     one.attach(session, OSS)
-    assert not one.step_open(session)
+    assert not one.last_step.step_open(session)
     one.show(session, [code.id])
     one.unread_history(session)
     session.typed = frozenset({code.id})  # Task 7's: the person typed it in clear
     one.conversations.update(session)
     there = other.session("cc:s1")  # the next request, on another instance
     assert (there.strict_shown, there.history_unread, there.typed) == (1, True, frozenset({code.id}))
-    assert there.project_id == session.project_id and other.step_open(there)
+    assert there.project_id == session.project_id and other.last_step.step_open(there)
     # The object let go and read again where it was written: the same.
     again = _engine(a, vault, config).session("cc:s1")
     assert (again.strict_shown, again.history_unread, again.typed) == (1, True, frozenset({code.id}))
@@ -165,7 +165,7 @@ def test_a_conversation_a_forget_took_entries_out_of_names_its_marked_entries_an
     """0.19.0's security review, carried 264: an instance that hears of a Forget takes its entries out of the
     conversations it holds, where they stand (``ValkeyConversations.forgotten``). Shown another marked value then, as
     many entries as before and as many marked, the conversation's marked entries are named anew
-    (``Engine.step_conversation``, which keys what the step read of its texts): never the reading kept while it held
+    (``LastStep.step_conversation``, which keys what the step read of its texts): never the reading kept while it held
     the one forgotten, which wrote nothing of the other's."""
     a, _ = buses
     config = Config(ner="off", projects=[ProjectEntry(path=OSS, data="normal")])
@@ -176,7 +176,7 @@ def test_a_conversation_a_forget_took_entries_out_of_names_its_marked_entries_an
     assert vault.mark([code.id, other.id]) == [code.id, other.id]
     session = one.session("cc:s1")
     one.show(session, [code.id])
-    first = one.step_conversation(session)
+    first = one.last_step.step_conversation(session)
     one.conversations.forgotten([code.id])
     one.show(session, [other.id])
-    assert session.entity_ids == {other.id} and one.step_conversation(session) != first
+    assert session.entity_ids == {other.id} and one.last_step.step_conversation(session) != first

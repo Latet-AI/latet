@@ -20,6 +20,7 @@ it was written at, and ``card_counters`` keeping, sealed, the highest counter wr
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -28,20 +29,22 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from latet.engine import modules
 from latet.engine.types import EntityClass
 from latet.engine.vault import Entity, EntryGone, FakeTaken
 from latet.storage.folders import make_private_folder
+from latet.storage.forgets import Forgets
 
 if TYPE_CHECKING:
-    from latet.storage.upgrade_copies import Follow
+    from latet.storage.upgrade_copies import Follow, Left
 
 log = logging.getLogger(__name__)
 
@@ -122,6 +125,7 @@ BEGIN
 END;
 """
 _REVIEW_DAYS = 90  # a text not resent for this long is reviewed again if it ever comes back
+_REVIEW_SEEN = 86400  # its time is written anew only once it is this old, in seconds: up to a day short
 _ENTITY = "SELECT id, etype, eclass, original, surrogate, counter, created, rule, decoded"
 FORGET = "DELETE FROM entities WHERE id = ?"  # what Forget does to a vault: this one, and its upgrade copies'
 FORGET_ANSWER = "DELETE FROM reviews WHERE key = ?"  # and to the local reviewer's answers that hold a value forgotten
@@ -208,11 +212,45 @@ def settle(db: sqlite3.Connection, vacuum: bool = False) -> bool:
     return True
 
 
-def _opened(aead: AESGCM, sealed: bytes) -> str | None:
-    """A text sealed in a vault, opened with ``aead``; None when another root key sealed it."""
+@contextlib.contextmanager
+def transaction(db: sqlite3.Connection, *, immediate: bool, quiet_rollback: bool = False) -> Iterator[None]:
+    """The block in one transaction of ``db`` (a connection made with ``isolation_level=None``): BEGIN, or for one
+    that writes BEGIN IMMEDIATE, which takes the write lock before its first statement; COMMIT at its end. Where the
+    block raises, a ROLLBACK while the transaction is still open (SQLite ends one itself after some errors, a full
+    disk's among them), and the block's error goes on; a ROLLBACK that fails raises its own error instead, unless
+    ``quiet_rollback``."""
+    db.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
     try:
-        return aead.decrypt(bytes(sealed[:12]), bytes(sealed[12:]), None).decode()
-    except Exception:  # sealed with another root key
+        yield
+        db.execute("COMMIT")
+    except BaseException:
+        if db.in_transaction:
+            try:
+                db.execute("ROLLBACK")
+            except sqlite3.Error:
+                if not quiet_rollback:
+                    raise
+        raise
+
+
+def _opened(aead: AESGCM, sealed: object, bound: bytes | None = None) -> str | None:
+    """A text sealed in a vault, opened with ``aead`` and what else it was sealed with (``bound``); None where it does
+    not open: another root key sealed it, its bytes are another row's or were changed, or a damaged file holds no
+    sealed bytes there at all."""
+    if not isinstance(sealed, (bytes, bytearray, memoryview)):
+        return None
+    try:
+        return aead.decrypt(bytes(sealed[:12]), bytes(sealed[12:]), bound).decode()
+    except (InvalidTag, ValueError):
+        return None
+
+
+def _opened_json(aead: AESGCM, sealed: object, bound: bytes | None = None) -> Any:
+    """What ``_opened`` opens, read as JSON; None where it does not open, is no JSON, or nests deeper than Python
+    reads."""
+    try:
+        return json.loads(_opened(aead, sealed, bound) or "null")
+    except (ValueError, RecursionError):
         return None
 
 
@@ -238,10 +276,7 @@ def answers_holding(db: sqlite3.Connection, aead: AESGCM, values: Iterable[str])
         return []
     found = []
     for key, data in db.execute("SELECT key, data FROM reviews").fetchall():
-        try:
-            answer = json.loads(_opened(aead, data) or "null")
-        except ValueError:
-            continue
+        answer = _opened_json(aead, data)
         if not isinstance(answer, dict):
             continue
         held = {
@@ -262,11 +297,7 @@ def sealer(root_key: bytes) -> AESGCM:
 
 def opens_with(aead: AESGCM, sealed: bytes) -> bool:
     """Whether a value sealed in a vault opens with ``aead`` (``sealer``): not when another root key sealed it."""
-    try:
-        aead.decrypt(sealed[:12], sealed[12:], None)
-    except Exception:  # sealed with another root key, or no sealed value at all
-        return False
-    return True
+    return _opened(aead, sealed) is not None
 
 
 class Store:
@@ -281,6 +312,7 @@ class Store:
         # What forgetting a value does to the upgrade copies' vaults too (``upgrade_copies.Follow``): this computer's
         # vault alone has one, given by ``state.local.local_backends``.
         self.copies: Follow | None = None
+        self.forgets = Forgets()  # what it forgets while the local reviewer's answers are on their way here
         # The count of the last write of marks (``save_marks``), read as the vault opens: one process writes them.
         self._marks_counted = 0
         try:
@@ -318,9 +350,8 @@ class Store:
 
     def _entity(self, row: Any) -> Entity | None:
         """A row as an entity; None when it was sealed with another root key (counted in ``unreadable``)."""
-        try:
-            original = self.open(row[3])
-        except Exception:  # written with another root key: unusable
+        original = _opened(self._aead, row[3])
+        if original is None:  # another root key's, or no sealed bytes there: unusable
             log.warning("skipping vault entry %s: cannot decrypt", row[0])
             self.unreadable += 1
             return None
@@ -340,17 +371,6 @@ class Store:
         with self._lock:
             row = self._db.execute(f"{_ENTITY} FROM entities WHERE id = ?", (entity_id,)).fetchone()
         return self._entity(row) if row is not None else None
-
-    def holds(self, entity_id: str) -> bool:
-        """Whether an entry of that id is there, whether it opens or not."""
-        with self._lock:
-            return self._db.execute("SELECT 1 FROM entities WHERE id = ?", (entity_id,)).fetchone() is not None
-
-    def opens(self) -> bool:
-        """Whether its values open with this root key, as its first one does (an empty vault does)."""
-        with self._lock:
-            row = self._db.execute("SELECT original FROM entities LIMIT 1").fetchone()
-        return row is None or opens_with(self._aead, row[0])
 
     def save_entity(self, e: Entity) -> Entity | None:
         """Keep ``e``: None when it is kept as given; the entity of the same value when another process kept it first
@@ -398,16 +418,14 @@ class Store:
 
     def load_review(self, key: bytes) -> dict[str, Any] | None:
         """What the local reviewer found in a text it read before (see engine.reviewer)."""
+        now = time.time()
         with self._lock:
-            row = self._db.execute("SELECT data FROM reviews WHERE key = ?", (key,)).fetchone()
-            if row is not None:
-                self._db.execute("UPDATE reviews SET ts = ? WHERE key = ?", (time.time(), key))
+            row = self._db.execute("SELECT data, ts FROM reviews WHERE key = ?", (key,)).fetchone()
+            if row is not None and row[1] < now - _REVIEW_SEEN:
+                self._db.execute("UPDATE reviews SET ts = ? WHERE key = ?", (now, key))
         if row is None:
             return None
-        try:
-            data = json.loads(self.open(row[0]))
-        except Exception:  # written with another root key: unusable
-            return None
+        data = _opened_json(self._aead, row[0])
         return data if isinstance(data, dict) else None
 
     def _image_key(self, key: str) -> bytes:
@@ -417,12 +435,7 @@ class Store:
         """What you decided on an image in the Live Reviewer (``key``: the image's own key)."""
         with self._lock:
             row = self._db.execute("SELECT data FROM image_decisions WHERE key = ?", (self._image_key(key),)).fetchone()
-        if row is None:
-            return None
-        try:
-            return json.loads(self.open(row[0]))
-        except Exception:  # sealed with another root key
-            return None
+        return None if row is None else _opened_json(self._aead, row[0])
 
     def save_image_decision(self, key: str, decision: dict[str, Any]) -> None:
         sealed = self.seal(json.dumps(decision))
@@ -451,10 +464,7 @@ class Store:
         if row is None:
             return 0, {}
         counter = int(row[0])
-        try:
-            index = json.loads(self.open(row[1], _PARTS_INDEX))
-        except Exception:  # sealed with another root key, or changed
-            return counter, None
+        index = _opened_json(self._aead, row[1], _PARTS_INDEX)
         rows = index.get("rows") if isinstance(index, dict) else None
         if (
             not isinstance(index, dict)
@@ -473,11 +483,10 @@ class Store:
         for part_id, written, data in self._db.execute("SELECT id, written, data FROM approved_parts").fetchall():
             if index is None or index.get(part_id) != written:
                 others += 1  # written back over a later write of it, or named by an index that does not open
-                continue
-            try:
-                opened[part_id] = self.open(data, _part_bound(part_id, written))
-            except Exception:  # sealed with another root key, or its bytes another row's
-                others += 1
+            elif (text := _opened(self._aead, data, _part_bound(part_id, written))) is None:
+                others += 1  # sealed with another root key, or its bytes another row's
+            else:
+                opened[part_id] = text
         return opened, others
 
     def load_parts(self) -> tuple[dict[str, str], int]:
@@ -485,14 +494,9 @@ class Store:
         index does not name at the write it holds (one written back over a later write of it), whose sealed bytes are
         another row's, or that another root key sealed, is left out: it grants nothing. The counter's row and the rows
         are read in one transaction, at one moment: another process writing between the two reads tears nothing."""
-        with self._lock:
-            self._db.execute("BEGIN")
-            try:
-                counter, index = self._parts_index()
-                opened, others = self._parts_opened(index)
-            finally:
-                if self._db.in_transaction:
-                    self._db.execute("COMMIT")
+        with self._lock, transaction(self._db, immediate=False):
+            counter, index = self._parts_index()
+            opened, others = self._parts_opened(index)
         if others:
             log.warning("%d approved new parts kept cannot be read: they grant nothing", others)
         return opened, counter
@@ -531,16 +535,8 @@ class Store:
         nothing is written). When it changes some, the counter moves by one, each row written is bound to it, the index
         names the write every row is at, and a row no index names any more goes. The counter after it: as it was where
         nothing changed."""
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
-                counter = self._parts_write(update)
-                self._db.execute("COMMIT")
-            except BaseException:
-                if self._db.in_transaction:
-                    self._db.execute("ROLLBACK")
-                raise
-        return counter
+        with self._lock, transaction(self._db, immediate=True):
+            return self._parts_write(update)
 
     def _card_counters(self) -> dict[str, tuple[int, int | None]]:
         """Each counter row of card_counters that opens and agrees with itself (its clear counter and end the sealed
@@ -548,10 +544,7 @@ class Store:
         kept: dict[str, tuple[int, int | None]] = {}
         rows = self._db.execute("SELECT id, counter, ended, data FROM card_counters").fetchall()
         for row_id, counter, ended, data in rows:
-            try:
-                sealed = json.loads(self.open(data, _counter_bound(row_id)))
-            except Exception:  # sealed with another root key, or its bytes another row's
-                sealed = None
+            sealed = _opened_json(self._aead, data, _counter_bound(row_id))
             if (
                 not isinstance(sealed, dict)
                 or type(sealed.get("counter")) is not int
@@ -569,26 +562,20 @@ class Store:
         root key's, is left out: it counts for nothing. Read in one transaction, at one moment."""
         found: dict[str, dict[str, tuple[str, int, str]]] = {}
         others = 0
-        with self._lock:
-            self._db.execute("BEGIN")
-            try:
-                counters = self._card_counters()
-                for table in _CARD_TABLES:
-                    rows: dict[str, tuple[str, int, str]] = {}
-                    query = f"SELECT id, scope, counter, data FROM {table}"  # noqa: S608 (a table of _CARD_TABLES)
-                    for row_id, scope, counter, data in self._db.execute(query).fetchall():
-                        live = counters.get(row_id)
-                        if live is None or live[1] is not None or live[0] != counter:
-                            others += 1
-                            continue
-                        try:
-                            rows[row_id] = (scope, counter, self.open(data, _card_bound(scope, row_id, counter)))
-                        except Exception:  # sealed with another root key, or its bytes another row's
-                            others += 1
-                    found[table] = rows
-            finally:
-                if self._db.in_transaction:
-                    self._db.execute("COMMIT")
+        with self._lock, transaction(self._db, immediate=False):
+            counters = self._card_counters()
+            for table in _CARD_TABLES:
+                rows: dict[str, tuple[str, int, str]] = {}
+                query = f"SELECT id, scope, counter, data FROM {table}"  # noqa: S608 (a table of _CARD_TABLES)
+                for row_id, scope, counter, data in self._db.execute(query).fetchall():
+                    live = counters.get(row_id)
+                    if live is None or live[1] is not None or live[0] != counter:
+                        others += 1
+                    elif (text := _opened(self._aead, data, _card_bound(scope, row_id, counter))) is None:
+                        others += 1  # sealed with another root key, or its bytes another row's
+                    else:
+                        rows[row_id] = (scope, counter, text)
+                found[table] = rows
         if others:
             log.warning("%d cards, tallies or refused parts kept cannot be read: they count for nothing", others)
         return found
@@ -615,8 +602,7 @@ class Store:
             raise ValueError("each row once, in a table of cards, tallies or refused parts")
         deleted = False
         with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
+            with transaction(self._db, immediate=True):
                 counters = self._card_counters()
                 for card_id in end_cards:
                     live = counters.get(card_id)
@@ -667,11 +653,6 @@ class Store:
                     "DELETE FROM card_counters WHERE ended IS NOT NULL AND ended <= ?", (now - _ENDED_KEPT,)
                 )
                 counter = self._parts_write(parts) if parts is not None else self._parts_index()[0]
-                self._db.execute("COMMIT")
-            except BaseException:
-                if self._db.in_transaction:
-                    self._db.execute("ROLLBACK")
-                raise
             if deleted:  # a decided card's sealed data overwritten where it was, into the file (``settle``)
                 settle(self._db)
         return counter
@@ -689,8 +670,7 @@ class Store:
         with self._lock:
             counted = self._marks_counted + 1
             added = 0
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
+            with transaction(self._db, immediate=True):
                 for start in range(0, len(wanted), _IDS_AT_ONCE):
                     chunk = wanted[start : start + _IDS_AT_ONCE]
                     places = ", ".join("?" * len(chunk))
@@ -704,11 +684,6 @@ class Store:
                         continue
                     rows = self._db.execute(f"SELECT id FROM entities WHERE id IN ({places})", chunk)  # noqa: S608
                     found.update(str(row[0]) for row in rows)
-                self._db.execute("COMMIT")
-            except BaseException:
-                if self._db.in_transaction:
-                    self._db.execute("ROLLBACK")
-                raise
             if added:
                 self._marks_counted = counted
         return [entity_id for entity_id in wanted if entity_id in found]
@@ -733,31 +708,28 @@ class Store:
         if not ids:
             return
         with self._lock:
+            values = opened_values(self._db, self._aead, ids)
+        # Entered before the lock, which an answer already being saved waits for (``Forgets.forgetting``).
+        with self.forgets.forgetting(values), self._lock:
             # The local reviewer's answers that hold one of the values go with them (read again if their text comes
-            # back): opened before the values go.
-            answers = answers_holding(self._db, self._aead, opened_values(self._db, self._aead, ids))
+            # back).
+            answers = answers_holding(self._db, self._aead, values)
             # The values, their marks and their answers in one transaction: never a value gone while an answer still
             # holds it, nor a mark left for it (``save_marks`` marks only an entry that is there).
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
+            with transaction(self._db, immediate=True):
                 self._db.executemany(FORGET, [(entity_id,) for entity_id in ids])
                 self._db.executemany(FORGET_MARK, [(entity_id,) for entity_id in ids])
                 self._db.executemany(FORGET_ANSWER, [(key,) for key in answers])
-                self._db.execute("COMMIT")
-            except BaseException:
-                if self._db.in_transaction:
-                    self._db.execute("ROLLBACK")
-                raise
             settle(self._db)  # what was deleted, overwritten, into the file; never fails the Forget
         if copies:
             self.forget_in_copies(ids)
 
-    def forget_in_copies(self, entity_ids: Iterable[str]) -> None:
+    def forget_in_copies(self, entity_ids: Iterable[str]) -> Left | None:
         """``forget_entities``' part in the copies `latet upgrade` took of this vault, alone (``copies``): each opened,
         its digests made again, and one another process holds waited for, seconds at worst. Never fails the Forget:
-        what cannot be done to a copy now is done the next time, and before it is put back."""
-        if self.copies is not None:
-            self.copies.forget_entities(entity_ids)
+        what cannot be done to a copy now is done the next time, and before it is put back. What of them a copy may
+        still hold (``upgrade_copies.Left``)."""
+        return self.copies.forget_entities(entity_ids) if self.copies is not None else None
 
     def close(self) -> None:
         with self._lock:

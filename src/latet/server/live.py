@@ -70,13 +70,15 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from cryptography.exceptions import InvalidTag
 
-from latet.engine.pipeline import LRU, ForgottenLately, Session, WeighedLRU
+from latet.engine.cache import LRU, WeighedLRU
+from latet.engine.pipeline import ForgottenLately
+from latet.engine.session import Session
 from latet.engine.types import EntityClass, Policy, Replacement
 from latet.gateway.aws import AwsError
 from latet.gateway.mediate import APPROVED_KEPT
 from latet.gateway.provenance import ECHO_FRONT_LIMIT, LocalEchoes
 from latet.gateway.sigv4 import AwsCredentials
-from latet.logline import Paced, described
+from latet.logline import Paced, PacedBy, described, since
 from latet.server.bus import Bus
 from latet.server.master import MasterKey
 from latet.server.sealing import Sealer
@@ -288,8 +290,7 @@ class _Unreadable:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.counts: dict[str, int] = {}
-        self._said: dict[str, float] = {}
-        self._unsaid: dict[str, int] = {}
+        self._said = PacedBy(SAY_EVERY)
 
     def snapshot(self) -> dict[str, int]:
         """The counts by family, copied under the lock (the metrics read them while other threads add to them)."""
@@ -298,23 +299,32 @@ class _Unreadable:
 
     def met(self, family: str) -> None:
         family = family if family in UNREADABLE_FAMILIES else "other"
-        now = time.monotonic()
         with self._lock:
             self.counts[family] = self.counts.get(family, 0) + 1
-            self._unsaid[family] = self._unsaid.get(family, 0) + 1
-            said = self._said.get(family)
-            if said is not None and now - said < SAY_EVERY:
-                return
-            self._said[family], count, self._unsaid[family] = now, self._unsaid[family], 0
+        if not (count := self._said.due(family)):
+            return
         log.warning(
             "a value of Valkey's %s family does not open or cannot be read: it counts as absent (written or moved "
             "there by hand, or sealed with another key)%s",
             family,
-            f"; {count} since the line before" if count > 1 else "",
+            since(count, times=False, semicolon=True),
         )
 
 
 UNREADABLE = _Unreadable()
+_FAILED = PacedBy()  # the operations that failed, by phrase
+
+
+def _failed(operation: str, error: BaseException) -> None:
+    """``operation`` (a fixed phrase) failed with ``error``, which its caller takes as nothing read or kept: said by the
+    error's type, never its words, which can quote what Valkey holds; the first at once, then once a minute for each."""
+    if count := _FAILED.due(operation):
+        log.warning(
+            "%s failed (%s)%s",
+            operation,
+            described(error),
+            since(count),
+        )
 
 
 def _drop_oldest(bus: Bus, index: str, count: int, records: Callable[[str], Iterable[str]]) -> None:
@@ -522,7 +532,7 @@ class _Writer:
                         "the writer of %s's model texts and response ids could not reach Valkey (%s): it tries again%s",
                         self.identity,
                         described(failed),
-                        f"; {said} times since the line before" if said > 1 else "",
+                        since(said, semicolon=True),
                     )
                 with self._lock:
                     self._lock.wait_for(lambda: self._closing, WRITER_RETRY)
@@ -583,15 +593,15 @@ class _Writer:
         )
 
     def _say_dropped(self, count: int) -> None:
-        """Writes dropped: said by number alone, once a minute at most."""
-        for _ in range(count):
-            if said := self._dropped_said.due():
-                log.warning(
-                    "Valkey did not take %d of %s's writes of the model's texts and response ids in time: dropped "
-                    "(where they would be read, those texts are masked anew)",
-                    said,
-                    self.identity,
-                )
+        """Writes dropped (``count``, 0 for most writes): said by number alone, those dropped together counted together,
+        once a minute at most."""
+        if count and (said := self._dropped_said.due(count)):
+            log.warning(
+                "Valkey did not take %d of %s's writes of the model's texts and response ids in time: dropped "
+                "(where they would be read, those texts are masked anew)",
+                said,
+                self.identity,
+            )
 
     def flush(self, timeout: float) -> bool:
         """Waits until what was queued is in Valkey, or dropped, and the records of entries forgotten out of it: True
@@ -1216,8 +1226,7 @@ class ValkeyConversations:
             session.strict_shown = strict
         if unread:
             session.history_unread = True
-        if not typed <= session.typed:
-            session.typed = session.typed | typed
+        session.add_typed(typed)
         for raw in texts:
             try:
                 text = raw.decode()
@@ -1389,8 +1398,7 @@ class ValkeyConversations:
                 kept.session.drop(gone)  # its ids' epoch moved: what names its marked entries is counted anew
                 kept.entities.difference_update(gone)
                 kept.typed.difference_update(gone)
-                if not gone.isdisjoint(kept.session.typed):
-                    kept.session.typed = kept.session.typed - gone
+                kept.session.drop_typed(gone)
         self._writer.forget(gone)
 
     def sessions(self) -> list[Session]:
@@ -1537,9 +1545,6 @@ class ValkeyConversations:
 
     def _response_member(self, response_id: str) -> str:
         return self._sealer.keyed(f"response\x00{response_id}").hex()[:32]
-
-    def _response_key(self, response_id: str) -> str:
-        return self._response(self._response_member(response_id))
 
     def name(self, response_id: str, key: str) -> None:
         member = self._response_member(response_id)
@@ -1944,7 +1949,8 @@ class ValkeyEchoes:
             expires = started + float(result[1])
             self._front.keep(bytes.fromhex(self._owner), tuple(found), expires=expires)
             return found, expires
-        except Exception:
+        except Exception as exc:
+            _failed("reading the provider's opaque values in Valkey", exc)
             return frozenset(), 0
 
     def keep(self, conversation: bytes, members: tuple[bytes, ...]) -> bool:
@@ -1955,7 +1961,8 @@ class ValkeyEchoes:
             result = self._call("keep", members)
             if not result or result[0] != 1:
                 return False
-        except Exception:
+        except Exception as exc:
+            _failed("keeping the provider's opaque values in Valkey", exc)
             return False  # ambiguous writes confer no front permission; a later authoritative read may find them
         self._front.keep(bytes.fromhex(self._owner), members, expires=started + GIVEN_TTL)
         return True
@@ -1997,8 +2004,7 @@ class ValkeyFeed:
         self._events, self._event = bus.key(f"events:{identity}"), f"event:{identity}:"
         self._identity = identity
         self._refer = bus.client.register_script(_REFER)
-        self._said: float | None = None  # when the log last said that an event reached no viewer
-        self._unsaid = 0
+        self._missed_said = Paced(SAY_EVERY)  # an event that reached no viewer
         # The messages heard behind one whose batch is read in the queue's thread, in order, and what hands them over.
         self._inbox: collections.deque[Mapping[str, Any]] = collections.deque()
         self._reader: asyncio.Task[None] | None = None
@@ -2043,16 +2049,13 @@ class ValkeyFeed:
 
     def _missed(self, why: str) -> None:
         """An event that reaches no viewer: said by why alone, never what it holds, once a minute at most."""
-        now = time.monotonic()
-        self._unsaid += 1
-        if self._said is not None and now - self._said < SAY_EVERY:
+        if not (count := self._missed_said.due()):
             return
-        self._said, count, self._unsaid = now, self._unsaid, 0
         log.warning(
             "an event of %s's dashboards reached no viewer (%s)%s",
             self._identity,
             why,
-            f"; {count} since the line before" if count > 1 else "",
+            since(count, times=False, semicolon=True),
         )
 
     def heard(self, message: Mapping[str, Any]) -> None:
@@ -2877,8 +2880,8 @@ class ValkeyRequestStatus:
         try:
             reply = self._call("p", work._d2_payload)
             acknowledged = type(reply) is list and len(reply) == 1 and type(reply[0]) is int and reply[0] == 1
-        except Exception:  # noqa: S110 - Best-effort status never exposes raw diagnostics.
-            pass  # no exception text/trace/raw client diagnostics retained or logged
+        except Exception as exc:  # by its type alone: no exception text, trace or client diagnostics
+            _failed("publishing the request status in Valkey", exc)
         work._d2_published = acknowledged
         if not work._server_unavailable(acknowledged):
             work._encoded = None  # never expose a stale pre-publication flag
@@ -2890,10 +2893,10 @@ class ValkeyRequestStatus:
         if not self._bind(work):
             return False
         reply = None
-        try:  # noqa: SIM105 - Avoid a new allocation in ownership cleanup.
+        try:
             reply = self._call("d", b"")
-        except Exception:  # noqa: S110 - Best-effort status never exposes raw diagnostics.
-            pass
+        except Exception as exc:
+            _failed("reading the request status in Valkey", exc)
         if (
             type(reply) is not list
             or len(reply) != 3
@@ -2922,10 +2925,10 @@ class ValkeyRequestStatus:
                 work._d2_counts.incomplete(omitted)
                 break
             reply = decoded = None
-            try:  # noqa: SIM105 - Avoid a new allocation in ownership cleanup.
+            try:
                 reply = self._call("r", work._d2_directory[n * 22 : (n + 1) * 22])
-            except Exception:  # noqa: S110 - Best-effort status never exposes raw diagnostics.
-                pass
+            except Exception as exc:
+                _failed("reading the request status in Valkey", exc)
             if type(reply) is list and len(reply) == 2 and type(reply[0]) is int and reply[0] == 1:
                 work._d2_raw = reply[1]
                 reply = None
@@ -2940,7 +2943,8 @@ class ValkeyRequestStatus:
             reply = decoded = None
         try:
             reply = self._call("d", b"")
-        except Exception:
+        except Exception as exc:
+            _failed("reading the request status in Valkey", exc)
             reply = None
         if (
             type(reply) is not list
@@ -2990,8 +2994,9 @@ def refresh_request_status(work, *, aggregate: bool) -> None:
         transport.publish(work)
         if aggregate:
             transport.aggregate(work)
-    except Exception:
-        # Unsupported namespace/build/publication/read affects observation only.
-        # No raw prefix/driver diagnostics/exception object escapes this frame.
+    except Exception as exc:
+        # Unsupported namespace/build/publication/read affects observation only. No raw prefix, driver diagnostics or
+        # exception object escapes this frame: the error is said by its type alone.
+        _failed("refreshing the request status", exc)
         if not work._server_unavailable(work._d2_published):
             work._encoded = None

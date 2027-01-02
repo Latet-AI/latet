@@ -13,30 +13,6 @@ from latet.doctor import checks
 from latet.integrations import agents
 from latet.integrations.agents import GeminiCli
 
-from .test_wrapper_routes import launched  # noqa: F401 - the fixture
-
-GOOGLE_VARS = (
-    "GOOGLE_GENAI_USE_GCA",
-    "GOOGLE_GENAI_USE_VERTEXAI",
-    "GEMINI_DEFAULT_AUTH_TYPE",
-    "GEMINI_CLI_HOME",
-    "GEMINI_CLI_AUTH_OVERRIDE",
-)
-
-
-@pytest.fixture
-def gemini_home(tmp_path, monkeypatch):
-    """Gemini CLI's folder, here; and none of this shell's Google variables."""
-    for name in GOOGLE_VARS:
-        monkeypatch.delenv(name, raising=False)
-    home = tmp_path / "gemini-home"
-    (home / ".gemini").mkdir(parents=True)
-    monkeypatch.setenv("GEMINI_CLI_HOME", str(home))
-    monkeypatch.setenv("GEMINI_CLI_SYSTEM_SETTINGS_PATH", str(tmp_path / "system" / "settings.json"))
-    monkeypatch.setenv("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", str(tmp_path / "system" / "system-defaults.json"))
-    monkeypatch.chdir(tmp_path)  # a folder with no .gemini of its own
-    return home
-
 
 def _choose(home, selected: str | None, *, legacy: bool = False) -> None:
     settings: dict = {"general": {"vimMode": False}}
@@ -62,7 +38,7 @@ def test_generic_env_on_an_api_keys_space_names_its_routes():
 
 
 @pytest.mark.parametrize("selected", ["gemini-api-key", "vertex-ai", "gateway"])
-def test_gemini_cli_starts_with_both_base_urls(launched, gemini_home, selected):  # noqa: F811
+def test_gemini_cli_starts_with_both_base_urls(launched, gemini_home, selected):
     runs, _, _ = launched
     _choose(gemini_home, selected)
     result = CliRunner().invoke(app, ["gemini", "-p", "hello"])
@@ -75,7 +51,7 @@ def test_gemini_cli_starts_with_both_base_urls(launched, gemini_home, selected):
     assert "GEMINI_DEFAULT_AUTH_TYPE" not in run["env"]
 
 
-def test_latet_run_gemini_is_latet_gemini(launched, gemini_home):  # noqa: F811
+def test_latet_run_gemini_is_latet_gemini(launched, gemini_home):
     runs, _, _ = launched
     _choose(gemini_home, "gemini-api-key", legacy=True)
     result = CliRunner().invoke(app, ["run", "gemini", "--version"])
@@ -85,7 +61,7 @@ def test_latet_run_gemini_is_latet_gemini(launched, gemini_home):  # noqa: F811
 
 
 @pytest.mark.parametrize("selected", ["oauth-personal", "compute-default-credentials", "cloud-shell"])
-def test_gemini_cli_signed_in_with_google_does_not_start(launched, gemini_home, selected):  # noqa: F811
+def test_gemini_cli_signed_in_with_google_does_not_start(launched, gemini_home, selected):
     runs, _, _ = launched
     _choose(gemini_home, selected)
     result = CliRunner().invoke(app, ["gemini"])
@@ -93,7 +69,7 @@ def test_gemini_cli_signed_in_with_google_does_not_start(launched, gemini_home, 
     assert "signed in with Google" in result.output and "gemini-api-key" in result.output
 
 
-def test_a_google_sign_in_asked_by_the_shell_does_not_start(launched, gemini_home, monkeypatch):  # noqa: F811
+def test_a_google_sign_in_asked_by_the_shell_does_not_start(launched, gemini_home, monkeypatch):
     runs, _, _ = launched
     monkeypatch.setenv("GOOGLE_GENAI_USE_GCA", "true")
     result = CliRunner().invoke(app, ["gemini"])
@@ -101,7 +77,7 @@ def test_a_google_sign_in_asked_by_the_shell_does_not_start(launched, gemini_hom
 
 
 @pytest.mark.parametrize(("vertex", "default"), [(None, "gemini-api-key"), ("true", "vertex-ai")])
-def test_no_auth_type_chosen_starts_with_one_offered_and_says_so(launched, gemini_home, monkeypatch, vertex, default):  # noqa: F811
+def test_no_auth_type_chosen_starts_with_one_offered_and_says_so(launched, gemini_home, monkeypatch, vertex, default):
     runs, _, _ = launched
     _choose(gemini_home, None)
     if vertex:
@@ -212,7 +188,7 @@ def _write(path, selected: str) -> None:
 
 @pytest.mark.parametrize("layer", ["workspace", "system"])
 def test_a_google_sign_in_chosen_above_your_settings_does_not_start(
-    launched,  # noqa: F811
+    launched,
     gemini_home,
     tmp_path,
     monkeypatch,
@@ -231,7 +207,7 @@ def test_a_google_sign_in_chosen_above_your_settings_does_not_start(
     assert "signed in with Google" in result.output
 
 
-def test_the_auth_override_of_the_shell_counts_as_your_choice(launched, gemini_home, monkeypatch):  # noqa: F811
+def test_the_auth_override_of_the_shell_counts_as_your_choice(launched, gemini_home, monkeypatch):
     runs, _, _ = launched
     monkeypatch.setenv("GEMINI_CLI_AUTH_OVERRIDE", "oauth-personal")
     _choose(gemini_home, "gemini-api-key")
@@ -242,7 +218,7 @@ def test_the_auth_override_of_the_shell_counts_as_your_choice(launched, gemini_h
     assert result.exit_code == 0 and "GEMINI_DEFAULT_AUTH_TYPE" not in runs[0]["env"]
 
 
-def test_the_machines_defaults_count_when_nothing_else_chooses(launched, gemini_home, tmp_path):  # noqa: F811
+def test_the_machines_defaults_count_when_nothing_else_chooses(launched, gemini_home, tmp_path):
     runs, _, _ = launched
     _choose(gemini_home, None)
     _write(tmp_path / "system" / "system-defaults.json", "vertex-ai")

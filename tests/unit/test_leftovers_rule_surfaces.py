@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from starlette.testclient import TestClient
 
 from latet.config import Config, IdentityConfig, Profile, ProjectEntry, ProjectSettings
-from latet.engine.pipeline import Scope
+from latet.engine.session import Scope
 from latet.gateway.app import create_app
 from latet.gateway.mediate import Mediator
 from latet.project_file import PROJECT_FILE, REPO_KEYS, _project_settings

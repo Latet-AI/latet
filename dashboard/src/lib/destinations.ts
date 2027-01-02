@@ -17,12 +17,3 @@ export function signedBy(
   if (signed.startsWith('aws-profile:')) return { by: 'profile', profile: signed.slice('aws-profile:'.length) }
   return { by: 'session' }
 }
-
-/** An address by its host, for a compact list. */
-export function hostOf(url: string): string {
-  try {
-    return new URL(url).host
-  } catch {
-    return url
-  }
-}

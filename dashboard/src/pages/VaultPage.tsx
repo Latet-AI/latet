@@ -2,24 +2,26 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams, type To } from 'react-router'
 import { api, currentSpace } from '../api/client'
-import { revealedText } from '../lib/vault'
-import type { VaultEntity } from '../api/types'
+import { copiesLeft, revealedText } from '../lib/vault'
+import type { CopiesLeft, VaultEntity } from '../api/types'
 import { ClassLabel } from '../components/badges'
+import { DocsWhyLink } from '../components/DocsLinks'
 import { Icon } from '../components/Icon'
 import { Pagination } from '../components/Pagination'
 import { useToast } from '../components/Toast'
-import { ConfirmDialog, EmptyState, ErrorState, errorText, Loading, PageHeader } from '../components/ui'
+import { ConfirmDialog, EmptyState, ErrorState, errorText, InlineCodeText, Loading, PageHeader } from '../components/ui'
 import { CLASS_LABEL, CLASS_ORDER, viewClass } from '../lib/labels'
 import { pageRange } from '../lib/pages'
 import { useAsync } from '../lib/useAsync'
 import { useFormat } from '../lib/useFormat'
+import { useVaultSearch } from '../lib/useVaultSearch'
 import { useDeploymentKey } from '../lib/me'
 
 const REVEAL_SECONDS = 10
 // The longest search of an API key's vault the server reads (api.rest.SEARCH_LONGEST): a longer one is refused.
 const KEY_SEARCH_LONGEST = 200
 
-/** The address's search with page `number` (the first page has none). */
+/** The address's filters with page `number` (the first page has none). */
 function withPage(params: URLSearchParams, number: number): URLSearchParams {
   const next = new URLSearchParams(params)
   if (number > 1) next.set('page', String(number))
@@ -33,32 +35,21 @@ export function VaultPage() {
   const toast = useToast()
   const fmt = useFormat()
   const [params, setParams] = useSearchParams()
-  const q = params.get('q') ?? ''
+  const { draft, setDraft, q } = useVaultSearch()
   const type = params.get('type') ?? ''
   const cls = params.get('class') ?? ''
   const page = Math.max(1, Number.parseInt(params.get('page') ?? '', 10) || 1)
-  const [draft, setDraft] = useState(q)
   const [forgetting, setForgetting] = useState<VaultEntity | null>(null)
   const [busy, setBusy] = useState(false)
+  const [copies, setCopies] = useState<CopiesLeft | null>(null)
   // A page at a time: the daemon filters, sorts and counts, and answers fifty values and every type it holds.
   const vault = useAsync(`vault:${q}|${type}|${cls}|${page}`, (signal) => api.vault({ q, type, class: cls, page }, signal))
 
-  // Search as you type, a moment after typing stops, from the first page.
-  useEffect(() => {
-    if (draft === q) return
-    const timer = setTimeout(() => {
-      const next = new URLSearchParams(params)
-      if (draft) next.set('q', draft)
-      else next.delete('q')
-      next.delete('page')
-      setParams(next, { replace: true })
-    }, 250)
-    return () => clearTimeout(timer)
-  }, [draft, q, params, setParams])
-
   // The filter's types: every type the vault holds, so the menu does not shrink as you filter.
   const types = useMemo(() => [...new Set([...Object.keys(vault.data?.types ?? {}), ...(type ? [type] : [])])].sort(), [vault.data, type])
-  const items = vault.data?.items ?? []
+  // What is listed: nothing once the search failed, as what is kept is an earlier one's answer, never this one's.
+  const listed = vault.error ? undefined : vault.data
+  const items = listed?.items ?? []
 
   // A new filter shows its first page.
   const setParam = (key: string, value: string) => {
@@ -85,7 +76,8 @@ export function VaultPage() {
     if (!forgetting) return
     setBusy(true)
     try {
-      await api.forget(forgetting.id)
+      const answer = await api.forget(forgetting.id)
+      setCopies((before) => copiesLeft(before, answer))
       vault.mutate((data) => (data ? { ...data, items: data.items.filter((e) => e.id !== forgetting.id), total: data.total - 1 } : data))
       vault.reload() // the page fills up again from the next one
       toast.show(t('vault.forget.done', { type: forgetting.type }))
@@ -98,11 +90,13 @@ export function VaultPage() {
   }
 
   const filtered = Boolean(q || type || cls)
-  const range = vault.data && pageRange(vault.data.page, vault.data.per_page, vault.data.total)
+  const range = listed && pageRange(listed.page, listed.per_page, listed.total)
 
   return (
     <>
       <PageHeader title={t('vault.title')} description={t(key('vault.description'))} docs="page.vault" />
+
+      {copies && <CopiesNotice left={copies} onDismiss={() => setCopies(null)} />}
 
       <div className="mb-3 flex flex-wrap items-end gap-3" role="search">
         <label className="flex min-w-[260px] flex-1 flex-col gap-1 sm:max-w-[420px]">
@@ -143,11 +137,11 @@ export function VaultPage() {
             ))}
           </select>
         </label>
-        {vault.data && (
+        {listed && (
           <p className="pb-1.5 text-meta text-ink-3" role="status">
-            {range && vault.data.pages > 1
-              ? t('vault.range', { from: fmt.number(range.from), to: fmt.number(range.to), total: fmt.number(vault.data.total) })
-              : t('vault.count', { count: vault.data.total })}
+            {range && listed.pages > 1
+              ? t('vault.range', { from: fmt.number(range.from), to: fmt.number(range.to), total: fmt.number(listed.total) })
+              : t('vault.count', { count: listed.total })}
           </p>
         )}
       </div>
@@ -155,7 +149,7 @@ export function VaultPage() {
       <div className={`panel overflow-x-auto ${vault.stale ? 'opacity-60' : ''}`}>
         {vault.loading ? (
           <Loading />
-        ) : vault.error && !vault.data ? (
+        ) : vault.error ? (
           <ErrorState error={vault.error} onRetry={vault.reload} />
         ) : items.length === 0 ? (
           filtered ? (
@@ -211,7 +205,7 @@ export function VaultPage() {
           </table>
         )}
       </div>
-      {vault.data && <Pagination page={vault.data.page} pages={vault.data.pages} to={pageTo} />}
+      {listed && <Pagination page={listed.page} pages={listed.pages} to={pageTo} />}
 
       <ConfirmDialog
         open={forgetting !== null}
@@ -232,6 +226,21 @@ export function VaultPage() {
         )}
       </ConfirmDialog>
     </>
+  )
+}
+
+/** A copy of the vault that `latet upgrade` made may still hold a value forgotten here: what becomes of it, or what to do. */
+export function CopiesNotice({ left, onDismiss }: { left: CopiesLeft; onDismiss: () => void }) {
+  const { t } = useTranslation()
+  return (
+    <p role="status" className="mb-4 flex items-start justify-between gap-3 rounded-md border border-warn/60 bg-warn/10 px-3 py-2 text-ui text-ink">
+      <span>
+        <InlineCodeText text={left === 'later' ? t('vault.forget.copies.later') : t('vault.forget.copies.kept')} /> <DocsWhyLink target="why.upgradeCopies" />
+      </span>
+      <button type="button" className="btn btn-ghost btn-sm flex-none" onClick={onDismiss}>
+        {t('common.dismiss')}
+      </button>
+    </p>
   )
 }
 

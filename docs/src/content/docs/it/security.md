@@ -142,9 +142,9 @@ Vedi [Progetti](../concepts/projects/#attendibili-e-dichiarati).
   contro gli errori, non una serratura. Un agente gira con il tuo utente, quindi uno deciso ad
   aggirarla, o ingannato da una prompt injection, può leggere quello che legge Latet e, attraverso
   l'interfaccia locale del daemon, aprire una sessione della dashboard e approvare la propria modifica,
-  o la scheda che la sua stessa richiesta ha aperto. Un vero confine richiede che Latet giri come un
-  altro utente, o su un altro computer ([Latet su un server](../concepts/server/)), dove una scheda si
-  approva solo nella sessione con cui la persona ha effettuato l'accesso. Vedi
+  o la scheda che la sua stessa richiesta ha aperto. Un vero confine richiede
+  [Latet su un server](../concepts/server/), con un altro utente o su un altro computer, dove una scheda
+  si approva solo nella sessione con cui la persona ha effettuato l'accesso. Vedi
   [Gli agenti e le tue impostazioni](../concepts/agents-and-settings/).
 - **Qualcosa di nuovo, una volta approvato.** Con `unknown_members: ask`, una persona decide su ciò che
   una nuova versione di un agente invia e che Latet non conosce ancora, e questi rischi restano:
@@ -297,10 +297,25 @@ impostazioni in `backups/before-<versione>-<ora>` nella cartella dei dati di Lat
 - **Sigillate come la cassaforte.** I database vengono copiati così come sono, con i loro valori
   sigillati con la chiave di questo computer, che non viene copiata; la cartella è leggibile solo
   da te.
-- **Seguono ciò che rimuovi**, mentre gira Latet 0.9.10 o una versione successiva.
-  *Dimentica* toglie un valore da ogni copia, cancellare la cronologia
-  cancella anche la loro, e la loro cronologia non viene conservata più a lungo della tua. Una copia
-  che non si può ripulire viene cancellata, o messa da parte e non più proposta.
+- **Seguono ciò che rimuovi**, mentre gira Latet 0.9.10 o una versione successiva. *Dimentica*
+  toglie un valore da ogni copia, cancellare la cronologia cancella anche la loro, e la loro
+  cronologia non viene conservata più a lungo della tua. Da una copia che un altro programma sta
+  usando, ciò che hai rimosso sparisce entro qualche ora da quando si libera, mentre gira Latet, e
+  in ogni caso prima che venga ripristinata. Una copia che non si può ripulire viene cancellata, o
+  messa da parte e non più proposta. Una copia può conservare ciò che è stato rimosso solo quando
+  Latet non riesce né a ripulirla né a cancellarla, quando non si può leggere o raggiungere, quando
+  un arresto improvviso l'ha interrotta mentre veniva fatta (la cancella l'aggiornamento
+  successivo), o quando accanto alle copie non si può scrivere nulla (per esempio con il disco
+  pieno) mentre un'altra attività di Latet ci sta lavorando. daemon.log dice quali copie Latet non
+  ha potuto ripulire.
+- **La dashboard dice quando una copia può contenere ancora un valore dimenticato.** Dopo un
+  *Dimentica*, nella pagina Cassaforte compare allora un avviso. Se la copia è in uso, chiudi il
+  programma che la sta usando, o aspetta: Latet la ripulisce la prossima volta che lavora alle
+  copie. Se una copia può conservare il valore, cancella da `backups`, nella cartella dei dati di
+  Latet, le cartelle `before-<versione>-<ora>` che non ti servono, e quelle il cui nome comincia con
+  `.before-`: ognuna è una copia, che `latet upgrade` non potrà più ripristinare. Le altre cartelle
+  lì dentro sono le impostazioni dei tuoi agenti di prima di Latet: lasciale, perché servono a
+  `latet global-uninstall` e a `latet disconnect`.
 - **Tre al massimo, e tornare indietro spetta a te.** Ripristinare una copia viene proposto solo in un
   tuo terminale, e un agente non può eseguire `latet upgrade --to` verso una versione più vecchia.
 

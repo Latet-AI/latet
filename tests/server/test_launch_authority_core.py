@@ -1,6 +1,7 @@
 """Protected launch bootstrap and bounded PostgreSQL/Valkey operation witnesses."""
 
 import base64
+import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
@@ -9,7 +10,10 @@ import psycopg
 import pytest
 import redis
 
+from latet.logline import PacedBy
 from latet.server import db as db_module
+from latet.server import launch_records
+from latet.server import launches as server_launches
 from latet.server.bus import Bus, redis_url
 from latet.server.db import Database, migrate
 from latet.server.instance import migrate_schema
@@ -22,7 +26,7 @@ from latet.server.launch_records import (
     open_registry,
     rewrap_launch_registry,
 )
-from latet.server.launches import LaunchAuthority
+from latet.server.launches import LaunchAuthority, LaunchCapacity, ReservationUncertain
 from latet.server.master import MasterKey, MasterKeyError, check_master_key
 from latet.server.settings import ServerSettings
 
@@ -252,15 +256,15 @@ def test_two_authority_owners_read_current_generation_end_and_foreign_refusal(pr
     ):
         other = LaunchAuthority(other_db, other_bus, master)
         assert _decision(other, codec).state == "live"
-        assert _decision(other, codec, _FOREIGN).state == "refused"
+        assert _decision(other, codec, _FOREIGN).state == "ended"  # as a key nobody was given
         replacement = _sent(other, other.reserve_hold(_ISSUER, _ID, 1, codec))
         assert not first.revalidate(initial.receipt)
         assert not first.terminal(_ISSUER, locator, 1)
         refreshed = _sent(other, other.reserve_refresh(replacement, codec))
         assert refreshed.receipt == replacement.receipt
-        recovered = _sent(other, other.reserve_recovery(_ISSUER, locator, 2, _BINDING, codec.verifier(_KEY), codec))
-        assert recovered.receipt is not None and recovered.receipt.address.generation == 3
-        assert _decision(first, codec).receipt == recovered.receipt
+        held = _sent(other, other.reserve_hold(_ISSUER, _ID, 2, codec))
+        assert held.receipt is not None and held.receipt.address.generation == 3
+        assert _decision(first, codec).receipt == held.receipt
         sql_bytes, redis_bytes = dump(db), valkey_dump(bus, bus.prefix)
         expected_records_present = key in redis_bytes and locator in sql_bytes
         storage_canaries_absent = all(
@@ -270,13 +274,13 @@ def test_two_authority_owners_read_current_generation_end_and_foreign_refusal(pr
         assert storage_canaries_absent
         assert set(bus.client.scan_iter(match=bus.prefix + "*", count=100)) == {key}  # SCAN may return a key twice
         assert first.terminal(_ISSUER, locator, 3, exit_confirmed=True)
-        assert _decision(other, codec).state == "refused"
+        assert _decision(other, codec).state == "ended"
         cleanup = first.reserve_cleanup(_ISSUER, locator)
         assert cleanup is not None and first.submit(cleanup).wire.remote == RemoteResult.DELETE
         assert first.retire(_ISSUER, locator, 3)
-        assert _decision(other, codec).state == "claimed"
+        assert _decision(other, codec).state == "ended"  # forgotten, and refused as it was
         with pytest.raises(LaunchUnavailable):
-            other.reserve_recovery(_ISSUER, locator, 3, _BINDING, codec.verifier(_KEY), codec)
+            other.reserve_hold(_ISSUER, _ID, 3, codec)
 
 
 def test_lost_real_sql_commit_acknowledgment_reconciles_same_reservation(protected_core, monkeypatch):
@@ -305,15 +309,18 @@ def test_lost_real_sql_commit_acknowledgment_reconciles_same_reservation(protect
     _sent(authority, publication)
 
 
-def test_lost_real_set_reply_keeps_one_signed_unresolved_writer(protected_core, monkeypatch):
+def test_lost_real_set_reply_keeps_one_signed_unresolved_writer(protected_core, monkeypatch, caplog):
     db, bus, authority, codec, master = protected_core
+    monkeypatch.setattr(launch_records, "_FAILED", PacedBy())  # said at once, whatever another test said before
     publication = _open(authority, codec)
     ticket = publication.ticket
     key = binding_key(bus, ticket.epoch, ticket.locator)
-    with monkeypatch.context() as fault:
+    with monkeypatch.context() as fault, caplog.at_level(logging.WARNING, logger="latet.server"):
         counts = _mutating_wire(fault, bus, key, b"SET", lose=True)
         completion = authority.submit(publication)
     assert counts == {"sent": 1, "lost": 1}
+    said = [record.getMessage() for record in caplog.records if record.name.startswith("latet.server")]
+    assert said == ["a launch's binding SET or DEL in Valkey failed (ConnectionError)"]  # never the reply's words
     assert completion.wire.remote == RemoteResult.UNKNOWN and not completion.settled
     with _bus(bus.prefix) as observer:
         binding_present = type(observer.client.get(key)) is bytes
@@ -356,3 +363,57 @@ def test_lost_real_delete_reply_does_not_refund_a_binding(protected_core, monkey
         assert conn.execute("SELECT op_id, op_kind FROM launch_entry").fetchall() == [
             (cleanup.ticket.operation, Operation.DELETE)
         ]
+
+
+def _ended(authority, codec, issuer, n):
+    """A launch of ``issuer`` opened and ended without its exit confirmed (a closed terminal): its binding is freed and
+    its entry kept."""
+    key = b"latet_lk_" + base64.urlsafe_b64encode(bytes([n]) * 32).rstrip(b"=")
+    locator = authority.locator(key)
+    opened = authority.reserve_open(issuer, locator, bytes([n]) * 16, _BINDING, codec.verifier(key), codec)
+    _sent(authority, opened)
+    assert authority.terminal(issuer, locator, 0)
+    cleanup = authority.reserve_cleanup(issuer, locator)
+    assert cleanup is not None and authority.submit(cleanup).wire.remote == RemoteResult.DELETE
+
+
+def test_one_identity_ending_launches_without_their_exit_cannot_fill_the_registry_for_the_others(
+    protected_core, monkeypatch
+):
+    """An end without a confirmed exit frees the launch's binding and keeps its entry, which only a retirement frees: an
+    identity's entries have a cap of their own, so that one looping open and end leaves the others room to launch."""
+    db, _bus_owner, authority, codec, master = protected_core
+    identity_in(db, _FOREIGN)
+    monkeypatch.setattr(server_launches, "IDENTITY_ENTRIES", 2)
+    _ended(authority, codec, _ISSUER, 1)
+    _ended(authority, codec, _ISSUER, 2)
+    before, _keys = _registry(db, master)
+    assert (before.entries, before.bindings) == (2, 0)
+    with pytest.raises(LaunchCapacity):
+        _ended(authority, codec, _ISSUER, 3)
+    assert _registry(db, master)[0] == before
+    _ended(authority, codec, _FOREIGN, 4)
+    assert _registry(db, master)[0].entries == 3
+
+
+def test_a_cleanup_whose_commit_is_not_acknowledged_is_uncertain_without_a_line_for_an_unnamed_failure(
+    protected_core, monkeypatch, caplog
+):
+    """A cleanup's commit that PostgreSQL does not acknowledge leaves the cleanup uncertain, for the sweep: a typed
+    answer, as in an open or a hold, which the log does not say as a failure the code does not name."""
+    _db, _bus, authority, codec, _master = protected_core
+    monkeypatch.setattr(launch_records, "_FAILED", PacedBy())  # said at once, whatever another test said before
+    key = b"latet_lk_" + base64.urlsafe_b64encode(b"\x07" * 32).rstrip(b"=")
+    locator = authority.locator(key)
+    _sent(authority, authority.reserve_open(_ISSUER, locator, b"\x07" * 16, _BINDING, codec.verifier(key), codec))
+    assert authority.terminal(_ISSUER, locator, 0)
+    committed = LaunchAuthority._transaction
+
+    def unacknowledged(self, action):
+        committed(self, action)
+        raise server_launches._TransactionUncertain()
+
+    monkeypatch.setattr(LaunchAuthority, "_transaction", unacknowledged)
+    with caplog.at_level(logging.WARNING, logger="latet.server"), pytest.raises(ReservationUncertain):
+        authority.reserve_cleanup(_ISSUER, locator)
+    assert [record for record in caplog.records if record.name.startswith("latet.server")] == []

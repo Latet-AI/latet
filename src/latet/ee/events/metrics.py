@@ -5,13 +5,12 @@ in the log: too many waiting, the database gone while the instance stopped, or a
 
 from __future__ import annotations
 
-import threading
-import weakref
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, ClassVar, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from latet.ee.events.store import MOST_PROJECTS, OTHER
 from latet.events import EVENT_TYPES
+from latet.server.metrics import PerRegistry
 
 if TYPE_CHECKING:
     from latet.server.metrics import Metrics
@@ -24,7 +23,6 @@ class EventMetrics(Protocol):
     def sent(self, output: str, n: int) -> None: ...
     def failed(self, output: str) -> None: ...
     def dropped(self, output: str, n: int) -> None: ...
-    def queued(self, output: str, n: int) -> None: ...
 
 
 class _Nothing:
@@ -48,9 +46,6 @@ class _Nothing:
     def dropped(self, output: str, n: int) -> None:
         return None
 
-    def queued(self, output: str, n: int) -> None:
-        return None
-
 
 NO_METRICS: EventMetrics = _Nothing()
 
@@ -67,24 +62,13 @@ def _no_kind(name: str) -> str | None:
     return None
 
 
-class ServerMetrics:
+class ServerMetrics(PerRegistry):
     """E4's metrics in E0c's registry (`Server.metrics`): each instance counts what it did; `latet_siem_queued` reads
     what waits for each output in PostgreSQL, every ``QUEUED_EVERY`` seconds in the metrics' own threads, summed by
     the outputs' kind: the same on every instance (M12). One a registry (``of``: a name registers once, and E1's and
     E2's tests make a server's edition again on the same server, I10); ``bind`` names what it reads now: the queue's
     counts by output, and an output's kind by its name, as the settings say it. Nothing here raises to whoever counts:
     an output whose kind cannot be told now is counted as ``other``."""
-
-    _made: ClassVar[weakref.WeakKeyDictionary[Metrics, ServerMetrics]] = weakref.WeakKeyDictionary()
-    _making: ClassVar[threading.Lock] = threading.Lock()
-
-    @classmethod
-    def of(cls, registry: Metrics) -> ServerMetrics:
-        with cls._making:
-            found = cls._made.get(registry)
-            if found is None:
-                found = cls._made[registry] = cls(registry)
-            return found
 
     def __init__(self, registry: Metrics) -> None:
         # What it reads now, one pair: a read never sees the counts of one service and the kinds of another.
@@ -165,6 +149,3 @@ class ServerMetrics:
 
     def dropped(self, output: str, n: int) -> None:
         self._dropped.inc(self._kind(output), amount=n)
-
-    def queued(self, output: str, n: int) -> None:
-        return None  # what waits is read from PostgreSQL by the gauge itself (M12)

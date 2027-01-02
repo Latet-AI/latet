@@ -365,6 +365,7 @@ def child_main(spec_path):
         "run_id": spec["run_id"],
         "label": spec["label"],
         "nodeids": [],
+        "timing": [],
         "selected": [],
         "deselected": [],
         "collection_skips": [],
@@ -379,6 +380,7 @@ def child_main(spec_path):
         @pytest.hookimpl(wrapper=True, tryfirst=True)
         def pytest_collection_modifyitems(self, session, config, items):
             payload["nodeids"] = [item.nodeid for item in items]
+            payload["timing"] = [item.nodeid for item in items if item.get_closest_marker("timing")]
             yield
             if not spec["collect_only"]:
                 removed = [item for item in items if item.nodeid not in selected]
@@ -618,7 +620,8 @@ def main(argv=None):
             raise ValueError("complete initial collection failed")
         if not initial["nodeids"] or initial["nodeids"] != initial["selected"] or initial["deselected"]:
             raise ValueError("initial full collection is empty or deselected cases")
-        selectors = list(options.quiet_selector)
+        # Every case marked `timing` runs in the quiet phase; the quiet file names what is quiet for other reasons.
+        selectors = [*options.quiet_selector, *initial["timing"]]
         if options.quiet_file:
             selectors.extend(
                 line.strip()

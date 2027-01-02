@@ -20,6 +20,7 @@ from latet.cli import server as cli_server
 from latet.cli.server import _mutation, _seen, server_app
 from latet.ee.server_cli import GROUP_ID, escaped
 from latet.fileio import FileReadError, _windows_device, read_regular_bytes
+from latet.server import egress
 from latet.server.client import ServerError
 from latet.server.connection import NotConnected
 
@@ -285,7 +286,7 @@ def siem_secret(
         typer.echo("Secret removed.")
         return
     value = typer.prompt("Secret", hide_input=True).strip()
-    if not value or len(value) > MOST_SECRET or not all(32 <= ord(c) <= 126 for c in value):
+    if not value or len(value) > MOST_SECRET or not egress.visible_ascii(value):
         _stop(f"a secret is one line of visible ASCII characters, {MOST_SECRET} at most")  # it goes in a header (I8)
     _call("PUT", "siem/secret", {"name": name, "secret": value})
     typer.echo("Secret saved on the server. Every instance uses it within a minute.")

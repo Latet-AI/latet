@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -27,7 +28,8 @@ from latet.gateway.capture import Capture
 from latet.gateway.mediate import provider_name
 from latet.gateway.routes import RouteTable, Upstream
 
-from .test_request_outcomes import EMAIL, _Client, _mediator, _until
+from ..waiting import until_async
+from .test_request_outcomes import EMAIL, _Client, _mediator
 
 
 @pytest.fixture(autouse=True)
@@ -54,7 +56,7 @@ class SocketCase:
         self.client.incoming.put_nowait(
             {"type": "websocket.receive", "text" if isinstance(value, str) else "bytes": value}
         )
-        await _until(lambda: len(self.client.sent) > before or self.task.done(), seconds=3)
+        await until_async(lambda: len(self.client.sent) > before or self.task.done(), seconds=3)
         if self.task.done():
             self.task.result()
         fresh = self.client.sent[before:]
@@ -144,7 +146,7 @@ async def socket_case(
         task = asyncio.create_task(ws.relay(client.socket, routes, Capture(None), med, pin=pin, **(relay or {})))
         case = SocketCase(med, client, routes, task, handshakes, sent, port, closed)
         try:
-            await _until(lambda: bool(client.sent) or task.done(), seconds=4)
+            await until_async(lambda: bool(client.sent) or task.done(), seconds=4)
             if task.done():
                 task.result()
             yield case
@@ -370,7 +372,7 @@ async def test_cancel_correlation_is_checked_and_bounded(event_id):
 )
 async def test_cancel_fields_stay_strict_when_project_is_disabled(enabled, project_stricter, monkeypatch):
     from latet.engine.masker import Masker
-    from latet.engine.pipeline import Scope
+    from latet.engine.session import Scope
     from latet.engine.types import Policy
 
     mediator = _mediator()
@@ -383,7 +385,7 @@ async def test_cancel_fields_stay_strict_when_project_is_disabled(enabled, proje
     try:
         if not enabled:  # D5: a socket of a project where Latet is off is refused before it connects (P2-6)
             async with socket_case(mediator=mediator) as case:
-                await _until(case.task.done, seconds=3)
+                await until_async(case.task.done, seconds=3)
                 closes = [m for m in case.client.sent if m["type"] == "websocket.close"]
                 assert case.handshakes == [] and case.sent == [] and [m["code"] for m in closes] == [1008]
                 assert "Latet is off" in closes[0]["reason"]
@@ -489,7 +491,7 @@ def test_a_cancel_frame_s_new_response_id(monkeypatch):
     waits (its decision blocks it, nothing refusing it as it is read); under ``refuse`` it is ``body-new-id``, and so under a
     project's ``refuse`` over the settings' ``check``. One with no shape, or a stored resource's prefix, is refused as
     before, in every mode. No refusal names it."""
-    from latet.engine.pipeline import Scope
+    from latet.engine.session import Scope
     from latet.gateway.body_coverage import NEW_MEMBER_RULE, BodyRefused, Ledger, cancel_fields
     from latet.gateway.new_parts import NewPart
 
@@ -639,8 +641,8 @@ def test_current_response_metadata_fits_existing_echo_entry():
     import sys
     from dataclasses import fields
 
-    from latet.gateway.mediate import WSResponseRewriter
     from latet.gateway.provenance import ECHO_ENTRY_BYTES
+    from latet.gateway.response_transforms import WSResponseRewriter
 
     mediator = _mediator()
     rewriter = WSResponseRewriter(mediator, mediator.engine.session("p24-measure"))
@@ -669,8 +671,8 @@ def test_current_response_metadata_fits_existing_echo_entry():
 def test_response_target_uses_same_owner_and_clears(end, monkeypatch, tmp_path):
     from latet.config import Config
     from latet.gateway.app import GatewayConfig
-    from latet.gateway.mediate import WSResponseRewriter, _ResponseState
     from latet.gateway.provenance import ECHO_ENTRY_BYTES
+    from latet.gateway.response_transforms import WSResponseRewriter, _ResponseState
     from latet.runtime import Runtime
 
     mediator = _mediator()
@@ -722,7 +724,7 @@ def test_response_target_uses_same_owner_and_clears(end, monkeypatch, tmp_path):
 
 
 def test_response_target_reservation_refusal_and_generation_bound():
-    from latet.gateway.mediate import WSResponseRewriter
+    from latet.gateway.response_transforms import WSResponseRewriter
 
     mediator = _mediator()
     mediator.echoes.ceiling = lambda size: "retained-limit"
@@ -742,7 +744,7 @@ def test_response_target_reservation_refusal_and_generation_bound():
 
 @pytest.mark.parametrize("sequence", ["terminal-before-created", "overlap", "clean-sequential", "duplicate-created"])
 def test_response_target_requires_unambiguous_live_phase(sequence):
-    from latet.gateway.mediate import WSResponseRewriter
+    from latet.gateway.response_transforms import WSResponseRewriter
 
     mediator = _mediator()
     rewriter = WSResponseRewriter(mediator, mediator.engine.session("p24-phase"))
@@ -827,7 +829,7 @@ async def test_response_state_released_when_real_relay_ends_early(ending, monkey
 
 
 def test_response_state_allocation_error_refunds_precharge(monkeypatch):
-    from latet.gateway.mediate import WSResponseRewriter, _ResponseState
+    from latet.gateway.response_transforms import WSResponseRewriter, _ResponseState
 
     mediator = _mediator()
     rewriter = WSResponseRewriter(mediator, mediator.engine.session("p24-allocation"))
@@ -915,3 +917,26 @@ async def test_a_websocket_the_provider_refuses_redirects_or_cannot_be_reached_f
     assert (record.status, record.error) == expected[answer]
     assert record.transport == "ws" and record.path == "/{destination}/v1/responses" and record.profile is not None
     assert record.request_headers == [] and record.block_code is None
+
+
+async def test_a_websocket_whose_provider_cannot_be_reached_is_said_in_the_log_by_the_error_s_type_alone(caplog):
+    """As an HTTP request's: the daemon's log says why the socket was closed, by the error's type, never its words (an
+    address, a header)."""
+    import socket
+
+    mediator = _mediator()
+    try:
+        with socket.socket() as spare:  # a port nothing listens on once it is let go
+            spare.bind(("127.0.0.1", 0))
+            port = spare.getsockname()[1]
+        client = _Client()
+        client.socket.scope["extensions"] = {"websocket.http.response": {}}
+        route = Upstream("relay", "/relay", f"http://127.0.0.1:{port}", envelope_expected=frozenset({("model", "m")}))
+        with caplog.at_level(logging.WARNING, logger="latet.gateway.ws"):
+            relayed = ws.relay(client.socket, RouteTable([route]), Capture(None), mediator, recorder=_Kept())  # type: ignore[arg-type]
+            await asyncio.wait_for(relayed, 5)
+    finally:
+        mediator.close()
+    said = [r.getMessage() for r in caplog.records if r.name == "latet.gateway.ws"]
+    assert [line for line in said if "upstream unreachable (" in line], said
+    assert not [line for line in said if str(port) in line], said

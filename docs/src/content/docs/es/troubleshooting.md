@@ -33,8 +33,9 @@ latet start
 ```
 
 `latet status` imprime `running: Latet 0.10.3 on 127.0.0.1:5283 (masking), pid 12345` si está en
-marcha, o `not running` si no lo está. Si lo que quieres es dejar de usar Latet, ejecuta antes
-`latet global-uninstall`: devuelve tus agentes a su configuración anterior. Consulta
+marcha, o `not running` si no lo está. Si dice que Latet `does not answer: it may be busy`, Latet
+está en marcha pero ocupado: vuelve a ejecutar el comando en un momento. Si lo que quieres es dejar
+de usar Latet, ejecuta antes `latet global-uninstall`: devuelve tus agentes a su configuración anterior. Consulta
 [Desinstalación](../getting-started/uninstall/).
 
 ### Claude Code dice que Latet ha retenido contenido
@@ -564,6 +565,12 @@ puede quedarse con el puerto nuevo, lo que muestra antes de preguntar nombra `la
 Para elegir un puerto tú, ejecuta `latet global-install --port 6655`. `latet serve --port <port>`
 solo cambia el puerto de una única ejecución en primer plano.
 
+**El Latet de otra cuenta usa el puerto.** Cada cuenta de un equipo tiene su propio Latet, con su
+almacén y sus reglas, y un puerto solo admite uno. `latet start` y `latet status` dicen entonces que
+el puerto está `in use by another account's Latet`, y `latet global-install` mueve el tuyo a un
+puerto libre de la misma manera. Hasta entonces tus agentes pueden llegar al Latet de la otra cuenta
+en lugar de al tuyo, y esa cuenta puede leer lo que envían: no los uses antes del cambio.
+
 ### Latet se ejecuta en Docker y los agentes no llegan a él
 
 Ejecuta `docker exec latet latet status` y comprueba después que el puerto está publicado en
@@ -692,7 +699,7 @@ Latet. Una copia solo se abre con la clave de este equipo, que se queda donde es
 `latet upgrade` copia la caja fuerte, el historial y los ajustes antes de cambiar nada. Cuando no
 se puede hacer esa copia, o el disco no tiene espacio para ella y para la instalación (dice cuánto
 espacio necesita), dice por qué y se detiene: no se ha instalado
-nada y el daemon no se ha detenido. Haz espacio, o borra copias más antiguas en `backups` en la
+nada, y el daemon, si estaba en marcha, se vuelve a iniciar. Haz espacio, o borra copias más antiguas en `backups` en la
 carpeta de datos de Latet, y vuelve a ejecutarlo.
 
 ### No se puede averiguar cuál es la última versión

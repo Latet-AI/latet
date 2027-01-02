@@ -22,8 +22,9 @@ from latet.engine import pipeline, rehydrate
 from latet.engine.anchors import _folded
 from latet.engine.build import build_masker
 from latet.engine.loose import loose_key
-from latet.engine.pipeline import SPACE_BLOCK_BYTES, SPACE_CACHE_BYTES, Engine, Session
+from latet.engine.pipeline import SPACE_BLOCK_BYTES, SPACE_CACHE_BYTES, Engine
 from latet.engine.rehydrate import Restore, Tries, restore_checked, restores_for
+from latet.engine.session import Session
 from latet.engine.stored import on_a_loop
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, Vault, fake_restored_whole, restored_whole

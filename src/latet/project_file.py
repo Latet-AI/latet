@@ -17,7 +17,7 @@ import yaml
 from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
 
-from latet.config import Config, ProjectSettings, _NoAliases
+from latet.config import Config, ProjectSettings, _NoAliases, yaml_mistake
 from latet.logline import described
 
 log = logging.getLogger(__name__)
@@ -163,11 +163,15 @@ def _project_settings(raw: bytes) -> tuple[ProjectSettings | None, list[Notice]]
     if len(raw) > MAX_FILE_BYTES:
         return None, [Notice("repo", "", "error", f"larger than {MAX_FILE_BYTES // 1024} KB: not read")]
     try:
-        data = _load_project_yaml(raw.decode("utf-8"))
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, [Notice("repo", "", "error", "not valid YAML: not UTF-8 text")]
+    try:
+        data = _load_project_yaml(text)
     except _TooMuchYaml:
         return None, [Notice("repo", "", "error", f"not valid YAML: {_TOO_MUCH_YAML}")]
-    except (UnicodeDecodeError, yaml.YAMLError) as exc:
-        return None, [Notice("repo", "", "error", f"not valid YAML: {str(exc).splitlines()[0]}")]
+    except yaml.YAMLError as exc:
+        return None, [Notice("repo", "", "error", f"not valid YAML{yaml_mistake(exc, text)}")]
     except RecursionError:  # nested past what Python reads: not valid alike, never an error of the request
         return None, [Notice("repo", "", "error", "not valid YAML: nested too deep")]
     if data is None:

@@ -1,6 +1,6 @@
 // Aggregations behind the Stats page and the Live summary.
 
-import type { DayStats, ExchangeSummary } from '../api/types'
+import type { DayStats } from '../api/types'
 
 export interface Totals {
   exchanges: number
@@ -58,12 +58,6 @@ export function niceTicks(max: number, count = 4, integer = true): number[] {
   return Array.from({ length: intervals + 1 }, (_, i) => roundTick(i * step))
 }
 
-/** The top of the axis `niceTicks` would draw. */
-export function niceMax(max: number, count = 4, integer = true): number {
-  const ticks = niceTicks(max, count, integer)
-  return ticks[ticks.length - 1] ?? 1
-}
-
 /** Days from `end` going back `days` days (inclusive), as YYYY-MM-DD in local time. */
 export function dayRange(end: Date, days: number): string[] {
   const out: string[] = []
@@ -90,15 +84,6 @@ export function fillDays(byDay: readonly DayStats[], days: number, end: Date): D
   return [...extra, ...rows].sort((a, b) => a.day.localeCompare(b.day))
 }
 
-/** Sum of masked values per type over a list of exchanges. */
-export function aggregateByType(exchanges: readonly ExchangeSummary[]): Record<string, number> {
-  const out: Record<string, number> = {}
-  for (const exchange of exchanges) {
-    for (const [type, count] of Object.entries(exchange.by_type)) out[type] = (out[type] ?? 0) + count
-  }
-  return out
-}
-
 /** value / total, or null when the total is zero. */
 export function share(value: number, total: number): number | null {
   return total > 0 ? value / total : null
@@ -107,9 +92,4 @@ export function share(value: number, total: number): number | null {
 /** Cache read ratio from token counts, as the daemon defines it. */
 export function cacheReadRatio(tokens: { input: number; cache_read: number; cache_write: number }): number | null {
   return share(tokens.cache_read, tokens.input + tokens.cache_read + tokens.cache_write)
-}
-
-/** The largest value of a series, 0 when empty. */
-export function seriesMax(values: readonly number[]): number {
-  return values.reduce((max, v) => (v > max ? v : max), 0)
 }

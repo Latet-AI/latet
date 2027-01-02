@@ -525,6 +525,11 @@ async def test_the_reader_s_language_and_the_language_a_run_keeps(tmp_path, monk
         assert (await client.get(f"{TUTORIAL}/chapters/basics", params={"lang": "xx"})).json()["title"] == "The basics"
         refused = await client.post(f"{TUTORIAL}/chapters/basics/start", json={"lang": 5}, headers=UI)
         assert refused.status_code == 400
+        for body in (b'{"lang": "it", "more": NaN}', b'{"lang": "it", "more": -Infinity}', b"{"):  # not JSON
+            unread = await client.post(f"{TUTORIAL}/chapters/basics/start", content=body, headers=UI)
+            assert unread.status_code == 400, body
+        unsaid = await client.post(f"{TUTORIAL}/chapters/basics/start", headers=UI)  # no body: in English
+        assert unsaid.status_code == 200 and unsaid.json()["chapter"]["title"] == "The basics"
 
 
 async def test_a_step_that_resumes_a_conversation_shows_it_before_anything_is_sent(tmp_path, monkeypatch):
@@ -1078,7 +1083,7 @@ async def test_a_request_meant_to_be_stopped_that_reaches_the_model_is_an_error(
         assert after["error_step"] == 0
 
 
-async def test_an_error_is_about_the_step_that_made_it(tmp_path, monkeypatch):
+async def test_an_error_is_about_the_step_that_made_it(tmp_path, monkeypatch, caplog):
     written(tmp_path / "chapters", monkeypatch, MISTAKE, PAIR)
     async with opened(tmp_path, monkeypatch) as box:
         client = box.client
@@ -1095,12 +1100,13 @@ async def test_an_error_is_about_the_step_that_made_it(tmp_path, monkeypatch):
         await _start(client, "false-positives")
 
         async def broken(*_args: object) -> None:
-            raise RuntimeError("no answer")
+            raise RuntimeError(f"no answer about {EMAIL}")
 
         with monkeypatch.context() as patch:
             patch.setattr(box.sandbox.agent, "run_step", broken)
             failed = await run(box, "false-positives", 0, pair[0], [])
-        assert failed["error"] == "step 1 could not run: no answer"
+        assert failed["error"] == "step 1 could not run: RuntimeError"  # its type, never its words
+        assert "RuntimeError" in caplog.text and EMAIL not in caplog.text
         assert failed["error_step"] == 0 and failed["next"] == 0 and not failed["steps"][0]["ran"]
         # Start over forgets it.
         again = (await _start(client, "false-positives"))["state"]

@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from latet.config import Config
-    from latet.engine.pipeline import Session
+    from latet.engine.session import Session
     from latet.engine.types import Replacement
     from latet.engine.vault import Entity
     from latet.gateway.approvals import Batch, Change, Decision
@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from latet.gateway.sigv4 import AwsCredentials
     from latet.server.vault import LooseRow
     from latet.storage.exchanges import ExchangeRecord
+    from latet.storage.forgets import Forgets
 
 
 @dataclass(frozen=True)
@@ -52,13 +53,14 @@ class VaultStore(Protocol):
 
     Who calls: ``save_entity`` and ``save_rule`` the thread that masks (the engine's, the plugin's, a worker of the
     dashboard), inside the vault's lock, so one new value is kept at a time and every other new value waits for it;
-    the image decisions those threads too. ``load_review`` and ``save_review`` both those threads and the event loop
-    (the local reviewer runs on it), and ``forget_entity`` the dashboard's work threads (its Vault page) and the start:
-    on the loop the first two must not wait on a network. ``load_entities`` and ``unreadable`` the start,
+    the image decisions those threads too. ``load_review`` and ``save_review`` both those threads and worker threads of
+    the local reviewer (it runs on the event loop, and asks them off it), and ``forget_entity`` the dashboard's work
+    threads (its Vault page) and the start. ``load_entities`` and ``unreadable`` the start,
     ``forget_reviews`` a worker thread, ``load_entity`` nobody yet (an instance of a server will, to learn a value
     another one kept)."""
 
     unreadable: int  # values sealed with another root key, skipped (`latet doctor` says so)
+    forgets: Forgets  # what it forgets while the local reviewer's answers are on their way to it
 
     def load_entities(self) -> list[Entity]: ...
 
@@ -462,9 +464,9 @@ class Conversations(Protocol):
     ``recall_ids``, ``recall_lines`` and ``recall_written``; the event loop ``name``, ``remember``, ``remember_ids``,
     ``remember_lines`` and ``remember_written``
     while a response is restored (the engine's thread, for an answer, an event or a message too large to restore on
-    the loop: ``gateway.mediate.RESTORED_ON_LOOP``), ``sessions`` for the dashboard, and at times ``session`` and
-    ``update`` too (a WebSocket opening, a decision that carries your masks, a plugin's route check). On the loop none
-    may wait on a network."""
+    the loop: ``gateway.response_transforms.RESTORED_ON_LOOP``), ``sessions`` for the dashboard, and at times
+    ``session`` and ``update`` too (a WebSocket opening, a decision that carries your masks, a plugin's route check). On
+    the loop none may wait on a network."""
 
     def session(self, key: str) -> Session:
         """The conversation, made at its first use. The same object each time it is asked in one process: the engine,
@@ -657,13 +659,15 @@ class ApprovalsBackend(Protocol):
     decisions on them, the answers the plugin asks for, the changes to the settings and how they ended, and how many
     dashboards watch (``gateway.approvals.Approvals`` keeps its queue here).
 
-    Who calls: every method the event loop of the process, and that loop alone. ``store`` makes the batch's future on
-    it, ``settle``, ``settle_all`` and ``give`` wake what waits on it, ``store``, ``listed``, ``fetch``,
-    ``fetch_image``, ``settle_all``, ``decision`` and ``answer`` are awaited on it (a dashboard's decision reads its
-    batch, and its view of an image that image), and ``polled``, ``get``, ``waiting``, ``timings`` (the reaper's, every
-    few seconds), ``image`` and ``viewers`` are asked between two of its steps. So only those awaited may wait, and none
-    of the others on a network. ``changes`` and ``settled`` are read and written by worker threads, one at a time under
-    the runtime's lock, and read on the loop (a command that waits asks whether its change still waits, then how it
+    Who calls: every method but ``viewers`` the event loop of the process, and that loop alone. ``store`` makes the
+    batch's future on it, ``settle``, ``settle_all`` and ``give`` wake what waits on it, ``store``, ``listed``,
+    ``fetch``, ``fetch_image``, ``settle_all``, ``decision`` and ``answer`` are awaited on it (a dashboard's decision
+    reads its batch, and its view of an image that image), and ``polled``, ``get``, ``waiting``, ``timings`` (the
+    reaper's, every few seconds) and ``image`` are asked between two of its steps. So only those awaited may wait, and
+    none of the others on a network. ``viewers`` is asked in worker threads, several at once (the dashboards count
+    themselves there), and on the loop by the bridge's answers and a status. ``changes`` and ``settled`` are read and
+    written by worker threads, one at a time under the runtime's lock, ``changes`` read by the dashboard's worker
+    threads too, and both read on the loop (a command that waits asks whether its change still waits, then how it
     ended)."""
 
     changes: MutableMapping[str, Change]  # the change waiting for you, by id (at most one)

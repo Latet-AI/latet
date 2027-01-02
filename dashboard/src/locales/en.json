@@ -1230,7 +1230,11 @@
       "consequence": "It disappears from the whole history: past requests show the surrogate instead, and answers that contain the surrogate are no longer restored. If the value shows up again, it is masked again, with the same surrogate unless that one is already in the conversation.",
       "consequenceKey": "In an API key's space it is forgotten as `latet server keys forget` forgets it: it leaves the key's vault, the requests of its history that hold it and the local reviewer's remembered answers, and the administration log records that you forgot it. If the value shows up again, it gets a new surrogate.",
       "confirm": "Forget",
-      "done": "{{type}} forgotten."
+      "done": "{{type}} forgotten.",
+      "copies": {
+        "later": "A copy of the vault that `latet upgrade` made is in use, and may still hold a forgotten value. Once it is free, Latet takes the value out of it within a few hours, and always before that copy is put back.",
+        "kept": "A copy of the vault that `latet upgrade` made may still hold a forgotten value: Latet could neither clean it nor delete it. In `backups`, in Latet's data folder, delete the `before-...` and `.before-...` folders you do not need, and leave the others."
+      }
     },
     "empty": {
       "title": "The vault is empty",
@@ -1752,12 +1756,14 @@
       "installed": "Installed",
       "version": "Version",
       "status": "Through Latet",
-      "statusHelp": "Through Latet: Yes means the agent's requests pass through Latet and leave masked; Partly means only part of Latet's settings are in place, so some requests may go to the provider unprotected; No means they all do. For Partly and No, the agent's notes give the command that sets it right; Not installed means the agent is not on this computer. With latet gemini means its requests pass through Latet when it is started with that command, the only way Gemini CLI takes Latet's address.",
+      "statusHelp": "Through Latet: Yes means the agent's requests pass through Latet and leave masked; Partly means only part of Latet's settings are in place, so some requests may go to the provider unprotected; No means they all do. For Partly and No, the agent's notes give the command that sets it right; Not installed means the agent is not on this computer. With latet gemini means its requests pass through Latet when it is started with that command, the only way Gemini CLI takes Latet's address. Settings unreadable means the agent's settings file has a mistake that keeps Latet from reading it, left by a hand edit for one: correct the file.",
       "notes": "Notes",
       "applied": "Yes",
       "partial": "Partly",
       "wrapper": "With latet gemini",
       "notApplied": "No",
+      "unreadable": "Settings unreadable",
+      "unreadableFix": "Its settings file has a mistake that keeps Latet from reading it, such as an extra comma: correct the file.",
       "notInstalled": "Not installed",
       "fix": "To route it through Latet, run:",
       "empty": "No agents found on this machine.",
@@ -1833,6 +1839,7 @@
       "portUnusable": "{{port}} is {{reason}}: `latet global-install` moves Latet to a free port",
       "portReserved": "reserved by Windows ({{start}}-{{end}})",
       "portInUse": "in use by another program",
+      "portAnothersLatet": "in use by another account's Latet",
       "portNotAllowed": "not allowed",
       "checkMasking": "Masking self-test",
       "engineOk": "{{count}} values masked and restored ({{profile}} profile)",

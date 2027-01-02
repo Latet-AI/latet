@@ -30,13 +30,14 @@ from starlette.types import Message, Receive, Scope, Send
 from latet import __version__
 from latet.bridge.launch_controls import LocalLaunchControls
 from latet.bridge.review import inline_review
-from latet.engine import json_numbers, wellformed
+from latet.engine import wellformed
+from latet.engine.cache import LRU
 from latet.engine.guard import Place
 from latet.engine.json_numbers import plain
 from latet.engine.masker import MaskReport
-from latet.engine.pipeline import LRU, Session
 from latet.engine.rehydrate import Restored, restore_checked
 from latet.engine.response_guard import safe_text
+from latet.engine.session import Session
 from latet.engine.types import SlotKind
 from latet.engine.vault import MarkFailed, MaskingError
 from latet.engine.verifier import VerifyResult
@@ -52,8 +53,9 @@ from latet.gateway.recorder import Outcome, Recorder
 from latet.gateway.request_audit import RequestAudit, emit_advisory
 from latet.gateway.sigv4 import AwsCredentials
 from latet.gateway.stopping import app_stopping
+from latet.http_inputs import json_body, json_object
 from latet.integrations.routes import check_claude_route
-from latet.logline import Paced, described
+from latet.logline import Paced, described, since
 from latet.protocols.base import ImageRef, bounded_source
 from latet.protocols.rewrite import (
     Checked,
@@ -152,13 +154,8 @@ _COMMAND_OUTPUT = re.compile(r"\s*<bash-(?:stdout|stderr)>")
 
 def _object(raw: bytes, session_fields: bool = False) -> dict[str, Any] | None:
     """A plugin call's body as an object, or None when it is not one (in the bridge's thread)."""
-    try:
-        data = wellformed.loads(raw or b"{}")
-    except ValueError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    if session_fields:
+    data = json_object(raw, empty_is_object=True, well_formed=True)
+    if data is not None and session_fields:
         _screen_session(data)
     return data
 
@@ -611,8 +608,11 @@ class Bridge:
                 if not a_store_not_answering(exc):
                     raise
                 if count := self._unanswered.due():
-                    many = f" ({count} since the line before)" if count > 1 else ""
-                    log.warning("a plugin call was answered 503: a store did not answer (%s)%s", described(exc), many)
+                    log.warning(
+                        "a plugin call was answered 503: a store did not answer (%s)%s",
+                        described(exc),
+                        since(count, times=False),
+                    )
                 return JSONResponse({"error": STORE_UNAVAILABLE}, status_code=503)
 
         return endpoint
@@ -636,8 +636,9 @@ class Bridge:
         """A call refused because Latet's settings were being applied (or could not be put back): 503, in fixed
         words (the plugin withholds what it asked for), said in the log once a minute."""
         if count := self._unsettled.due():
-            many = f" ({count} since the line before)" if count > 1 else ""
-            log.warning("a plugin call was answered 503: Latet's settings were being applied%s", many)
+            log.warning(
+                "a plugin call was answered 503: Latet's settings were being applied%s", since(count, times=False)
+            )
         return JSONResponse({"error": SETTINGS_CHANGED}, status_code=503)
 
     def routes(self) -> list[Route]:
@@ -783,7 +784,7 @@ class Bridge:
             raise LaunchRefused("launch-invalid") from None
         del raw
         try:
-            read = wellformed.read(text)
+            read = wellformed.read(text, json_body)
         except (ValueError, RecursionError):
             raise LaunchRefused("launch-invalid") from None
         if read.mended or read.repeated or type(read.doc) is not dict or set(read.doc) != fields:
@@ -1253,14 +1254,14 @@ class Bridge:
         ]
         typed = self.mediator.typed_before(session, said, call.numbers_back)
         # The known lines of its texts the last step reads them in (a person's, a system prompt, a model's), asked of
-        # the conversations at once, as a request's are (``Engine.reading_lines``).
+        # the conversations at once, as a request's are (``LastStep.reading_lines``).
         engine = self.mediator.engine
         lined = [
             text
             for (text, kind, from_model), item in zip(said, items, strict=True)
-            if text and not item.get("json") and engine.reads_lines(kind, from_model=from_model)
+            if text and not item.get("json") and engine.last_step.reads_lines(kind, from_model=from_model)
         ]
-        with engine.reading_lines(lined):
+        with engine.last_step.reading_lines(lined):
             for index, item in enumerate(items):
                 text = item.get("text") if isinstance(item, dict) else None
                 work: ImageWork | None = None
@@ -1417,11 +1418,11 @@ class Bridge:
         self.engine.ready_restores(session, (json_mode,))
         restores = self.engine.restores(session, json_mode=json_mode)
         tries = self.engine.tries(session, json_mode, restores)
-        # A tool call's input (``model``): the `DATA` numbers of its request put back by value, as the gateway puts them
-        # back in a tool call's arguments (``rewrite.tool_restored``, design revision item 16).
+        # A tool call's input (``model``): the `DATA` numbers of its conversation put back by value, as the gateway puts
+        # them back in a tool call's arguments (``rewrite.tool_restored``, design revision item 16).
         tool = data.get("model") is True
         current = self._current(session.key) if tool else (self._currents.get(session.key) or (frozenset(), False))[0]
-        scope = self.engine.number_scope(session, current) if tool else ()
+        scope = self.engine.number_scope(session) if tool else ()
         # Each item checked as a block of the conversation's answer is (``guard.conversation_leftovers``), here.
         guard = Guard(self.engine.guard_scope(session), self.engine.vault, undecided=session.leftovers_unchecked)
         # What the model wrote marks the values it puts back (a tool call's input, an assistant's text on the screen);
@@ -1437,7 +1438,7 @@ class Bridge:
                 checked.append(None)
                 continue
             if scope:
-                done, _, _ = tool_restored(text, restores, scope, current, document=json_mode, tries=tries)
+                done, _, _ = tool_restored(text, restores, scope, document=json_mode, tries=tries)
             else:
                 done = restore_checked(text, restores, tries=tries)
             _screen_text(done.text, json_mode=json_mode)
@@ -1525,11 +1526,7 @@ class Bridge:
             return [Checked(True, [Place("", "", 0, 0, "not-checked")])], answers, []
         # What a number is put back by: the gateway's own (``NumbersBack``), where the hook says the calls put numbers
         # back and the vault marks the values given back.
-        back = (
-            NumbersBack(session, guard.scope, True, marks)
-            if marks is not None and numbers_back(data) and json_numbers.NUMBERS_PUT_BACK
-            else None
-        )
+        back = NumbersBack(session, guard.scope, True, marks) if marks is not None and numbers_back(data) else None
         # A conversation none of whose fakes holds a digit has none a number may be: its numbers are only read for
         # their form (final review, agent I2). Else each is looked up against its keys of digits in sets made once
         # for the call, so that a number costs the same whatever the conversation holds (``_number_fake``).
@@ -1561,7 +1558,7 @@ class Bridge:
             done = None
             token = back.as_written(text) if back is not None and certain is True else None
             if back is not None and token is not None:
-                done, _, _ = tool_restored(token, restores, scope, current, document=True, tries=tries, numbers=back)
+                done, _, _ = tool_restored(token, restores, scope, document=True, tries=tries, numbers=back)
                 answer = plain(done.text) if done.ids else None
                 if answer is not None:
                     _screen_text(answer)
@@ -1570,7 +1567,7 @@ class Bridge:
                     blocks.append(guard.checked(done, True, current, text))
                     continue
             block = guard.checked(restore_checked(text, []), True, current, text)
-            found = self._number_fake(text, certain is True, zeros, floats, restores, scope, current, tries, done)
+            found = self._number_fake(text, certain is True, zeros, floats, restores, scope, tries, done)
             if found is not None and not any(place.reason == "ambiguous" for place in block.places):
                 block.places = [Place(found.etype, found.eclass.name, 0, len(text), "ambiguous")]
             blocks.append(block)
@@ -1584,7 +1581,6 @@ class Bridge:
         floats: dict[float, Any],
         restores: Any,
         scope: Any,
-        current: frozenset[str],
         tries: Any,
         done: Restored | None = None,
     ) -> Any:
@@ -1595,7 +1591,7 @@ class Bridge:
         vault = self.engine.vault
         if certain:
             if done is None and scope:
-                done, _, _ = tool_restored(text, restores, scope, current, document=False, tries=tries)
+                done, _, _ = tool_restored(text, restores, scope, document=False, tries=tries)
             elif done is None:
                 done = restore_checked(text, restores, tries=tries)
             for entity_id in [*done.ids, *(refusal.entity_id for refusal in done.refused)]:

@@ -149,6 +149,12 @@ it: the summary says so ("your company's gateway llm.acme.com: Latet goes in fro
 line says "left as it is", tell the user the reason it gives: Latet could not go in front of that
 agent, and changed nothing for it.
 
+If `global-install` ends with exit code 1, tell the user what its output says, and the command it
+names where it names one. One that starts with `sudo` is theirs to run, never yours: after "Nothing
+changed", they run it, and then you run `global-install` again. Under "Not applied:", at the end, are
+the agents it could not set up: tell the user each one's reason, and that until it is applied that
+agent may go to its provider without Latet.
+
 If the user wants name detection, or text in images, and it was not downloaded by
 `latet global-install`:
 

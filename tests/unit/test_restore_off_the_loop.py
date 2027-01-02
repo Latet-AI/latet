@@ -25,7 +25,8 @@ from latet.engine.build import build
 from latet.engine.vault import Vault
 from latet.gateway import forward
 from latet.gateway.app import GatewayConfig, create_app
-from latet.gateway.mediate import Mediator, WSResponseRewriter
+from latet.gateway.mediate import Mediator
+from latet.gateway.response_transforms import WSResponseRewriter
 from latet.gateway.routes import Upstream
 from latet.protocols.sse import StreamDecoder
 

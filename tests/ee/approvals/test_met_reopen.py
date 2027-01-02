@@ -54,7 +54,6 @@ from .test_new_part_met import (
     whom,
 )
 from .test_new_parts_company import CHATGPT, PROFILE
-from .test_routes import company  # noqa: F401 - the fixture: Emily asks, Mark and Daniel are security, Alice audits
 
 pytestmark = SERVER_TESTS
 DAY = timedelta(days=1)
@@ -341,11 +340,11 @@ def _waiting_on_a_lock(server) -> bool:
     return count > 0
 
 
-def test_the_route_waits_for_a_meeting_in_flight_and_never_deadlocks(company, monkeypatch):  # noqa: F811
+def test_the_route_waits_for_a_meeting_in_flight_and_never_deadlocks(company_of_four, monkeypatch):
     """The lock order: a meeting closing Emily's record holds her lock, its entry in the administration log held
     back, while the route's change (the token's row, the license's, then her lock, then its own entry) waits for it;
     once released, both commit, and her record ends when the reopen says."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     record = cluster.server.edition.new_part_met
     assert record is not None
     monkeypatch.setattr(record, "_bound", 1)
@@ -380,12 +379,12 @@ def test_the_route_waits_for_a_meeting_in_flight_and_never_deadlocks(company, mo
     assert len(cluster.server.audit.query(action=MET_REOPENED)) == 1
 
 
-def test_the_route_resolves_and_logs(company, monkeypatch):  # noqa: F811
+def test_the_route_resolves_and_logs(company_of_four, monkeypatch):
     """The addendum's A.6: a person by e-mail and by id, an API key by name and a key since deleted by its id: each
     reopened, one entry each (the administration token its actor, the requester's id its target, the previous end and
     the live rows, nothing of a part); an e-mail or a name of nobody: 404; a name of two: 409; nothing to reopen: said,
     no entry; a dashboard session, and a request without the administration's token, are refused."""
-    cluster, emily, mark, _, alice = company
+    cluster, emily, mark, _, alice = company_of_four
     server = cluster.server
     record = server.edition.new_part_met
     assert record is not None
@@ -448,11 +447,11 @@ def test_the_route_resolves_and_logs(company, monkeypatch):  # noqa: F811
     assert len(server.audit.query(action=MET_REOPENED)) == len(expected)
 
 
-def test_a_reopen_names_a_person_scim_manages_by_their_id(company, monkeypatch):  # noqa: F811
+def test_a_reopen_names_a_person_scim_manages_by_their_id(company_of_four, monkeypatch):
     """The re-review's R2, for the reopen: Emily, handed to SCIM, is named by her id alone, since a SCIM token sets her
     e-mail and user name and a leaked one could move them to an impostor account. By either, the route refuses (409,
     naming no id), reopens nothing and writes no entry; by her id, her record reopens."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     server = cluster.server
     record = server.edition.new_part_met
     assert record is not None

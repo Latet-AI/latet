@@ -10,17 +10,24 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Collection, Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn, TypeGuard
 
 import typer
 
+from latet import sudo
+from latet.cli.as_root import refuse_as_root
 from latet.cli.main import app
 
 if TYPE_CHECKING:
-    from latet.config import AutoModeReview, Config
+    from latet.config import AutoModeReview, Config, Profile
+    from latet.integrations.agents import ClaudeCode, Codex, OpenCode
+    from latet.integrations.base import Record
     from latet.releases import Folders, Release
     from latet.server.connection import _PreparedConnection
+    from latet.service.daemon import Status
     from latet.storage.upgrade_copies import Copy
 
 agents_app = typer.Typer(help="Configure agents to go through Latet (global mode).", no_args_is_help=True)
@@ -98,43 +105,26 @@ def _reload_daemon() -> bool:
 
 
 def _admin(method: str, path: str, body: dict | None = None, timeout: float = 60) -> dict | None:
-    """The running daemon's answer to one of the CLI's own calls (None: it did not answer)."""
-    import json
-    import urllib.error
-    import urllib.request
+    """The running daemon's answer to one of the CLI's own calls (None: it did not answer; what has the port in its
+    place is said)."""
+    from latet.service import daemon
 
-    from latet.cli.agent import agent_name
-    from latet.config import data_dir, load_config
-    from latet.service.daemon import local_urlopen
-    from latet.storage.keys import load_bridge_token
-
-    headers = {"x-latet-token": load_bridge_token(data_dir()), "content-type": "application/json"}
-    headers |= {"x-latet-command": "1", "x-latet-agent": agent_name() or ""}
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{load_config().port}{path}",
-        data=None if method == "GET" else json.dumps(body or {}).encode(),
-        method=method,
-        headers=headers,
-    )
     try:
-        with local_urlopen(request, timeout) as response:
-            answer = json.loads(response.read() or b"{}")
-            return answer if isinstance(answer, dict) else {}
-    except urllib.error.HTTPError as exc:
-        try:
-            answer = json.loads(exc.read() or b"{}")
-        except ValueError:
-            answer = {}
-        refused = {"error": answer.get("error") or f"HTTP {exc.code}", "status": exc.code}
-        reason = answer.get("reason") if isinstance(answer, dict) else None
+        return daemon.call(method, path, None if method == "GET" else body or {}, timeout=timeout)
+    except daemon.CallError as exc:
+        if exc.status is None:
+            if (current := daemon.status()).another:
+                taken = f"127.0.0.1:{current.port} is {current.reason or 'in use by another program'}"
+                typer.secho(f"{taken}.", fg="yellow", err=True)
+            return None
+        refused = {"error": exc.answer.get("error") or f"HTTP {exc.status}", "status": exc.status}
+        reason = exc.answer.get("reason")
         if isinstance(reason, str) and re.fullmatch(r"[a-z_]{1,64}", reason):  # a code, never words to print
             refused["reason"] = reason
-        floor = answer.get("floor") if isinstance(answer, dict) else None
-        if exc.code == 409 and _floor_reasons(floor):  # a change below what the company set: the settings it names
+        floor = exc.answer.get("floor")
+        if exc.status == 409 and _floor_reasons(floor):  # a change below what the company set: the settings it names
             refused["floor"] = floor
         return refused
-    except (urllib.error.URLError, OSError, ValueError):
-        return None
 
 
 # What a refusal below the company's floor names at most: its reasons, each a setting in a few words.
@@ -181,6 +171,15 @@ _UNRECORDED = (
 )
 
 
+def _roots_failure(answer: dict) -> str | None:
+    """Whose the daemon is that failed at a change, where it is root's (``daemon.whose``): in a folder that is the
+    person's again it cannot record one, whatever else its words suppose."""
+    from latet.service import daemon
+
+    status = answer.get("status")
+    return daemon.whose(daemon.status()) if isinstance(status, int) and status >= 500 else None
+
+
 def _refusal(answer: dict) -> str:
     """Why the daemon refused a reload, as the CLI says it, which an agent that ran the command reads and sends on: the
     daemon's own words for settings it cannot read (400), which name places and never what the file holds; for any
@@ -197,6 +196,8 @@ def _refusal(answer: dict) -> str:
             "permission), and the change could lower their protection: nothing applied; reload again once they can "
             "be read"
         )
+    if (whose := _roots_failure(answer)) is not None:
+        return f"nothing applied, as {whose}"
     if status == 503 and answer.get("reason") == "settings_unrecorded":  # the CLI's own words, never the answer's
         return _UNRECORDED
     if isinstance(status, int) and status >= 500:
@@ -248,7 +249,8 @@ def settle_change(pending: dict) -> bool:
             "POST", f"/_latet/admin/changes/{pending['id']}", {"action": "approve" if approve else "reject"}
         )
         if answer is None or "error" in answer:
-            typer.secho(f"Not applied: {(answer or {}).get('error', 'the daemon did not answer')}.", fg="red")
+            why = _roots_failure(answer or {}) or (answer or {}).get("error", "the daemon did not answer")
+            typer.secho(f"Not applied: {why}.", fg="red")
             return False
         if not approve:
             typer.echo("Not applied: config.yaml is as it was.")
@@ -416,25 +418,103 @@ def agents_apply(
         bool, typer.Option(help="Claude Code: keep auto mode's server-side review (sends paths and OS user).")
     ] = False,
 ) -> None:
-    """Route the agents through Latet (backed up, revertible with `agents revert`)."""
-    from latet.integrations.agents import ClaudeCode, ClaudeOptions, RouteProblem
+    """Route the agents through Latet (backed up, revertible with `agents revert`).
+
+    Each agent is set up on its own: one that fails is said with the reason, the others are applied, and
+    the command then exits with code 1.
+    """
+    from latet.integrations.agents import ClaudeOptions
 
     _host_only("`agents apply`")
     _records_trusted()
+    options = ClaudeOptions(disable_classifier_context=not keep_classifier_context)
 
-    for agent in _targets(names):
+    def failed(no: NotApplied) -> None:  # what it wrote before is recorded, for the undo
+        undo = f"`latet agents revert {no.agent.id}` undoes what it changed."
+        typer.secho(f"{no.agent.name}: not applied ({no.why}); {undo}{no.back}", fg="red", err=True)
+
+    _, not_applied = apply_agents(
+        _targets(names),
+        lambda claude: claude.apply(options),
+        said=lambda agent: typer.echo(f"{agent.name}: applied"),
+        failed=failed,
+    )
+    if not_applied:
+        raise typer.Exit(1)
+
+
+@dataclass(frozen=True, slots=True)
+class NotApplied:
+    """An agent that could not be applied: why, and the sentence that gives back what an earlier `sudo` left in its way
+    ("" where nothing was)."""
+
+    agent: Any
+    why: str
+    back: str = ""
+
+
+def apply_agents(
+    agents: Iterable[Any],
+    claude: Callable[[ClaudeCode], Record],
+    *,
+    said: Callable[[Any], None],
+    failed: Callable[[NotApplied], None],
+    left: bool = True,
+) -> tuple[list[Any], list[NotApplied]]:
+    """Each agent applied for good on its own (``claude``: Claude Code, with its options) and said with ``said``, then
+    with what it has to say itself. One Latet cannot stand in front of is left as it is, and said (``left`` False: that
+    is a failure too). One that fails for whatever reason is said with ``failed``, and the others go on. The agents
+    applied, and those that failed."""
+    from latet.integrations.agents import ClaudeCode, RouteProblem
+
+    done: list[Any] = []
+    not_applied: list[NotApplied] = []
+    for agent in agents:
+        record = None
         try:
             if isinstance(agent, ClaudeCode):
-                record = agent.apply(ClaudeOptions(disable_classifier_context=not keep_classifier_context))
-                typer.echo(f"{agent.name}: applied")
-                _warn_surrogate(record.data)
+                record = claude(agent)
             else:
                 agent.apply()
-                typer.echo(f"{agent.name}: applied")
-        except RouteProblem as problem:
-            typer.secho(f"{agent.name}: left as it is ({problem})", fg="yellow")
+        except Exception as exc:
+            if left and isinstance(exc, RouteProblem):
+                typer.secho(f"{agent.name}: left as it is ({exc})", fg="yellow")
+                continue
+            not_applied.append(_not_applied(agent, exc))
+            failed(not_applied[-1])
             continue
+        said(agent)
+        if record is not None:
+            _warn_surrogate(record.data)
         say_applied(agent)
+        done.append(agent)
+    return done, not_applied
+
+
+def _not_applied(agent: Any, exc: Exception) -> NotApplied:
+    """Why ``agent`` could not be applied: the words of Latet's own refusals; the type of any other error, with the file
+    it names."""
+    from latet.integrations.agents import PluginRefused, RouteProblem, SettingsUnread
+    from latet.integrations.base import RecordsUnavailable
+    from latet.logline import described
+    from latet.server.connection import NotConnected
+
+    if isinstance(exc, NotConnected):
+        return NotApplied(agent, exc.message)
+    if isinstance(exc, RouteProblem | PluginRefused | SettingsUnread | RecordsUnavailable):
+        return NotApplied(agent, str(exc))
+    if not isinstance(exc, OSError) or not exc.filename:
+        return NotApplied(agent, described(exc))
+    back = sudo.left_by_root(Path(str(exc.filename)))
+    return NotApplied(agent, f"{described(exc)}: {_file_written(str(exc.filename))}", f" {back}." if back else "")
+
+
+def _file_written(name: str) -> str:
+    """The file an error names, or for ``write_atomic``'s temporary file (``.<name>.<pid>.tmp``, gone once the write
+    failed) the file it was to become."""
+    path = Path(name)
+    temporary = re.fullmatch(r"\.(.+)\.\d+\.tmp", path.name)
+    return str(path.with_name(temporary[1])) if temporary else name
 
 
 def say_applied(agent: Any) -> None:
@@ -507,36 +587,28 @@ def refresh_applied(skip: set[str] | None = None) -> list[str]:
     fails (its own tool gone, a connection's folder or helper binding refused) is said with the words of its refusal,
     and the others go on (R8). What each has to say (where this computer's token now is, ...) is said. Raises
     NotAllApplied, once every agent was tried, when one failed."""
-    from latet.integrations.agents import ALL, ClaudeCode, RouteProblem
-    from latet.integrations.base import RecordsUnavailable, load_records
-    from latet.logline import described
-    from latet.server.connection import NotConnected
 
-    done, failed = [], []
-    for agent_id in load_records():
-        agent = ALL.get(agent_id)
-        if agent is None or agent_id in (skip or set()):
-            continue
-        try:
-            if isinstance(agent, ClaudeCode):
-                _warn_surrogate(agent.apply(agent.applied_options()).data)
-            else:
-                agent.apply()
-        except RouteProblem as problem:
-            typer.secho(f"{agent.name}: left as it is ({problem})", fg="yellow")
-            continue
-        except Exception as exc:  # one agent's failure never stops the others' (C-I4)
-            why = exc.message if isinstance(exc, NotConnected) else described(exc)
-            if isinstance(exc, RecordsUnavailable):
-                why = str(exc)
-            typer.secho(f"{agent.name}: not applied again ({why}): `latet agents apply {agent_id}`", fg="yellow")
-            failed.append(agent.name)
-            continue
-        say_applied(agent)
-        done.append(agent.name)
-    if failed:
-        raise NotAllApplied(failed, done)
-    return done
+    def failed(no: NotApplied) -> None:
+        again = f"`latet agents apply {no.agent.id}`{'.' if no.back else ''}{no.back}"
+        typer.secho(f"{no.agent.name}: not applied again ({no.why}): {again}", fg="yellow")
+
+    done, not_applied = apply_agents(_applied_before(skip), _as_before, said=lambda agent: None, failed=failed)
+    names = [agent.name for agent in done]
+    if not_applied:
+        raise NotAllApplied([no.agent.name for no in not_applied], names)
+    return names
+
+
+def _applied_before(skip: set[str] | None) -> list[Any]:
+    """The agents Latet's records say are applied, but those of ``skip``."""
+    from latet.integrations.agents import ALL
+    from latet.integrations.base import load_records
+
+    return [ALL[each] for each in load_records() if each in ALL and each not in (skip or set())]
+
+
+def _as_before(claude: ClaudeCode) -> Record:
+    return claude.apply(claude.applied_options())
 
 
 def refreshed(said: str, skip: set[str] | None = None) -> bool:
@@ -565,14 +637,65 @@ def agents_refresh() -> None:
 def agents_revert(
     names: Annotated[list[str] | None, typer.Argument(help="claude, codex, opencode (default: all).")] = None,
 ) -> None:
-    """Undo what `agents apply` changed (byte for byte when the files were not edited since)."""
+    """Undo what `agents apply` changed (byte for byte when the files were not edited since).
+
+    An agent that could not be undone, or whose settings still lead to Latet with no record here that Latet
+    changed them, is named with its file, which is left as it is, and the command exits 1.
+    """
     _yourself("latet agents revert")
     _records_trusted()
     from latet.integrations.agents import ALL
 
-    targets = [ALL[n] for n in names] if names else list(ALL.values())
-    for agent in targets:
-        typer.echo(f"{agent.name}: {agent.revert()}")
+    if not _undo([ALL[n] for n in names] if names else list(ALL.values())):
+        raise typer.Exit(1)
+
+
+def _undo(agents: Iterable[Any]) -> bool:
+    """Each of ``agents`` undone, and said. Whether none is left going through Latet: False where one could not be
+    undone (``_undone``), or where its settings lead to Latet with no record of it here (merged by hand for a
+    container, or written with another data folder). That is looked at last: it needs config.yaml, which the undo does
+    not, and raises ``ConfigError`` where that cannot be read."""
+    from latet.config import data_dir
+    from latet.integrations.agents import still_led
+    from latet.integrations.base import load_records
+
+    recorded, every = set(load_records()), True
+    unrecorded: list[tuple[Any, str]] = []
+    for agent in agents:
+        outcome = _undone(agent)
+        if outcome is None:
+            every = False
+        elif agent.id in recorded:
+            typer.echo(f"{agent.name}: {outcome}")
+        else:
+            unrecorded.append((agent, outcome))
+    for agent, outcome in unrecorded:
+        if (file := still_led(agent)) is not None:
+            every = False
+            outcome = (
+                f"its settings still lead to Latet, in {file}, and {data_dir()} has no record that Latet changed them: "
+                "take Latet out of that file by hand"
+            )
+        typer.echo(f"{agent.name}: {outcome}")
+    return every
+
+
+def _undone(agent: Any) -> str | None:
+    """What undoing ``agent`` did. None, once it is said, where it failed: a settings file that cannot be read stays as
+    it is (Claude Code's with Latet's plugin), and the same undo takes Latet out once the file is corrected."""
+    from latet.integrations.agents import SettingsUnread
+
+    try:
+        return agent.revert()
+    except Exception as exc:
+        no, again = _not_applied(agent, exc), f"`latet agents revert {agent.id}`"
+        then = (
+            f"; {again} then undoes it"
+            if isinstance(exc, SettingsUnread)
+            else f": once that is corrected, {again} undoes it"
+        )
+        typer.secho(f"{agent.name}: not undone ({no.why}){then}{'.' if no.back else ''}{no.back}", fg="red", err=True)
+        return None
 
 
 @service_app.command("install")
@@ -582,7 +705,14 @@ def service_install() -> None:
 
     _host_only("`service install`")
 
-    typer.echo(f"installed: {autostart.install()}")
+    try:
+        installed = autostart.install()
+    except autostart.NotInstalled as problem:
+        typer.secho(f"{problem}.", fg="red", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"installed: {installed.where}")
+    if installed.note:
+        typer.echo(installed.note)
 
 
 @service_app.command("uninstall")
@@ -600,17 +730,41 @@ def global_uninstall() -> None:
 
     Every agent's settings go back as they were, byte for byte; Latet no longer starts at login;
     the daemon stops. Your rules stay in config.yaml, for `latet claude` and the others.
+
+    An agent whose settings still lead to Latet, with no record here that Latet changed them, is named with its
+    file, which is left as it is, and the command exits 1.
+
+    The command also exits 1 when a settings file that Latet changed can no longer be read: Claude Code's
+    settings.json or OpenCode's opencode.json that is not valid JSON, a config.toml of Codex's that is not valid
+    TOML. It names the file, leaves it as it is (with Latet's plugin, for Claude Code), and undoes the rest. Once
+    you have corrected the file, `latet agents revert` takes Latet out of it. Where Latet's own config.yaml cannot
+    be read, the agents are undone all the same, and the daemon, whose port is in that file, is not stopped. A
+    daemon that was asked to stop and has not ended is another reason to exit 1.
     """
+    from latet.cli.main import stopped
+    from latet.config import ConfigError, load_config
     from latet.integrations.agents import ALL
-    from latet.service import autostart, daemon
+    from latet.service import autostart
 
     _yourself("latet global-uninstall")
     _records_trusted()
-    for agent in ALL.values():
-        typer.echo(f"{agent.name}: {agent.revert()}")
+    every, unread, ended = False, None, True
+    try:
+        every = _undo(ALL.values())
+        load_config()  # the daemon's port
+    except ConfigError as exc:  # said at the end: the rest does without it
+        unread = exc
     typer.echo(f"autostart: {autostart.uninstall()}")
-    typer.echo("daemon: stopped" if daemon.stop() else "daemon: still running")
+    if unread is not None:
+        typer.echo("daemon: not stopped, as its port is in config.yaml")
+    else:
+        said, ended = stopped()
+        typer.echo(f"daemon: {said}")
     _offer_to_unreserve()
+    if unread is not None:
+        raise unread
+    if not (every and ended):
+        raise typer.Exit(1)
 
 
 def _offer_to_unreserve() -> None:
@@ -644,9 +798,10 @@ def upgrade(
 ) -> None:
     """Install the latest release of Latet from GitHub, with local name detection and the text in images.
 
-    First it copies what a new version may migrate, your vault, history and settings, into a folder of Latet's
-    data folder (`backups/before-<version>-<time>`; the three newest copies are kept): a copy that cannot be
-    made stops the upgrade with nothing changed. Then it stops the daemon and starts it again after. On Windows,
+    First it stops the daemon. Once the daemon has ended, it copies what a new version may migrate, your vault,
+    history and settings, into a folder of Latet's data folder (`backups/before-<version>-<time>`; the three
+    newest copies are kept): a copy that cannot be made stops the upgrade with nothing changed, the daemon
+    started again. After the install it starts the daemon again. On Windows,
     which replaces no file of a program that runs, it installs the release in a window of its own once the
     command has ended. Where name detection and the text in images cannot be installed, a Latet that has
     neither is installed without them; one that has them is left as it was. The other extras this Latet was
@@ -654,11 +809,17 @@ def upgrade(
     in folders other than the ones it installs in now (a server's, with UV_TOOL_DIR) is left as it is: the
     command stops before anything changes and says the command to run instead.
 
+    With sudo it upgrades only a Latet root installed for the whole computer. It stops your daemon first, and leaves
+    the rest of what is yours to you: it takes no copy, sets up no agent and starts no daemon.
+
     With --to it installs that release instead; an older one only when you run it yourself, never an agent.
     Going back to a version a copy was taken under, it offers to put that copy back, and says how many values
     the vault has learnt since, which would be lost. At the version installed it takes no copy.
     """
     _host_only("`upgrade` (pull the new image instead)")
+    with_sudo = sudo.in_a_persons_home()
+    if with_sudo and not sudo.installed_for_everyone():
+        refuse_as_root("latet upgrade")
     import latet
     from latet import releases
     from latet.engine.detectors import ner
@@ -676,7 +837,9 @@ def upgrade(
     # server's `server`), and, installed without name detection and the text in images, Latet would lose what it has.
     keep = releases.installed_extras()
     had = not keep.isdisjoint(releases.EXTRAS) or ner.runtime_available() or models.runtime_available()
-    there = _installed_elsewhere(uv)  # uv would install a second Latet in its own folder, and leave this one
+    uvs_home = sudo.leave_the_home if with_sudo else contextlib.nullcontext
+    with uvs_home():
+        there = _installed_elsewhere(uv)  # uv would install a second Latet in its own folder, and leave this one
     try:
         release = releases.latest() if to is None else releases.tagged(to)
     except ValueError as exc:
@@ -696,31 +859,50 @@ def upgrade(
     if there is not None:
         _upgrade_there(*there, releases.named(keep, release.wheel))
     typer.echo(f"Latet {release.version}, from {release.wheel}")
-    back = _copy_to_put_back(release.version) if to is not None else None
+    back = _copy_to_put_back(release.version) if to is not None and not with_sudo else None
     aside = None  # the files as they were, where a copy was put back in their place
+    if with_sudo:
+        typer.echo(
+            "With sudo this takes no copy of your vault, history and settings: to have one, stop it now (Ctrl+C) and "
+            "run `latet backup` as yourself first."
+        )
     if back is not None:
         aside = _put_back(back, release.version)
     else:
-        # Before anything changes: one that cannot be made stops here. At the version installed nothing is migrated,
-        # and a copy would push out one that leads back.
-        if release.version != latet.__version__:
-            _copy_before(release.version)
-        daemon.stop()
+        # The copy once nothing writes the files, and only then: a daemon that does not end leaves none behind, which
+        # each try would add, pushing out one that leads back. At the version installed nothing is migrated, and a
+        # copy would push out one too. One that cannot be made, or is interrupted (Ctrl+C), stops here, the daemon
+        # running again.
+        was = daemon.status()
+        ran = daemon.there(was)
+        if not daemon.stop_and_wait(was):
+            typer.secho("The daemon did not stop: nothing installed. Try again.", fg="red")
+            raise typer.Exit(1)
+        if release.version != latet.__version__ and not with_sudo:
+            try:
+                _copy_before(release.version)
+            except BaseException:
+                if ran:
+                    _start_again()
+                raise
     if _running_files_stay():
         _upgrade_in_a_window(uv, release, had, keep)
         return
     install = [uv, "tool", "install", "--upgrade", "--python", releases.PYTHONS]
-    done = subprocess.run([*install, release.requirement(keep=keep)], check=False)  # noqa: S603
+    with uvs_home():
+        done = subprocess.run([*install, release.requirement(keep=keep)], check=False)  # noqa: S603
     off = False  # installed without name detection and the text in images
     if done.returncode != 0 and not had:
         typer.secho(
             "Name detection and the text in images cannot be installed here: installing Latet without them.",
             fg="yellow",
         )
-        done = subprocess.run([*install, release.requirement(extras=False, keep=keep)], check=False)  # noqa: S603
+        with uvs_home():
+            done = subprocess.run([*install, release.requirement(extras=False, keep=keep)], check=False)  # noqa: S603
         off = True
     if done.returncode != 0:
-        daemon.start()
+        if not with_sudo:
+            _start_again()
         if had:
             typer.secho(
                 "The upgrade failed: uv could not install it with name detection and the text in images, which "
@@ -729,23 +911,42 @@ def upgrade(
             )
         else:
             typer.secho("The upgrade failed: Latet is as it was.", fg="red")
+        if with_sudo:
+            typer.echo("Your daemon is stopped: as yourself, without sudo, run `latet start`.")
         if aside is not None:
             typer.echo(f"The copy's vault, history and settings are in place; yours as they were are in {aside.folder}")
         raise typer.Exit(1)
     # The new version re-applies the integrations (the new plugin, the same choices): this process
     # still runs the old code.
-    new = shutil.which("latet")
-    if new is not None:
-        subprocess.run([new, "agents", "refresh"], check=False)  # noqa: S603
-        subprocess.run([new, "start"], check=False)  # noqa: S603
-    else:
-        daemon.start()
+    if not with_sudo:
+        new = shutil.which("latet")
+        if new is not None:
+            subprocess.run([new, "agents", "refresh"], check=False)  # noqa: S603
+            subprocess.run([new, "start"], check=False)  # noqa: S603
+        else:
+            daemon.start()
     typer.echo(f"Latet {release.version} installed.")
+    if with_sudo:
+        typer.echo(
+            "As yourself, without sudo, run `latet agents refresh` and `latet start`. Anyone else who uses Latet on "
+            "this computer runs `latet stop` first, then the same."
+        )
     if off:
         typer.secho(
             "Off: name detection and the text in images, which uv could not install here. `latet upgrade` tries again.",
             fg="yellow",
         )
+
+
+def _start_again() -> None:
+    """The daemon an upgrade stopped started again, the upgrade stopping with nothing installed; said when it does not
+    come back, as the agents' requests then fail until it runs."""
+    from latet.service import daemon
+
+    current = daemon.start()
+    if not current.running:
+        settled = f"{current.said}. Once that is settled, " if current.said else ""
+        typer.secho(f"The daemon did not start again: {settled}run `latet start`.", fg="yellow")
 
 
 def _amount(size: int) -> str:
@@ -845,15 +1046,15 @@ def _put_back(copy: Copy, installing: str) -> Copy | None:
     from latet.storage import upgrade_copies
 
     was = daemon.status()
-    daemon.stop()
-    if was.pid and not daemon.wait_exit(was.pid):
+    ran = daemon.there(was)
+    if not daemon.stop_and_wait(was):
         typer.secho("The daemon did not stop: nothing was put back, nothing installed. Try again.", fg="red")
         raise typer.Exit(1)
     try:
         aside = _copy_before(installing, spare=copy)
-    except typer.Exit:
-        if was.running:
-            daemon.start()
+    except BaseException:  # interrupted (Ctrl+C) too
+        if ran:
+            _start_again()
         raise
     try:
         upgrade_copies.put_back(copy, data_dir(), config_path())
@@ -861,8 +1062,8 @@ def _put_back(copy: Copy, installing: str) -> Copy | None:
         why = str(exc) if isinstance(exc, upgrade_copies.CopyError) else described(exc)
         where = f" A copy of your files as they were is in {aside.folder}." if aside is not None else ""
         typer.secho(f"The copy could not be put back ({why}): nothing installed.{where}", fg="red")
-        if was.running:
-            daemon.start()
+        if ran:
+            _start_again()
         raise typer.Exit(1) from None
     typer.echo(f"Put back: the vault, history and settings of {copy.created}, from {copy.folder}")
     return aside
@@ -988,24 +1189,66 @@ def _upgrade_in_a_window(uv: str, release: Release, had: bool, keep: frozenset[s
     )
 
 
+def _no_answer(asked: Status) -> None:
+    """The install ended, nothing changed, where what ``asked`` was about is a Latet, one's own or root's, that does not
+    answer."""
+    from latet.service import daemon
+
+    if daemon.unanswered(asked):
+        said = (
+            f"Latet, process {asked.pid}, is on 127.0.0.1:{asked.port} and does not answer: it may be busy. In a "
+            "moment, run `latet global-install` again; `latet stop` asks it to end"
+        )
+    elif daemon.roots_there(asked):
+        said = (
+            f"root's Latet, started by an earlier `sudo`, is still on 127.0.0.1:{asked.port} and does not answer: "
+            f"`sudo kill {asked.pid}` ends it, and then run `latet global-install` again"
+        )
+    else:
+        return
+    typer.secho(f"Nothing changed: {said}.", fg="red", err=True)
+    raise typer.Exit(1)
+
+
 def _install_port(current: int, option: str | None) -> tuple[int, str | None]:
     """The port global-install keeps, and why it moves: the current one when it can be used, else a
-    free one (the agents follow), past every administered range but those Latet reserved."""
-    from latet.service import ports, reservation
+    free one (the agents follow), past every administered range but those Latet reserved. Root's old daemon that does
+    not answer there is no reason to move, as the port is free once it has ended; nor is a Latet, whoever runs it, that
+    was busy as the port was looked at and answers the second time. One's own that is still busy then is left where it
+    is, whatever port is asked for: on another one a second Latet would start on the same data folder."""
+    from latet.service import daemon, ports, reservation
 
     if option not in (None, "auto"):
         try:
             wanted = int(option)
         except ValueError:
             raise typer.BadParameter("a port number, or auto", param_hint="--port") from None
+        if wanted != current and daemon.unanswered(asked := daemon.status(current)):
+            _no_answer(asked)
         state = ports.probe(wanted)
-        if not state.usable:
-            typer.secho(f"Port {wanted} is {state.reason}.", fg="red", err=True)
-            raise typer.Exit(1)
-        return wanted, None
+        if state.usable:
+            return wanted, None
+        reason = state.reason
+        if reason.startswith("in use"):
+            asked = daemon.status(wanted)
+            if asked.running:
+                return wanted, None
+            _no_answer(asked)
+            if daemon.may_be_roots(asked):
+                reason = (
+                    "in use, and what holds it does not answer: it may be root's Latet, started by an earlier `sudo` "
+                    f"and busy now, or another program. {daemon.shows_who(wanted)} shows which"
+                )
+        typer.secho(f"Port {wanted} is {reason}.", fg="red", err=True)
+        raise typer.Exit(1)
     state = ports.probe(current)
     if state.usable:
         return current, None
+    if state.reason.startswith("in use"):
+        asked = daemon.status(current)
+        if asked.running:
+            return current, None
+        _no_answer(asked)
     try:
         free = ports.choose(current, ours=reservation.recorded())
     except ports.NoFreePortError:
@@ -1096,17 +1339,15 @@ def global_install(
     identity, Claude Code's auto mode reviewer, and the port. `latet global-uninstall` takes it all
     away. The options choose otherwise than the defaults, such as `--agents claude --no-autostart`.
     Run by an agent or a script, it needs --yes, once the user agreed: without a terminal of yours it
-    changes nothing.
+    changes nothing. An agent that cannot be set up does not stop the rest: the agents that failed are
+    listed at the end with the reason, and the command exits with code 1.
     """
     from latet.cli.agent import at_your_terminal
-    from latet.config import Profile, data_dir, detect_identity, load_config, save_config
-    from latet.engine.detectors import ner
-    from latet.integrations.agents import ALL, ClaudeCode, ClaudeOptions, Codex, RouteProblem
-    from latet.vision import models as ocr_models_spec
+    from latet.config import load_config
+    from latet.integrations.agents import ALL
 
     _host_only("`global-install`")
     _records_trusted()
-    from latet.service import autostart, daemon
 
     chosen: set[str] | None = None
     if agents is not None:
@@ -1124,12 +1365,74 @@ def global_install(
         _global_install_on_server(prepared, yes, chosen)
         return
     config = load_config()
+    plan = _install_plan(
+        config,
+        chosen,
+        profile=profile,
+        identity=identity,
+        ner_model=ner_model,
+        ocr_models=ocr_models,
+        auto_mode_review=auto_mode_review,
+        start_at_login=start_at_login,
+        port=port,
+        id_regions=id_regions,
+    )
+    _say_install_plan(plan)
+    if not yes:
+        if not at_your_terminal():
+            typer.secho(
+                "Nothing changed: run it in a terminal of your own, or add --yes once the user agreed.", fg="yellow"
+            )
+            raise typer.Exit(2)
+        if not typer.confirm("Apply it?", default=False):
+            typer.echo("Nothing changed.")
+            raise typer.Exit(1)
+
+    _install_apply(config, plan, port=port, ner_model=ner_model, ocr_models=ocr_models, open_dashboard=open_dashboard)
+
+
+@dataclass(frozen=True)
+class _InstallPlan:
+    """What `latet global-install` would change on this computer, computed before it asks: the rows and notes it
+    shows, and what it applies."""
+
+    rows: list[tuple[str, str]]
+    notes: list[str]
+    selected: list[ClaudeCode | Codex | OpenCode]  # the agents it routes
+    new_port: int
+    chosen_profile: Profile
+    regions: list[str]
+    masked: bool  # whether your identity is masked
+    review: AutoModeReview
+    autostart_on: bool
+
+
+def _install_plan(
+    config: Config,
+    chosen: set[str] | None,
+    *,
+    profile: str | None,
+    identity: bool | None,
+    ner_model: bool | None,
+    ocr_models: bool | None,
+    auto_mode_review: str | None,
+    start_at_login: bool | None,
+    port: str | None,
+    id_regions: str | None,
+) -> _InstallPlan:
+    """What `latet global-install` would change with the options given (None where one is not), computed without
+    asking or changing anything: a row for each agent (``_install_agents``), then for each setting. A wrong option is
+    refused here, before anything is shown."""
+    from latet.config import Profile, data_dir, detect_identity
+    from latet.engine.detectors import ner
+    from latet.integrations.agents import ClaudeCode
+    from latet.vision import models as ocr_models_spec
+
     review = _parse_review(auto_mode_review) if auto_mode_review is not None else config.auto_mode_review
     try:
         chosen_profile = Profile(profile) if profile is not None else config.profile
     except ValueError:
         raise typer.BadParameter("balanced, max or secrets", param_hint="--profile") from None
-    old_port = config.port
     new_port, moved = _install_port(config.port, port)
     regions = _install_regions(config, id_regions)
     saved = config.identity
@@ -1141,36 +1444,7 @@ def global_install(
     autostart_on = True if start_at_login is None else start_at_login
 
     # What it would change, one row each.
-    rows: list[tuple[str, str]] = []
-    notes: list[str] = []
-    selected = []
-    for agent in ALL.values():
-        info = agent.detect()
-        if not info.installed:
-            rows.append((info.name, "not installed" + (", skipped" if chosen and agent.id in chosen else "")))
-            continue
-        version = (info.version or "").replace(f"({info.name})", "").strip()  # "2.1.294 (Claude Code)"
-        label = f"{info.name} {version}" if version else info.name
-        if chosen is not None and agent.id not in chosen:
-            rows.append((label, "left as it is"))
-            continue
-        if isinstance(agent, ClaudeCode):
-            route = agent.route(config)
-            if route.problem:  # Latet cannot stand in front of it: said, and left as it is
-                rows.append((label, f"left as it is: {route.problem}"))
-                continue
-            rows.append((label, f"the Latet plugin, in every session; {route.summary} (its settings backed up first)"))
-            notes += [route.note] if route.note else []
-        elif isinstance(agent, Codex):
-            codex_route = agent.route(config)
-            if refused := codex_route.problem or agent.outdated():
-                rows.append((label, f"left as it is: {refused}"))
-                continue
-            rows.append((label, f"{codex_route.summary} (its settings backed up first)"))
-            notes += codex_route.notes
-        else:
-            rows.append((label, "its settings point at Latet (backed up first)"))
-        selected.append(agent)
+    rows, notes, selected = _install_agents(config, chosen)
     rows.append(("Start at login", "yes" if autostart_on else "no"))
     if chosen_profile == Profile.SECRETS:
         rows.append(("Profile", "secrets: secrets and your own terms only"))
@@ -1228,84 +1502,211 @@ def global_install(
             f"Windows may take port {new_port} when it starts, and Latet then cannot start until the next restart: "
             "`latet reserve-port` reserves it for Latet."
         )
+    return _InstallPlan(rows, notes, selected, new_port, chosen_profile, regions, masked, review, autostart_on)
 
+
+def _install_agents(
+    config: Config, chosen: set[str] | None
+) -> tuple[list[tuple[str, str]], list[str], list[ClaudeCode | Codex | OpenCode]]:
+    """A row for each agent: routed and how (its settings backed up first), left as it is and why, or not installed;
+    the notes their routes add, and the agents it routes."""
+    from latet.integrations.agents import ALL, ClaudeCode, Codex
+
+    rows: list[tuple[str, str]] = []
+    notes: list[str] = []
+    selected = []
+    for agent in ALL.values():
+        info = agent.detect()
+        if not info.installed:
+            rows.append((info.name, "not installed" + (", skipped" if chosen and agent.id in chosen else "")))
+            continue
+        version = (info.version or "").replace(f"({info.name})", "").strip()  # "2.1.294 (Claude Code)"
+        label = f"{info.name} {version}" if version else info.name
+        if chosen is not None and agent.id not in chosen:
+            rows.append((label, "left as it is"))
+            continue
+        if isinstance(agent, ClaudeCode):
+            route = agent.route(config)
+            if route.problem:  # Latet cannot stand in front of it: said, and left as it is
+                rows.append((label, f"left as it is: {route.problem}"))
+                continue
+            rows.append((label, f"the Latet plugin, in every session; {route.summary} (its settings backed up first)"))
+            notes += [route.note] if route.note else []
+        elif isinstance(agent, Codex):
+            codex_route = agent.route(config)
+            if refused := codex_route.problem or agent.outdated():
+                rows.append((label, f"left as it is: {refused}"))
+                continue
+            rows.append((label, f"{codex_route.summary} (its settings backed up first)"))
+            notes += codex_route.notes
+        else:
+            if refused := agent.unroutable(config):
+                rows.append((label, f"left as it is: {refused}"))
+                continue
+            rows.append((label, "its settings point at Latet (backed up first)"))
+        selected.append(agent)
+    return rows, notes, selected
+
+
+def _say_install_plan(plan: _InstallPlan) -> None:
+    """The plan, a row each, before `latet global-install` asks."""
     typer.secho("latet global-install", bold=True)
     typer.echo("It routes your agents through Latet for good: every session, in the terminal and in the IDE,")
     typer.echo("without `latet claude`. What it changes:")
     typer.echo()
-    width = max(len(name) for name, _ in rows)
-    for name, what in rows:
+    width = max(len(name) for name, _ in plan.rows)
+    for name, what in plan.rows:
         typer.echo(f"  {name:<{width}}  {what}")
-    for note in notes:
+    for note in plan.notes:
         typer.echo(f"  Note: {note}")
     typer.echo()
     typer.echo("`latet global-uninstall` takes all of it away: your agents' settings back as they were, byte")
     typer.echo("for byte, no start at login, the daemon stopped. Your rules stay in config.yaml, for `latet claude`.")
     typer.echo()
-    if not yes:
-        if not at_your_terminal():
-            typer.secho(
-                "Nothing changed: run it in a terminal of your own, or add --yes once the user agreed.", fg="yellow"
-            )
-            raise typer.Exit(2)
-        if not typer.confirm("Apply it?", default=False):
-            typer.echo("Nothing changed.")
-            raise typer.Exit(1)
 
-    if new_port != old_port and port not in (None, "auto") and daemon.status(old_port).running:
+
+def _install_apply(
+    config: Config,
+    plan: _InstallPlan,
+    *,
+    port: str | None,
+    ner_model: bool | None,
+    ocr_models: bool | None,
+    open_dashboard: bool | None,
+) -> None:
+    """The plan applied, once the person agreed: config.yaml saved, the models downloaded, the agents routed, Latet
+    started at login and the daemon started (again), on the port the plan keeps. An agent that fails stops none of it:
+    it is listed at the end, and the command exits 1. So it does where the agents set up earlier cannot be read."""
+    from latet.config import Profile, data_dir, save_config
+    from latet.engine.detectors import ner
+    from latet.integrations.agents import ClaudeCode, ClaudeOptions
+    from latet.integrations.base import RecordsUnavailable
+    from latet.service import autostart, daemon
+    from latet.vision import models as ocr_models_spec
+
+    old_port = config.port
+    if plan.new_port != old_port and port not in (None, "auto") and daemon.status(old_port).running:
         daemon.stop()  # the daemon moves too: started again below, on the new port
-    config.port = new_port
-    config.profile = chosen_profile
-    config.id_regions = regions
-    config.identity = saved.model_copy(update={"enabled": masked})  # empty: detected at every start
-    config.auto_mode_review = review
+    config.port = plan.new_port
+    config.profile = plan.chosen_profile
+    config.id_regions = plan.regions
+    config.identity = config.identity.model_copy(update={"enabled": plan.masked})  # empty: detected at every start
+    config.auto_mode_review = plan.review
     typer.echo(f"saved {save_config(config)}")
     if daemon.status().running:  # the daemon that stays; one stopped for a port move is not running
         # It takes the settings just saved before an agent registers a destination with it: it would add the
         # destination to the older settings it holds and save those over config.yaml. What lowers protection
         # waits there; the last reload below is the one that asks about it.
         _admin("POST", "/_latet/admin/reload")
-    if ner_model and chosen_profile != Profile.SECRETS and not ner.is_installed(data_dir()):
+    if ner_model and plan.chosen_profile != Profile.SECRETS and not ner.is_installed(data_dir()):
         _install_ner(yes=True)
-    if ocr_models and chosen_profile != Profile.MAX and not ocr_models_spec.installed(data_dir()):
+    if ocr_models and plan.chosen_profile != Profile.MAX and not ocr_models_spec.installed(data_dir()):
         from latet.cli.ocr import install_ocr
 
         install_ocr(yes=True)
-    applied_now: set[str] = set()
-    for agent in selected:
-        try:
-            if isinstance(agent, ClaudeCode):
-                # Always the client-side review: it travels in requests Latet checks (the server-side one
-                # rides along every request in a field nothing can see).
-                _warn_surrogate(agent.apply(ClaudeOptions(disable_classifier_context=True), config).data)
-                typer.echo(f"{agent.name}: done. With Latet in the path it turns off Remote Control; claude.ai")
-                typer.echo("  connectors (Gmail, Calendar...) keep receiving masked values only.")
-            else:
-                agent.apply()
-                typer.echo(f"{agent.name}: done")
-        except RouteProblem as problem:
-            typer.secho(f"{agent.name}: left as it is ({problem})", fg="yellow")
-            continue
-        say_applied(agent)
-        applied_now.add(agent.id)
+
+    def routed(agent: Any) -> None:
+        if isinstance(agent, ClaudeCode):
+            typer.echo(f"{agent.name}: done. With Latet in the path it turns off Remote Control; claude.ai")
+            typer.echo("  connectors (Gmail, Calendar...) keep receiving masked values only.")
+        else:
+            typer.echo(f"{agent.name}: done")
+
+    # Always the client-side review: it travels in requests Latet checks (the server-side one rides along every
+    # request in a field nothing can see).
+    options = ClaudeOptions(disable_classifier_context=True)
+    on_old_port: set[str] = set()  # the agents that go there until they are applied again
+    if config.port != old_port:
+        with contextlib.suppress(RecordsUnavailable):  # said below
+            on_old_port = {agent.id for agent in _applied_before(None)}
+    done, not_applied = apply_agents(
+        plan.selected, lambda claude: claude.apply(options, config), said=routed, failed=_say_not_applied
+    )
+    earlier: list[Any] | None = []
     if config.port != old_port:  # agents set up earlier still point at the old port
-        refreshed(f"now on port {config.port}", skip=applied_now)
-    if autostart_on:
-        autostart.install()
+        try:
+            earlier = _applied_before({agent.id for agent in done} | {no.agent.id for no in not_applied})
+        except RecordsUnavailable as exc:
+            earlier = None
+            typer.secho(
+                f"Agents set up earlier may still point at port {old_port}, and Latet cannot read which they are. "
+                f"{exc} `latet agents apply` applies them.",
+                fg="red",
+                err=True,
+            )
+        not_applied += apply_agents(
+            earlier or [],
+            _as_before,
+            said=lambda agent: typer.echo(f"{agent.name}: now on port {config.port}"),
+            failed=_say_not_applied,
+        )[1]
+    if plan.autostart_on:
+        try:
+            note = autostart.install().note
+        except autostart.NotInstalled as problem:
+            typer.secho(f"start at login: {problem}. `latet service install` tries again.", fg="yellow")
+        else:
+            if note:
+                typer.echo(note)
     running = daemon.status().running
-    current = daemon.start()
+    try:
+        current = daemon.start()
+    except Exception:  # said past here (a folder of root's, with what gives it back): what comes last goes before it
+        if not_applied:
+            typer.echo()
+            _list_not_applied(not_applied, on_old_port, old_port)
+        raise
     if running and current.running:
         reloaded = _reload_answer()  # the running daemon takes the new rules (what lowers protection is asked about)
         if reloaded is not None and "error" in reloaded:
             say_refusal(reloaded)
     typer.echo()
     typer.echo(f"daemon: {'running' if current.running else 'NOT running'} on 127.0.0.1:{current.port}")
+    if current.said:
+        typer.secho(f"Latet did not start: {current.said}.", fg="red", err=True)
     typer.echo("`latet doctor` checks everything, `latet dashboard` shows what reaches the model, and")
     typer.echo("`latet global-uninstall` takes it all away.")
+    if not_applied:
+        typer.echo()
+        _list_not_applied(not_applied, on_old_port, old_port)
     if current.running and open_dashboard:
         from latet.cli.main import dashboard
 
         dashboard()
+    if not_applied or earlier is None:
+        raise typer.Exit(1)
+
+
+def _say_not_applied(no: NotApplied) -> None:
+    """An agent `latet global-install` could not apply, when it happens: what gives a file back is said at the end."""
+    typer.secho(f"{no.agent.name}: not applied ({no.why})", fg="red", err=True)
+
+
+def _list_not_applied(not_applied: list[NotApplied], on_old_port: Collection[str] = (), old_port: int = 0) -> None:
+    """The agents `latet global-install` could not apply, at its end, each with why, and what to do. Those of
+    ``on_old_port`` still go to ``old_port``, which Latet has left."""
+    from latet.service import ports
+
+    typer.secho("Not applied:", fg="red", err=True)
+    for no in not_applied:
+        typer.echo(f"  {no.agent.name}: {no.why}{'.' if no.back else ''}{no.back}", err=True)
+    which = " ".join(no.agent.id for no in not_applied)
+    them = "it" if len(not_applied) == 1 else "they"
+    there = [no.agent.name for no in not_applied if no.agent.id in on_old_port]
+    direct = [no.agent.name for no in not_applied if no.agent.id not in on_old_port]
+    if direct:
+        names = " and ".join(direct) if there else "it" if len(direct) == 1 else "they"
+        may = "is applied, it may go to its provider"
+        if len(direct) > 1:
+            may = "are applied, they may go to their providers"
+        typer.echo(f"Until {names} {may} without Latet.", err=True)
+    for name in there:
+        holds = ports.probe(old_port).reason
+        where = f"which is {holds}: do not use it" if holds.startswith("in use") else "where its requests fail"
+        typer.echo(f"{name} still goes to port {old_port}, {where} until it is applied.", err=True)
+    typer.echo(
+        f"`latet agents apply {which}` tries again; `latet agents revert {which}` undoes what {them} changed.", err=True
+    )
 
 
 def _global_install_on_server(prepared: _PreparedConnection, yes: bool, chosen: set[str] | None) -> None:
@@ -1313,7 +1714,7 @@ def _global_install_on_server(prepared: _PreparedConnection, yes: bool, chosen: 
     port, the profile, the identity and the models are the server's business."""
     from latet.cli.agent import at_your_terminal
     from latet.config import load_config
-    from latet.integrations.agents import ALL, ClaudeCode, ClaudeOptions, Codex, RouteProblem
+    from latet.integrations.agents import ALL, ClaudeCode, ClaudeOptions, Codex
     from latet.server.connection import _require_selection
 
     _require_selection(prepared)
@@ -1362,19 +1763,28 @@ def _global_install_on_server(prepared: _PreparedConnection, yes: bool, chosen: 
         if not typer.confirm("Apply it?", default=False):
             typer.echo("Nothing changed.")
             raise typer.Exit(1)
-    for agent in selected:
-        _require_selection(prepared)
-        try:
-            if isinstance(agent, ClaudeCode):
-                agent.apply(ClaudeOptions(disable_classifier_context=True), config, _prepared=prepared)
-            else:
-                agent.apply()
-        except RouteProblem as problem:
-            typer.secho(f"{agent.name}: left as it is ({problem})", fg="yellow")
-            continue
+
+    # Another data folder selected meanwhile stops the command, whether an agent was applied or failed.
+    def in_turn() -> Iterator[Any]:
+        for agent in selected:
+            _require_selection(prepared)
+            yield agent
+
+    def done(agent: Any) -> None:
         _require_selection(prepared)
         typer.echo(f"{agent.name}: done")
-        say_applied(agent)
+
+    def failed(no: NotApplied) -> None:
+        _require_selection(prepared)
+        _say_not_applied(no)
+
+    options = ClaudeOptions(disable_classifier_context=True)
+    _, not_applied = apply_agents(
+        in_turn(), lambda claude: claude.apply(options, config, _prepared=prepared), said=done, failed=failed
+    )
+    if not_applied:
+        _list_not_applied(not_applied)
+        raise typer.Exit(1)
 
 
 def _printable(text: str) -> str:

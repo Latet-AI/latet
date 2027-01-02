@@ -15,12 +15,13 @@ from typing import Any, Literal, Protocol
 
 REQUEST_LAUNCH = "latet.request_launch"
 
-Status = Literal["verified", "legacy", "claimed", "refused", "unavailable"]
+Status = Literal["verified", "legacy", "claimed", "ended", "refused", "unavailable"]
 
 # What a request's launch was decided as, by fixed categories (root's ruling I-5), never a value: ``launched`` its
-# launch key verified; ``launched-key-missing`` a session Latet launched (a launch key it does not know, or a session
-# marked "launched, key required") without a key it can verify, decided as claimed; ``trusted`` the plugin's binding of
-# a hand-configured Claude Code; ``claimed`` anything else, whose claimed folder only tightens. P2-7 shows it.
+# launch key verified; ``launched-key-missing`` a session Latet launched (a launch key a computer does not know, or a
+# session marked "launched, key required") without a key it can verify, decided as claimed; ``trusted`` the plugin's
+# binding of a hand-configured Claude Code; ``claimed`` anything else, whose claimed folder only tightens. P2-7 shows
+# it.
 LAUNCH_CATEGORIES = ("launched", "launched-key-missing", "trusted", "claimed")
 Category = Literal["launched", "launched-key-missing", "trusted", "claimed"]
 
@@ -39,6 +40,7 @@ class LaunchChoice:
 
 
 REFUSED = LaunchChoice("refused")
+ENDED = LaunchChoice("ended")  # a server's: its key is of a launch that ended, or of none the server knows
 UNAVAILABLE = LaunchChoice("unavailable")
 CLAIMED = LaunchChoice("claimed")
 KEY_MISSING = LaunchChoice("claimed", category="launched-key-missing")

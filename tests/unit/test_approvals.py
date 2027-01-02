@@ -153,7 +153,7 @@ async def test_stopped_approved_all_and_watched():
     assert approved is not None and approved.approved
     events = [feed.get_nowait()[0] for _ in range(feed.qsize())]
     assert events == ["viewers", "pending", "pending", "settled", "settled"]
-    queue.unwatch(feed)
+    await queue.unwatch(feed)
     assert queue.viewers == 0
 
 
@@ -268,6 +268,22 @@ async def test_a_text_someone_else_decides_on_you_may_stop_but_not_approve():
     assert decision is not None and decision.state == "rejected" and decision.by is None
     events = [feed.get_nowait() for _ in range(feed.qsize())]
     assert ("settled", {"id": batch.id, "state": "rejected", "by": None}) in events
+
+
+async def test_approving_those_named_leaves_the_others_waiting():
+    """The texts a page showed: one that came since waits on, one decided meanwhile or unknown is ignored, and so is
+    one of another project or one someone else decides on."""
+    queue = Approvals()
+    shown, decided, since = [await queue.open(_batch()) for _ in range(3)]
+    other = await queue.open(Batch("cc:p", "p1", "claude-code", _batch().items))
+    _routed(queue)
+    security = await queue.open(_batch())
+    assert await queue.decide(decided.id, False)
+    named = [shown.id, decided.id, other.id, security.id, "not-one"]
+    assert await queue.approve_all(None, every=False, ids=named) == 1
+    assert [batch["id"] for batch in await queue.pending()] == [since.id, other.id, security.id]
+    assert await queue.approve_all(ids=[]) == 0 and await queue.approve_all(ids=named) == 1  # ``other``'s
+    assert await queue.approve_all() == 1  # none named: every one of yours
 
 
 async def test_the_decision_of_someone_else_names_who_made_it():

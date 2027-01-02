@@ -13,8 +13,9 @@ from latet.engine import wellformed
 from latet.engine.build import build
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Vault
-from latet.gateway.mediate import REWRITE, JSONTransform, Mediator
+from latet.gateway.mediate import REWRITE, Mediator
 from latet.gateway.recorder import json_paths
+from latet.gateway.response_transforms import JSONTransform
 from latet.protocols.rewrite import ResponsesStream, restore_chat_completion, restore_response_item
 
 from ..conftest import ROOT_KEY

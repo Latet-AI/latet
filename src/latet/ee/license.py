@@ -36,7 +36,7 @@ from typing import Any, Final, Literal, Protocol
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from latet.logline import Paced
+from latet.logline import Paced, since
 
 log = logging.getLogger(__name__)
 # A store that does not answer fails at each look of what protects: said once a minute.
@@ -388,7 +388,7 @@ class Licensing:
                 log.warning(
                     "the license could not be read (%s): what protects keeps the features last read%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             with self._lock:
                 self._failed_at = now
@@ -452,7 +452,7 @@ class Licensing:
         finds it, read past this instance's copy and keeping nothing: the file's once it verifies; for a file this
         instance cannot verify (a key of a newer release, a row damaged), those the instance that installed it verified,
         which the store keeps with it, else those of the last license this Licensing verified (M1). What a change of
-        the license stops is weighed from them (``latet.ee.admin._ends_the_policy``, the final security review's L2):
+        the license stops is weighed from them (``latet.ee.admin.ends_the_policy``):
         what such a file keeps in force stops with the change all the same."""
         stored = self.store.read(conn=conn)
         if stored is None:
@@ -473,11 +473,6 @@ class Licensing:
         standing = self.standing()
         lic = standing.license
         return lic is not None and feature in lic.features and standing.state is not State.TRIAL_ENDED
-
-    def trial_ended_on(self) -> date | None:
-        """The last day of the trial in use when it ended; None while none did."""
-        standing = self.standing()
-        return standing.license.expires if standing.state is State.TRIAL_ENDED and standing.license else None
 
     def check(self, data: bytes) -> License:
         """What ``install`` checks, and nothing kept: ``data`` is a license of this Latet's keys, and neither has it

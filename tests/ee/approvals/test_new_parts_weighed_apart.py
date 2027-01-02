@@ -22,7 +22,6 @@ from ..people.server_support import BY_HAND, SERVER_TESTS
 from .test_met_rule_routes import Z, between_the_reads
 from .test_new_parts_company import PROFILE, on_a
 from .test_new_parts_renew import approved_by, held_back, kept, refused, renew, renewable_rows, renewals
-from .test_routes import company  # noqa: F401 - the fixture: Emily asks, Mark and Daniel are security, Alice audits
 
 pytestmark = SERVER_TESTS
 
@@ -70,12 +69,12 @@ async def _refreshed(server) -> list[ApprovedPart]:
     return rows
 
 
-def test_the_approvals_are_read_without_their_kept_inputs(company, monkeypatch):  # noqa: F811
+def test_the_approvals_are_read_without_their_kept_inputs(company_of_four, monkeypatch):
     """Mark approves Emily's card, and 8 approvals more each keep the inputs of a part a thousand people met. A refresh
     of the approvals, and a read of the company's store, read none of their kept inputs (each list of them would be
     counted): the index holds what says whether each can be renewed, never the inputs. Daniel, who never met the part,
     renews one of them: its inputs are read then, for that renewal alone, and the rule passes on them."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     made = copies(cluster, approval, 8, 1_000)
     parsed = counted_parses(monkeypatch)
@@ -110,11 +109,11 @@ def data(cluster, approval: str) -> bytes:
     return bytes(row[0])
 
 
-def test_the_kept_inputs_are_sealed_apart_and_named_by_their_digest(company):  # noqa: F811
+def test_the_kept_inputs_are_sealed_apart_and_named_by_their_digest(company_of_four):
     """What Mark's decision weighed is kept in its approval's own column, sealed: neither it nor the approval's sealed
     record holds any id in clear, and the record, opened, names the inputs by their digest alone. Daniel's renewal reads
     the decision's inputs and seals them again, padded as before: the very same text, under the same digest."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     kept = column(cluster, approval)
     assert kept is not None
@@ -141,12 +140,12 @@ def _another(text: str) -> str:
 
 
 @pytest.mark.parametrize("how", ["none", "another approval's", "another text", "not sealed"])
-def test_kept_inputs_that_do_not_read_as_the_record_names_them_renew_nothing(company, how):  # noqa: F811
+def test_kept_inputs_that_do_not_read_as_the_record_names_them_renew_nothing(company_of_four, how):
     """Someone with the database alone changes what an approval keeps apart: removes it, puts another approval's there,
     puts other inputs sealed for this very approval (they cannot without the master key: the test can), or bytes that
     were never sealed. The approval is still listed as renewable (its record says it keeps them, and the list reads
     no inputs), but nobody renews it: 409 ``not-renewable``, nothing written."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     other = copies(cluster, approval, 1, 3)[0]
     sealer = cluster.server.master.sealer(b"new-parts")
@@ -168,11 +167,11 @@ def test_kept_inputs_that_do_not_read_as_the_record_names_them_renew_nothing(com
     assert renew(cluster, daniel, approval).status_code == 200
 
 
-def test_the_kept_inputs_are_bound_to_their_approval_s_id(company):  # noqa: F811
+def test_the_kept_inputs_are_bound_to_their_approval_s_id(company_of_four):
     """Two approvals keep the very same inputs (the same text, so the same digest in their records). Someone with the
     database alone puts the column of one in the other's: it does not open there, since it is sealed for its own
     approval's id, and nobody renews the approval (409 ``not-renewable``, nothing written); put back, it renews."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     one, other = copies(cluster, approval, 2, 3)
     assert kept(cluster, one).weighed == kept(cluster, other).weighed  # the same digest: only the id tells them apart
@@ -184,10 +183,10 @@ def test_the_kept_inputs_are_bound_to_their_approval_s_id(company):  # noqa: F81
     assert renew(cluster, daniel, one).status_code == 200
 
 
-def test_kept_inputs_the_database_cannot_give_answer_503(company, monkeypatch):  # noqa: F811
+def test_kept_inputs_the_database_cannot_give_answer_503(company_of_four, monkeypatch):
     """The company's store fails as the renewal reads what the decision weighed: 503 ``unread``, nothing written, the
     column as it was."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     own = column(cluster, approval)
     store = cluster.server.edition.new_parts.backend
@@ -197,10 +196,10 @@ def test_kept_inputs_the_database_cannot_give_answer_503(company, monkeypatch): 
     assert renewals(cluster) == [] and column(cluster, approval) == own
 
 
-def test_an_approval_pruned_between_the_list_and_the_read_is_not_found(company, monkeypatch):  # noqa: F811
+def test_an_approval_pruned_between_the_list_and_the_read_is_not_found(company_of_four, monkeypatch):
     """The approval is gone from the company's store (pruned by another instance) after the renewal found it in the
     index and before it read what its decision weighed: 404, as for any approval no longer kept, nothing written."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     store = cluster.server.edition.new_parts.backend
     read = store._weighed
@@ -217,11 +216,11 @@ def test_an_approval_pruned_between_the_list_and_the_read_is_not_found(company, 
     assert renewals(cluster) == []
 
 
-def test_the_write_renews_only_the_inputs_the_renewal_weighed(company, monkeypatch):  # noqa: F811
+def test_the_write_renews_only_the_inputs_the_renewal_weighed(company_of_four, monkeypatch):
     """Between the renewal's read of what the decision weighed and its write, the approval is written again with other
     inputs (no path of this version does so: a later one might). The write finds a record that names other inputs than
     those the rule was weighed on: 409 ``not-renewable``, nothing written."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     store = cluster.server.edition.new_parts.backend
     before = kept(cluster, approval).weighed
@@ -247,10 +246,10 @@ def _changed(cluster, store, approval: str, how: str) -> None:
 
 
 @pytest.mark.parametrize("how", ["revoke", "refuse for oneself", "declare"])
-def test_every_later_write_leaves_the_kept_inputs_as_they_are(company, how):  # noqa: F811
+def test_every_later_write_leaves_the_kept_inputs_as_they_are(company_of_four, how):
     """A revoke, a refusal for oneself and a declaration by a release write the approval again: what its decision
     weighed stays in its column, byte for byte, and its record still names it."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id, part=Z))
     own = column(cluster, approval)
     digest = kept(cluster, approval).weighed
@@ -273,10 +272,10 @@ def sealed_as(cluster, approval: str, text: bytes) -> None:
     written(cluster, approval, sealer.seal(text, f"new-parts-weighed:company:{approval}"))
 
 
-def test_the_kept_inputs_fill_one_size(company):  # noqa: F811
+def test_the_kept_inputs_fill_one_size(company_of_four):
     """The column's length does not tell how many people met a part: inputs of one person, of 200, of 300 and of 1,024
     (2,048 identities, the bound) are each sealed padded to 256 KiB, and each renews as the decision weighed."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     others = [copies(cluster, approval, 1, people)[0] for people in (1, 200, 300, 1_024)]
     assert {len(column(cluster, one) or b"") for one in (approval, *others)} == {len(column(cluster, approval) or b"")}
@@ -288,11 +287,11 @@ def test_the_kept_inputs_fill_one_size(company):  # noqa: F811
 
 
 @pytest.mark.parametrize("before", ["bare (0.18.0)", "at 16 KiB"])
-def test_a_column_sealed_before_reads_and_its_renewal_seals_it_at_256_kib(company, before):  # noqa: F811
+def test_a_column_sealed_before_reads_and_its_renewal_seals_it_at_256_kib(company_of_four, before):
     """A column sealed bare by 0.18.0, or padded to 16 KiB by a build before the one size, still reads: Daniel renews
     the approval, and the renewal seals the very same text again padded to 256 KiB, so that its length tells no more
     than any other's. The record still names the inputs by the same digest; a second renewal reads them so."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     bare = opened(cluster, approval).rstrip(b" ")
     digest = kept(cluster, approval).weighed
@@ -305,11 +304,11 @@ def test_a_column_sealed_before_reads_and_its_renewal_seals_it_at_256_kib(compan
 
 
 @pytest.mark.parametrize("spaces", [16_383, 16_385, 262_143, 2 * 262_144])
-def test_a_column_padded_otherwise_than_exactly_renews_nothing(company, spaces):  # noqa: F811
+def test_a_column_padded_otherwise_than_exactly_renews_nothing(company_of_four, spaces):
     """The decision's very text, sealed for its own approval but padded otherwise than exactly to a size Latet seals
     it at (one space short or over, or twice the size): nobody renews the approval (409 ``not-renewable``), nothing
     written, the column as it was."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     bare = opened(cluster, approval).rstrip(b" ")
     sealed_as(cluster, approval, bare + b" " * (spaces - len(bare)))
@@ -318,10 +317,10 @@ def test_a_column_padded_otherwise_than_exactly_renews_nothing(company, spaces):
     assert renewals(cluster) == [] and column(cluster, approval) == wrong
 
 
-def test_unreadable_kept_inputs_are_logged_with_their_approval(company, caplog):  # noqa: F811
+def test_unreadable_kept_inputs_are_logged_with_their_approval(company_of_four, caplog):
     """Kept inputs that do not open (a sign that someone changed the database) are logged with the approval's id, so
     that its row can be found; never with what they hold."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     written(cluster, approval, b"not sealed")
     with caplog.at_level(logging.WARNING):
@@ -352,11 +351,11 @@ async def _timed_refreshes(server, approval: str) -> float:
 
 
 @pytest.mark.timing
-def test_a_refresh_costs_about_the_same_whatever_inputs_the_approvals_keep(company):  # noqa: F811
+def test_a_refresh_costs_about_the_same_whatever_inputs_the_approvals_keep(company_of_four):
     """The measure of the release report, smaller: 64 approvals keeping one person each are read again, then those and
     63 more, each keeping the inputs of a part a thousand people met, within a few times that (when each refresh read
     every approval's inputs whole, 64 such took 540 ms, against about 10 ms)."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     copies(cluster, approval, 63, 1)
     small = on_a(cluster, _timed_refreshes, cluster.server, approval)

@@ -7,7 +7,6 @@ import asyncio
 import base64
 import binascii
 import contextlib
-import copy
 import hashlib
 import hmac
 import json
@@ -17,36 +16,28 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import InitVar, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import chain
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 from urllib.parse import urlsplit
 
-from latet.engine import document, pipeline, step, wellformed
+from latet.engine import document, step, wellformed
+from latet.engine.cache import LRU, WeighedLRU
 from latet.engine.detectors.fields import shown_rule
+from latet.engine.last_step import Counted, ReadBefore, ShowsAhead, StepRead
 from latet.engine.loose import DATA_NUMBER_DIGITS
 from latet.engine.marks import DIGITS_SHORTEST, MarkKind, Marks, may_hold_digits
 from latet.engine.masker import ExtraValue, Masker, MaskReport
 from latet.engine.modules import origin
 from latet.engine.pipeline import (
-    LRU,
     Engine,
-    ReadBefore,
     RequestScope,
-    Scope,
-    Session,
-    ShowsAhead,
-    SlotResult,
-    StepRead,
-    WeighedLRU,
     classes_shown,
     dump_notice,
     personal_values,
-    placed_once,
     request_scope,
     shows_known,
     unread_notice,
@@ -55,19 +46,18 @@ from latet.engine.response_guard import safe_text
 from latet.engine.review import ReviewPolicy, block_reason
 from latet.engine.reviewer import Answer, Finding, Picture, Reviewer, View, readable, view_of
 from latet.engine.reviewer.reviewer import CATEGORY_TYPES
+from latet.engine.session import Scope, Session, SlotResult
 from latet.engine.step import Choice
 from latet.engine.types import EntityClass, Policy, Replacement, SlotKind, Span
 from latet.engine.vault import MarkFailed, MaskingError
 from latet.engine.verifier import Leak, NewMembersUnread, Verifier
-from latet.gateway import body_selectors, outbound
+from latet.gateway import outbound
 from latet.gateway.approvals import APPROVED_CHANGED, Approvals, ApprovedChanged, Batch, Decision, batch_version
 from latet.gateway.body_coverage import (
     M3,
     NEW_MEMBER_RULE,
     PROTECTED_LAUNCH,
-    BodyFreeze,
     BodyInspection,
-    BodyProof,
     BodyRefused,
     ContentEpoch,
     Ledger,
@@ -79,35 +69,30 @@ from latet.gateway.body_coverage import (
 )
 from latet.gateway.cloud import model_of, shape_of
 from latet.gateway.coverage import EnvelopeRefused
-from latet.gateway.frozen import FrozenText, freeze_text
 from latet.gateway.image_coverage import NO_OCR, UnreadImage, inspect_image
 from latet.gateway.launch_authority import RequestLaunch
 from latet.gateway.lease import ExchangeLease
 from latet.gateway.new_parts import NewPart, waiting
+from latet.gateway.prepared import DeciderApproval, Prepared
 from latet.gateway.provenance import (
-    _BATCH_BYTES,
-    _NAME_BYTES,
-    ECHO_ENTRY_BYTES,
-    ECHO_RULE,
     EchoCheck,
     EchoScope,
     LocalEchoes,
     OpaqueCapture,
-    Remembered,
     _AcceptedProvenance,
-    _Records,
-    remembered_size,
 )
 from latet.gateway.recorder import (
-    EncodedImage,
-    _Block,
-    _Image,
-    build_record_blocks,
-    build_record_images,
     reconstruct,
-    record_positions,
 )
 from latet.gateway.request_profiles import opaque_scope
+from latet.gateway.response_transforms import (
+    RESTORED_ON_LOOP,
+    JSONTransform,
+    MarkStopped,
+    ResponseTransform,
+    SSETransform,
+    _RefusedUnread,
+)
 from latet.gateway.routes import Upstream
 from latet.gateway.written import Written
 from latet.logline import described
@@ -131,25 +116,14 @@ from latet.protocols.base import (
     rename,
 )
 from latet.protocols.rewrite import (
-    AnthropicStream,
-    ChatStream,
-    Checked,
-    GeminiStream,
     Guard,
-    LeftoverHeld,
     NumbersBack,
-    ResponsesStream,
     RestoreContext,
     _json_bound,
     _json_size,
     _utf8_size,
     marking,
-    restore_anthropic_message,
-    restore_chat_completion,
-    restore_gemini_answer,
-    restore_response_body,
 )
-from latet.protocols.sse import ResponseError, SSEEvent, SSEParser, StreamDecoder, serialize, too_large
 from latet.state import Left, LocalGiven
 from latet.state.protocols import Echoes
 from latet.vision.masking import NOT_AVAILABLE, UNREAD, WITHHELD, ImageMasking, ImageWork
@@ -159,13 +133,14 @@ if TYPE_CHECKING:
     from latet.config import LiveReview, LlmReview
     from latet.engine.loose import LooseClaims
     from latet.engine.vault import Vault
+    from latet.gateway.body_selectors import BodyGrants
     from latet.gateway.request_policy import ProfileGrants
     from latet.state import Given
+    from latet.storage.forgets import Reading
 
 log = logging.getLogger(__name__)
 
 PASSTHROUGH, VERIFY, REWRITE = "passthrough", "verify", "rewrite"
-_NO_RECORD_POSITIONS: Mapping[tuple[int, Any], tuple[int, ...]] = MappingProxyType({})
 # What the local reviewer reads besides the kinds it reads inline: what the user and the tools bring.
 _REVIEWED = frozenset({SlotKind.USER_TEXT, SlotKind.ATTACHMENT, SlotKind.TOOL_RESULT})
 # How many texts approved in the Live Reviewer one conversation keeps (a key of 64 characters each): past that,
@@ -193,13 +168,12 @@ def _framed(*parts: str) -> str:
     return "".join(f"{len(part)}:{part}" for part in parts)
 
 
-def _named(keyed: hmac.HMAC, counted: pipeline._Counted | None) -> tuple[bytes, bytes | None]:
+def _named(keyed: hmac.HMAC, counted: Counted | None) -> tuple[bytes, bytes | None]:
     """The key of a reading of the last step (``Mediator._step``, ``Mediator._step_values``): ``keyed``, the keyed hash
     of all that decides it but the conversation, fed the conversation's name last (`-1` where it reads none of its
-    entries: ``Engine.step_conversation``), the text hashed once for both; and, where it reads them (``counted``), the
-    key without the name, by which ``Mediator._read_before`` keeps a reading that wrote nothing (None else, and where
-    ``pipeline.READ_WHOLE``)."""
-    unnamed = keyed.digest() if counted is not None and not pipeline.READ_WHOLE else None
+    entries: ``LastStep.step_conversation``), the text hashed once for both; and, where it reads them (``counted``), the
+    key without the name, by which ``Mediator._read_before`` keeps a reading that wrote nothing (None else)."""
+    unnamed = keyed.digest() if counted is not None else None
     keyed.update(_framed(counted.name if counted is not None else "-1").encode())
     return keyed.digest(), unnamed
 
@@ -361,16 +335,6 @@ def _digits(text: str) -> int:
     return sum(1 for c in text if c.isdigit())
 
 
-def _written_whole(result: SlotResult) -> bool:
-    """Whether ``result`` is one fake Latet wrote whole (a JSON number a rule masked): the last step reads nothing of
-    it (``Engine.given_back`` never reads what Latet wrote). ``_values_read`` reads it in place: a change here is made
-    there too."""
-    if len(result.replacements) != 1:
-        return False
-    (only,) = result.replacements
-    return only.start == 0 and len(only.replacement) == len(result.text)
-
-
 def _own_places(result: SlotResult) -> str:
     """Where ``result``'s replacements stand, and how long each fake is: what the last step reads past."""
     return ",".join(f"{r.start}:{r.end}:{len(r.replacement)}" for r in result.replacements)
@@ -387,35 +351,15 @@ _ValueKinds = dict[tuple[bool, bool], tuple[frozenset[MarkKind], frozenset[MarkK
 _READS_NOTHING, _READS_DIGITS, _READS_ALL = 0, 1, 2
 
 
-def _values_read_whole(
-    values: Mapping[tuple[str, str | None, bool], SlotResult], kinds: _ValueKinds, both: bool, digits_only: bool
-) -> tuple[list[_Place], list[int]]:
-    """0.19.0's reading of which of ``values`` the last step reads, value by value (``pipeline.READ_WHOLE``, for tests
-    alone): those it reads, in their order, and of them, by their index, a tool's numbers the one test of both sides
-    reads (``both``), which ``Engine.marked_in`` is asked of. ``digits_only``: a tool's numbers are read for a phone's
-    or a card's digits alone."""
-    places: list[_Place] = []
-    numbers: list[int] = []
-    for place, result in values.items():
-        if not result.text or not _may_be_read(kinds[place[2], result.recalled][2], result.text):
-            continue  # nothing the step reads can be in it (``_may_be_read``)
-        if both and place[2]:
-            if _written_whole(result):
-                continue  # a rule's fake, written whole: the step never reads what Latet wrote
-            if digits_only and _digits(result.text) < DIGITS_SHORTEST:
-                continue  # no phone's or card's digits in it
-            numbers.append(len(places))
-        places.append((place, result))
-    return places, numbers
-
-
 def _values_read(
     values: Mapping[tuple[str, str | None, bool], SlotResult], kinds: _ValueKinds, both: bool, digits_only: bool
 ) -> tuple[list[_Place], list[int], list[str]]:
-    """``_values_read_whole``'s values and numbers, in one pass that also frames each value's parts of the key of what
-    the step read (its field and flags, its replacements' places, its text: ``_framed``'s, so that the key is 0.19.0's
-    to the byte). What the step reads in a value is decided once for each bucket of ``kinds`` rather than value by
-    value, ``_may_be_read`` and ``_written_whole`` are read in place, and each field's part is made once."""
+    """Which of ``values`` the last step reads: those it reads, in their order, and of them, by their index, a tool's
+    numbers the one test of both sides reads (``both``), which ``LastStep.marked_in`` is asked of (``digits_only``: a
+    tool's numbers are read for a phone's or a card's digits alone); and, in the same pass, each one's parts of the key
+    of what the step read (its field and flags, its replacements' places, its text: ``_framed``'s, so that the key is
+    0.19.0's to the byte). What the step reads in a value is decided once for each bucket of ``kinds``, ``_may_be_read``
+    and whether a value is one fake Latet wrote whole are read in place, and each field's part is made once."""
 
     def what(every: frozenset[MarkKind]) -> int:
         return _READS_NOTHING if not every else _READS_DIGITS if every <= _DIGITS_ALONE else _READS_ALL
@@ -438,7 +382,7 @@ def _values_read(
         written = result.replacements
         if both and number:
             if len(written) == 1 and written[0].start == 0 and len(written[0].replacement) == len(text):
-                continue  # a rule's fake, written whole: the step never reads what Latet wrote (``_written_whole``)
+                continue  # a rule's fake, written whole: the step never reads what Latet wrote
             if digits_only and _digits(text) < DIGITS_SHORTEST:
                 continue  # no phone's or card's digits in it
             numbers.append(len(places))
@@ -457,7 +401,7 @@ def _values_read(
 
 
 def _known_tag(known: Sequence[tuple[int, int, frozenset[str]]]) -> str:
-    """A text's known lines (``Engine.known_lines``: where each stands, and the ids it is read for) as the keys of
+    """A text's known lines (``LastStep.known_lines``: where each stands, and the ids it is read for) as the keys of
     what the last step read of it hold them: a line recorded since, or one whose entry was forgotten, reads it again."""
     return ";".join(f"{start}:{end}:{','.join(sorted(ids))}" for start, end, ids in known)
 
@@ -490,7 +434,7 @@ _OPENS_DOCUMENT = re.compile(r"\s*[\[{]")
 WRITTEN_AT_ONCE = 1000
 
 
-def protocol_for(upstream: Upstream, method: str, path: str) -> str | None:
+def protocol_for(method: str, path: str) -> str | None:
     p = path.split("?", 1)[0].rstrip("/")
     called = gemini.method_of(p)
     if method == "PATCH" and called == "cachedContents" and not p.endswith("/cachedContents"):
@@ -676,6 +620,12 @@ def _bodyless_checked_only(family: str | None, headers: dict[str, str]) -> bool:
     return verify_only(family, None, headers, None)
 
 
+def _refusal(protocol: str | None, shape: str | None, reason: str, code: str | None = None) -> Prepared:
+    """A request refused before anything of it is masked or kept: only checked (``VERIFY``), its body dropped, with
+    the words its agent is told and, where it has one, the category of its refusal (``envelope_refusal``)."""
+    return Prepared(VERIFY, protocol, b"", shape=shape, block_reason=reason, envelope_refusal=code)
+
+
 def _open_refused(
     envelope_open: Sequence[tuple[str, EnvelopeRefused]], protocol: str | None, shape: str | None
 ) -> Prepared:
@@ -736,9 +686,10 @@ def _field(path: str) -> str | None:
     return None if not path or path in _WRAPPER or path.startswith("metadata.") else path
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class Masked:
-    """One text masked for a request: what is sent instead, and what was replaced in it."""
+    """One text masked for a request: what is sent instead, and what was replaced in it. Printed, it shows its type
+    alone: it holds the text as the client sent it."""
 
     text: str
     replacements: list[Replacement]
@@ -802,9 +753,10 @@ class Call:
         )
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class ReviewItem:
-    """A text for the local reviewer: inline, before its request leaves, or in the background."""
+    """A text for the local reviewer: inline, before its request leaves, or in the background. Printed, it shows its
+    type alone: it holds the text as the client sent it."""
 
     index: int  # which slot of the request (or item of the plugin's call)
     original: str
@@ -823,9 +775,10 @@ class ReviewItem:
     numbers_back: bool = False
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class LiveItem:
-    """A new text for the Live Reviewer: it waits for you before it leaves."""
+    """A new text for the Live Reviewer: it waits for you before it leaves. Printed, it shows its type alone: it holds
+    the text as the client sent it, and the values the reviewer found in it."""
 
     index: int  # which slot of the request (or item of the plugin's call)
     original: str
@@ -1028,452 +981,6 @@ def _opening(items: list[Any]) -> list[Any]:
     return items[:1]
 
 
-@dataclass(frozen=True, slots=True)
-class DeciderApproval:
-    """A decider of the company's approval of a request's texts (Latet Enterprise), to take in its conversation once the
-    request leaves (``Mediator.approval_given``): its batch, its texts, and the texts as the request carries them."""
-
-    batch: Batch
-    items: tuple[LiveItem, ...]
-    sent: tuple[str, ...]
-
-
-@dataclass(slots=True)
-class Prepared:
-    mode: str
-    protocol: str | None
-    body: bytes
-    session: Session | None = None
-    leaks: list[Leak] = field(default_factory=list)
-    uninspected: list[str] = field(default_factory=list)
-    masked_count: int = 0
-    degraded: list[str] = field(default_factory=list)
-    block_reason: str | None = None
-    stream: bool = False
-    model: str | None = None
-    # For the dashboard: the parsed body and its slots, each with the replacements made in it and
-    # whether their offsets are exact (False: found again in the masked text when recording).
-    document: Any = None
-    pending: list[tuple[SlotRef, list[Replacement], bool]] = field(default_factory=list)
-    review: bool = False  # Claude Code's auto mode reviewer
-    off: bool = False  # Latet is off in its project: refused (D5), never sent
-    # The project whose rules it was decided by and how it came: ``trusted`` (a binding Latet made) or ``claimed`` (what
-    # the request said, whose rules only add protection; it binds no conversation). For the dashboard (D7).
-    project: str | None = None
-    binding: str | None = None
-    # The folders of its route's project exceptions that name the project Latet trusts it to be in
-    # (``request_policy.trusted_folders``), compared as it was prepared, in its worker, never on the event loop.
-    excepted: frozenset[str] = frozenset()
-    # The body selectors of the exceptions its project allows (``request_policy.ProfileGrants.chosen``), read again by
-    # its final check (``_check``) as by its first: what an undeclared member of its body may be admitted by.
-    body_grants: Any = field(default=None, repr=False)
-    withheld: int = 0  # tool outputs the dump guard withheld, the first time they were sent
-    history: bool = False  # Claude Code: the values in clear are in history Latet never masked
-    reviews: list[ReviewItem] = field(default_factory=list)  # texts for the local reviewer
-    masked: list[Masked] = field(default_factory=list)  # each slot as masked, with its original
-    # Tools that ran outside this computer with stand-ins in their input (first seen in this request),
-    # and those inputs, for the dashboard.
-    outbound: list[str] = field(default_factory=list)
-    outbound_slots: list[SlotRef] = field(default_factory=list)
-    # The numbers the last step hid in the tool calls the model wrote as objects (``_step_numbers``), each with the
-    # number as it leaves and what was hidden in it: a text of the request's record each, at its place (the dashboard
-    # lists them, as it lists those a call's JSON text holds).
-    number_blocks: list[tuple[NumberRef, str, tuple[Replacement, ...]]] = field(default_factory=list)
-    encoding: str | None = None  # the body's content-encoding, to encode it again after a review
-    shape: str | None = None  # a cloud's model call (Bedrock, Vertex): checked, never rewritten
-    bypass: bool = False  # a Claude Code session whose requests do not go through Latet
-    images: list[ImageWork] = field(default_factory=list)  # the images read: masked, clean or withheld
-    # What its conversation's vault holds for its answer (``Engine.hold``, which ``_mask_slots`` asks once it has
-    # masked, through the lease that owns the handle it returns): released once, by whoever ends the exchange, and only
-    # for a request that held (RC-REC-11).
-    lease: ExchangeLease | None = None
-    # The ids of the entities masked for the first time in it: those of its texts new to its conversation (``Call.new``,
-    # and the values the Live Reviewer had masked in it), never those of the history it sends again as it left (design
-    # revision item 15). What its answer restores a `DATA` number by value for, in a tool call's arguments.
-    current: frozenset[str] = frozenset()
-    # Whether the tool calls of its answer put numbers back (0.19.0's Task 5, design section 4, "Who asks"): through
-    # the gateway, yes, but for a request that asks for its calls' arguments streamed in pieces (Gemini's
-    # ``streamFunctionCallArguments``); False for one Latet does not rewrite.
-    numbers_back: bool = False
-    # Its texts kept as they leave (``Call.ahead``): read by the last step of masking once it has left
-    # (``Mediator.left``, ``read_next``), as the next request that sends them again reads them, while the model answers.
-    ahead: tuple[Ahead, ...] = field(default=(), repr=False)
-    # What its answer was restored with (``Mediator.restore_context``): the recorder reads its answer by the same, and
-    # finds what the client got whatever the conversation learnt or judged meanwhile.
-    restored_by: RestoreContext | None = field(default=None, repr=False)
-    # Whether its answer is of a content type Latet does not read, passed on as it came under the rule "report": its
-    # first byte flags it `not-checked` (``Forwarder``, ``RestoreContext.unread``); an empty answer is not flagged.
-    unread_answer: bool = False
-    # Each block of its answer as the guard read it once restored (``rewrite.Checked``, plan 2's Task 10a), in order:
-    # the places where a fake of its conversation may still be, which the report on the exchange reads (Task 10b).
-    checked: list[Checked] = field(default_factory=list, repr=False)
-    # The local reviewer or you changed it after it was masked (a text masked again, an image withheld or covered): it
-    # leaves written anew from ``document``, a WebSocket turn as a body is.
-    amended: bool = False
-    # Claude Code's: what its answer's model writes is read as the answer passes (``Mediator.read_written``).
-    claude_code: bool = False
-    # What it was when its request's decision was made (``outcome.finalize``, once, after its last change): set there
-    # alone. Any change made to it afterwards (a reviewer's, a late writer's) means that decision sends nothing.
-    sealed: object | None = None
-    authority: Any = field(default=None, repr=False)
-    route_authority: Any = field(default=None, repr=False)
-    control_target: str | None = field(default=None, repr=False)
-    control_current: Callable[[], bool] | None = field(default=None, repr=False)
-    protected_unavailable: bool = False
-    protected_current: Callable[[], Awaitable[bool]] | None = field(default=None, repr=False)
-    # What its launch was decided as (``launch_authority.LAUNCH_CATEGORIES``), for the history and P2-7's display.
-    launch: str | None = None
-    # Immutable, checked-only envelope values. Never pending/body slots and never recorded as conversation text.
-    envelope_checked: tuple[str, ...] = field(default=(), repr=False)
-    body_checked: tuple[str, ...] = field(default=(), repr=False)
-    # How it read a member no request profile declares (``Mediator.unknown_members``, refined by its project): by the
-    # new rule, held for a person's approval, or refused. Its decision is made under that mode's rules
-    # (``outcome.policy_for``). Read once, as it was prepared, never from the request.
-    unknown_members: UnknownMembers = "check"
-    # The texts the new rule read of those members as it leaves (``BodyInspection.new_members``, its final check's): a
-    # request Latet rewrote records them as left with its slots' (``record_left``). Never checked-only texts.
-    body_new_members: tuple[str, ...] = field(default=(), repr=False)
-    # Their values as their fields (``BodyInspection.new_member_fields``), read by the final check with field rules and
-    # recorded as left with them; and how the request was refused before the new rule (``new_member_refusal``), what
-    # refuses it where the final check cannot read its new members in time.
-    body_new_member_fields: tuple[str, ...] = field(default=(), repr=False)
-    body_new_member_refusal: tuple[str, bool] | None = field(default=None, repr=False)
-    body_semantic: tuple[str, ...] = field(default=(), repr=False)
-    body_metadata: tuple[str, ...] = field(default=(), repr=False)
-    body_rules: tuple[str, ...] = ()
-    opaque_required: bool = field(default=False, init=False, repr=False)
-    body_authority: tuple[str, ...] = ()
-    body_input: bytes | str = field(default=b"", repr=False)
-    body_ledger: Ledger | None = field(default=None, repr=False)
-    body_upstream: Upstream | None = field(default=None, repr=False)
-    # A Gemini cache's creation, whose model the GenAI SDK names as models/{id} (P2-8a, root's ruling 4).
-    body_cache_create: bool = field(default=False, repr=False)
-    opaque_check: EchoCheck | None = field(default=None, repr=False)
-    body_scan: BodyScan | None = field(default=None, repr=False)
-    body_structure: BodyFreeze | None = field(default=None, repr=False)
-    # The shape its ledger last accounted (``inspect_body``'s ``accounted``): the final check accounts again only a body
-    # whose shape changed since. Worker-owned, as the ledger is.
-    body_shape: BodyFreeze | None = field(default=None, repr=False, compare=False)
-    body_epoch: ContentEpoch | None = field(default=None, repr=False)
-    body_verified_token: object | None = field(default=None, repr=False)
-    body_verified: bool = False
-    body_verified_payload: bytes | None = field(default=None, repr=False)
-    frame_verified_payload: str | None = field(default=None, repr=False)
-    body_proof: BodyProof | None = field(default=None, init=False, repr=False)
-    envelope_refusal: str | None = None  # explicit safe category, independent of agent-facing wording
-    # D4 (b)'s open list (``request_profiles.Admission.open``): the headers it let through at the envelope that this
-    # request was prepared with, by name; and, on a request Latet rewrites, the refusal the first of them had without
-    # it, which its forwarder answers (its name to the agent alone), nothing of the request masked or learnt.
-    envelope_open: tuple[str, ...] = field(default=(), repr=False)
-    open_refusal: EnvelopeRefused | None = field(default=None, repr=False)
-    # What it carries that Latet does not know yet (``new_parts.NewPart``), each once, in reading order: its envelope's
-    # (``envelope_parts``: a new model in its path, ``request_profiles.Admission.new_parts``), then its body's as it
-    # leaves (its final check's reading: ``BodyInspection.new_parts``; a cancel frame's new response id). Each read with
-    # every detector; its decision blocks it while one waits for a person's approval (``outcome.finalize``). Its
-    # envelope's from its construction on (``__post_init__``), so that a path that never carries its body's still
-    # holds them (fails closed); set whole by ``carry``. The client's text: never in its repr.
-    new_parts: tuple[NewPart, ...] = field(default=(), repr=False)
-    envelope_parts: tuple[NewPart, ...] = field(default=(), repr=False)
-    # Of its parts that wait under its way, those approvals admitted before its reviewers were asked (by
-    # ``NewParts.admission``'s reading, each by ``NewPart.key``): set on the event loop by its sender, so that a request
-    # every part of which is approved is read by its reviewers as any other (``waiting``), and one any part of which
-    # still waits is shown to none. Empty until then.
-    parts_admitted: frozenset[tuple[str, str, str, str, str]] = field(default=frozenset(), repr=False)
-    # The IDs and cache keys as its body sent them, by part (``BodyInspection.part_examples``): what a card's example
-    # is cut from where it waits (``CardBook.blocked``), and dropped by its sender once its decision is made. The
-    # client's text: never in its repr.
-    part_examples: dict[tuple[str, str, str, str, str], str] = field(default_factory=dict, repr=False, compare=False)
-    # Whether the approvals its decision used are still in force as they are held now (its sender's, vetted again as
-    # it leaves: ``outcome.sendable``), None for a decision that used none.
-    parts_current: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
-    # A request Latet only checks whose texts were not kept as sent by its check because parts of it waited: the
-    # conversation's scope they are kept in once it leaves (``Mediator.left``), its new members' texts never.
-    record_scope: str | None = field(default=None, repr=False, compare=False)
-    # The request profile its WebSocket's handshake was admitted by (a turn's), which its words are told by when it
-    # waits (``profile_ids.agent_label``). A request over HTTP has its envelope proof's.
-    profile: str | None = None
-    # A decider of the company's approval of its texts (Latet Enterprise, ``live_prepared``), not taken yet: taken in
-    # its conversation once it leaves (``Mediator.approval_given``), never before.
-    decider_approval: DeciderApproval | None = field(default=None, repr=False, compare=False)
-    # Declared removable body members taken out before the send (Codex's client_metadata), by name.
-    body_removed: tuple[str, ...] = ()
-    # A worker construction index for selected occurrence ordinals. Discarded once immutable blocks/images own
-    # their selected ordinals; the finishing event loop shares those tuples directly.
-    record_positions: Mapping[tuple[int, Any], tuple[int, ...]] = field(init=False, repr=False, compare=False)
-    # An edited refusal's logical JSON, only when the unsent original bytes no longer describe its arena.
-    record_body: bytes | str | None = field(default=None, init=False, repr=False, compare=False)
-    record_error: str | None = field(default=None, init=False, repr=False, compare=False)
-
-    # Worker-owned representations. Only JsonRef subtrees retain container checks, private to this arena;
-    # decisions and snapshots share their immutable strings alone.
-    freeze_generation: object = field(default_factory=object, init=False, repr=False, compare=False)
-    frozen_slots: tuple[SlotRef, ...] = field(default=(), init=False, repr=False, compare=False)
-    frozen_texts: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
-    frozen_outbound: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
-    frozen_json: dict[int, FrozenText] = field(default_factory=dict, init=False, repr=False, compare=False)
-    frozen_image_data: tuple[tuple[object, str, str | EncodedImage | None], ...] = field(
-        default=(), init=False, repr=False, compare=False
-    )
-    record_blocks: tuple[_Block, ...] = field(default=(), init=False, repr=False, compare=False)
-    record_images: tuple[_Image, ...] = field(default=(), init=False, repr=False, compare=False)
-    # A WS frame's exact final representation, set/refreshed in the worker. None for an HTTP arena.
-    frame_payload: str | None = field(default=None, init=False, repr=False, compare=False)
-    # Whether a request exception may apply to its body at all: never a WebSocket frame's (F-2), which an unknown
-    # member's refusal then says (``BodyRefused``, P2-7 review I-8).
-    body_excepted: bool = field(default=True, init=False, repr=False, compare=False)
-    frame_body: bytes | None = field(default=None, init=False, repr=False, compare=False)
-    frame_count: int | None = field(default=None, init=False, repr=False, compare=False)
-    frame_compact: bool = field(default=False, init=False, repr=False, compare=False)
-    # Built by a worker that refreshes its recording itself once its final check is done, on every way out
-    # (``_mark_outbound``, ``mask_ws_frame``, ``discard_unadmitted_content``): not refreshed as it is built too (P2-8).
-    recorded_later: InitVar[bool] = False
-
-    def passed_unread(self) -> None:
-        """A byte of its answer passed on as it came (``Forwarder``): where Latet does not read its content type
-        (``unread_answer``), the answer is `not-checked`, once (``RestoreContext.unread``); an empty one never is."""
-        if self.unread_answer:
-            self.unread_answer = False
-            if self.restored_by is not None:
-                self.restored_by.unread()
-
-    def carry(
-        self, parts: Sequence[NewPart], examples: Mapping[tuple[str, str, str, str, str], str] | None = None
-    ) -> None:
-        """``parts``, what its body carries that Latet does not know yet as it leaves, after its envelope's: its
-        ``new_parts``; ``examples``, its IDs and cache keys as sent, by part. A new model among them is recorded by its
-        category alone (design §1): the name the client chose is no longer the model it is recorded with."""
-        self.new_parts = (*self.envelope_parts, *parts)
-        self.part_examples = dict(examples or {})
-        if any(part.kind == "model" for part in self.new_parts):
-            self.model = None
-
-    def waiting(self) -> tuple[NewPart, ...]:
-        """Its parts that wait for a person's approval under its way (``new_parts.waiting``) and that no approval
-        admitted before its reviewers were asked (``parts_admitted``): while any does, its decision blocks it, and no
-        reviewer is asked about it first."""
-        return tuple(
-            part for part in waiting(self.unknown_members, self.new_parts) if part.key() not in self.parts_admitted
-        )
-
-    def discard_unadmitted_content(self, reason: str, code: str | None = None) -> None:
-        """Keep the exchange's categorical refusal and its release owner."""
-        self.block_reason = reason
-        self.envelope_refusal = code
-        self.body = self.body_input = b""
-        self.document = None
-        self.model = None
-        self.pending = []
-        self.masked = []
-        self.reviews = []
-        self.outbound = []
-        self.outbound_slots = []
-        self.number_blocks = []
-        self.images = []
-        self.body_scan = self.body_ledger = self.body_structure = self.body_shape = None
-        self.body_checked = self.body_semantic = self.body_metadata = self.body_new_members = ()
-        self.body_new_member_fields = ()
-        self.body_new_member_refusal = None
-        self.part_examples = {}
-        self.body_rules = self.body_authority = ()
-        self.leaks = []
-        self.close_receipt()
-        self.opaque_check = None
-        self.body_proof = None
-        self.body_verified = False
-        self.body_verified_payload = None
-        self.frame_payload = self.frame_verified_payload = None
-        self.frame_body = None
-        self.refresh_recording()
-
-    def __post_init__(self, recorded_later: bool) -> None:
-        if self.envelope_parts and not self.new_parts:  # a new model in its path waits even if nothing carries more
-            self.new_parts = self.envelope_parts
-        if any(part.kind == "model" for part in self.new_parts):  # recorded by its category alone, as ``carry`` does
-            self.model = None
-        if not recorded_later:
-            self.refresh_recording(logical=bool(self.block_reason and any(w.state == WITHHELD for w in self.images)))
-
-    def refresh_recording(self, *, logical: bool = False, serialized: bytes | None = None) -> None:
-        """Refresh selected occurrence identities after a worker changes the document or its references. Production
-        document constructors and all calls here run in workers; recording an exchange never walks its arena.
-        Failure loses the record alone, latched by its type without retaining an exception or its traceback."""
-        self.freeze_inputs()  # transport correctness is independent of recording allocation/failure
-        if self.record_error is not None:
-            return
-        try:
-            self._refresh_recording(logical=logical, serialized=serialized)
-        except Exception as exc:
-            self.record_positions = _NO_RECORD_POSITIONS
-            self.record_body = None
-            self.record_blocks = self.record_images = ()
-            self.frozen_image_data = ()
-            self.record_error = type(exc).__name__
-
-    def _refresh_recording(self, *, logical: bool, serialized: bytes | None) -> None:
-        needed = set()
-        for slot in chain((slot for slot, _, _ in self.pending), self.outbound_slots):
-            needed.add((id(slot.container), slot.key))
-            given = slot.source_input if slot.kind == SlotKind.TOOL_RESULT else None
-            if given is not None and isinstance(given[0], dict):
-                needed.add((id(given[0]), given[1]))
-        needed.update((id(work.ref.holder), work.ref.key) for work in self.images)
-        needed.update((id(ref.container), ref.key) for ref, _, _ in self.number_blocks)
-        self.record_positions = MappingProxyType(record_positions(self.document, needed))
-        self.record_body = None
-        if logical and self.document is not None:
-            self.record_body = serialized if serialized is not None else dumps_compact(self.document)
-        self._freeze_images()  # image recording allocation failures drop only the record
-        self.record_blocks = build_record_blocks(self)
-        self.record_images = build_record_images(self)
-        # The immutable blocks/images now own the selected ordinal tuples; their construction map is redundant.
-        self.record_positions = _NO_RECORD_POSITIONS
-
-    def freeze_inputs(self) -> None:
-        """Called only in preparation workers, after every edit, including exceptional reviewer exits."""
-        if self.body_verified and (
-            self.body is not self.body_verified_payload or self.frame_payload is not self.frame_verified_payload
-        ):
-            self.body_verified = False
-            self.block_reason = (
-                self.block_reason or "request bytes changed after the final check; send the request again"
-            )
-        previous = self.frozen_json
-        frozen: dict[int, FrozenText] = {}
-
-        def text_of(slot: SlotRef) -> str:
-            if isinstance(slot, JsonRef):
-                held = frozen.get(id(slot)) or freeze_text(slot, previous.get(id(slot)))
-                frozen[id(slot)] = held
-                return held.text
-            value = slot.get()
-            return value if isinstance(value, str) else ""
-
-        self.frozen_slots = tuple(slot for slot, _, _ in self.pending)
-        self.frozen_texts = tuple(text_of(slot) for slot in self.frozen_slots)
-        self.frozen_outbound = tuple(text_of(slot) for slot in self.outbound_slots)
-        self.frozen_json = frozen
-        if self.frame_payload is not None and not self.block_reason:
-            if self.amended and self.body is not self.frame_body:
-                # Reviews already wrote the final body here. Decode only a newly written body, off the event loop.
-                self.frame_payload = self.body.decode()
-                self.frame_body, self.frame_compact = self.body, True
-            elif self.frame_count != self.masked_count and not self.frame_compact:
-                # The baseline relay rewrites on a count-only review too, even with no changed slot text.
-                self.frame_payload = dumps_compact(self.document)
-                self.frame_compact = True
-            self.frame_count = self.masked_count
-            self.frame_verified_payload = self.frame_payload
-        self.freeze_generation = object()  # any later worker refresh invalidates an already minted seal
-        self.body_proof = None
-        self.opaque_required = ECHO_RULE in self.body_rules
-        if self.body_structure is not None and not self.body_structure.unchanged():
-            self.body_verified = False
-            self.block_reason = (
-                self.block_reason or "request body changed after the final check; send the request again"
-            )
-        if (
-            self.body_epoch is not None
-            and self.body_verified_token is not None
-            and self.body_verified_token is not self.body_epoch.token
-        ):
-            self.body_verified = False
-            self.block_reason = (
-                self.block_reason or "request values changed after the final check; send the request again"
-            )
-        # The body revision its protocol is read by (``body_selectors.revision``): a protocol with none mints no proof.
-        read_by = self.protocol
-        known = read_by is not None and read_by in body_selectors.HISTORY
-        profile = body_selectors.revision(read_by) if known and read_by is not None else None
-        if self.body_verified and not self.block_reason and self.body_ledger is not None and profile is not None:
-            self.body_proof = BodyProof(
-                self.body_input,
-                self.frame_payload if self.frame_payload is not None else self.body,
-                self.freeze_generation,
-                len(self.body_ledger.raw),
-                len(self.body_ledger.active),
-                self.body_ledger.retained,
-                self.body_rules,
-                self.body_checked,
-                profile,
-                self.body_verified_token,
-                self.body_ledger.receipts,
-                tuple(self.body_ledger.final[path][0] for path in self.body_ledger.active),
-                self.body_authority,
-            )
-
-    def _freeze_images(self) -> None:
-        """Freeze recording-only image carriers without making an extra canonical payload before review."""
-        images = []
-        for n, work in enumerate(self.images):
-            raw = work.ref.holder.get(work.ref.key)
-            old = self.frozen_image_data[n] if n < len(self.frozen_image_data) else None
-            if work.state == WITHHELD:
-                data = None
-            elif (canonical := work.current_original) is not None:
-                data = canonical
-            elif work.ref.form == "base64":
-                data = raw
-            elif old is not None and old[0] is raw and old[1] == work.ref.form and old[2] is not None:
-                data = old[2]
-            else:
-                if not isinstance(raw, str):
-                    raise TypeError("an image carrier is not text")
-                data = EncodedImage(raw, work.ref.form)
-            images.append((raw, work.ref.form, data))
-        self.frozen_image_data = tuple(images)
-
-    def opaque_current(self) -> bool:
-        """Constant-time receipt gate after any await, before the sealed request/frame is authorized."""
-        check = self.opaque_check
-        return not self.opaque_required or (
-            check is not None and bool(check.found) and time.monotonic() < check.expires
-        )
-
-    def inputs_unchanged(self) -> bool:
-        if self.body_structure is not None and not self.body_structure.unchanged():
-            return False
-        return self.slots_unchanged()
-
-    def slots_unchanged(self) -> bool:
-        """Its selected texts as frozen: the very slots, each holding the text frozen (a JSON document's nested objects
-        too, never serialized again); its body's whole shape is not walked here (``freeze_inputs`` walks it, in the
-        worker). What the event loop checks before a decision is sent (``outcome.sendable``), in the slots' count."""
-        if len(self.pending) != len(self.frozen_slots):
-            return False
-        try:
-            for (slot, _, _), held, text in zip(self.pending, self.frozen_slots, self.frozen_texts, strict=True):
-                if slot is not held:
-                    return False
-                json_text = self.frozen_json.get(id(slot))
-                if json_text is not None:
-                    if not json_text.unchanged(slot):
-                        return False
-                elif slot.get() is not text:
-                    return False
-        except Exception:
-            return False
-        return True
-
-    @property
-    def held(self) -> bool:
-        """Whether its conversation's vault held for its answer (a hold taken, released since or not)."""
-        return self.lease is not None and self.lease.taken
-
-    @property
-    def hold(self) -> object | None:
-        """The handle its lease holds (what the vault counted its hold in), None without one."""
-        return self.lease.handle if self.lease is not None else None
-
-    @property
-    def released(self) -> bool:
-        return self.lease is not None and self.lease.released
-
-    def close_receipt(self) -> None:
-        """Release the input evidence after its final send/refusal; capture keeps only the scope/hash interface."""
-        if self.opaque_check is not None:
-            self.opaque_check.close()
-
-
 def _release_given_up(future: Future[Any]) -> None:
     """``Mediator.run_held``'s step ended after its request was given up: the lease of what it returned released, once
     (in the thread it ended in, or at once when it had ended already)."""
@@ -1518,6 +1025,12 @@ _OFF_ADVICE = (
 )
 OFF_THERE = f"Latet is off in this project: {_OFF_ADVICE}"
 CLAIMED_OFF = f"request claimed a project where Latet is off: {_OFF_ADVICE}"
+# A launch key that is no live launch's on a server. Said alike whether the launch ended, the server forgot it since or
+# never knew it; from a new terminal, since one the agent opened hands the old key to what starts in it.
+LAUNCH_ENDED = (
+    "the launch this agent was started with has ended, or this server does not know it: close the agent, then start it "
+    "again from a new terminal"
+)
 # Bedrock and Vertex carry many models' requests: Latet reads Claude's (its messages), and sends no other.
 _NOT_MESSAGES = (
     "Latet reads Claude's messages on Bedrock and Vertex, and this request is not one, so it does not send it"
@@ -1528,6 +1041,9 @@ _MENDED = "Latet cannot send a verify-only request containing an incomplete char
 # What a request carries that Latet does not read, as a refusal made before its content is read keeps it: these fixed
 # kinds alone (the dashboard's uninspected flags), never a type name the client wrote.
 _UNREAD_KINDS = frozenset({"image", "audio", "video", "file", "document"})
+
+# What a request, or a WebSocket turn, that carries a document, audio or remote media Latet does not read is told.
+_UNREAD_MEDIA = "Latet cannot read this document, audio or remote media, so it does not send it"
 
 
 def _unread_kinds(unread: list[str]) -> list[str]:
@@ -1658,6 +1174,57 @@ def _model(body: dict[str, Any]) -> str | None:
     return model if isinstance(model, str) else None
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _Request:
+    """A request over HTTP as ``Mediator._prepare`` read it, for the steps that prepare it: what it came with
+    (``Mediator.prepare``'s arguments), its body as read (``decoded``, where its outer document stops in its
+    ``ledger``, ``read`` and its document ``body``), its model, and what its texts and its tools are (``scan``,
+    ``tools``). It holds the client's body and texts: it prints as its type alone."""
+
+    upstream: Upstream
+    method: str
+    path: str
+    query: str
+    headers: dict[str, str]
+    raw: bytes
+    protocol: str
+    shape: str | None
+    encoding: str | None
+    ledger: Ledger
+    decoded: bytes
+    outer_stop: int
+    read: wellformed.Read
+    body: dict[str, Any]
+    model: str | None
+    scan: BodyScan
+    tools: BodyScan
+    launch: RequestLaunch | None
+    receipts: list[EchoCheck]
+    body_grants: ProfileGrants | None
+    envelope_open: Sequence[tuple[str, EnvelopeRefused]]
+    envelope_parts: Sequence[NewPart]
+    unknown_members: UnknownMembers
+    modes: list[UnknownMembers] | None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _Scoped:
+    """A request's conversation and project as ``Mediator._request_scope`` found them: its conversation
+    (``session``) and the names it asked once (``named``), what it may echo of what the provider gave
+    (``echo_scope``, ``echo_check``), whether it streams, its project's ``scope``, how it reads a member no profile
+    declares (``mode``), and what it carries that Latet does not read (``unread``). Its echo check holds the
+    client's body: it prints as its type alone."""
+
+    named: Callable[[str], str | None]
+    session: Session
+    echo_scope: EchoScope | None
+    echo_check: EchoCheck
+    stream: bool
+    scope: Scope | None
+    mode: UnknownMembers
+    unread: list[str]
+
+
 P = ParamSpec("P")
 R = TypeVar("R")
 
@@ -1720,7 +1287,7 @@ class Mediator:
         # the conversation's name (``_read_before``): the marks' count and the conversation's count it was read at,
         # with the ids it found (``ReadBefore``, weighed at what it keeps alive); a text read again once the
         # conversation was shown more, as a request's texts are when one of them taught the vault a value
-        # (``settle``), stands unread where none of what it was shown since is found in it (``Engine.found_since``;
+        # (``settle``), stands unread where none of what it was shown since is found in it (``LastStep.found_since``;
         # 0.19.1's Task 6, the survey's R1).
         self._read_before: WeighedLRU[bytes, ReadBefore] = WeighedLRU(_READ_BEFORE, ReadBefore.weight)
         # The parts of each conversation's K (``_kept_key``) that come before a text's own, by the conversation and the
@@ -2139,33 +1706,158 @@ class Mediator:
         A project's `refuse` refuses them in the copy read, whose walk comes after the screen; a copy no walk reads is
         screened alone, under the settings' way, a launch key found in it refusing the request and nothing else of it
         (the screen reads what the walk reads, or more, never less)."""
-        protocol = protocol_for(upstream, method, path)
+        protocol = protocol_for(method, path)
         shape = shape_of(method, path)
         if len(raw) > self.body_limit:
             raise codec.DecodedTooLarge(self.body_limit)
         if not raw:
-            reason = "a model request requires a JSON body" if protocol is not None else None
-            if reason is None and envelope_open and not _bodyless_checked_only(envelope_family, headers):
-                return _open_refused(envelope_open, protocol, shape)  # D4 (b): a call with no body Latet rewrites
-            prepared = Prepared(PASSTHROUGH, protocol, raw, block_reason=reason, envelope_parts=tuple(envelope_parts))
-            prepared.carry(())
-            scope = None
-            # A new model in its path is read by the way of the project its launch names, or, with no launch, of the
-            # one its header claims (``x-latet-project``), whose rules only tighten (D7): an approval never admits a
-            # new model a project's ``refuse`` refuses.
-            claimed = (headers.get("x-latet-project", "").strip() or None) if envelope_parts else None
-            if launch is not None and reason is None and (launch.presented is not None or claimed is not None):
-                folder = None if launch.presented is not None else claimed
-                prepared.block_reason, prepared.protected_unavailable = self._launch_scope(launch, None, folder)
-                scope = _launched_scope() if prepared.block_reason is None else None
-            if modes is not None:  # how it reads its envelope's new model, its project known
-                modes.append(self._reads_new_members(unknown_members, scope))
-            return prepared
+            return self._prepare_bodyless(
+                protocol, shape, raw, headers, launch=launch, envelope_open=envelope_open,
+                envelope_family=envelope_family, envelope_parts=envelope_parts, unknown_members=unknown_members,
+                modes=modes,
+            )  # fmt: skip
         if protocol is None:  # a body Latet does not read: refused, on a computer as on a server
             refused = _unread_body(method)
             return Prepared(PASSTHROUGH, protocol, b"", shape=shape, block_reason=refused)
         encoding = headers.get("content-encoding")
         ledger = Ledger(envelope=envelope_occurrences)
+        got = self._read_request(raw, encoding, ledger, protocol, shape)
+        if isinstance(got, Prepared):
+            return got
+        decoded, read, outer_stop, body = got
+        model = _model(body) or model_of(path) or (gemini.model_of(path) if protocol == "gemini" else None)
+        if shape == "bedrock-count":  # the whole request whose tokens Bedrock counts, sent in base64
+            try:
+                counted = _counted(body, ledger)
+            except BodyRefused as error:
+                return _refusal(protocol, shape, str(error), error.safe_code)
+            if counted is None:
+                reason = "Latet cannot read this token count (not a request it knows), so it does not send it"
+                return _refusal(protocol, shape, reason)
+            body = counted
+        if shape is not None and not isinstance(body.get("messages"), list):
+            return _refusal(protocol, shape, _NOT_MESSAGES)
+        tools = BodyScan()
+        try:
+            scan = _scan(protocol, body)
+            _defined(protocol, body, tools)
+        except (TypeError, KeyError):
+            return _refusal(protocol, shape, "request body refused (shape)")
+        request = _Request(
+            upstream, method, path, query, headers, raw, protocol, shape, encoding, ledger, decoded, outer_stop, read,
+            body, model, scan, tools, launch, receipts, body_grants, envelope_open, envelope_parts, unknown_members,
+            modes,
+        )  # fmt: skip
+        checked_only = self._launch_key_screen(request)
+        if isinstance(checked_only, Prepared):
+            return checked_only
+        scoped = self._request_scope(request)
+        if isinstance(scoped, Prepared):
+            return scoped
+        session, echo_scope, echo_check, mode = scoped.session, scoped.echo_scope, scoped.echo_check, scoped.mode
+        unread = scoped.unread
+        claude_code = anthropic.is_claude_code(headers, body)
+        if checked_only and (read.repeated or read.mended):
+            return Prepared(
+                VERIFY, protocol, raw, session, uninspected=unread, model=model, document=body,
+                pending=[(s, [], False) for s in scan.slots],
+                block_reason=_TWICE if read.repeated else _MENDED, shape=shape,
+            )  # fmt: skip
+        # Its tools, and the format it asks the answer in. Claude Code's plugin masks the descriptions of its tools,
+        # which a computer sends as they came; a server, which never trusts a computer, reads them with the schemas of
+        # their parameters and the examples of their input, and checks them, as it checks the rest of its requests.
+        scan.first(tools)
+        if scan.unreadable:
+            return _refusal(protocol, shape, _unread_fields(scan.unreadable))
+        selected = request_scope.get()
+        grants = body_grants.chosen(self._excepted(upstream, selected)) if body_grants is not None else None
+        # A Gemini cache's creation (POST .../cachedContents), whose model the GenAI SDK names as models/{id}.
+        cache_create = protocol == "gemini" and method == "POST" and path.rstrip("/").endswith("/cachedContents")
+        try:
+            inspected = inspect_body(
+                body,
+                protocol,
+                upstream,
+                scan,
+                checked_only,
+                ledger,
+                echo_check.rules(body) if echo_scope else {},
+                grants=grants,
+                cache_create=cache_create,
+                unknown_members=mode,
+            )
+        except BodyRefused as error:
+            return _refusal(protocol, shape, str(error), error.safe_code)
+        if any(not safe_text(text) for text in chain(inspected.checked, inspected.call_numbers)):
+            return _refusal(protocol, shape, PROTECTED_LAUNCH)
+        # What the new rule read, joined strings included, which the screen before it reads one by one where the
+        # checked-only rule's string case takes a list in the copy read: a live launch key split across them stops it
+        # here.
+        if any(not safe_text(text) for text in chain(inspected.new_members, inspected.new_member_fields)):
+            return _refusal(protocol, shape, PROTECTED_LAUNCH)
+        if scan.uninspected:
+            return Prepared(
+                VERIFY,
+                protocol,
+                raw,
+                session,
+                document=body,
+                pending=[(s, [], False) for s in scan.slots],
+                block_reason=_UNREAD_MEDIA,
+            )
+        images = self._request_images(request, scoped, checked_only)
+        if isinstance(images, Prepared):
+            return images
+        works, body_metadata, unread = images
+        if checked_only:
+            return self._prepare_checked_only(
+                request, scoped, inspected, grants, cache_create, claude_code, works, body_metadata, unread
+            )
+        return self._prepare_rewritten(request, scoped, inspected, grants, cache_create, works, body_metadata, unread)
+
+    def _prepare_bodyless(
+        self,
+        protocol: str | None,
+        shape: str | None,
+        raw: bytes,
+        headers: dict[str, str],
+        *,
+        launch: RequestLaunch | None,
+        envelope_open: Sequence[tuple[str, EnvelopeRefused]],
+        envelope_family: str | None,
+        envelope_parts: Sequence[NewPart],
+        unknown_members: UnknownMembers,
+        modes: list[UnknownMembers] | None,
+    ) -> Prepared:
+        """A call with no body (``_prepare``), passed on: refused where it names a protocol Latet reads, which
+        takes a JSON body, or where only its envelope's open list let it through and Latet would rewrite it. A
+        new model in its path is read by the way of its project, which its launch names or, with none, its
+        header claims."""
+        reason = "a model request requires a JSON body" if protocol is not None else None
+        if reason is None and envelope_open and not _bodyless_checked_only(envelope_family, headers):
+            return _open_refused(envelope_open, protocol, shape)  # a call with no body Latet rewrites
+        prepared = Prepared(PASSTHROUGH, protocol, raw, block_reason=reason, envelope_parts=tuple(envelope_parts))
+        prepared.carry(())
+        scope = None
+        # A new model in its path is read by the way of the project its launch names, or, with no launch, of the one its
+        # header claims (``x-latet-project``), whose rules only tighten: an approval never admits a new model a
+        # project's ``refuse`` refuses.
+        claimed = (headers.get("x-latet-project", "").strip() or None) if envelope_parts else None
+        if launch is not None and reason is None and (launch.presented is not None or claimed is not None):
+            folder = None if launch.presented is not None else claimed
+            prepared.block_reason, prepared.protected_unavailable = self._launch_scope(launch, None, folder)
+            scope = _launched_scope() if prepared.block_reason is None else None
+        if modes is not None:  # how it reads its envelope's new model, its project known
+            modes.append(self._reads_new_members(unknown_members, scope))
+        return prepared
+
+    def _read_request(
+        self, raw: bytes, encoding: str | None, ledger: Ledger, protocol: str, shape: str | None
+    ) -> tuple[bytes, wellformed.Read, int, dict[str, Any]] | Prepared:
+        """A request's body read (``_prepare``): decoded (``encoding``) within the body limit, accounted in
+        ``ledger`` (where its outer document stops in it, ``outer_stop``) and read as JSON; or its refusal: a body
+        Latet cannot decode or read is passed on unread, refused; one that is no object is refused. One past the
+        limit raises ``DecodedTooLarge``, which the forwarder answers (413)."""
         try:
             # Half of a character is read as U+FFFD, and a key given twice by its last copy: a request Latet rewrites
             # leaves written anew from what was read (``changed``), one it only checks with neither (``_TWICE``).
@@ -2174,14 +1866,7 @@ class Mediator:
             outer_stop = len(ledger.raw)
             read = wellformed.read(decoded)
         except BodyRefused as error:
-            return Prepared(
-                VERIFY,
-                protocol,
-                b"",
-                shape=shape,
-                block_reason=str(error),
-                envelope_refusal=error.safe_code,
-            )
+            return _refusal(protocol, shape, str(error), error.safe_code)
         except codec.DecodedTooLarge:  # the forwarder answers it (413): never passed through as unreadable
             raise
         except (ValueError, codec.UnsupportedEncodingError) as exc:
@@ -2191,69 +1876,51 @@ class Mediator:
         body = read.doc
         if not isinstance(body, dict):
             if shape is not None:
-                return Prepared(VERIFY, protocol, b"", shape=shape, block_reason=_NOT_MESSAGES)
+                return _refusal(protocol, shape, _NOT_MESSAGES)
             refused = _NOT_AN_OBJECT
             return Prepared(PASSTHROUGH, protocol, b"", block_reason=refused)
-        model = _model(body) or model_of(path) or (gemini.model_of(path) if protocol == "gemini" else None)
-        if shape == "bedrock-count":  # the whole request whose tokens Bedrock counts, sent in base64
-            try:
-                counted = _counted(body, ledger)
-            except BodyRefused as error:
-                return Prepared(
-                    VERIFY,
-                    protocol,
-                    b"",
-                    shape=shape,
-                    block_reason=str(error),
-                    envelope_refusal=error.safe_code,
-                )
-            if counted is None:
-                reason = "Latet cannot read this token count (not a request it knows), so it does not send it"
-                return Prepared(VERIFY, protocol, b"", shape=shape, block_reason=reason)
-            body = counted
-        if shape is not None and not isinstance(body.get("messages"), list):
-            return Prepared(VERIFY, protocol, b"", shape=shape, block_reason=_NOT_MESSAGES)
-        tools = BodyScan()
-        try:
-            scan = _scan(protocol, body)
-            _defined(protocol, body, tools)
-        except (TypeError, KeyError):
-            return Prepared(VERIFY, protocol, b"", shape=shape, block_reason="request body refused (shape)")
+        return decoded, read, outer_stop, body
+
+    def _launch_key_screen(self, request: _Request) -> bool | Prepared:
+        """How a request is prepared, decided before any shortcut can send or keep its original text: only
+        checked (True) or rewritten (False). Or its refusal: where only its envelope's open list let it through
+        and Latet would rewrite it, where Latet only checks it and its body came encoded, and where a live
+        launch key stands in it where nothing masks it (``_launch_key_found``)."""
+        upstream, headers, protocol, shape = request.upstream, request.headers, request.protocol, request.shape
+        encoding, ledger, decoded, outer_stop = request.encoding, request.ledger, request.decoded, request.outer_stop
+        body, scan, tools, body_grants = request.body, request.scan, request.tools, request.body_grants
+        envelope_open, unknown_members = request.envelope_open, request.unknown_members
         # What the exceptions of its profile could admit is screened too, whichever of them its project takes later.
         screened = body_grants.every if body_grants is not None else None
-        # Refuse before any shortcut can send or retain the original text: a live launch key where nothing masks it.
-        # A request Latet rewrites masks its texts, a key in them as a known secret (R-103), screened again as it
-        # leaves; one it only checks (Claude Code's, Bedrock's and Vertex's, a subscription's) masks none of them.
+        # Refuse before any shortcut can send or retain the original text: a live launch key where nothing masks it. A
+        # request Latet rewrites masks its texts, a key in them as a known secret, screened again as it leaves; one it
+        # only checks (Claude Code's, Bedrock's and Vertex's, a subscription's) masks none of them.
         checked_only = verify_only(protocol, shape, headers, body)
-        if envelope_open and not checked_only:  # D4 (b): what the open list alone let through, on a request rewritten
+        if envelope_open and not checked_only:  # what the open list alone let through, on a request rewritten
             return _open_refused(envelope_open, protocol, shape)
         if checked_only and codec.coded(encoding):
-            return Prepared(
-                VERIFY, protocol, b"", shape=shape, block_reason=_CODED, envelope_refusal=_CODED_CODE
-            )  # fmt: skip
+            return _refusal(protocol, shape, _CODED, _CODED_CODE)
         try:
-            protected = not (
-                ledger.declared_scan_safe(scan, masked=not checked_only)
-                and ledger.declared_scan_safe(tools)
-                and declared_body_safe(
-                    body, protocol, upstream, scan, ledger, grants=screened, unknown_members=unknown_members
-                )
-            )
-            if not protected:
-                for alternate in ledger.shadow_projections(decoded, outer_stop):
-                    protected = not _projected_request_safe(
-                        alternate, protocol, upstream, ledger, shape, screened, unknown_members=unknown_members
-                    )
-                    del alternate
-                    if protected:
-                        break
-        except BodyRefused as error:
-            return Prepared(
-                VERIFY, protocol, b"", shape=shape, block_reason=str(error),
-                envelope_refusal=error.safe_code,
+            protected = self._launch_key_found(
+                body, protocol, upstream, scan, tools, ledger, masked=not checked_only, grants=screened,
+                unknown_members=unknown_members, shadows=(decoded, outer_stop), shape=shape,
             )  # fmt: skip
+        except BodyRefused as error:
+            return _refusal(protocol, shape, str(error), error.safe_code)
         if protected:
-            return Prepared(VERIFY, protocol, b"", shape=shape, block_reason=PROTECTED_LAUNCH)
+            return _refusal(protocol, shape, PROTECTED_LAUNCH)
+        return checked_only
+
+    def _request_scope(self, request: _Request) -> _Scoped | Prepared:
+        """A request's conversation, known by its key, and its project (``_Scoped``); or its refusal. What it
+        may echo of what the provider gave is checked by a receipt kept in ``receipts``. Its project is the one
+        its launch names (refused where its launch is), and a project with Latet off refuses it. How it reads a
+        member no profile declares is read once, its project known, and told in ``modes``. What it carries
+        that Latet does not read refuses it where its project says so."""
+        upstream, method, path, query = request.upstream, request.method, request.path, request.query
+        headers, protocol, shape, body = request.headers, request.protocol, request.shape, request.body
+        scan, launch, receipts = request.scan, request.launch, request.receipts
+        unknown_members, modes = request.unknown_members, request.modes
         named = _asked_once(self.engine.conversations.named)
         session = self.engine.session(_session_key(protocol, headers, body, named))
         echo_scope = opaque_scope(upstream, method, path, protocol, query)
@@ -2275,7 +1942,7 @@ class Mediator:
                     off=reason == CLAIMED_OFF,
                 )  # fmt: skip
         scope = self.engine.scope(session)
-        if scope is not None and not scope.enabled:  # D5: 0.11 sends no request of a project where Latet is off
+        if scope is not None and not scope.enabled:  # no request of a project where Latet is off is sent
             return Prepared(VERIFY, protocol, b"", session, shape=shape, block_reason=OFF_THERE, off=True)
         # How this request reads a member no profile declares, its project known: once, for every walk of it.
         mode = self._reads_new_members(unknown_members, scope)
@@ -2285,66 +1952,21 @@ class Mediator:
         if (refused := self._refuses(scope, unread)) is not None:
             # Its category alone, and what it did not read by fixed kinds: the dashboard flags what was not sent.
             return Prepared(VERIFY, protocol, b"", shape=shape, block_reason=refused, uninspected=_unread_kinds(unread))
-        claude_code = anthropic.is_claude_code(headers, body)
-        if checked_only and (read.repeated or read.mended):
-            return Prepared(
-                VERIFY, protocol, raw, session, uninspected=unread, model=model, document=body,
-                pending=[(s, [], False) for s in scan.slots],
-                block_reason=_TWICE if read.repeated else _MENDED, shape=shape,
-            )  # fmt: skip
-        # Its tools, and the format it asks the answer in. Claude Code's plugin masks the descriptions of its tools,
-        # which a computer sends as they came; a server, which never trusts a computer, reads them with the schemas of
-        # their parameters and the examples of their input, and checks them, as it checks the rest of its requests.
-        scan.first(tools)
-        if scan.unreadable:
-            return Prepared(VERIFY, protocol, b"", shape=shape, block_reason=_unread_fields(scan.unreadable))
-        selected = request_scope.get()
-        grants = body_grants.chosen(self._excepted(upstream, selected)) if body_grants is not None else None
-        # A Gemini cache's creation (POST .../cachedContents), whose model the GenAI SDK names as models/{id}.
-        cache_create = protocol == "gemini" and method == "POST" and path.rstrip("/").endswith("/cachedContents")
-        try:
-            inspected = inspect_body(
-                body,
-                protocol,
-                upstream,
-                scan,
-                checked_only,
-                ledger,
-                echo_check.rules(body) if echo_scope else {},
-                grants=grants,
-                cache_create=cache_create,
-                unknown_members=mode,
-            )
-        except BodyRefused as error:
-            return Prepared(
-                VERIFY,
-                protocol,
-                b"",
-                shape=shape,
-                block_reason=str(error),
-                envelope_refusal=error.safe_code,
-            )
-        if any(not safe_text(text) for text in chain(inspected.checked, inspected.call_numbers)):
-            return Prepared(VERIFY, protocol, b"", shape=shape, block_reason=PROTECTED_LAUNCH)
-        # What the new rule read, joined strings included, which the screen before it reads one by one where D6's
-        # string case takes a list in the copy read: a live launch key split across them stops it here.
-        if any(not safe_text(text) for text in chain(inspected.new_members, inspected.new_member_fields)):
-            return Prepared(VERIFY, protocol, b"", shape=shape, block_reason=PROTECTED_LAUNCH)
+        return _Scoped(named, session, echo_scope, echo_check, stream, scope, mode, unread)
+
+    def _request_images(
+        self, request: _Request, scoped: _Scoped, checked_only: bool
+    ) -> tuple[list[ImageWork], tuple[str, ...], list[str]] | Prepared:
+        """A request's images, read where Latet reads them here (``_screened_images``), the texts their
+        metadata held on a request Latet only checks (``body_metadata``), and what the request carries that
+        Latet did not read; or its refusal: images Latet does not read here (``_ocr_refused``), metadata it
+        cannot account or read, a live launch key in their texts, or what it did not read where its project
+        refuses that (on a request Latet only checks, an image it reads here and could not read too)."""
+        raw, protocol, shape, ledger, body = request.raw, request.protocol, request.shape, request.ledger, request.body
+        model, scan = request.model, request.scan
+        session, scope = scoped.session, scoped.scope
         body_metadata: tuple[str, ...] = ()
-        if scan.uninspected:
-            return Prepared(
-                VERIFY,
-                protocol,
-                raw,
-                session,
-                document=body,
-                pending=[(s, [], False) for s in scan.slots],
-                block_reason="Latet cannot read this document, audio or remote media, so it does not send it",
-            )
-        reads = scope.ocr if scope is not None else self.ocr
-        if scan.images and (not reads or self.vision is None or not self.vision.available):
-            if reads and self.vision is not None:  # the text recognition down, not images the settings leave unread
-                self.vision.refused_unavailable()
+        if self._ocr_refused(scan, scope):
             return Prepared(
                 VERIFY,
                 protocol,
@@ -2382,10 +2004,9 @@ class Mediator:
                     pending=[(s, [], False) for s in scan.slots],
                     block_reason=str(error),
                 )
-        works = self._read_images(scan, scope, modify=not checked_only)
-        if any(not safe_text(text) for text in chain(body_metadata, (work.text for work in works))):
-            return Prepared(VERIFY, protocol, b"", shape=shape, block_reason=PROTECTED_LAUNCH)
-        unread = scan.uninspected + ["image"] * len(self._unread(scan, works))
+        works, unread = self._screened_images(scan, scope, modify=not checked_only, metadata=body_metadata)
+        if unread is None:
+            return _refusal(protocol, shape, PROTECTED_LAUNCH)
         refused = self._refuses_unmasked(scope, unread)
         if refused is None and checked_only:
             refused = self._not_read_here(scan, works, scope)
@@ -2394,85 +2015,124 @@ class Mediator:
                 VERIFY, protocol, raw, session, uninspected=unread, model=model, document=body,
                 pending=[(s, [], False) for s in scan.slots], block_reason=refused, images=works, shape=shape,
             )  # fmt: skip
-        if checked_only:
-            body_checked = tuple(inspected.checked) + body_metadata
-            review = anthropic.is_auto_mode_review(body)
-            policy = self.review if review else None
-            # Its own verifier scope: the plugin's final check (same session) must not mark blocks sent.
-            # Reviews have one per policy: a detail blocked again after being let through blocks again.
-            sent_scope = f"gw|{session.key}"
+        return works, body_metadata, unread
+
+    def _prepare_checked_only(
+        self,
+        request: _Request,
+        scoped: _Scoped,
+        inspected: BodyInspection,
+        grants: Any,
+        cache_create: bool,
+        claude_code: bool,
+        works: list[ImageWork],
+        body_metadata: tuple[str, ...],
+        unread: list[str],
+    ) -> Prepared:
+        """A request Latet only checks (``_prepare``): its texts verified as they leave (``Verifier.verify``),
+        nothing of it masked, values in clear that would leave refusing it; read as it was inspected
+        (``inspected``), with its images (``works``) and what their metadata held."""
+        upstream, raw, protocol, shape = request.upstream, request.raw, request.protocol, request.shape
+        ledger, body, model, scan = request.ledger, request.body, request.model, request.scan
+        envelope_parts = request.envelope_parts
+        session, echo_check, stream, scope = scoped.session, scoped.echo_check, scoped.stream, scoped.scope
+        mode = scoped.mode
+        body_checked = tuple(inspected.checked) + body_metadata
+        review = anthropic.is_auto_mode_review(body)
+        policy = self.review if review else None
+        # Its own verifier scope: the plugin's final check (same session) must not mark blocks sent.
+        # Reviews have one per policy: a detail blocked again after being let through blocks again.
+        sent_scope = f"gw|{session.key}"
+        if policy is not None:
+            sent_scope = f"review|{','.join(sorted(policy.allowed))}|{session.key}"
+        slots = [(s.get(), s.kind, s.from_model) for s in scan.slots]
+        # A card's or a phone's fake of the vault written as its digits alone leaves, wherever the request holds it,
+        # as the plugin's final check lets it (``fakes_in``): the last step writes one in a tool's result where the
+        # plugin's calls put numbers back, and the model copies it in its next call.
+        fakes = fakes_in(self.engine.vault, chain((text for text, _, _ in slots), body_checked))
+        # What the model wrote, exactly so, leaves: known only of Claude Code's conversations (``read_written``, and
+        # the plugin's tool calls). Another client's assistant turns are its own texts.
+        written = partial(self.verifier.written_source, session.key) if claude_code else None
+        # A clean text check cannot publish sent-history authority for a refused body.
+        # Keep the same check/budget path, including its blocking and source evidence.
+        waits = waiting(mode, (*envelope_parts, *inspected.new_parts))
+        try:
+            result = self.verifier.verify(
+                slots,
+                sent_scope,
+                policy,
+                scope,
+                written=written,
+                fakes_written=fakes,
+                checked_only=body_checked,
+                # What the new rule read, as masking reads a person's text, recorded as sent with the slots' texts;
+                # the name model's reading of it within the time masking gives a document's.
+                new_members=inspected.new_members,
+                new_member_fields=inspected.new_member_fields,
+                deadline=time.monotonic() + DOCUMENT_READ_SECONDS,
+                # Recorded as sent only where it may leave: never one that waits, which is not sent here. One its
+                # parts' approvals let through has its slots' texts kept as sent once it leaves (``left``), its new
+                # members' never: what they hold is read by every detector at each request an approval admits.
+                record=inspected.problem is None and not waits,
+                upstream=provider_name(upstream),
+            )
+        except NewMembersUnread:  # fails closed, as before the rule
+            error = inspected.refuse_new_members()
+            return _refusal(protocol, shape, str(error), error.safe_code)
+        prepared = Prepared(
+            VERIFY, protocol, raw, session, result.leaks, unread, stream=stream, model=model,
+            document=body, pending=[(s, [], False) for s in scan.slots], review=review,
+            withheld=result.withheld, images=works, claude_code=claude_code, body_checked=body_checked,
+            unknown_members=mode, body_new_members=tuple(inspected.new_members),
+            body_new_member_fields=tuple(inspected.new_member_fields),
+            body_new_member_refusal=inspected.new_member_refusal,
+            body_semantic=tuple(inspected.semantic), body_metadata=body_metadata,
+            body_rules=tuple(sorted(inspected.rules | result.rules | ({M3} if works else set()))),
+            body_input=raw, body_ledger=ledger, body_upstream=upstream, body_scan=scan, body_grants=grants,
+            body_cache_create=cache_create, opaque_check=echo_check,
+            body_verified=not result.blocking, body_verified_payload=raw,
+            body_authority=tuple(sorted(result.authority)),
+            body_epoch=self._content_epoch, body_verified_token=self._content_epoch.token,
+            body_structure=freeze_body(body), envelope_parts=tuple(envelope_parts),
+            record_scope=sent_scope if inspected.problem is None and waits else None,
+        )  # fmt: skip
+        prepared.carry(inspected.new_parts, inspected.part_examples)
+        if result.blocking:
+            what = ", ".join(sorted({leak.preview for leak in result.blocking}))
+            prepared.block_reason = f"sensitive values would leave in clear: {what}"
             if policy is not None:
-                sent_scope = f"review|{','.join(sorted(policy.allowed))}|{session.key}"
-            slots = [(s.get(), s.kind, s.from_model) for s in scan.slots]
-            # A card's or a phone's fake of the vault written as its digits alone leaves, wherever the request holds it,
-            # as the plugin's final check lets it (``fakes_in``): the last step writes one in a tool's result where the
-            # plugin's calls put numbers back, and the model copies it in its next call (Task 15's review, I2).
-            fakes = fakes_in(self.engine.vault, chain((text for text, _, _ in slots), body_checked))
-            # What the model wrote, exactly so, leaves: known only of Claude Code's conversations (``read_written``, and
-            # the plugin's tool calls). Another client's assistant turns are its own texts.
-            written = partial(self.verifier.written_source, session.key) if claude_code else None
-            # A clean text check cannot publish sent-history authority for a refused body.
-            # Keep the same check/budget path, including its blocking and source evidence.
-            waits = waiting(mode, (*envelope_parts, *inspected.new_parts))
-            try:
-                result = self.verifier.verify(
-                    slots,
-                    sent_scope,
-                    policy,
-                    scope,
-                    written=written,
-                    fakes_written=fakes,
-                    checked_only=body_checked,
-                    # What the new rule read, as masking reads a person's text, recorded as sent with the slots' texts;
-                    # the name model's reading of it within the time masking gives a document's.
-                    new_members=inspected.new_members,
-                    new_member_fields=inspected.new_member_fields,
-                    deadline=time.monotonic() + DOCUMENT_READ_SECONDS,
-                    # Recorded as sent only where it may leave: never one that waits, which is not sent here. One its
-                    # parts' approvals let through has its slots' texts kept as sent once it leaves (``left``), its new
-                    # members' never: what they hold is read by every detector at each request an approval admits.
-                    record=inspected.problem is None and not waits,
-                    upstream=provider_name(upstream),
+                prepared.block_reason = block_reason(policy, [(x.detail, x.preview) for x in result.blocking])
+            elif claude_code:  # its MCP servers and plugins give tools whose input the plugin cannot mask
+                prepared.block_reason += _tool_input_hint(result.blocking, scan.slots, body_checked, result.texts)
+            elif shape is not None:
+                prepared.block_reason += (
+                    "; Bedrock and Vertex calls are checked, never rewritten: make them from Claude Code with "
+                    "Latet's plugin"
                 )
-            except NewMembersUnread:  # fails closed, as before the rule
-                error = inspected.refuse_new_members()
-                return Prepared(
-                    VERIFY, protocol, b"", shape=shape, block_reason=str(error), envelope_refusal=error.safe_code
-                )
-            prepared = Prepared(
-                VERIFY, protocol, raw, session, result.leaks, unread, stream=stream, model=model,
-                document=body, pending=[(s, [], False) for s in scan.slots], review=review,
-                withheld=result.withheld, images=works, claude_code=claude_code, body_checked=body_checked,
-                unknown_members=mode, body_new_members=tuple(inspected.new_members),
-                body_new_member_fields=tuple(inspected.new_member_fields),
-                body_new_member_refusal=inspected.new_member_refusal,
-                body_semantic=tuple(inspected.semantic), body_metadata=body_metadata,
-                body_rules=tuple(sorted(inspected.rules | result.rules | ({M3} if works else set()))),
-                body_input=raw, body_ledger=ledger, body_upstream=upstream, body_scan=scan, body_grants=grants,
-                body_cache_create=cache_create, opaque_check=echo_check,
-                body_verified=not result.blocking, body_verified_payload=raw,
-                body_authority=tuple(sorted(result.authority)),
-                body_epoch=self._content_epoch, body_verified_token=self._content_epoch.token,
-                body_structure=freeze_body(body), envelope_parts=tuple(envelope_parts),
-                record_scope=sent_scope if inspected.problem is None and waits else None,
-            )  # fmt: skip
-            prepared.carry(inspected.new_parts, inspected.part_examples)
-            if result.blocking:
-                what = ", ".join(sorted({leak.preview for leak in result.blocking}))
-                prepared.block_reason = f"sensitive values would leave in clear: {what}"
-                if policy is not None:
-                    prepared.block_reason = block_reason(policy, [(x.detail, x.preview) for x in result.blocking])
-                elif claude_code:  # its MCP servers and plugins give tools whose input the plugin cannot mask
-                    prepared.block_reason += _tool_input_hint(result.blocking, scan.slots, body_checked, result.texts)
-                elif shape is not None:
-                    prepared.block_reason += (
-                        "; Bedrock and Vertex calls are checked, never rewritten: make them from Claude Code with "
-                        "Latet's plugin"
-                    )
-            if inspected.problem is not None and prepared.block_reason is None:
-                prepared.block_reason = inspected.problem
-            prepared.shape = shape
-            return self._mark_outbound(prepared)
+        if inspected.problem is not None and prepared.block_reason is None:
+            prepared.block_reason = inspected.problem
+        prepared.shape = shape
+        return self._mark_outbound(prepared)
+
+    def _prepare_rewritten(
+        self,
+        request: _Request,
+        scoped: _Scoped,
+        inspected: BodyInspection,
+        grants: Any,
+        cache_create: bool,
+        works: list[ImageWork],
+        body_metadata: tuple[str, ...],
+        unread: list[str],
+    ) -> Prepared:
+        """A request Latet rewrites (``_prepare``): its texts masked (``_mask_slots``), its conversation's
+        vault holding for its answer from then on, checked before it leaves (``_check``) and its texts given to
+        the reviewers; written anew where anything of it changed."""
+        upstream, raw, protocol, encoding = request.upstream, request.raw, request.protocol, request.encoding
+        ledger, read, body, model, scan = request.ledger, request.read, request.body, request.model, request.scan
+        envelope_parts = request.envelope_parts
+        named, session, echo_check, stream = scoped.named, scoped.session, scoped.echo_check, scoped.stream
+        mode = scoped.mode
         removed = _remove_declared(inspected)
         report = MaskReport()
         lease = None
@@ -2490,7 +2150,7 @@ class Mediator:
             # its conversation's vault holds for its answer, whatever stops it from here
             withheld = sum(done.withheld and done.fresh for done in done_slots)
             pending = [(slot, done.replacements, done.exact) for slot, done in zip(scan.slots, done_slots, strict=True)]
-            # A coded body leaves encoded again from what was read, never as the container it came in (G2 review I-1).
+            # A coded body leaves encoded again from what was read, never as the container it came in.
             changed = (
                 masked > 0 or read.mended or read.repeated or bool(works) or bool(removed) or codec.coded(encoding)
             )
@@ -2525,6 +2185,45 @@ class Mediator:
                 lease.release()
             raise
 
+    @staticmethod
+    def _launch_key_found(
+        body: dict[str, Any],
+        protocol: str,
+        upstream: Upstream,
+        scan: BodyScan,
+        tools: BodyScan,
+        ledger: Ledger,
+        *,
+        masked: bool,
+        grants: BodyGrants | None = None,
+        unknown_members: UnknownMembers,
+        shadows: tuple[bytes, int] | None = None,
+        shape: str | None = None,
+    ) -> bool:
+        """Whether a live launch key stands in a request's body where nothing masks it, which refuses the
+        request: in its texts, unless Latet masks them (``masked``: a key in them as a known secret, screened
+        again as it leaves), in its tools, and in what its declaration, the exceptions its profile could admit
+        (``grants``) and the new rule (``unknown_members``) read of it; with ``shadows`` (its body as decoded,
+        and where its outer document stops), in each copy of a key given twice that no walk reads too. Raises
+        ``BodyRefused`` where its body cannot be screened."""
+        protected = not (
+            ledger.declared_scan_safe(scan, masked=masked)
+            and ledger.declared_scan_safe(tools)
+            and declared_body_safe(
+                body, protocol, upstream, scan, ledger, grants=grants, unknown_members=unknown_members
+            )
+        )
+        if not protected and shadows is not None:
+            decoded, outer_stop = shadows
+            for alternate in ledger.shadow_projections(decoded, outer_stop):
+                protected = not _projected_request_safe(
+                    alternate, protocol, upstream, ledger, shape, grants, unknown_members=unknown_members
+                )
+                del alternate
+                if protected:
+                    break
+        return protected
+
     def _serialize_body(self, document: Any, encoding: str | None = None, *, frame: bool = False) -> bytes:
         limit = min(self.body_limit, sse.MAX_DECODED) if frame else self.body_limit
         # Its size before the encoder makes it: an upper bound first, counted character by character only past it.
@@ -2558,7 +2257,7 @@ class Mediator:
         if ledger is not None and scan is not None and prepared.body_upstream is not None:
             # What leaves: its slots, as masked, screened here; every other text the declaration reads is screened as
             # the inspection below reads it (``body_checked``), or refused by it (a fixed word, a member it does not
-            # read). The declaration's own walk, which read them all once more, is made before masking alone (R-103):
+            # read). The declaration's own walk, which read them all once more, is made before masking alone:
             # tests/unit/test_request_coverage_speed.py holds the two to the same refusals.
             try:
                 if not ledger.declared_scan_safe(scan):
@@ -2607,7 +2306,7 @@ class Mediator:
                     + prepared.body_semantic
                     + prepared.body_metadata
                 )
-                if any(not safe_text(text) for text in prepared.body_checked):
+                if not self._body_checked_safe(prepared):
                     prepared.discard_unadmitted_content(PROTECTED_LAUNCH)
                     return
                 # What the new rule read as it leaves (a member's name a reviewer wrote after masking among them).
@@ -2695,6 +2394,13 @@ class Mediator:
             what = ", ".join(sorted({leak.preview for leak in result.blocking}))
             prepared.block_reason = f"sensitive values would leave in clear: {what}"
 
+    @staticmethod
+    def _body_checked_safe(prepared: Prepared) -> bool:
+        """Whether no live launch key stands in what the final check read of a request's body as it leaves
+        (``body_checked``): its texts, the numbers of its calls, its semantic texts and its images' metadata. One
+        there refuses the request (``_check``)."""
+        return not any(not safe_text(text) for text in prepared.body_checked)
+
     def left(self, prepared: Prepared) -> None:
         """A request (or a WebSocket turn) this gateway rewrote has reached its provider: what each of its texts was as
         it left is recorded in its conversation (``record_left``), so that sent again there it may leave as it left
@@ -2780,13 +2486,13 @@ class Mediator:
     def _read_next_text(self, text: Ahead) -> None:
         """``text`` read by the last step of masking as the next request that sends it again reads it
         (``_step_kept``, the same arguments), so that this request finds the reading made under the same key: the
-        conversation judged resumed as a request with a history would judge it now (``Engine.resuming``), what it reads
-        of the vault held while it reads (``Vault.holding``). As that request does first (``_leaves_as_it_left``), the
-        values the text holds are brought into memory (``Vault.weigh``), which the step's reading asks
+        conversation judged resumed as a request with a history would judge it now (``LastStep.resuming``), what it
+        reads of the vault held while it reads (``Vault.holding``). As that request does first (``_leaves_as_it_left``),
+        the values the text holds are brought into memory (``Vault.weigh``), which the step's reading asks
         (``Vault.a_value_over_a_reading``) and its key does not name; and a text that names an entry forgotten since
         (``Vault.forgot_any``), which that request masks anew, is not read. Both are nothing on the vaults read ahead,
         which hold every value in memory (``Mediator.left``): kept so that a reading ahead asks what its request asks.
-        A reading that would change the conversation stops before it does (``Engine.reading_ahead``): nothing of it is
+        A reading that would change the conversation stops before it does (``LastStep.reading_ahead``): nothing of it is
         kept, and the request reads the text itself. A failure is said in the log by its type alone, and the request
         reads it too."""
         session = text.session
@@ -2795,7 +2501,7 @@ class Mediator:
         engine = self.engine
         vault = engine.vault
         try:
-            with vault.holding(), engine.resuming(session, True), engine.reading_ahead():
+            with vault.holding(), engine.last_step.resuming(session, True), engine.last_step.reading_ahead():
                 vault.weigh([text.left.text])  # first, as its request does (``_leaves_as_it_left``)
                 named = [r.entity_id for r in text.left.replacements if r.entity_id]
                 if named and vault.forgot_any(named):
@@ -2962,7 +2668,7 @@ class Mediator:
         legacy_eligible: bool = False,
     ) -> tuple[str | None, bool]:
         """The one launch decision of a request, on both machines (Revision 9): the authority construction injected
-        (``RequestLaunch.decide``) says whether its launch is verified, bound by the plugin, a claim, refused or
+        (``RequestLaunch.decide``) says whether its launch is verified, bound by the plugin, a claim, ended, refused or
         unavailable; a verified or bound project gives its rules and its one freshness check (awaited where the request
         is sent), a claim only tightens (D7) and a claimed project that is off is refused (D5).
 
@@ -2977,6 +2683,8 @@ class Mediator:
         chosen = launch.decide(session, claimed, legacy_eligible=legacy_eligible, projects=scopes)
         if chosen.status == "unavailable":
             return "request launch authority unavailable", True
+        if chosen.status == "ended":
+            return LAUNCH_ENDED, False
         if chosen.status == "refused":
             return refused, False
         request.launch = chosen.category  # recorded whatever follows: a claimed project that is off is refused below
@@ -3052,15 +2760,16 @@ class Mediator:
         history = any(s.from_model and t for s, t in zip(slots, texts, strict=True))  # a model's turn: a history
         # The values the request's texts hold, in memory at once, in one call to the store where the vault keeps most of
         # its values there (an API key's: ``Vault.prefetch``), and held until the request is masked; its conversation
-        # judged resumed after a restart or not before any of its texts is masked (``Engine.resuming``).
+        # judged resumed after a restart or not before any of its texts is masked (``LastStep.resuming``).
         # And the known lines of its texts the last step reads them in (a person's, a system prompt, a model's: its
-        # keys too), asked of the conversations at once where the step reads them (``Engine.reading_lines``).
-        reads = self.engine.reads_lines
+        # keys too), asked of the conversations at once where the step reads them (``LastStep.reading_lines``).
+        reads = self.engine.last_step.reads_lines
         lined = [
             t for s, t in zip(slots, texts, strict=True) if s.mode != "json" and reads(s.kind, from_model=s.from_model)
         ]
         lined += [key for obj, kind, from_model in named if reads(kind, from_model=from_model) for key in obj]
-        with vault.holding(), self.engine.resuming(session, history), self.engine.reading_lines(lined):
+        last_step = self.engine.last_step
+        with vault.holding(), last_step.resuming(session, history), last_step.reading_lines(lined):
             vault.prefetch([*texts, *(key for obj, _, _ in named for key in obj)])
             call = self.call(numbers_back=numbers_back, upstream=upstream)
             # The amounts its person's texts type (the last step of masking), each told to the texts after it and to the
@@ -3137,7 +2846,7 @@ class Mediator:
         token; `4500` an integer) with its field, read at once by the ids typed before it (``typed``, by
         ``NumberRef.at``); a number hidden is written in its place as the number the step wrote (as a string where that
         is none), and added to ``blocks`` with what was hidden in it, for the request's record. How many it hid."""
-        if not numbers or not self.engine.step_reads(session):
+        if not numbers or not self.engine.last_step.step_reads(session):
             return 0
         groups: dict[frozenset[str], list[tuple[NumberRef, tuple[str, str | None, bool]]]] = {}
         for ref in numbers:
@@ -3281,9 +2990,10 @@ class Mediator:
         if given is not None and not from_model:
             # A client's text leaves as it left where the last step writes nothing in it, or where it left so (P2):
             # asked again once a line of it is known since (records by line).
-            known = self.engine.known_lines(
-                value, session, kind, from_model=False, numbers=self.engine.hides_numbers(session, numbers_back)
-            )
+            known = self.engine.last_step.known_lines(
+                value, session, kind, from_model=False,
+                numbers=self.engine.last_step.hides_numbers(session, numbers_back),
+            )  # fmt: skip
 
             def writes_in(left: Left) -> bool:
                 return (
@@ -3408,8 +3118,8 @@ class Mediator:
         ``written``: whether the last step of masking writes a marked value's fake in it (a client's text, P2): then it
         leaves as it left only where the final check saw it leave so to that provider, the first message sent again as
         it was, the provider's cache holding; else it is masked anew. Checked again once the marks moved too, or its
-        known lines (``known``: ``Engine.known_lines``, a line recorded since), or for the other word of its request on
-        numbers (``numbers_back``: whether its calls put numbers back, ``Call.numbers_back``), which decides what the
+        known lines (``known``: ``LastStep.known_lines``, a line recorded since), or for the other word of its request
+        on numbers (``numbers_back``: whether its calls put numbers back, ``Call.numbers_back``), which decides what the
         step hides of the numbers a client writes (design section 4's (*) rule), or once its history is said unread
         (``Session.history_unread``: a tool's result then read for the vault's amounts).
 
@@ -3427,7 +3137,7 @@ class Mediator:
         # value shown to the conversation), the other word (what the step hides of a client's numbers, the (*) rule) or
         # a history said unread since (a tool's result then read for the vault's amounts) reads it again.
         step_read = (
-            f"{vault.marks_count}:{int(self.engine.step_open(session))}:{int(numbers_back)}"
+            f"{vault.marks_count}:{int(self.engine.last_step.step_open(session))}:{int(numbers_back)}"
             f":{int(session.history_unread)}"
         )
         marks = (step_read if written is not None else "").encode()
@@ -3472,24 +3182,24 @@ class Mediator:
         numbers_back: bool,
         original: str = "",
     ) -> SlotResult:
-        """``result`` through the last step of masking (``Engine.given_back``), what it read of the same text before
+        """``result`` through the last step of masking (``LastStep.given_back``), what it read of the same text before
         kept (``_stepped``): read with the same marks' count, the text is written as it was, read no more; once the
         count moved, read again whole, each place it wrote in before keeping its entry (design section 4, "Kept").
         Kept by the conversation (and, where it reads a conversation's integers or the rest, by its entries marked:
-        ``Engine.step_conversation``), where the text sits, whether the step's gate is open, whether the request's calls
-        put numbers back (``numbers_back``: what the step hides of a client's numbers, design section 4's (*) rule),
-        whether the conversation's history is unread (``Session.history_unread``: a tool's result then read for the
-        vault's amounts), the ids typed before it, the rules, the known lines of ``original`` (the text as its client
-        sent it: ``Engine.known_lines``), the places of Latet's own replacements and the text: whatever changes what
-        the step reads keys it. A text it wrote nothing in, read again once its conversation was shown other marked
+        ``LastStep.step_conversation``), where the text sits, whether the step's gate is open, whether the request's
+        calls put numbers back (``numbers_back``: what the step hides of a client's numbers, design section 4's (*)
+        rule), whether the conversation's history is unread (``Session.history_unread``: a tool's result then read for
+        the vault's amounts), the ids typed before it, the rules, the known lines of ``original`` (the text as its
+        client sent it: ``LastStep.known_lines``), the places of Latet's own replacements and the text: whatever changes
+        what the step reads keys it. A text it wrote nothing in, read again once its conversation was shown other marked
         entries (a request's texts masked again: ``settle``), stands unread where none of them is found in it
         (``_stands``), as reading it whole would leave it."""
         vault = self.engine.vault
         if not result.text or not session.kept or not vault.marks_on or len(vault.marks) == 0:
             return result
-        gated = self.engine.step_open(session)
+        gated = self.engine.last_step.step_open(session)
         scope = self.engine.scope(session)
-        both = not from_model and self.engine.hides_numbers(session, numbers_back)
+        both = not from_model and self.engine.last_step.hides_numbers(session, numbers_back)
         unread = session.history_unread
         of_vault, of_conversation = step.kinds_read(
             kind, from_model=from_model, number=number, gated=gated, digits=True, recalled=result.recalled, both=both,
@@ -3497,13 +3207,13 @@ class Mediator:
         )  # fmt: skip
         if not _may_be_read(of_vault | of_conversation, result.text):
             return result  # nothing the step reads can be in it: neither keyed nor read (``_may_be_read``)
-        resumed = self.engine.step_resumed(session)
+        resumed = self.engine.last_step.step_resumed(session)
         known = (
-            self.engine.known_lines(original, session, kind, from_model=from_model, numbers=both)
+            self.engine.last_step.known_lines(original, session, kind, from_model=from_model, numbers=both)
             if original and not number and not result.recalled
             else ()
         )
-        counted = self.engine.step_counted(session) if of_conversation else None
+        counted = self.engine.last_step.step_counted(session) if of_conversation else None
         where = _framed(
             session.key, kind.value,
             f"{int(from_model)}{int(number)}{int(gated)}{int(result.recalled)}{int(resumed)}{int(numbers_back)}"
@@ -3521,8 +3231,8 @@ class Mediator:
             self._stepped.put(key, (count, ()))  # as the reading whole would keep it
             return result
         told = StepRead() if unnamed is not None else None
-        done = self.engine.given_back(
-            result, kind, session, from_model=from_model, tool=tool, path=path, field=field, number=number,
+        done = self.engine.last_step.given_back(
+            result, kind, session, from_model=from_model, field=field, number=number,
             typed=typed, numbers_back=numbers_back, chosen=kept[1] if kept is not None else None,
             read=kept is None or kept[0] != count, known=known, told=told,
         )  # fmt: skip
@@ -3534,26 +3244,24 @@ class Mediator:
         self,
         unnamed: bytes | None,
         count: int,
-        counted: pipeline._Counted | None,
+        counted: Counted | None,
         session: Session,
         texts: Sequence[str],
     ) -> bool:
         """Whether ``texts``, read by the step under ``unnamed`` (``_named``: its key but the conversation's name) at
         the marks' count of now (``count``) while the conversation held other marked entries, and written in nowhere
         then (``_read_before``), stand unread with the entries it holds now (``counted``): none of those it was shown
-        since is found in them (``Engine.found_since``), which reads whole for another conversation (its key) or epoch
+        since is found in them (``LastStep.found_since``), which reads whole for another conversation (its key) or epoch
         of its ids. Never where the name is the same (a reading kept by it and forgotten since is read whole, as
-        0.19.0 read it), nor where ``pipeline.READ_WHOLE``."""
+        0.19.0 read it)."""
         if unnamed is None or counted is None:
             return False
         before = self._read_before.get(unnamed)
         if before is None or before.count != count or before.since.name == counted.name:
             return False
-        return not self.engine.found_since(session, texts, before)
+        return not self.engine.last_step.found_since(session, texts, before)
 
-    def _read_kept(
-        self, unnamed: bytes | None, count: int, counted: pipeline._Counted | None, told: StepRead | None
-    ) -> None:
+    def _read_kept(self, unnamed: bytes | None, count: int, counted: Counted | None, told: StepRead | None) -> None:
         """Keep under ``unnamed`` (``_named``) a reading of the step that read the marks and had no place to write in
         (``told``), with the marks' count it was keyed by and the conversation's count (``counted``): what
         ``ReadBefore.of`` keeps of it. Else forget what was kept there: what a later reading of the same text may stand
@@ -3594,27 +3302,18 @@ class Mediator:
         The parts before the text's own (the conversation, where the text sits, the rules and its project's, the ids
         typed before it, the conversation's marked entries) are fed to the keyed hash once for each conversation and way
         its texts sit while none of what they were made at moves (``_kept_part``), and the text's after them: the bytes
-        hashed are those of 0.19.0's framing of them all. Where ``pipeline.READ_WHOLE`` (for tests alone), every part
-        is made for each text, as 0.19.0 made them."""
+        hashed are those of 0.19.0's framing of them all."""
         vault = self.engine.vault
         scope = self.engine.scope(session)
         flags = (
-            f"{int(from_model)}{int(gated)}{int(self.engine.step_resumed(session))}{int(numbers_back)}"
+            f"{int(from_model)}{int(gated)}{int(self.engine.last_step.step_resumed(session))}{int(numbers_back)}"
             f"{int(session.history_unread)}{int(numbers)}{int(calls)}{int(left.exact)}"
         )
-        named = from_model or both  # the conversation's marked entries are named in it (``Engine.step_conversation``)
-        if pipeline.READ_WHOLE:
-            where = _framed(
-                session.key, kind.value, flags, path or "", tool or "",
-                f"{self.engine.rules_version}|{scope.key if scope else ''}", ",".join(sorted(typed)),
-                str(self.engine.step_conversation(session) if named else -1), left.text,
-            )  # fmt: skip
-            key = hmac.new(vault.cache_key, b"K\x00" + where.encode("utf-8", "surrogatepass"), hashlib.sha256).digest()
-        else:
-            hashed = self._kept_part(session, kind, flags, path or "", tool or "", scope, typed, named)
-            hashed.update(f"{len(left.text)}:".encode())  # the text's own part, framed as ``_framed`` frames it
-            hashed.update(left.text.encode("utf-8", "surrogatepass"))
-            key = hashed.digest()
+        named = from_model or both  # the conversation's marked entries are named in it (``LastStep.step_conversation``)
+        hashed = self._kept_part(session, kind, flags, path or "", tool or "", scope, typed, named)
+        hashed.update(f"{len(left.text)}:".encode())  # the text's own part, framed as ``_framed`` frames it
+        hashed.update(left.text.encode("utf-8", "surrogatepass"))
+        key = hashed.digest()
         count = vault.marks_count  # first: a mark made while it is read has it read again
         kept = self._stepped.get(key)
         return key, count, kept is not None and kept[0] == count
@@ -3638,9 +3337,9 @@ class Mediator:
         key is 0.19.0's (0.19.1's Task 4, the survey's K1). Each value it is made of is part of where it is kept (the
         conversation, the text's kind, its flags with the step's gate, its path and tool, whether the conversation's
         marked entries are named) or follows from what it was made at: those entries are named by its log as long as it
-        was in its epoch, with the marks of their count (``Engine.step_conversation``). The vault's version and whether
-        a strict value was shown are checked too, fail closed. On a Latet server, the marks another instance added are
-        this one's once its vault reads them, which moves their count here (``StoredVault.refresh``)."""
+        was in its epoch, with the marks of their count (``LastStep.step_conversation``). The vault's version and
+        whether a strict value was shown are checked too, fail closed. On a Latet server, the marks another instance
+        added are this one's once its vault reads them, which moves their count here (``StoredVault.refresh``)."""
         where = (session.key, kind, flags, path, tool, named)
         at = self._kept_at(session, scope)
         kept = self._kept_parts.get(where)
@@ -3648,7 +3347,7 @@ class Mediator:
             return kept.hashed.copy()
         head = _framed(
             session.key, kind.value, flags, path, tool, f"{at[3]}|{at[4]}", ",".join(sorted(typed)),
-            str(self.engine.step_conversation(session) if named else -1),
+            str(self.engine.last_step.step_conversation(session) if named else -1),
         )  # fmt: skip
         hashed = hmac.new(self.engine.vault.cache_key, b"K\x00" + head.encode("utf-8", "surrogatepass"), hashlib.sha256)
         if self._kept_at(session, scope) == at:  # nothing it is made at moved while it was made: kept
@@ -3693,11 +3392,11 @@ class Mediator:
         # Its own fakes are the conversation's, which the step never reads: shown first (once it is known that none of
         # their entries was forgotten since, ``_leaves_as_it_left``, which asks this after it).
         self.engine.show(session, (r.entity_id for r in left.replacements if r.entity_id))
-        # What the step hides of a client's numbers (the (*) rule, ``Engine.hides_numbers``), asked once. A tool's
+        # What the step hides of a client's numbers (the (*) rule, ``LastStep.hides_numbers``), asked once. A tool's
         # result whose numbers the one test of both sides reads: a JSON document of it is read value by value, its
         # numbers too, each written in its place as a number (read as one text, a number of it would take a fake laid
         # out as a text's, `9,974.76`, which no JSON holds).
-        hides = not from_model and self.engine.hides_numbers(session, numbers_back)
+        hides = not from_model and self.engine.last_step.hides_numbers(session, numbers_back)
         both = kind == SlotKind.TOOL_RESULT and hides
         gated: bool | None = None  # the step's gate, asked once: nothing below moves it
         numbers: bool | None = None  # whether its rules read a JSON document's numbers
@@ -3712,7 +3411,7 @@ class Mediator:
             # A long text whose way of reading its parse decides: asked first whether it was read value by value with
             # these marks, nothing written (its key names the way: ``left.exact``, ``calls``, what decides ``both``, and
             # the text, of which the parse's answer is a function), so that it is not parsed again.
-            gated = self.engine.step_open(session)
+            gated = self.engine.last_step.step_open(session)
             numbers = self.engine.json_numbers(session, kind, tool, path)
             key, count, read = self._kept_key(left, kind, session, from_model, path, tool, typed, numbers_back, calls,
                                               gated=gated, numbers=numbers, both=both)  # fmt: skip
@@ -3725,10 +3424,10 @@ class Mediator:
                 path=path, field=None, number=False, typed=typed, numbers_back=numbers_back, original=original,
             )  # fmt: skip
             return None if done.text == left.text else Left(done.text, tuple(done.replacements), True)
-        if not self.engine.step_reads(session):
+        if not self.engine.last_step.step_reads(session):
             return None  # the step reads nothing of it (``_step_values``): not even parsed
         if gated is None:
-            gated = self.engine.step_open(session)
+            gated = self.engine.last_step.step_open(session)
         read_for = _kept_kinds(kind, from_model, gated, hides, session.history_unread)
         if not _may_be_read(read_for, left.text, vault.marks, document=True):
             if keyed is not None:
@@ -3820,22 +3519,21 @@ class Mediator:
         numbers_back: bool,
     ) -> dict[tuple[str, str | None, bool], SlotResult]:
         """The last step of masking on the values and keys of a JSON document, each as masked (``values``: by its text,
-        its field and whether it is a number's place), read at once (``Engine.given_back_many``: one reading of the
+        its field and whether it is a number's place), read at once (``LastStep.given_back_many``: one reading of the
         marks, which costs what the document holds, not the count of its values), what it read kept by the document
         (``_stepped_values``) as ``_step`` keeps a text's, by the request's word on numbers too (``numbers_back``), and
         whether the conversation's history is unread (``Session.history_unread``).
         Which values it reads is decided once for each bucket of them (whether a number's place, whether a record gave
-        its bytes back), in the pass that frames their parts of the key (``_values_read``); where
-        ``pipeline.READ_WHOLE`` (for tests alone), value by value as 0.19.0 did (``_values_read_whole``). A document
-        it wrote nothing in stands unread as ``_step``'s text does once the conversation was shown more (``_stands``).
-        Those it writes in, as they are now; none where it writes in none."""
+        its bytes back), in the pass that frames their parts of the key (``_values_read``). A document it wrote nothing
+        in stands unread as ``_step``'s text does once the conversation was shown more (``_stands``). Those it writes
+        in, as they are now; none where it writes in none."""
         vault = self.engine.vault
         if not values or not session.kept or not vault.marks_on or len(vault.marks) == 0:
             return {}
-        if not self.engine.step_reads(session):
+        if not self.engine.last_step.step_reads(session):
             return {}
-        gated = self.engine.step_open(session)
-        both = not from_model and self.engine.hides_numbers(session, numbers_back)
+        gated = self.engine.last_step.step_open(session)
+        both = not from_model and self.engine.last_step.hides_numbers(session, numbers_back)
         unread = session.history_unread
         kinds: _ValueKinds = {}
         for number in (False, True):
@@ -3847,22 +3545,17 @@ class Mediator:
                 kinds[number, recalled] = (by_vault, by_conversation, by_vault | by_conversation)
         digits_only = both and not gated  # a tool's numbers read for a phone's or a card's digits alone
         # Those the step reads; of them, a tool's numbers, those the one test of both sides reads (``both``); and each
-        # one's parts of the key, framed (None: made from ``places`` as 0.19.0 made them).
-        framed: list[str] | None = None
-        if pipeline.READ_WHOLE:
-            places, numbers = _values_read_whole(values, kinds, both, digits_only)
-        else:
-            places, numbers, framed = _values_read(values, kinds, both, digits_only)
+        # one's parts of the key, framed.
+        places, numbers, framed = _values_read(values, kinds, both, digits_only)
         if numbers:
-            # A tool's numbers: those that hold a marked value alone (``Engine.marked_in``), as the step would find;
+            # A tool's numbers: those that hold a marked value alone (``LastStep.marked_in``), as the step would find;
             # most hold none (a price, a count), and each read by the step costs it as much as a string.
             asked = frozenset().union(*(kinds[True, r][2] for r in {places[i][1].recalled for i in numbers}))
-            marked = self.engine.marked_in([places[i][1].text for i in numbers], asked)
+            marked = self.engine.last_step.marked_in([places[i][1].text for i in numbers], asked)
             if len(marked) < len(numbers):
                 dropped = {i for at, i in enumerate(numbers) if at not in marked}
                 places = [entry for i, entry in enumerate(places) if i not in dropped]
-                if framed is not None:
-                    framed = [part for i, part in enumerate(framed) if i not in dropped]
+                framed = [part for i, part in enumerate(framed) if i not in dropped]
         if not places:
             return {}
         scope = self.engine.scope(session)
@@ -3873,24 +3566,14 @@ class Mediator:
             and any(by_conversation for _, by_conversation, _ in kinds.values())
             and any(kinds[place[2], result.recalled][1] for place, result in places)
         )
-        counted = self.engine.step_counted(session) if of_conversation else None
+        counted = self.engine.last_step.step_counted(session) if of_conversation else None
         head = (
             session.key, kind.value,
-            f"{int(from_model)}{int(gated)}{int(self.engine.step_resumed(session))}{int(numbers_back)}{int(unread)}",
+            f"{int(from_model)}{int(gated)}{int(self.engine.last_step.step_resumed(session))}{int(numbers_back)}{int(unread)}",
             path or "", tool or "",
             f"{self.engine.rules_version}|{scope.key if scope else ''}", ",".join(sorted(typed)),
         )  # fmt: skip
-        if framed is None:  # 0.19.0's: each value's parts framed with the rest
-            where = _framed(
-                *head,
-                *(
-                    part
-                    for (_, field, number), result in places
-                    for part in (f"{field or ''}|{int(number)}{int(result.recalled)}", _own_places(result), result.text)
-                ),
-            )
-        else:  # the same string: a list's framing is its parts' framings joined (``_framed``)
-            where = _framed(*head) + "".join(framed)
+        where = _framed(*head) + "".join(framed)  # a list's framing is its parts' framings joined (``_framed``)
         keyed = hmac.new(vault.cache_key, b"V\x00" + where.encode("utf-8", "surrogatepass"), hashlib.sha256)
         key, unnamed = _named(keyed, counted)
         count = vault.marks_count  # first: a mark made while it is read has it read again
@@ -3904,9 +3587,9 @@ class Mediator:
         for index, start, end, entity_id in kept[1] if kept is not None else ():
             chosen.setdefault(index, []).append((start, end, entity_id))
         told = StepRead() if unnamed is not None else None
-        done = self.engine.given_back_many(
+        done = self.engine.last_step.given_back_many(
             [(result, field, number) for (_, field, number), result in places], kind, session,
-            from_model=from_model, tool=tool, path=path, typed=typed, numbers_back=numbers_back,
+            from_model=from_model, typed=typed, numbers_back=numbers_back,
             chosen=chosen or None, read=kept is None or kept[0] != count, told=told,
         )  # fmt: skip
         choices = tuple((index, *choice) for index, result in enumerate(done) for choice in result.chosen)
@@ -3919,20 +3602,20 @@ class Mediator:
     ) -> list[frozenset[str]]:
         """The ids each of a request's texts (``slots``: text, kind, from the model) is given as typed in clear before
         it (design section 4, "And it stays from there on"): those a person's text of the request holds in clear
-        (``Engine.typed_in``) for each text after it; and those the conversation kept from earlier requests
+        (``LastStep.typed_in``) for each text after it; and those the conversation kept from earlier requests
         (``Session.typed``: one that does not send its history, the Responses API's `previous_response_id`, the
         plugin's), but for those a person's text of this request types, which hold only after it: what came before
         that text does not change. The new ones are kept with the conversation (``Conversations.update``).
         ``numbers_back``: whether the calls of its answer put numbers back (``Call.numbers_back``): an amount the last
-        step hides in a known line of a person's text is none they typed in clear (``Engine.typed_in``)."""
+        step hides in a known line of a person's text is none they typed in clear (``LastStep.typed_in``)."""
         persons = {
             at: text
             for at, (text, kind, from_model) in enumerate(slots)
             if kind == SlotKind.USER_TEXT and not from_model and text
         }
-        if not persons or not session.kept or not self.engine.step_open(session):
+        if not persons or not session.kept or not self.engine.last_step.step_open(session):
             return [session.typed] * len(slots)
-        found = {at: self.engine.typed_in(text, session, numbers_back) for at, text in persons.items()}
+        found = {at: self.engine.last_step.typed_in(text, session, numbers_back) for at, text in persons.items()}
         here = frozenset().union(*found.values())
         # One object for the texts up to the next that types an id new to them, and the conversation's own where this
         # request takes none of its ids out: the parts of K kept for a conversation are checked by the object of the ids
@@ -3950,7 +3633,7 @@ class Mediator:
                 running = running | typed
         new = here - session.typed
         if new:
-            session.typed = session.typed | new  # replaced whole, never changed in place
+            session.add_typed(new)
             self.engine.conversations.update(session, typed=new)
         return out
 
@@ -4037,14 +3720,14 @@ class Mediator:
             whole = False
             numbers = self.engine.json_numbers(session, kind, tool, path)
             call = from_model and kind == SlotKind.TOOL_INPUT  # a model's call: its bytes kept but where it hides
-            calls = call and self.engine.step_reads(session)  # and its every number read by the last step
-            # A tool's result whose numbers the one test of both sides reads (``Engine.hides_numbers``): those its rules
-            # do not read, by their plain value too.
+            calls = call and self.engine.last_step.step_reads(session)  # and its every number read by the last step
+            # A tool's result whose numbers the one test of both sides reads (``LastStep.hides_numbers``): those its
+            # rules do not read, by their plain value too.
             both = (
                 kind == SlotKind.TOOL_RESULT
                 and not from_model
-                and self.engine.hides_numbers(session, numbers_back)
-                and self.engine.step_reads(session)
+                and self.engine.last_step.hides_numbers(session, numbers_back)
+                and self.engine.last_step.step_reads(session)
             )
             # Written in place too: a number the step hides there leaves as the fake the one test of both sides asked
             # of (`2145.10`), never as Python's float writes it again (`2145.1`), which a call written as a text could
@@ -4052,7 +3735,8 @@ class Mediator:
             # field rule), mark or none: its fake as drawn, whether the vault holds a mark yet or not.
             in_place = call or both or (numbers and kind == SlotKind.TOOL_RESULT)
             walked = numbers or calls or both  # the numbers its rules read, or the last step does
-            digits_only = both and not self.engine.step_open(session)  # a tool's numbers read for digits alone
+            # A tool's numbers read for digits alone.
+            digits_only = both and not self.engine.last_step.step_open(session)
             # A tool's number its rules do not read, too short for the one test of both sides to read: ``leaf`` gives
             # it back as it is, so it is not asked (0.19.0's Task 16C: 2,500 numbers of the 200-call request).
             short: Callable[[str], bool] | None = (
@@ -4408,17 +4092,26 @@ class Mediator:
         }.get(why, why)
         return f"the local reviewer could not read the {what} ({hint}), so it was not sent"
 
-    def learn(self, session: Session, config: LlmReview, item: ReviewItem, answer: Answer) -> None:
+    def learn(self, session: Session, config: LlmReview, item: ReviewItem, answer: Answer, reading: Reading) -> None:
         """A background answer: what it found is masked wherever it appears from now on (in the engine
         thread). The block it was found in was sent already: it is sent the same way again once it is
-        known to have left so, and masked anew otherwise (``_leaves_as_it_left``)."""
+        known to have left so, and masked anew otherwise (``_leaves_as_it_left``). A value forgotten since its
+        text began to be read (``reading``) is left out: learnt, it would be back in the vault. The vault is asked
+        what it knows of them before the marks' lock is taken (``Vault.between_forgets``): a lookup may take it. Taking
+        it waits for a Forget under way, and the identity's other requests with it: on a server, as long as its
+        transaction lasts."""
         if any(not safe_text(finding.value) for finding in chain(answer.findings, answer.unlocated)):
             return
         masker = self._masker(session)
+        vault = self.engine.vault
         found = self.kept(config, masker, answer)
-        for finding in found:
-            etype, eclass = finding.extra().etype, finding.extra().eclass
-            self.engine.vault.intern(etype, eclass, finding.value, rule=f"llm:{finding.category}")
+        with vault.between_forgets():  # one half done would forget in the store what is learnt here, not in memory
+            lost = {finding.value for finding in answer.findings if reading.lost({finding.value})}
+            answer = replace(answer, findings=[finding for finding in answer.findings if finding.value not in lost])
+            found = [finding for finding in found if finding.value not in lost]
+            for finding in found:
+                etype, eclass = finding.extra().etype, finding.extra().eclass
+                vault.intern(etype, eclass, finding.value, rule=f"llm:{finding.category}")
         self.withhold_unseen(config, masker, item, answer, now=False)
         self._record(session, item, answer, found, inline=False)
 
@@ -4438,12 +4131,13 @@ class Mediator:
             return
         loop = asyncio.get_running_loop()
         for item in items:
+            reading = self.reviewer.reading()
 
-            def done(answer: Answer, item: ReviewItem = item) -> None:
-                future = loop.run_in_executor(self.executor, self.learn, session, config, item, answer)
+            def done(answer: Answer, item: ReviewItem = item, reading: Reading = reading) -> None:
+                future = loop.run_in_executor(self.executor, self.learn, session, config, item, answer, reading)
                 future.add_done_callback(_log_failure)
 
-            self.reviewer.submit(item.view, item.original, done, config.guidance, item.picture)
+            self.reviewer.submit(item.view, item.original, done, config.guidance, item.picture, reading)
 
     async def close_retired(self) -> None:
         while self.retired:
@@ -4482,6 +4176,8 @@ class Mediator:
             except MaskingError as exc:  # what the reviewer found could not be masked (a vault at its limit): stopped
                 log.error("masking failed: %s", exc)
                 prepared.block_reason = f"masking failed: {exc}"
+            except codec.DecodedTooLarge as exc:  # its fakes made it longer than the bound: refused as one that came so
+                prepared.block_reason, prepared.envelope_refusal = codec.too_large_words(exc), "too-large"
         if prepared.block_reason:
             return prepared
         later = [
@@ -4505,7 +4201,7 @@ class Mediator:
 
     def _apply_review_changes(self, prepared: Prepared, config: LlmReview, answers: dict[int, Answer]) -> None:
         """``_reviewed_changes``, the known lines of the texts masked again asked at once (``lines_of``)."""
-        with self.engine.reading_lines(self.lines_of(prepared.reviews)):
+        with self.engine.last_step.reading_lines(self.lines_of(prepared.reviews)):
             self._reviewed_changes(prepared, config, answers)
 
     def _reviewed_changes(self, prepared: Prepared, config: LlmReview, answers: dict[int, Answer]) -> None:
@@ -4759,13 +4455,13 @@ class Mediator:
         because the settings changed under it, or a request refused before it leaves, leaves them waiting again (the
         merge of 0.12.0's security review, M1 and L1, and its re-review, R1 and R2). The known lines of ``items`` are
         asked of the conversations at once (``lines_of``)."""
-        with self.engine.reading_lines(self.lines_of(items)):
+        with self.engine.last_step.reading_lines(self.lines_of(items)):
             return self._applied_live(session, items, decision, keep)
 
     def lines_of(self, items: Iterable[ReviewItem | LiveItem]) -> list[str]:
         """The texts of ``items`` (masked again by the reviewers) the last step of masking reads for their known lines
-        (``Engine.reads_lines``): asked of the conversations at once (``Engine.reading_lines``)."""
-        reads = self.engine.reads_lines
+        (``LastStep.reads_lines``): asked of the conversations at once (``LastStep.reading_lines``)."""
+        reads = self.engine.last_step.reads_lines
         return [item.original for item in items if not item.json_mode and reads(item.kind, from_model=False)]
 
     def _applied_live(
@@ -4939,7 +4635,7 @@ class Mediator:
         """Each text masked as approving it now masks it before your own masks (engine thread), with the rules and the
         vault of now and what the local reviewer found: what its preview shows (``_views_now``), and what its image is
         painted with again while it waits (``_renewed_view``)."""
-        with self.engine.reading_lines(self.lines_of(items)):
+        with self.engine.last_step.reading_lines(self.lines_of(items)):
             return [
                 self.mask_value(
                     item.original, item.kind, session, MaskReport(), path=item.path, tool=item.tool,
@@ -5022,6 +4718,11 @@ class Mediator:
                 self._withheld(batch)
             log.error("the Live Reviewer's masks could not be applied: %s", exc)
             prepared.block_reason = f"Latet did not send this request: {exc}"
+            return prepared
+        except codec.DecodedTooLarge as exc:  # your masks made it longer than the bound: refused as one that came so
+            if theirs:
+                self._withheld(batch)
+            prepared.block_reason, prepared.envelope_refusal = codec.too_large_words(exc), "too-large"
             return prepared
         except BaseException:
             if theirs:
@@ -5137,6 +4838,30 @@ class Mediator:
         if not self.vision.available:
             return self.vision.unread(ref, NOT_AVAILABLE, modify)
         return self.vision.work(ref, modify)
+
+    def _ocr_refused(self, scan: BodyScan, scope: Scope | None) -> bool:
+        """Whether a request, or a WebSocket turn, carries images Latet does not read here, which refuses it
+        (``NO_OCR``): its settings leave images unread, or the text recognition is not available. A refusal for
+        the text recognition down is counted (``refused_unavailable``), once for the request; one for images the
+        settings leave unread is not."""
+        reads = scope.ocr if scope is not None else self.ocr
+        if scan.images and (not reads or self.vision is None or not self.vision.available):
+            if reads and self.vision is not None:  # the text recognition down, not images the settings leave unread
+                self.vision.refused_unavailable()
+            return True
+        return False
+
+    def _screened_images(
+        self, scan: BodyScan, scope: Scope | None, *, modify: bool, metadata: Iterable[str] = ()
+    ) -> tuple[list[ImageWork], list[str] | None]:
+        """A request's images read (``_read_images``, ``modify`` as it takes it), and what the request carries
+        that Latet did not read, its images among it; None for the latter where a live launch key stands in
+        their texts or in ``metadata`` (what their metadata held, on a request Latet only checks), which
+        refuses the request."""
+        works = self._read_images(scan, scope, modify=modify)
+        if any(not safe_text(text) for text in chain(metadata, (work.text for work in works))):
+            return works, None
+        return works, scan.uninspected + ["image"] * len(self._unread(scan, works))
 
     def _read_images(self, scan: BodyScan, scope: Scope | None, modify: bool) -> list[ImageWork]:
         """Read the request's images, when Latet reads them here, and put each one's text among the
@@ -5308,6 +5033,10 @@ class Mediator:
                 block_reason=str(error),
                 envelope_refusal=error.safe_code,
             )
+        except codec.DecodedTooLarge as error:  # a ValueError too: refused for its size, as over HTTP, never as unread
+            return text, Prepared(
+                PASSTHROUGH, None, b"", session, block_reason=codec.too_large_words(error), envelope_refusal="too-large"
+            )
         except ValueError:
             return text, self.unread_frame("a text frame that is not JSON", session)
         frame = read.doc
@@ -5348,7 +5077,7 @@ class Mediator:
                                 scope=scope,
                                 record=False,
                                 checked_only=checked,
-                                # A new ID form's text, read as masking reads a person's text (design §1).
+                                # A new ID form's text, read as masking reads a person's text.
                                 new_members=new,
                                 deadline=time.monotonic() + DOCUMENT_READ_SECONDS,
                                 upstream=provider_name(source),
@@ -5384,11 +5113,10 @@ class Mediator:
             if isinstance(level, dict):
                 _defined("responses", level, tools)
         try:
-            # A turn Latet rewrites: a live launch key in its texts is masked (R-103), screened again as it leaves.
-            protected = not (
-                ledger.declared_scan_safe(scan, masked=True)
-                and ledger.declared_scan_safe(tools)
-                and declared_body_safe(frame, "responses", source, scan, ledger, unknown_members=unknown_members)
+            # A turn Latet rewrites: a live launch key in its texts is masked as a known secret, screened again as it
+            # leaves.
+            protected = self._launch_key_found(
+                frame, "responses", source, scan, tools, ledger, masked=True, unknown_members=unknown_members
             )
         except BodyRefused as error:
             return "", Prepared(
@@ -5414,7 +5142,7 @@ class Mediator:
             unknown_members=self._reads_new_members(unknown_members, scope),  # its project known: once for the turn
             numbers_back=True,
         )  # fmt: skip
-        if scope is not None and not scope.enabled:  # D5: refused, as over HTTP
+        if scope is not None and not scope.enabled:  # a project with Latet off refuses it, as over HTTP
             prepared.off = True
             prepared.block_reason = OFF_THERE
             prepared.pending = [(s, [], False) for s in scan.slots]
@@ -5432,7 +5160,7 @@ class Mediator:
             prepared.body_input = text
             prepared.body_upstream = source
             prepared.body_scan = scan
-            prepared.body_excepted = False  # a frame takes no request exception (F-2)
+            prepared.body_excepted = False  # a frame takes no request exception
             prepared.body_epoch = self._content_epoch
             route = path or prepared.body_upstream.prefix + (
                 "/responses" if prepared.body_upstream.name == "chatgpt" else "/v1/responses"
@@ -5471,19 +5199,16 @@ class Mediator:
                 prepared.envelope_refusal = error.safe_code
             return text, prepared
         if scan.uninspected:
-            prepared.block_reason = "Latet cannot read this document, audio or remote media, so it does not send it"
+            prepared.block_reason = _UNREAD_MEDIA
             return text, prepared
-        reads = scope.ocr if scope is not None else self.ocr
-        if scan.images and (not reads or self.vision is None or not self.vision.available):
-            if reads and self.vision is not None:  # the text recognition down, counted once for the turn
-                self.vision.refused_unavailable()
+        if self._ocr_refused(scan, scope):
             prepared.block_reason = NO_OCR
             return text, prepared
-        prepared.images = self._read_images(scan, scope, modify=True)
-        if any(not safe_text(work.text) for work in prepared.images):
+        prepared.images, uninspected = self._screened_images(scan, scope, modify=True)
+        if uninspected is None:
             prepared.discard_unadmitted_content(PROTECTED_LAUNCH)
             return "", prepared
-        prepared.uninspected = scan.uninspected + ["image"] * len(self._unread(scan, prepared.images))
+        prepared.uninspected = uninspected
         if (refused := self._refuses_unmasked(scope, prepared.uninspected)) is not None:
             prepared.block_reason = refused
             prepared.pending = [(s, [], False) for s in scan.slots]
@@ -5506,8 +5231,8 @@ class Mediator:
             prepared.degraded = report.degraded
             self._check(prepared)  # as a request over HTTP is, before anyone is asked about it
             if upstream is None and prepared.block_reason is None and prepared.waiting():
-                # Read with no destination (OpenAI's by default): its parts would wait for an approval none could
-                # name, so it is refused, and nothing of it is looked up (design §4).
+                # Read with no destination (OpenAI's by default): its parts would wait for an approval none could name,
+                # so it is refused, and nothing of it is looked up.
                 prepared.block_reason = NO_DESTINATION
             if prepared.block_reason is None and not prepared.waiting():
                 prepared.reviews = self._review_items(
@@ -5533,6 +5258,9 @@ class Mediator:
         )
         try:
             return (self._serialize_body(frame, frame=True).decode() if changed else text), prepared
+        except codec.DecodedTooLarge as error:  # its fakes made it longer than the bound: refused as one that came so
+            prepared.block_reason, prepared.envelope_refusal = codec.too_large_words(error), "too-large"
+            return text, prepared
         except BaseException:
             if prepared.lease is not None:
                 prepared.lease.release()
@@ -5546,14 +5274,15 @@ class Mediator:
         """What an answer of ``session`` is restored with: its conversation's restores, loose patterns of the fakes
         judged safe among them (``Engine.restores``: made of what its request's judgment decided, on the event loop
         reading nothing; made where its request was prepared, with their tries, ``Engine.ready_restores``, unless
-        something moved since: made again here then, their tries with the answer's first restore), and the `DATA`
-        numbers of ``current`` (``Prepared.current``) a tool call's arguments put back by value
+        something moved since: made again here then, their tries with the answer's first restore), and the
+        conversation's `DATA` numbers, which a tool call's arguments put back by value whatever the request masked
         (``Engine.number_scope``). Kept on ``prepared``, its request, for the recorder (``restored_by``). And what
-        checks each block of the answer once restored (``rewrite.Guard``), on the conversation's entities, its blocks
-        put on ``prepared`` (``Prepared.checked``). And what a JSON number of a tool call is put back by
-        (``rewrite.NumbersBack``; design section 6): the conversation's entities, and whether its request's calls put
-        numbers back (``Prepared.numbers_back``; none where no request is known); none where the vault marks nothing
-        (``marking``), a value put back being marked as given back before it goes out."""
+        checks each block of the answer once restored (``rewrite.Guard``), on the conversation's entities, ``current``
+        (``Prepared.current``) told to it, its blocks put on ``prepared`` (``Prepared.checked``). And what a JSON
+        number of a tool call is put back by (``rewrite.NumbersBack``; design section 6): the conversation's entities,
+        and whether its request's calls put numbers back (``Prepared.numbers_back``; none where no request is known);
+        none where the vault marks nothing (``marking``), a value put back being marked as given back before it goes
+        out."""
         text = self.engine.restores(session, json_mode=False)
         json_ = self.engine.restores(session, json_mode=True)
         scope = self.engine.guard_scope(session)
@@ -5566,7 +5295,7 @@ class Mediator:
             json_tries=self.engine.tries(session, True, json_),
             remember=self.engine.remember_model_output,
             current=current,
-            number_scope=self.engine.number_scope(session, current),
+            number_scope=self.engine.number_scope(session),
             marking=marks,
             numbers=NumbersBack(session, scope, numbers_back, marks) if marks is not None else None,
             guard=Guard(
@@ -5655,60 +5384,10 @@ class Mediator:
         return seen
 
 
-# The most the event loop restores at once, decoded: an answer, an event of a stream or a WebSocket message larger than
-# this is restored on the engine's thread, in turn with masking (``Mediator.run``). Restoring one as large as Latet
-# reads takes seconds, and the event loop carries every other agent's streams (on a Latet server, every identity's); a
-# little is restored where it is read, waiting behind no masking.
-RESTORED_ON_LOOP = 64 * 1024
-# Events of a stream restored on the event loop in one step at most: a piece of 64 KiB can end a thousand tiny ones,
-# each read, restored and written again; past that many, the rest are restored in further steps, others served between.
-RESTORED_EVENTS_AT_ONCE = 256
 # One identity's answers restored on the event loop at once, at most (``Mediator.restoring``): its other answers wait
 # their turn, so that its share of the loop is a step at a time whatever it sends (16 streams of tiny events held every
 # other identity's requests seconds).
 RESTORING_AT_ONCE = 1
-
-
-class ResponseTransform:
-    drops_encoding = True
-    streams = True  # what it restores goes out as it comes (False: once the answer is whole)
-    stopped: str | None = None  # a stream Latet stopped: why (an error's type); nothing goes out after
-
-    def feed(self, chunk: bytes) -> bytes:  # pragma: no cover - interface
-        raise NotImplementedError
-
-    def pieces(self, chunk: bytes) -> Iterator[bytes]:
-        """What goes out for ``chunk``, in pieces when it decodes to many."""
-        yield self.feed(chunk)
-
-    def end(self) -> bytes:  # pragma: no cover - interface
-        raise NotImplementedError
-
-    async def restored(self, chunk: bytes) -> AsyncIterator[bytes]:
-        """``pieces``, for the event loop: what is too large to restore there is restored on the engine's thread."""
-        for out in self.pieces(chunk):
-            yield out
-
-    async def restored_end(self) -> bytes:
-        """``end``, for the event loop, as ``restored``."""
-        return self.end()
-
-    def close(self) -> None:
-        """Release terminal transport state. Whole-body transforms need no stream lifecycle action."""
-
-
-# What ends a stream Latet stopped: the events it read before are passed on, then this, in the shape of an error of the
-# client's SDK. And what answers an answer stopped whole.
-_STOPPED_STREAM = "{}: the rest of it was not passed on"
-STOPPED_ANSWER = "{}: it was not passed on"
-
-
-class MarkStopped(ResponseError):
-    """An answer stopped before the event that would give a value back: the value's mark as given back could not be
-    written (``Mediator.marked_off_loop``). Its words name no value, no fake and no count."""
-
-    def __init__(self) -> None:
-        super().__init__("the real values of this answer could not be recorded as given back")
 
 
 def _compiled(future: Future[None]) -> None:
@@ -5716,957 +5395,3 @@ def _compiled(future: Future[None]) -> None:
     error = None if future.cancelled() else future.exception()
     if error is not None:
         log.warning("the marked values' automata were not compiled (%s)", type(error).__name__)
-
-
-def held_failed(text: str, response_id: str | None) -> dict[str, Any]:
-    """What ends a Responses answer (a stream, or a WebSocket's turn) the rule "hold" stopped at a tool call: the
-    response failed, its error's code `invalid_prompt`, which Codex shows in ``text`` and does not try again (plan 2's
-    Task 12a, the real agents' run). An `error` event it reads as a stream cut short, tried again with the calls it
-    already ran (over a WebSocket it waits on it), and a failure of another code as one to try again."""
-    response: dict[str, Any] = {"status": "failed", "error": {"code": "invalid_prompt", "message": text}}
-    return {"type": "response.failed", "response": {"id": response_id, **response} if response_id else response}
-
-
-@dataclass(slots=True)
-class _RewrittenEvents:
-    data: bytes
-    remembered: list[Remembered]
-    named: list[str] = field(default_factory=list)
-    charge: int = -1  # detached from worker staging only when its owner accepts the validated batch
-    json_charge: int = 0
-    # Under the rule "hold" (plan 2's Task 12a): the tool call the answer stops at, before which ``data`` ends; or, a
-    # tool call's block kept for the engine's thread, what its event restored (``then``) and the events after it
-    # (``rest``), which wait for its check.
-    stop: LeftoverHeld | None = None
-    then: bytes = b""
-    rest: list[SSEEvent] | None = None
-    # The values to mark as they were before the event of ``then`` was restored: put back where its check holds it
-    # (``SSETransform._unmarked``), as nothing of it goes out then.
-    unmarked: set[str] | None = None
-
-
-def _unparsed(data: str | None) -> bool:
-    """Whether an event's data is a text that does not parse (Ruling P2-31): not an event with no data, nor a
-    stream's `[DONE]`, nor JSON that parses (to null)."""
-    if data is None or data.strip() in ("", "[DONE]"):
-        return False
-    try:
-        wellformed.loads(data)
-    except ValueError:
-        return True
-    return False
-
-
-def _json_work(value: Any) -> bool:
-    """Whether an event carries structured tool work, including a mixed text/tool completion."""
-    if isinstance(value, list):
-        return any(_json_work(part) for part in value)
-    if not isinstance(value, dict):
-        return False
-    if value.get("type") in (
-        "tool_use",
-        "input_json_delta",
-        "function_call",
-        "mcp_call",
-        "shell_call",
-        "local_shell_call",
-    ):
-        return True
-    if str(value.get("type", "")).startswith("response.function_call_arguments."):
-        return True
-    return "arguments" in value or any(_json_work(part) for part in value.values())
-
-
-def _detached(stream: Any) -> Any:
-    """An empty terminal view. The engine's unfinished work retains exclusive ownership of the old dictionaries."""
-    terminal = copy.copy(stream)
-    terminal.ctx = copy.copy(stream.ctx)
-    terminal.budget = copy.copy(stream.budget)
-    terminal.budget.held = 0
-    terminal.budget.reconstructed = 0
-    terminal.ctx.budget = terminal.budget
-    terminal.ctx.restored_ids = []
-    terminal.ctx.to_mark = set()
-    terminal.ctx.restored_in = {}
-    terminal.ctx.remember = lambda masked, restored, ids, places: None
-    terminal.channels = {}
-    if isinstance(stream, ResponsesStream):
-        terminal.held = None
-        terminal.held_charge = 0
-    if isinstance(stream, ChatStream):
-        terminal.last = None
-        terminal.last_charge = 0
-    return terminal
-
-
-class _StreamWork:
-    """Bounded results owned by one existing engine task until its awaiting owner accepts them."""
-
-    def __init__(self, stream: Any) -> None:
-        self.stream = stream
-        self.remember = stream.ctx.remember
-        self.pending: list[Remembered] = []
-        self.named: list[str] = []
-        self.charge = 0
-        self.json_charge = 0
-        self.json_batch = False
-        stream.ctx.remember = self.stage
-
-    def stage(self, masked: str, restored: str, ids: Sequence[str], places: Sequence[tuple[int, int]]) -> None:
-        # Held as the records read them (``placed_once``), and counted so: a value put back again and again on a line
-        # waits there once, each line that names it still counted.
-        held, where = placed_once(restored, ids, places)
-        size = remembered_size(masked, restored, held, where)
-        if self.charge + size > self.stream.budget.limit:
-            raise too_large(self.stream.budget.limit)
-        if self.stream.ctx._json_scope:
-            self.stream.budget.keep(size)
-            self.json_charge += size
-        self.charge += size
-        self.pending.append((masked, restored, held, where))
-
-    def name(self, response_id: str) -> None:
-        size = _utf8_size(response_id) + _NAME_BYTES
-        if self.charge + size > self.stream.budget.limit:
-            raise too_large(self.stream.budget.limit)
-        self.stream.budget.keep(size)
-        self.charge += size
-        self.json_charge += size
-        self.named.append(response_id)
-
-    def clear(self) -> None:
-        self.pending.clear()
-        self.named.clear()
-        self.stream.budget.release(self.json_charge)
-        self.charge = 0
-        self.json_charge = 0
-        self.json_batch = False
-
-    def close(self) -> None:
-        self.clear()
-        self.stream.close()
-        self.stream.budget.held = 0
-        self.stream.budget.reconstructed = 0
-        self.stream.ctx.restored_ids.clear()
-
-
-class SSETransform(ResponseTransform):
-    """A stream restored event by event. One that does not decode, is larger once decoded than Latet reads, or holds an
-    event that never ends, is stopped (``stopped``): the events read before are passed on, then an error in the shape
-    the client's SDK reads, and nothing after."""
-
-    def __init__(
-        self,
-        protocol: str,
-        ctx: RestoreContext,
-        content_encoding: str | None,
-        on_response_id: Callable[[str], None],
-        *,
-        mediator: Mediator | None = None,
-        opaque: OpaqueCapture | None = None,
-    ) -> None:
-        self.protocol = protocol
-        self.opaque = opaque
-        self.decoder = StreamDecoder(content_encoding)
-        self.parser = SSEParser()
-        self.on_response_id = on_response_id
-        self.mediator = mediator  # its engine's thread restores events too large for the event loop
-        self.stopped: str | None = None  # why it was stopped: an error's type
-        self.response_id: str | None = None  # a Responses answer's id, as its `response.created` gives it
-        if protocol == "anthropic":
-            self.rewriter: Any = AnthropicStream(ctx)
-        elif protocol == "chat":
-            self.rewriter = ChatStream(ctx)
-        elif protocol == "gemini":
-            self.rewriter = GeminiStream(ctx)
-        else:
-            self.rewriter = ResponsesStream(ctx)
-        self.ctx = ctx
-        self._work = _StreamWork(self.rewriter)
-        self._busy = False
-
-    def _events(self, events: list) -> _RewrittenEvents:
-        work = self._work
-        self._busy = True
-        try:
-            batch = _RewrittenEvents(b"", work.pending, work.named)
-            batch.data = self._rewrite_events(events, work, batch)
-            return batch
-        finally:
-            work.stream.budget.release_reconstructed()
-            if self.stopped is not None:
-                work.close()
-            self._busy = False
-
-    def _commit(self, batch: _RewrittenEvents, work: _StreamWork | None = None) -> bytes:
-        work = work or self._work
-        if batch.charge < 0:
-            self._accept(batch, work)
-        try:
-            for record in batch.remembered:
-                work.remember(*record)
-            for response_id in batch.named:
-                self.on_response_id(response_id)
-            return batch.data
-        finally:
-            batch.remembered.clear()
-            batch.named.clear()
-            if self.stopped is None:
-                work.stream.budget.release(batch.json_charge)
-                work.stream.ctx.restored_ids.clear()
-                work.json_batch = False
-
-    def _accept(self, batch: _RewrittenEvents, work: _StreamWork) -> None:
-        batch.charge = work.charge
-        batch.json_charge = work.json_charge
-        work.pending = []
-        work.named = []
-        work.charge = 0
-        work.json_charge = 0
-
-    def _encoded(
-        self, work: _StreamWork, item: dict[str, Any], name: str | None, newline: bytes, already: int
-    ) -> bytes:
-        if work.json_batch:
-            work.stream.budget.check(2 * already + 2 * _json_size(item) + 256)
-        return serialize(name, dumps_compact(item), newline)
-
-    def _rewrite_events(self, events: list, work: _StreamWork, batch: _RewrittenEvents) -> bytes:
-        out = bytearray()
-        rewriter = work.stream
-        ctx = rewriter.ctx
-        guard = ctx.guard
-        holds = guard is not None and guard.hold
-        work.json_batch = any(channel.json_mode for channel in rewriter.channels.values())
-        for at, ev in enumerate(events):
-            if self.stopped is not None:
-                return b""
-            mark = len(out)
-            unmarked = ctx.to_mark.copy() if holds else None
-            self._rewrite_event(ev, work, out)
-            if not holds:
-                continue
-            assert guard is not None
-            assert unmarked is not None
-            # Under the rule "hold": nothing of the event that ends a tool call held goes out, nor is any value it put
-            # back marked as given back; what follows a tool call checked on the engine's thread waits for its check
-            # (``SSETransform._held``), and so does the mark of the values the event that ended it put back.
-            batch.stop = guard.stop()
-            if batch.stop is not None:
-                del out[mark:]
-                ctx.to_mark = unmarked
-                break
-            if guard.waiting():
-                batch.then, batch.rest, batch.unmarked = bytes(out[mark:]), events[at + 1 :], unmarked
-                del out[mark:]
-                break
-        if work.json_batch:
-            rewriter.budget.check(2 * len(out))
-        return bytes(out)
-
-    def _rewrite_event(self, ev: SSEEvent, work: _StreamWork, out: bytearray) -> None:
-        """``ev`` restored, at the end of ``out``."""
-        rewriter = work.stream
-        if ev.data == "[DONE]" and isinstance(rewriter, ChatStream):
-            if work.json_batch:
-                rewriter.budget.check(2 * (len(out) + len(ev.raw)))
-            extra = rewriter.on_done()
-            if extra is not None:
-                out += self._encoded(work, extra, None, ev.newline, len(out))
-            out += ev.raw
-            return
-        obj = ev.json()
-        if self.opaque is not None:
-            self.opaque.event(obj)
-        work.json_batch |= _json_work(obj)
-        if work.json_batch:
-            rewriter.budget.check(2 * (len(out) + len(ev.raw)))
-        if not isinstance(obj, dict):
-            if obj is None and _unparsed(ev.data):  # passed on unread: `not-checked`, under hold the stop (P2-31)
-                rewriter.ctx.unread()
-            out += ev.raw
-            return
-        if self.protocol == "responses" and obj.get("type") == "response.created":
-            rid = (obj.get("response") or {}).get("id")
-            if isinstance(rid, str):
-                work.name(rid)
-                self.response_id = rid
-        if isinstance(rewriter, ChatStream):
-            new = rewriter.on_chunk(obj)
-            result = None if new is None else [new]
-        else:
-            result = rewriter.on_event(obj)
-        if result is None:
-            out += ev.raw
-            return
-        for item in result:
-            name = item.get("type") if ev.event is not None else None
-            out += self._encoded(work, item, name, ev.newline, len(out))
-
-    def _out(self, batch: _RewrittenEvents) -> bytes:
-        """``batch`` as it goes out, where nothing is awaited (``pieces``, ``end``): under the rule "hold", up to the
-        tool call it stops at, then the stop; a tool call's block kept for the engine's thread checked here first."""
-        out = self._commit(batch)
-        while batch.stop is None and batch.rest is not None:
-            guard = self.ctx.guard
-            if guard is not None:
-                guard.run_pending()
-            batch.stop = guard.stop() if guard is not None else None
-            if batch.stop is None:
-                then, batch = batch.then, self._events(batch.rest)
-                out += then + self._commit(batch)
-        return out + self._stop(batch.stop) if batch.stop is not None else out
-
-    def _unmarked(self, batch: _RewrittenEvents, ctx: RestoreContext) -> None:
-        """Under the rule "hold", once the blocks kept for the engine's thread were checked there: where the tool call
-        that ``batch`` waited for is held, the values the event that ended it put back are not marked as given back,
-        since nothing of that event goes out (``_held``)."""
-        if batch.stop is None and batch.unmarked is not None:
-            guard = ctx.guard
-            if guard is not None and guard.stop() is not None:
-                ctx.to_mark = batch.unmarked
-
-    async def _held(self, batch: _RewrittenEvents) -> bytes:
-        """``batch`` as it goes out once its blocks kept for the engine's thread were checked there: under the rule
-        "hold", up to the tool call it stops at, then the stop; or the event that ended a tool call found clean, then
-        the events after it."""
-        if batch.stop is None and batch.rest is not None:
-            guard = self.ctx.guard
-            batch.stop = guard.stop() if guard is not None else None
-            if batch.stop is None:
-                return batch.data + batch.then + await self._restore(batch.rest)
-        return batch.data + self._stop(batch.stop) if batch.stop is not None else batch.data
-
-    def _read(self, chunk: bytes) -> Iterator[list[SSEEvent] | bytes]:
-        """For each piece ``chunk`` decodes to, the events it ends, to restore; the error that ends the stream when it
-        is stopped (bytes, passed on as they are), and nothing once it was."""
-        if self.stopped is not None:
-            return
-        try:
-            for piece in self.decoder.pieces(chunk):
-                yield self.parser.feed(piece)
-                if self.stopped is not None:
-                    return
-        except ResponseError as exc:
-            yield self._stop(exc)
-
-    def _last(self) -> list[SSEEvent] | bytes:
-        """The events the decoder's last bytes end, to restore; or, as bytes, the error that ends the stream when it is
-        stopped (nothing once it was)."""
-        if self.stopped is not None:
-            return b""
-        try:
-            return self.parser.feed(self.decoder.flush())
-        except ResponseError as exc:
-            return self._stop(exc)
-
-    async def _restore(self, events: list[SSEEvent]) -> bytes:
-        """``events`` restored: on the engine's thread when they are too large to restore on the event loop (an event
-        that a piece ends may have begun megabytes before); else on the loop, in this identity's turn
-        (``Mediator.restoring``), the loop serving others before its next step."""
-        if self.stopped is not None:
-            return b""
-        work = self._work
-        try:
-            if self.mediator is None:
-                return self._out(self._events(events))
-            if sum(len(event.raw) for event in events) + self.rewriter.budget.held > RESTORED_ON_LOOP:
-                self._busy = True  # ownership transfers before queuing, not after the worker starts
-                batch = await self.mediator.run(self._events, events)
-            else:
-                async with self.mediator.restoring:
-                    batch = self._events(events)
-                    await asyncio.sleep(0)
-            # Acceptance follows normal completion of validation/serialization. Provenance is model output,
-            # not proof of transport delivery; its existing store calls stay on the engine's thread.
-            if self.stopped is not None:
-                work.close()
-                return b""
-            self._accept(batch, work)
-            records = _Records(
-                batch.remembered, batch.named, work.remember, self.on_response_id, batch.charge + _BATCH_BYTES
-            )
-            try:
-                # No await between reservation/submission and output. Only detached records reach the executor.
-                self.mediator.provenance.submit(records)
-            finally:
-                work.stream.budget.release(batch.json_charge)
-                work.stream.ctx.restored_ids.clear()
-                work.json_batch = False
-            await self.mediator.commit_opaque(self.opaque, len(batch.data) + 64)
-            await self.mediator.checked_off_loop(work.stream.ctx)
-            self._unmarked(batch, work.stream.ctx)
-            await self.mediator.marked_off_loop(work.stream.ctx)  # the values its events put back, before they go
-            return await self._held(batch)
-        except ResponseError as exc:
-            return self._stop(exc)
-
-    def pieces(self, chunk: bytes) -> Iterator[bytes]:
-        """What goes out for ``chunk``, a piece for each piece it decodes to; the error that ends the stream when it is
-        stopped (and nothing once it was)."""
-        for read in self._read(chunk):
-            try:
-                yield read if isinstance(read, bytes) else self._out(self._events(read))
-            except ResponseError as exc:
-                yield self._stop(exc)
-
-    async def restored(self, chunk: bytes) -> AsyncIterator[bytes]:
-        """``pieces``, for the event loop: the events a piece ends restored ``RESTORED_EVENTS_AT_ONCE`` at a time, each
-        step in this identity's turn."""
-        for read in self._read(chunk):
-            if isinstance(read, bytes):
-                yield read
-                continue
-            if not read:
-                yield b""  # a piece that ends no event (one of megabytes, being read): the loop's turn all the same
-                continue
-            for start in range(0, len(read), RESTORED_EVENTS_AT_ONCE):
-                yield await self._restore(read[start : start + RESTORED_EVENTS_AT_ONCE])
-
-    def feed(self, chunk: bytes) -> bytes:
-        return b"".join(self.pieces(chunk))
-
-    def end(self) -> bytes:
-        read = self._last()
-        try:
-            if isinstance(read, bytes):
-                return read
-            out = self._out(self._events(read))
-            if self.stopped is not None:
-                return out
-            ended = self._ended()
-        except ResponseError as exc:
-            return self._stop(exc)
-        guard = self.ctx.guard
-        if guard is not None and guard.waiting():
-            guard.run_pending()
-        return self._after_end(out, ended)
-
-    async def restored_end(self) -> bytes:
-        read = self._last()
-        if isinstance(read, bytes):
-            return read
-        steps = range(0, len(read), RESTORED_EVENTS_AT_ONCE)
-        try:
-            out = b"".join([await self._restore(read[start : start + RESTORED_EVENTS_AT_ONCE]) for start in steps])
-            if self.stopped is not None:
-                return out
-            ctx, guard = self.ctx, self.ctx.guard
-            unmarked = ctx.to_mark.copy() if guard is not None and guard.hold else None
-            ended = self._ended()
-            if self.mediator is not None:  # the blocks its end ended, and the values they put back
-                await self.mediator.checked_off_loop(ctx)
-                if guard is not None and unmarked is not None:  # held: what the rewriter held never goes out
-                    stop = guard.stop()  # (``_after_end``), unless the stop is for a part that could not be read
-                    if stop is not None and not stop.unread:
-                        ctx.to_mark = unmarked
-                await self.mediator.marked_off_loop(ctx)
-        except ResponseError as exc:
-            return self._stop(exc)
-        return self._after_end(out, ended)
-
-    def _ended(self) -> tuple[bytes, bytes]:
-        """The stream's end: what the rewriter still holds, and what never ended, as it came."""
-        out = b"".join(serialize(e.get("type"), dumps_compact(e)) for e in self.rewriter.on_end())
-        rest = self.parser.rest()
-        if rest.strip():  # an event the stream never ended goes on unread: reported `not-checked`, never clean
-            self.ctx.unread()
-        return out, rest
-
-    def _after_end(self, out: bytes, ended: tuple[bytes, bytes]) -> bytes:
-        """``out``, then the stream's end (``ended``: what the rewriter held, what never ended); under the rule "hold",
-        the stop in its place where a tool's input it ended (a text one: a Responses custom tool's, a Gemini argument
-        streamed) is held, or, after what the rewriter held, in place of what never ended (Ruling P2-29)."""
-        held, rest = ended
-        guard = self.ctx.guard
-        stop = guard.stop() if guard is not None and self.stopped is None else None
-        if stop is None:
-            return out + held + rest
-        return out + (held if stop.unread else b"") + self._stop(stop)
-
-    def close(self) -> None:
-        self.stopped = self.stopped or "CancelledError"
-        if self.opaque is not None:
-            self.opaque.close()
-        if self._busy:
-            self.rewriter = _detached(self._work.stream)
-            self.ctx = self.rewriter.ctx
-            self._work = _StreamWork(self.rewriter)
-        else:
-            self._work.close()
-        self.parser.rest()
-
-    def _stop(self, error: ResponseError) -> bytes:
-        """The event that ends a stream Latet stopped, in the shape the client's SDK reads as an error. A tool call the
-        rule "hold" stopped is told in its own words (``rewrite.held_words``), as a refusal its agent shows and does not
-        try again (plan 2's Task 12a, the real agents' run): Anthropic's `invalid_request_error`, which Claude Code
-        shows with its words (an `api_error` it shows as "Server error mid-response", the cause hidden, and before
-        anything else of the answer it sends the request again), and Google's 400, which its clients do not retry as
-        they do a 500."""
-        if self.stopped is not None:
-            return b""
-        self.stopped = type(error).__name__
-        self.close()
-        held = isinstance(error, LeftoverHeld)  # a Responses stream's ends as Codex shows it: ``held_failed``
-        text = str(error) if held else f"Latet: {_STOPPED_STREAM.format(error)}"
-        if self.protocol == "anthropic":
-            said = {
-                "type": "error",
-                "error": {"type": "invalid_request_error" if held else "api_error", "message": text},
-            }
-            return serialize("error", dumps_compact(said))
-        if self.protocol == "chat":
-            said = {"error": {"message": text, "type": "latet_error", "code": "latet_blocked"}}
-            return serialize(None, dumps_compact(said))
-        if self.protocol == "gemini":  # Google's shape, ``error`` its first key: its Python SDK knows an error by it
-            said = (
-                {"error": {"code": 400, "message": text, "status": "INVALID_ARGUMENT"}}
-                if held
-                else {"error": {"code": 500, "message": text, "status": "INTERNAL"}}
-            )
-            return serialize(None, dumps_compact(said))
-        if held:
-            return serialize("response.failed", dumps_compact(held_failed(text, self.response_id)))
-        return serialize("error", dumps_compact({"type": "error", "code": "latet_blocked", "message": text}))
-
-
-class _RefusedUnread(ResponseTransform):
-    """An answer of a content type Latet does not read, under the rule "hold" (Ruling P2-29): taken as a whole answer,
-    so that nothing of it goes on, and refused as its first bytes come (``LeftoverHeld``, `not-checked`), the client
-    answered 400 with the words (``Forwarder._restored_whole``). An empty one holds nothing to check: passed on, not
-    flagged (final review, agent M4)."""
-
-    streams = False
-
-    def __init__(self, ctx: RestoreContext) -> None:
-        self.ctx = ctx
-
-    def feed(self, chunk: bytes) -> bytes:
-        if not chunk:
-            return b""
-        self.ctx.unread()
-        raise LeftoverHeld("", ["not-checked"], unread=True)
-
-    def end(self) -> bytes:
-        return b""
-
-
-class JSONTransform(ResponseTransform):
-    """An answer restored once it is whole: held decoded meanwhile, never more than Latet reads (``MAX_DECODED``),
-    whatever its encoding. Past that, or when it does not decode, ``ResponseError``: nothing of it is passed on."""
-
-    streams = False
-
-    def __init__(
-        self,
-        protocol: str,
-        ctx: RestoreContext,
-        content_encoding: str | None,
-        *,
-        mediator: Mediator | None = None,
-        opaque: OpaqueCapture | None = None,
-    ) -> None:
-        self.protocol = protocol
-        self.opaque = opaque
-        self.ctx = ctx
-        self.decoder = StreamDecoder(content_encoding)
-        self.mediator = mediator  # its engine's thread restores an answer too large for the event loop
-        self.buf = bytearray()
-
-    def _held(self, data: bytes) -> None:
-        if len(self.buf) + len(data) > self.decoder.limit:
-            raise too_large(self.decoder.limit)
-        self.buf += data
-
-    def pieces(self, chunk: bytes) -> Iterator[bytes]:
-        """Nothing goes out before the answer is whole: what ``chunk`` decodes to is held, a piece at a time."""
-        for piece in self.decoder.pieces(chunk):
-            self._held(piece)
-            yield b""
-
-    def feed(self, chunk: bytes) -> bytes:
-        for _ in self.pieces(chunk):
-            pass
-        return b""
-
-    async def restored_end(self) -> bytes:
-        if self.mediator is None or len(self.buf) <= RESTORED_ON_LOOP:
-            result = self.end()
-        else:
-            result = await self.mediator.run(self.end)
-        if self.mediator is not None:
-            await self.mediator.commit_opaque(self.opaque, len(result) + 64)
-            await self.mediator.checked_off_loop(self.ctx)
-        self._hold()
-        if self.mediator is not None:  # the values it puts back, before any of it goes out
-            await self.mediator.marked_off_loop(self.ctx)
-        return result
-
-    def _hold(self) -> None:
-        """Under the rule "hold": ``LeftoverHeld`` where a tool call of the answer has a place (its blocks checked)."""
-        guard = self.ctx.guard
-        stop = guard.stop() if guard is not None else None
-        if stop is not None:
-            raise stop
-
-    def close(self) -> None:
-        if self.opaque is not None:
-            self.opaque.close()
-
-    def _unread(self) -> bytes:
-        """The answer as it came, never read (it does not parse, or is no answer Latet reads): reported `not-checked`,
-        never clean, where it holds anything (Ruling P2-26)."""
-        if self.buf.strip():
-            self.ctx.unread()
-        return bytes(self.buf)
-
-    def end(self) -> bytes:
-        self._held(self.decoder.flush())
-        try:
-            body = wellformed.loads(self.buf)
-        except ValueError:
-            return self._checked(self._unread())  # under the rule "hold", refused (Ruling P2-29)
-        if self.opaque is not None:
-            self.opaque.body(body)
-        if self.protocol == "gemini" and isinstance(body, dict | list):  # an array: a stream not sent as events
-            return self._checked(dumps_compact(restore_gemini_answer(self.ctx, body)).encode())
-        if not isinstance(body, dict):
-            return self._checked(self._unread())
-        if self.protocol == "anthropic":
-            body = restore_anthropic_message(self.ctx, body)
-        elif self.protocol == "chat":
-            body = restore_chat_completion(self.ctx, body)
-        elif self.protocol == "responses":
-            body = restore_response_body(self.ctx, body)
-        return self._checked(dumps_compact(body).encode())
-
-    def _checked(self, result: bytes) -> bytes:
-        """``result``, its tool calls checked under the rule "hold" (``_hold``): where nothing awaits their check on the
-        engine's thread (``restored_end``), they are checked here."""
-        guard = self.ctx.guard
-        if guard is not None and guard.waiting() and self.mediator is None:
-            guard.run_pending()
-        self._hold()
-        return result
-
-
-@dataclass(slots=True, repr=False)
-class _ResponseState:
-    """One precharged socket state; no ID history and no authority after ambiguous overlap."""
-
-    lock: Any = field(default_factory=threading.RLock)
-    generation: int = 0
-    phase: str = "idle"
-    digest: bytes | None = None
-    token: object | None = None
-    closed: bool = False
-
-
-class WSResponseRewriter:
-    """Server → client frames of a Codex WebSocket session."""
-
-    def __init__(self, mediator: Mediator, session: Session) -> None:
-        self.mediator = mediator
-        self.session = session
-        self.stream: ResponsesStream | None = None
-        self.version: tuple[int, int, int, frozenset[str]] = (-1, -1, -1, frozenset())
-        self.prepared: Prepared | None = None  # the turn whose answer comes now (``observe``)
-        self.stopped = False
-        self._busy = False
-        self._deferred = False
-        self._work: _StreamWork | None = None
-        self._name = mediator._on_response_id(session)
-        self.response_id: str | None = None  # the turn's answer's id, as its `response.created` gives it
-        self.opaque: OpaqueCapture | None = None
-        # None: never sent; False: stateless quarantine after reservation failure or closure.
-        self._target: _ResponseState | bool | None = None
-
-    def _clear_target(self) -> None:
-        state = self._target
-        self._target = False
-        if isinstance(state, _ResponseState):
-            with state.lock:
-                if not state.closed:
-                    state.closed = True
-                    state.digest = state.token = None
-                    self.mediator.echoes.release(ECHO_ENTRY_BYTES)
-
-    def begin(self) -> None:
-        """Called synchronously by S4 immediately before invoking a create send."""
-        if self.stopped:
-            raise ValueError("WebSocket response state closed")
-        state = self._target
-        if state is False:
-            return
-        if state is None:
-            if not self.mediator.echoes.reserve(ECHO_ENTRY_BYTES):
-                self._target = False  # prior untracked generations can never become explicit-ID authority
-                return
-            try:
-                state = _ResponseState()
-            except BaseException:
-                self.mediator.echoes.release(ECHO_ENTRY_BYTES)
-                raise
-            self._target = state
-            if self.stopped:
-                self._clear_target()
-                raise ValueError("WebSocket response state closed")
-        assert isinstance(state, _ResponseState)
-        with state.lock:
-            if state.closed:
-                raise ValueError("WebSocket response state closed")
-            if state.generation == 2**63 - 1:
-                raise ValueError("WebSocket generation limit")
-            state.generation += 1
-            state.digest = state.token = None
-            state.phase = "awaiting" if state.phase in {"idle", "terminal"} else "disabled"
-
-    def target_check(self, value: str) -> Callable[[], bool]:
-        digest = hashlib.sha256(value.encode("utf-8")).digest()
-        token = None
-        state = self._target
-        if isinstance(state, _ResponseState):
-            with state.lock:
-                if not state.closed and state.phase == "active" and state.digest == digest:
-                    token = state.token
-
-        def current_target() -> bool:
-            found = self._target
-            if not isinstance(found, _ResponseState):
-                return False
-            with found.lock:
-                return (
-                    not self.stopped
-                    and not found.closed
-                    and found.phase == "active"
-                    and token is not None
-                    and found.token is token
-                )
-
-        return current_target
-
-    def _observe_target(self, event: dict[str, Any], generation: int) -> None:
-        from latet.gateway.body_coverage import _ID
-
-        state = self._target
-        if not isinstance(state, _ResponseState):
-            return
-        with state.lock:
-            if self.stopped or state.closed or generation != state.generation or state.phase == "disabled":
-                return
-            kind = event.get("type")
-            if kind in {"response.completed", "response.done", "response.incomplete", "response.failed", "error"}:
-                state.digest = state.token = None
-                state.phase = "terminal"
-            elif kind == "response.created":
-                state.digest = state.token = None
-                awaiting = state.phase == "awaiting"
-                state.phase = "disabled"
-                response = event.get("response")
-                value = response.get("id") if isinstance(response, dict) else None
-                if (
-                    not awaiting
-                    or generation == 0
-                    or not isinstance(value, str)
-                    or len(value) > 512
-                    or not _ID.fullmatch(value)
-                ):
-                    return
-                state.digest = hashlib.sha256(value.encode("utf-8")).digest()
-                state.token = object()
-                state.phase = "active"
-
-    def _target_generation(self) -> int:
-        state = self._target
-        if not isinstance(state, _ResponseState):
-            return 0
-        with state.lock:
-            return state.generation
-
-    def observe(self, prepared: Prepared) -> None:
-        if self.opaque is not None:
-            self.opaque.close()
-        self.opaque = self.mediator.opaque_capture(prepared)
-        self.prepared = prepared
-        guard = self.stream.ctx.guard if self.stream is not None else None
-        if guard is not None:  # a turn's blocks go on its own request, whatever restores it shares with the last one
-            guard.blocks = prepared.checked
-            guard.hold, guard.held = self.mediator.holds(self.session), None  # the rule as it is at this turn
-
-    def _ctx(self) -> ResponsesStream:
-        # Restores are rebuilt when the session learnt new entities (a new response.create), its fakes' loose forms were
-        # judged otherwise (``Session.loose_epoch``), or the turn masked other entities for the first time.
-        prepared = self.prepared
-        current = prepared.current if prepared is not None else frozenset()
-        session = self.session
-        version = (len(session.entity_ids), self.mediator.engine.vault.version, session.loose_epoch, current)
-        if self.stream is None or version != self.version:
-            self.stream = ResponsesStream(self.mediator.restore_context(session, current, prepared))
-            self._work = _StreamWork(self.stream)
-            self.version = version
-        elif prepared is not None and prepared.restored_by is None:  # the same restores: its turn's record reads them
-            prepared.restored_by = self.stream.ctx
-        return self.stream
-
-    async def restored(self, text: str) -> list[str]:
-        """``on_frame``, for the event loop: a message too large to restore there is restored on the engine's thread."""
-        if self.stopped:
-            return []
-        self._deferred = True
-        try:
-            held = self.stream.budget.held if self.stream is not None else 0
-            # Character length is a lower bound: only bounded small strings need a byte-size allocation here.
-            large = len(text) + held > RESTORED_ON_LOOP or len(text.encode("utf-8")) + held > RESTORED_ON_LOOP
-            if large:
-                self._busy = True
-                out, held = await self.mediator.run(self._observed_frame, text)
-                self._busy = False
-            else:
-                out, held = self._observed_frame(text)
-            await self.mediator.commit_opaque(self.opaque, held)
-            if self.stream is not None and not self.stopped:
-                await self.mediator.checked_off_loop(self.stream.ctx)
-                self._hold(self.stream)  # a tool call checked on the engine's thread, held: its frame never goes
-                await self.mediator.marked_off_loop(self.stream.ctx)  # the values its frames put back, before they go
-            if self.stopped:
-                return []
-            work = self._work
-            if work is None:
-                return out
-            batch = self._accept(work)
-            records = _Records(batch.remembered, batch.named, work.remember, self._name, batch.charge + _BATCH_BYTES)
-            try:
-                self.mediator.provenance.submit(records)
-            finally:
-                work.stream.budget.release(batch.json_charge)
-                work.stream.ctx.restored_ids.clear()
-                work.json_batch = False
-            return out
-        except ResponseError:
-            self.close()
-            raise
-        finally:
-            self._deferred = False
-
-    @staticmethod
-    def _hold(stream: ResponsesStream) -> None:
-        """Under the rule "hold": ``LeftoverHeld`` where a tool call of the turn's answer has a place."""
-        guard = stream.ctx.guard
-        stop = guard.stop() if guard is not None else None
-        if stop is not None:
-            raise stop
-
-    def _observed_frame(self, text: str) -> tuple[list[str], int]:
-        out = self.on_frame(text)
-        terminal = self.opaque is not None and self.opaque.ready and not self.opaque.closed
-        held = sum(_utf8_size(part) + 64 for part in out) if terminal else 0
-        return out, held
-
-    def _accept(self, work: _StreamWork) -> _RewrittenEvents:
-        batch = _RewrittenEvents(b"", work.pending, work.named, work.charge, work.json_charge)
-        work.pending, work.named, work.charge, work.json_charge = [], [], 0, 0
-        return batch
-
-    def _commit(self, work: _StreamWork, batch: _RewrittenEvents) -> None:
-        try:
-            for record in batch.remembered:
-                work.remember(*record)
-            for response_id in batch.named:
-                self._name(response_id)
-        finally:
-            batch.remembered.clear()
-            batch.named.clear()
-            if not self.stopped:
-                work.stream.budget.release(batch.json_charge)
-                work.stream.ctx.restored_ids.clear()
-                work.json_batch = False
-
-    def close(self) -> None:
-        self.stopped = True
-        self._clear_target()
-        if self.opaque is not None:
-            self.opaque.close()
-        if self._work is not None:
-            if self._busy:
-                self.stream = _detached(self._work.stream)
-                self._work = _StreamWork(self.stream)
-            else:
-                self._work.close()
-
-    def on_binary(self) -> None:
-        """A binary frame from the upstream, passed on as it came: read no more than a text frame that does not parse
-        (Ruling P2-31; final review, agent M1): `not-checked` where the conversation holds a fake, and under the rule
-        "hold" the stop (``LeftoverHeld``), before the frame goes."""
-        if self.stopped or not self.session.entity_ids:
-            return
-        stream = self.stream if self.stream is not None else self._ctx()
-        stream.ctx.unread()
-        self._hold(stream)
-
-    def on_frame(self, text: str) -> list[str]:
-        if self.stopped:
-            return []
-        generation = self._target_generation()
-        try:
-            event = wellformed.loads(text)
-        except ValueError:
-            if self.session.entity_ids:  # passed on unread: `not-checked`, under hold the stop (Ruling P2-31)
-                stream = self.stream if self.stream is not None else self._ctx()
-                stream.ctx.unread()
-                self._hold(stream)
-            return [text]
-        if not isinstance(event, dict):
-            return [text]
-        self._observe_target(event, generation)
-        if self.opaque is not None:
-            self.opaque.event(event)
-        if not self.session.entity_ids:
-            return [text]
-        etype = event.get("type", "")
-        stream = self.stream if self.stream is not None and etype != "response.created" else self._ctx()
-        work = self._work
-        assert work is not None
-        deferred = self._deferred
-        self._busy = True
-        try:
-            work.json_batch = _json_work(event) or any(channel.json_mode for channel in stream.channels.values())
-            if work.json_batch:
-                stream.budget.check(2 * _utf8_size(text))
-            if etype == "response.created":
-                rid = (event.get("response") or {}).get("id")
-                if isinstance(rid, str):
-                    work.name(rid)
-                    self.response_id = rid
-            result = stream.on_event(event)
-            if etype in ("response.completed", "response.done", "response.incomplete", "error"):
-                tail = stream.on_end()
-                result = (result or [event]) + tail if tail else result
-            elif etype == "response.failed":
-                # A turn's end too (review Minor 4 of 0.18.1's Tasks 1 to 3): nothing it saw is carried into the next
-                # turn on the same restores. Its texts ended with this event (``on_event``). A call's arguments still
-                # open never end: none of them went out, held whole until their end under either rule, and they cannot
-                # be checked, cut short: `not-checked` under "report", never clean.
-                if not stream.ctx.holds and any(channel.json_mode for channel in stream.channels.values()):
-                    stream.ctx.unread()
-                stream.close()
-            self._hold(stream)  # a tool call this frame ended, held: nothing of the frame goes
-            out = []
-            if result is None:
-                out = [text]
-            else:
-                size = 0
-                for item in result:
-                    size += _json_size(item)
-                    if work.json_batch:
-                        stream.budget.check(2 * size)
-                    out.append(dumps_compact(item))
-            if self.stopped:
-                return []
-            if not deferred:
-                self._commit(work, self._accept(work))
-            return out
-        finally:
-            stream.budget.release_reconstructed()
-            if self.stopped:
-                work.close()
-            self._busy = False

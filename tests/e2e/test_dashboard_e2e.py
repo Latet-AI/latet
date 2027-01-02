@@ -2,7 +2,9 @@
 (masked), what it was (rebuilt from the vault) and what came back."""
 
 import base64
+import contextlib
 import json
+import logging
 import sqlite3
 
 import pytest
@@ -10,9 +12,11 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from latet.api import rest
 from latet.config import AutoModeReview, Config, IdentityConfig, load_config
 from latet.edition import Community
 from latet.engine.detectors import checksums
+from latet.engine.types import EntityClass
 from latet.gateway.app import create_app
 from latet.gateway.routes import Upstream
 from latet.runtime import make_runtime
@@ -155,6 +159,134 @@ def test_the_vault_page_never_reveals_a_stored_launch_key(client, runtime):
         assert all(item["id"] != stored.id for item in found)
     listed = client.get(f"{API}/vault", params={"type": "LATET_LAUNCH_KEY"}).json()["items"]
     assert [item["id"] for item in listed] == [stored.id] and key not in json.dumps(listed)
+
+
+SEARCHES = [
+    {},
+    {"q": "mario"},
+    {"q": "  Mario.Rossi@ACME.it "},
+    {"q": "email"},
+    {"q": "nobody"},
+    {"type": "email", "class": "pii"},
+    {"class": "secret", "page": 1, "per_page": 10},
+    {"page": 99},
+    {"page": "second"},
+    {"per_page": ""},
+]
+
+
+@pytest.mark.parametrize("asked", SEARCHES, ids=str)
+def test_the_vault_answers_a_search_in_a_body_as_one_in_an_address(client, runtime, asked):
+    _login(client, runtime)
+    for etype, eclass, value in (("EMAIL", EntityClass.PII, EMAIL), ("GITHUB_TOKEN", EntityClass.SECRET, GH_PAT)):
+        runtime.built.vault.intern(etype, eclass, value)
+    by_address = client.get(f"{API}/vault", params=asked)
+    by_body = client.post(f"{API}/vault/search", json=asked, headers=UI_HEADERS)
+    assert (by_body.status_code, by_body.json()) == (by_address.status_code, by_address.json())
+    assert by_body.headers["cache-control"] == "no-store"
+
+
+def test_a_search_of_the_vault_in_a_body_is_let_in_as_the_dashboards_other_posts(client, runtime):
+    search = f"{API}/vault/search"
+    assert client.post(search, json={}, headers=UI_HEADERS).status_code == 401
+    _login(client, runtime)
+    assert client.post(search, json={}).status_code == 403  # no X-Latet-UI
+    for page in ({"origin": "http://evil.example"}, {"sec-fetch-site": "cross-site"}):
+        assert client.post(search, json={}, headers={**UI_HEADERS, **page}).status_code == 403
+    assert client.post(search, json={}, headers=UI_HEADERS).status_code == 200
+
+
+def test_what_is_searched_in_the_vault_is_in_no_answer_that_refuses_it_and_no_line_of_the_log(
+    client, runtime, monkeypatch, caplog
+):
+    _login(client, runtime)
+    caplog.set_level(logging.DEBUG)
+    search, half = f"{API}/vault/search", "\N{REPLACEMENT CHARACTER}"
+
+    def parts():
+        yield json.dumps({"q": EMAIL}).encode()
+        yield b" " * rest.SEARCH_BYTES
+
+    for refused in (
+        client.post(search, json={"q": EMAIL + "x" * rest.SEARCH_BYTES}, headers=UI_HEADERS),
+        client.post(search, content=parts(), headers=UI_HEADERS),  # no length declared
+        client.post(search, content=f'{{"q": "{EMAIL}"', headers=UI_HEADERS),
+        client.post(search, json=[EMAIL], headers=UI_HEADERS),
+        client.post(search, json={"q": [EMAIL]}, headers=UI_HEADERS),
+        client.post(search, json={"page": EMAIL}, headers=UI_HEADERS),
+    ):
+        assert refused.status_code == 400 and EMAIL not in refused.text
+    runtime.built.vault.intern("TERM", EntityClass.CUSTOM, f"cut {half}")
+    cut = client.post(search, content=b'{"q": "cut \\ud83d"}', headers=UI_HEADERS)  # half a character
+    assert cut.json()["total"] == 1
+
+    def failing(self, q, *args):
+        raise ValueError(f"could not search {q}")
+
+    monkeypatch.setattr(rest.Dashboard, "_vault_page", failing)
+    failed = client.post(search, json={"q": EMAIL}, headers=UI_HEADERS)
+    assert (failed.status_code, failed.json()) == (500, {"error": "internal error"})
+    assert "dashboard API error in search_vault: ValueError" in caplog.text and EMAIL not in caplog.text
+
+
+GONE_WHILE_READ = [
+    ("POST", f"{API}/vault/search"),
+    ("PUT", f"{API}/config"),
+    ("POST", f"{API}/playground"),
+    ("POST", f"{API}/projects"),
+]
+
+
+@pytest.mark.parametrize("parts", [[], [b'{"q": "ma']], ids=["before its body", "within its body"])
+@pytest.mark.parametrize(("method", "path"), GONE_WHILE_READ)
+def test_a_request_called_off_while_its_body_is_read_is_no_error_of_the_dashboard(
+    client, runtime, caplog, method, path, parts
+):
+    """A page that is left, or a search typed over by the next one, closes its request."""
+    _login(client, runtime)
+    caplog.set_level(logging.INFO)
+    headers = {
+        "host": "127.0.0.1:5283",
+        "cookie": "; ".join(f"{name}={value}" for name, value in client.cookies.items()),
+        **UI_HEADERS,
+    }
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
+        "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "", "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 5283), "headers": [(name.encode(), value.encode()) for name, value in headers.items()],
+    }  # fmt: skip
+    coming = [{"type": "http.request", "body": part, "more_body": True} for part in parts]
+    answered = []
+
+    async def receive():
+        return coming.pop(0) if coming else {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            answered.append(message["status"])
+
+    client.portal.call(client.app, scope, receive, send)
+    assert answered == [400] and not coming
+    assert [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING] == []
+
+
+def test_forgetting_a_value_a_copy_in_use_still_holds_says_so_and_never_the_value(
+    client, runtime, tmp_path, monkeypatch
+):
+    from latet.storage import upgrade_copies
+
+    monkeypatch.setattr(upgrade_copies, "_BUSY_SECONDS", 0.05)
+    _login(client, runtime)
+    vault = runtime.built.vault
+    first, second = (vault.intern("EMAIL", EntityClass.PII, value) for value in (EMAIL, "giulia.bianchi@acme.it"))
+    copy = upgrade_copies.take(tmp_path / "data", tmp_path / "config.yaml", "1.1.0", "1.2.0")
+    assert copy is not None
+    with contextlib.closing(sqlite3.connect(copy.folder / "latet.db", isolation_level=None)) as holder:
+        holder.execute("BEGIN EXCLUSIVE")
+        answer = client.delete(f"{API}/vault/{first.id}", headers=UI_HEADERS)
+        holder.execute("ROLLBACK")
+    assert answer.json() == {"ok": True, "copies": "later"}
+    assert client.delete(f"{API}/vault/{second.id}", headers=UI_HEADERS).json() == {"ok": True}
 
 
 def test_forgetting_a_value_removes_it_from_history(client, runtime):
@@ -1069,6 +1201,20 @@ def test_latet_off_in_a_project_refuses_its_requests(client, runtime, upstream, 
     assert "project-off" in summary["flags"] and "blocked" in summary["flags"] and summary["verified"] is False
     assert client.delete(f"{API}/projects/{pid}/personal", headers=UI_HEADERS).json()["ok"] is True
     assert load_config(runtime.config_file).projects == []
+
+
+def test_a_term_yaml_reads_as_a_tag_is_in_no_answer_and_no_log(client, runtime, tmp_path, caplog):
+    """A password that starts with ``!``, written without quotes, is a tag to YAML, and PyYAML's words quote it."""
+    _login(client, runtime)
+    caplog.set_level(logging.DEBUG)
+    file = "terms:\n  - value: !Zorgonia2026\n"
+    refused = client.post(f"{API}/rules/import", json={"file": file}, headers=UI_HEADERS)
+    assert (refused.status_code, refused.json()) == (422, {"error": "not valid YAML (line 2, column 12)"})
+    root = _project(tmp_path, file)
+    pid = client.post(f"{API}/projects", json={"path": str(root)}, headers=UI_HEADERS).json()["id"]
+    project = client.get(f"{API}/projects/{pid}")
+    assert "not valid YAML (line 2, column 12)" in project.text
+    assert "Zorgonia" not in project.text + caplog.text
 
 
 def test_rules_exported_and_imported_from_the_dashboard(client, runtime, tmp_path):

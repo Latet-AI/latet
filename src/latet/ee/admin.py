@@ -17,6 +17,8 @@ removed. The Enterprise settings are read in every state, and changed only while
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, Final
 
 from starlette.responses import JSONResponse, Response
@@ -35,7 +37,7 @@ if TYPE_CHECKING:
     from latet.ee.edition import EnterpriseEdition
     from latet.ee.license import License
     from latet.ee.settings import EnterpriseSettings
-    from latet.server.admin import AdminGate, Endpoint, Handler, _Call
+    from latet.server.admin import AdminGate, _Call
     from latet.server.app import Server
 
 ADMIN_EE: Final = "/_latet/server/v1/admin/ee"
@@ -66,14 +68,7 @@ BY_OWN_ROUTES: Final = {
 }
 
 
-def admin_endpoint(gate: AdminGate, name: str, handler: Handler) -> Endpoint:
-    """``handler`` behind the administration's own gate, every call recorded under ``name``: what every Enterprise
-    administration route uses (E2's too). The handler is given the request and its call, whose ``actor`` is
-    ``admin:<token id>``; a change it makes goes through ``gate.holding``, ``gate.entry`` and ``gate.recorded``."""
-    return gate.admin(name, handler)
-
-
-class _Refused(Exception):
+class ChangeRefused(Exception):
     """A change the license refuses, as the change's own transaction finds it: ``response`` says why."""
 
     def __init__(self, response: Response) -> None:
@@ -81,7 +76,59 @@ class _Refused(Exception):
         self.response = response
 
 
-def _ends_the_policy(
+class AdminChange:
+    """A change of the administration's being made (``admin_change``): ``changes``, its transaction, ``conn`` its
+    connection, and the entry that records it, named with ``record`` before the transaction ends."""
+
+    def __init__(self, changes: Changes) -> None:
+        self.changes, self.conn = changes, changes.conn
+        self.entry: tuple[str, dict[str, Any], str | None, int] | None = None
+
+    def record(self, done: str, details: dict[str, Any], target: str | None = None, *, status: int = 200) -> None:
+        self.entry = (done, details, target, status)
+
+
+@contextlib.contextmanager
+def admin_change(gate: AdminGate, call: _Call, server: Server) -> Iterator[AdminChange]:
+    """In a worker thread: a change of the administration's, in one transaction (``Identities.changing``): the call's
+    token's row held first, so that a token gone or past its day changes nothing; the entry ``record`` names written
+    last, so that the change and its entry are kept together or not at all; and the call recorded once the
+    transaction has committed. A change that records nothing (there was nothing to change) writes no entry."""
+    with server.identities.changing() as changes:
+        gate.holding(call, changes.conn)
+        change = AdminChange(changes)
+        yield change
+        if change.entry is not None:
+            done, details, target, status = change.entry
+            gate.entry(call, changes, done, details, target=target, status=status)
+    if change.entry is not None:
+        done, details, target, _ = change.entry
+        gate.recorded(call, done, details, target)
+
+
+def license_change(
+    edition: EnterpriseEdition, conn: Any, data: bytes | None, allowed: Callable[[], None] | None = None
+) -> tuple[License | None, dict[str, Any]] | None:
+    """In the change's transaction: ``data`` checked and kept as the server's license, or the license removed (None).
+    The license the change names (the one kept, or the one removed: None for a file this instance cannot verify) and
+    what it stops of what protects (``ends_the_policy``), weighed from the features kept before the change, read first,
+    the license's row held from then on. ``allowed``, which raises when the change may not be made, is asked once they
+    are read and before anything is written. None when there was no license to remove. LicenseError, nothing
+    changed."""
+    held = edition.held_license(conn) if data is None else None  # the one a removal removes, its row held
+    before = edition.held_features(conn)  # what protects keeps of it, a file that does not verify's too
+    if allowed is not None:
+        allowed()
+    if data is None:
+        if not edition.remove_license(conn=conn):
+            return None
+        lic, after = held, None
+    else:
+        lic = after = edition.install_license(data, conn=conn)
+    return lic, ends_the_policy(edition, conn, before, after)
+
+
+def ends_the_policy(
     edition: EnterpriseEdition, conn: Any, before: frozenset[str], after: License | None
 ) -> dict[str, Any]:
     """In the change's transaction, what the change stops of what protects (its callers' 409 and entries carry it, and
@@ -166,38 +213,22 @@ def admin_routes(edition: EnterpriseEdition, server: Server, gate: AdminGate) ->
         standing = await gate.run(edition.standing)  # a database that does not answer is said, never raised
         return JSONResponse(details(standing))
 
-    def installed(call: _Call, data: bytes) -> License:
-        """In a worker thread: ``data`` checked and kept as the server's license, with its entry, in one transaction;
-        every instance told once it commits. LicenseError, nothing changed."""
-        with server.db.transaction() as conn:
-            gate.holding(call, conn)  # first: a token gone or past its day changes nothing
-            before = edition.held_features(conn)  # what protects keeps of the one this replaces, its row held
-            lic = edition.install_license(data, conn=conn)
-            details = license_details(lic) | _ends_the_policy(edition, conn, before, lic)
-            gate.entry(call, Changes(conn), "license.installed", details, target=lic.id)  # last
-        gate.recorded(call, "license.installed", details, lic.id)
-        edition.committed("license.installed")
-        return lic
-
-    def removed(call: _Call) -> bool:
-        """In a worker thread: the server's license removed, with its entry naming the one removed, in one transaction;
-        every instance told once it commits. Whether there was one."""
-        with server.db.transaction() as conn:
-            gate.holding(call, conn)  # first: a token gone or past its day changes nothing
-            lic = edition.held_license(conn)  # the one this transaction removes, its row held
-            before = edition.held_features(conn)  # what protects keeps of it, a file that does not verify's too
-            if not edition.remove_license(conn=conn):
+    def changed_license(call: _Call, data: bytes | None) -> bool:
+        """In a worker thread: ``data`` checked and kept as the server's license, or the license removed (None), with
+        its entry naming the license, in one transaction; every instance told once it commits. Whether there was one to
+        remove. LicenseError, nothing changed."""
+        done = "license.installed" if data is not None else "license.removed"
+        with admin_change(gate, call, server) as change:
+            if (changed := license_change(edition, change.conn, data)) is None:
                 return False
-            details = license_details(lic) | _ends_the_policy(edition, conn, before, None)
-            target = lic.id if lic is not None else None
-            gate.entry(call, Changes(conn), "license.removed", details, target=target)  # last
-        gate.recorded(call, "license.removed", details, target)
-        edition.committed("license.removed")
+            lic, stops = changed
+            change.record(done, license_details(lic) | stops, target=lic.id if lic is not None else None)
+        edition.committed(done)
         return True
 
     async def change_license(request: Request, call: _Call) -> Response:
         if request.method == "DELETE":
-            if not (done := await gate.run(removed, call)):
+            if not (done := await gate.run(changed_license, call, None)):
                 call.details = {"removed": False}
             standing = await gate.run(edition.standing)
             return JSONResponse({**details(standing), "removed": done})
@@ -211,7 +242,7 @@ def admin_routes(edition: EnterpriseEdition, server: Server, gate: AdminGate) ->
                 data = text.encode("utf-8")
             except UnicodeEncodeError:  # a lone surrogate, sent as JSON's escape of one: no license file holds it
                 raise not_a_license("it holds text that is not Unicode") from None
-            await gate.run(installed, call, data)
+            await gate.run(changed_license, call, data)
         except LicenseError as exc:  # its words never quote the file
             call.details = {"code": exc.code}
             return error(str(exc), 400, code=exc.code)
@@ -227,16 +258,13 @@ def admin_routes(edition: EnterpriseEdition, server: Server, gate: AdminGate) ->
     def changed(call: _Call, name: str, value: dict[str, Any] | None) -> EnterpriseSettings:
         """In a worker thread: the section ``name`` set to ``value`` (None: its defaults), with its entry, in one
         transaction; every instance told once it commits. UnknownSection or EnterpriseSettingsError, nothing changed;
-        ``_Refused`` when the license, as that transaction finds it (its row held there until it ends), cannot manage
-        them: a license removed, or a trial that ended, meanwhile on any instance."""
-        with server.db.transaction() as conn:
-            gate.holding(call, conn)  # first: a token gone or past its day changes nothing
-            if (refused := refusal(edition.licensing.standing_in(conn))) is not None:
-                raise _Refused(refused)
-            settings = store.set_section(name, value, actor=call.actor, address=call.address, conn=conn)
-            done, details = f"{name.replace('_', '-')}.changed", {"section": name}
-            gate.entry(call, Changes(conn), done, details, target=name)  # last
-        gate.recorded(call, done, details, name)
+        ``ChangeRefused`` when the license, as that transaction finds it (its row held there until it ends), cannot
+        manage them: a license removed, or a trial that ended, meanwhile on any instance."""
+        with admin_change(gate, call, server) as change:
+            if (refused := refusal(edition.licensing.standing_in(change.conn))) is not None:
+                raise ChangeRefused(refused)
+            settings = store.set_section(name, value, actor=call.actor, address=call.address, conn=change.conn)
+            change.record(f"{name.replace('_', '-')}.changed", {"section": name}, target=name)
         store.changed(name)
         return settings
 
@@ -256,7 +284,7 @@ def admin_routes(edition: EnterpriseEdition, server: Server, gate: AdminGate) ->
         name = request.path_params["section"]
         try:
             settings = await gate.run(changed, call, name, value)
-        except _Refused as refused_there:
+        except ChangeRefused as refused_there:
             return refused_there.response
         except UnknownSection:
             return error(NO_SECTION, 404)
@@ -265,14 +293,12 @@ def admin_routes(edition: EnterpriseEdition, server: Server, gate: AdminGate) ->
         return JSONResponse({name: section_value(settings, name)})
 
     return [
-        Route(f"{ADMIN_EE}/license", admin_endpoint(gate, "ee.license.read", show_license), methods=["GET"]),
-        Route(
-            f"{ADMIN_EE}/license", admin_endpoint(gate, "ee.license.change", change_license), methods=["PUT", "DELETE"]
-        ),
-        Route(f"{ADMIN_EE}/settings", admin_endpoint(gate, "ee.settings.read", show_settings), methods=["GET"]),
+        Route(f"{ADMIN_EE}/license", gate.admin("ee.license.read", show_license), methods=["GET"]),
+        Route(f"{ADMIN_EE}/license", gate.admin("ee.license.change", change_license), methods=["PUT", "DELETE"]),
+        Route(f"{ADMIN_EE}/settings", gate.admin("ee.settings.read", show_settings), methods=["GET"]),
         Route(
             f"{ADMIN_EE}/settings/{{section}}",
-            admin_endpoint(gate, "ee.settings.change", change_section),
+            gate.admin("ee.settings.change", change_section),
             methods=["PUT", "DELETE"],
         ),
     ]

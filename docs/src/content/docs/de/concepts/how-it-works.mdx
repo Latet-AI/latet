@@ -75,10 +75,11 @@ Ersatzwert heute, nach einem Neustart und wenn Sie eine Unterhaltung Tage späte
 - **Was einen Ersatzwert ändert:**
   - **ein anderer Root-Schlüssel**, auf einem neuen Rechner oder bei verlorenem
     Anmeldedatenspeicher: neue Ersatzwerte, und für die alten in einer fortgesetzten Unterhaltung
-    werden die Originale nicht mehr wieder eingesetzt. Übertragen Sie den Tresor zusammen mit
-    seinem Schlüssel:
-    [`latet backup latet.backup --vault`](../export-import/#ihre-installation-für-einen-anderen-rechner),
-    dann dort `latet restore latet.backup`;
+    werden die Originale nicht mehr wieder eingesetzt. Übertragen Sie den Tresor zusammen mit seinem
+    Schlüssel: [`latet backup latet.backup
+    --vault`](../export-import/#ihre-installation-für-einen-anderen-rechner), dann dort `latet
+    restore latet.backup`. Findet Latet zu einem vorhandenen Tresor gar keinen Root-Schlüssel,
+    startet es nicht und sagt, was zu tun ist;
   - **ein Wert, den Sie durchlassen**, geht ab dann im Klartext hinaus, während der Verlauf seinen
     Ersatzwert behält.
 - **Was ihn nicht ändert:** *Vergessen* im Tresor. Derselbe Wert erhält wieder denselben Ersatzwert.

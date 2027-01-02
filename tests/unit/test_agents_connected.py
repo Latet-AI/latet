@@ -41,18 +41,11 @@ from latet.integrations.base import FileEdit, Record, RecordsUnavailable, load_r
 from latet.integrations.routes import detect_claude, detect_codex, is_latet
 from latet.server.certificate import make_certificate
 from latet.server.client import pin_certificate
-from latet.server.connection import (
-    Connection,
-    NotConnected,
-    connection_dir,
-    kept_tokens,
-    load_connection,
-    save_connection,
-    save_server_token,
-)
+from latet.server.connection import Connection, NotConnected, connection_dir, load_connection
 from latet.server.tokens import route_key
 
 from .conftest import run_cli
+from .connection_support import kept_tokens, save_connection, save_server_token
 from .fake_latet_server import free_port
 
 URL = "https://latet.acme.lan"
@@ -1041,6 +1034,40 @@ def test_global_install_on_a_connected_computer_says_where_the_token_is(
         assert "needs a Windows terminal in this version" in said and "does not hold this computer's token" in said
 
 
+def test_global_install_on_a_connected_computer_goes_on_past_an_agent_that_fails(
+    connected, claude_home, monkeypatch, trusted_helper_install
+):
+    for agent in agents.ALL.values():
+        installed = agent.id in ("claude", "opencode")
+        info = agents.AgentInfo(agent.id, agent.name, installed, "2.1" if installed else None, "")
+        monkeypatch.setattr(type(agent), "detect", lambda self, info=info: info)
+    monkeypatch.setattr(agents.ClaudeCode, "_claude", lambda self, *args: {"outcome": "error", "message": "no"})
+    done = run_cli("global-install", "--yes")
+    assert done.exit_code == 1 and isinstance(done.exception, SystemExit)
+    said = " ".join(done.output.split())
+    assert "Claude Code: not applied (claude plugin marketplace add failed" in said and "OpenCode: done" in said
+    assert "opencode" in load_records()
+    assert done.output.splitlines()[-1].startswith("`latet agents apply claude` tries again")
+
+
+@pytest.mark.parametrize("here", [("claude", "opencode"), ("claude",)], ids=["first", "last"])
+def test_global_install_stops_where_the_data_folder_changes_while_an_agent_fails(
+    connected, claude_home, tmp_path, monkeypatch, trusted_helper_install, here
+):
+    for agent in agents.ALL.values():
+        info = agents.AgentInfo(agent.id, agent.name, agent.id in here, "2.1", "")
+        monkeypatch.setattr(type(agent), "detect", lambda self, info=info: info)
+
+    def moved(self, *args):
+        monkeypatch.setenv("LATET_DATA_DIR", str(tmp_path / "another"))
+        return {"outcome": "error", "message": "no"}
+
+    monkeypatch.setattr(agents.ClaudeCode, "_claude", moved)
+    monkeypatch.setattr(agents.OpenCode, "apply", lambda *args: pytest.fail("applied in another data folder"))
+    done = run_cli("global-install", "--yes")
+    assert done.exit_code == 2 and "data folder changed while the command ran" in " ".join(done.output.split())
+
+
 # --- a connection kept in a folder others can change (T5.7) ----------------------------------------------------------
 
 
@@ -1240,6 +1267,50 @@ def test_an_agent_that_cannot_be_put_back_is_cleaned_of_the_servers_values(
     assert str(settings) in " ".join(done.output.split())
     again = run_cli("disconnect", "--yes")
     assert again.exit_code == 0 and "not connected" in again.output
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["forgotten", "still-held"])
+def test_a_settings_json_that_is_not_json_says_why_and_that_latets_plugin_stays(applied, latet_server, tmp_path,
+                                                                                monkeypatch, held):  # fmt: skip
+    """Claude Code's undo needs the file: the reason in words, and what takes the plugin out once it is corrected. The
+    agents that were put back are not said of with it, whether the connection is forgotten or kept."""
+    settings = tmp_path / "claude" / "settings.json"
+    broken = (settings.read_text("utf-8") if held else "") + '{"mine": "sk-mine"'
+    settings.write_text(broken, "utf-8")
+    cli = []
+    monkeypatch.setattr(agents.ClaudeCode, "_claude", lambda self, *args: cli.append(args) or {"outcome": "ok"})
+    done = run_cli("disconnect", "--yes")
+    words = " ".join(done.output.split())
+    assert done.exit_code == 1 and cli == [] and settings.read_text("utf-8") == broken
+    assert (
+        f"Claude Code could not be put back as it was ({settings} is not valid JSON: correct it). Latet's plugin is "
+        "still in it: once that is corrected, `latet agents revert claude` takes it out."
+    ) in words
+    assert "sk-mine" not in words and "nothing of the server's was found" not in words
+    assert "Claude Code is back to its own settings" not in words and (load_connection() is not None) == held
+    if held:
+        assert f"{settings} still holds" in words and "Your other agents are put back as they were" in words
+    else:
+        again = "is not applied again to this computer's Latet"
+        assert f"Claude Code {again} ({settings} is not valid JSON: correct it): `latet agents apply claude`" in words
+    settings.write_text('{"mine": 1, "enabledPlugins": {"latet@latet": true}}', "utf-8")  # corrected
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    reverted = run_cli("agents", "revert", "claude")
+    assert reverted.exit_code == 0 and json.loads(settings.read_text("utf-8")) == {"mine": 1}, reverted.output
+    assert ("plugin", "uninstall", "latet@latet") in cli
+
+
+def test_a_config_toml_that_is_not_toml_says_why_and_nothing_of_a_plugin(applied, tmp_path, monkeypatch):
+    config = tmp_path / "codex" / "config.toml"
+    config.write_text('model = "sk-mine', "utf-8")
+    with monkeypatch.context() as held:  # the connection's file cannot be removed: the others alone are put back
+        held.setattr("latet.server.connection.forget_connection", lambda: (_ for _ in ()).throw(PermissionError()))
+        kept = " ".join(run_cli("disconnect", "--yes").output.split())
+    assert "Your other agents are back to their own settings and not applied again" in kept
+    words = " ".join(run_cli("disconnect", "--yes").output.split())
+    assert f"Codex could not be put back as it was ({config} is not valid TOML: correct it). Once" in words
+    assert "Once that is corrected, `latet agents revert codex` puts it back" in words
+    assert "plugin" not in words and "sk-mine" not in words
 
 
 def test_a_file_the_server_values_cannot_be_taken_out_of_keeps_the_connection_until_it_can(

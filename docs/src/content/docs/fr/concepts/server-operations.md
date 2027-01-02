@@ -332,7 +332,12 @@ une valeur factice :
   `503`.
 - **Les clés de lancement** des agents lancés par Latet sur les machines connectées : un
   enregistrement scellé d'au plus 16 Kio par lancement ouvert à ce moment, au plus 64 à la fois par
-  identité.
+  identité. Quand la réponse de Valkey sur un lancement se perd, ou que son instance s'arrête en cours
+  de route, le lancement garde sa place parmi les 64 pendant environ six minutes ; ensuite, n'importe
+  quelle instance y met fin et libère la place. PostgreSQL garde une petite entrée par lancement, avec
+  des identifiants, des heures et des hachages à clé seulement, au plus 256 par identité et 4 096 pour
+  tout le serveur : elle disparaît quand la sortie de l'agent est confirmée, ou un jour après la fin du
+  lancement.
 - **Les exceptions de requête utilisées pendant que l'historique est désactivé** : une ligne par
   instance et par identité, avec des identifiants et des nombres seulement, rafraîchie quand l'instance
   vérifie ses espaces et disparue 30 secondes après l'arrêt de l'instance. Valkey tel que le livre le
@@ -836,8 +841,9 @@ latet env --key-file program.key --server https://latet.acme.lan
 Les variables affichées portent la clé de routage : gardez-les aussi secrètes que la clé, jamais dans un dépôt
 ni dans un profil partagé. Seul le premier jeton de la clé a ces adresses : un jeton créé avec
 `keys add-token` n'en a pas, quelles que soient ses permissions, et appelle uniquement l'API pour les
-applications. `latet env` demande au serveur de quel type est le jeton : pour un tel jeton, il n'affiche
-aucune variable et le dit.
+applications. `latet env` demande au serveur de quel type est le jeton : pour un tel jeton, il le dit,
+échoue et n'affiche pas les adresses du serveur mais celles de cet ordinateur, pour qu'aucune requête du
+programme n'atteigne son fournisseur sans masquage.
 
 Le programme doit faire confiance au certificat du serveur : celui d'une autorité à laquelle il fait
 déjà confiance, ou le certificat ajouté à ses propres réglages de confiance.
@@ -936,5 +942,7 @@ Sauvegardez PostgreSQL, la clé principale correspondante et la configuration du
 avec les contrôles d'accès appropriés. Testez la restauration dans un environnement isolé avant
 de compter sur la sauvegarde. Restaurer une ancienne base peut aussi restaurer d'anciennes
 autorisations : réconciliez identifiants et révocations avant de rouvrir le service.
+Les agents qui étaient en cours d'exécution avec une clé de lancement sont refusés jusqu'à ce
+qu'ils soient relancés ; un agent configuré à la main ou lancé avec `latet run` continue.
 La conservation de l'historique et son effacement dans le tableau de bord ne suppriment
 ni sauvegardes ni coffre-fort. Surveillez ces stockages séparément.

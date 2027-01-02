@@ -17,8 +17,9 @@ import pytest
 from latet.config import Config, Profile
 from latet.engine.build import build_masker
 from latet.engine.guard import Place, conversation_leftovers
-from latet.engine.pipeline import Engine, Session
+from latet.engine.pipeline import Engine
 from latet.engine.rehydrate import restore_checked
+from latet.engine.session import Session
 from latet.engine.types import EntityClass
 from latet.engine.vault import Vault
 

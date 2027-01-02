@@ -32,8 +32,9 @@ latet start
 ```
 
 `latet status` stampa `running: Latet 0.10.3 on 127.0.0.1:5283 (masking), pid 12345` se il daemon
-è in esecuzione, altrimenti `not running`. Se invece vuoi smettere di usare Latet, esegui prima
-`latet global-uninstall`: riporta i tuoi agenti com'erano. Vedi
+è in esecuzione, altrimenti `not running`. Se dice che Latet `does not answer: it may be busy`, Latet
+è in esecuzione ma occupato: riprova tra un momento. Se invece vuoi smettere di usare Latet, esegui
+prima `latet global-uninstall`: riporta i tuoi agenti com'erano. Vedi
 [Disinstallazione](../getting-started/uninstall/).
 
 ### Claude Code dice che Latet ha trattenuto del contenuto
@@ -569,6 +570,13 @@ nuova porta, ciò che mostra prima di chiedere nomina `latet reserve-port`. Per 
 tu, esegui `latet global-install --port 6655`.
 `latet serve --port <port>` cambia la porta solo per una singola esecuzione in primo piano.
 
+**Il Latet di un altro account usa la porta.** Ogni account di un computer ha un Latet suo, con la
+sua cassaforte e le sue regole, e una porta ne accoglie uno solo. `latet start` e `latet status` dicono
+allora che la porta è `in use by another account's Latet`, e `latet global-install` sposta il tuo su
+una porta libera allo stesso modo. Fino ad allora i tuoi agenti possono raggiungere il Latet
+dell'altro account al posto del tuo, e quell'account può leggere ciò che inviano: non usarli prima
+dello spostamento.
+
 ### Latet gira in Docker e gli agenti non riescono a raggiungerlo
 
 Esegui `docker exec latet latet status`, poi controlla che la porta sia pubblicata su `127.0.0.1` e
@@ -691,8 +699,8 @@ Latet. Una copia si apre solo con la chiave di questo computer, che resta dov'è
 
 `latet upgrade` copia la cassaforte, la cronologia e le impostazioni prima di cambiare qualsiasi cosa.
 Quando quella copia non si può fare, o sul disco non c'è spazio per la copia e per l'installazione
-accanto (dice quanto spazio serve), dice perché e si ferma: non è stato installato nulla e il daemon non è
-stato fermato. Fai spazio, o cancella le copie più vecchie in
+accanto (dice quanto spazio serve), dice perché e si ferma: non è stato installato nulla, e il
+daemon, se era in esecuzione, viene riavviato. Fai spazio, o cancella le copie più vecchie in
 `backups` nella cartella dei dati di Latet, e rilancialo.
 
 ### Non si riesce a trovare l'ultima release

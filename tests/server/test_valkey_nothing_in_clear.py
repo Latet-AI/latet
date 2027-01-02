@@ -60,9 +60,9 @@ from latet.server.tokens import route_key
 from latet.server.vault import PgVaultStore
 from latet.server.workers import BEAT_BYTES, INSTANCE_ID, TELEMETRY, _Link, beat_checked
 
+from ..waiting import until_async
 from .conftest import valkey_dump
-from .support import URL, captured_logs, scanned_once, until
-from .test_key_vault import upstream  # noqa: F401 - the stub model every space of a test reaches
+from .support import URL, captured_logs, scanned_once
 from .test_launch_authority_core import _ISSUER, _sent
 from .test_launch_authority_core import (
     launch_bootstrap_db as launch_bootstrap_db,
@@ -310,7 +310,7 @@ async def _masked(client, secret, text, kind="prose") -> str:
     return (await _apps(client, secret, "mask", {"texts": [text], "kind": kind}))["results"][0]["text"]
 
 
-async def _chat(client, upstream, secret, text, folder=None) -> tuple[str, str]:  # noqa: F811
+async def _chat(client, upstream, secret, text, folder=None) -> tuple[str, str]:
     """The answer the agent reads through ``secret``'s address, its project's folder reported when ``folder`` is given,
     and what reached the model."""
     before = len(upstream.received)
@@ -442,7 +442,7 @@ async def _beats(servers, client, admin: dict[str, str], seen: Seen) -> None:
     seen.status = answer.json()["instances"]
 
 
-async def _scenario(instances, upstream, prefix, monkeypatch) -> Seen:  # noqa: F811
+async def _scenario(instances, upstream, prefix, monkeypatch) -> Seen:
     a, b = instances
     a.worker, b.worker = 0, 1  # before they start: every beat says it, the regular ones too
     seen = Seen(instances=[a.instance, b.instance])
@@ -493,7 +493,7 @@ async def _scenario(instances, upstream, prefix, monkeypatch) -> Seen:  # noqa: 
             # its base made again in the background once the changes pass what a delta holds; the key's too.
             runtime = await a.spaces.runtime(person)
             assert isinstance(runtime.built.vault, StoredVault)
-            await until(lambda: runtime.store.index is not None and runtime.store.index.ready, 60)
+            await until_async(lambda: runtime.store.index is not None and runtime.store.index.ready, seconds=60)
             with monkeypatch.context() as bound:
                 bound.setattr(lookup, "LOOKUP_WORD_ROLES", 1)
                 for extra in EXTRAS:
@@ -501,7 +501,7 @@ async def _scenario(instances, upstream, prefix, monkeypatch) -> Seen:  # noqa: 
                     assert _clear_of(sent, *CANARIES, extra) and extra in said
                 assert _clear_of(await _masked(one, secret, TEXT), *CANARIES)
             assert seen.whole_reads
-            await until(lambda: seen.rebases > 0 and not runtime.built.vault._rebasing, 30)
+            await until_async(lambda: seen.rebases > 0 and not runtime.built.vault._rebasing, seconds=30)
             # A person's vault held whole: the same calls, past a lookup bound too, read from memory on both instances
             # with no whole read; a value of hers forgotten on one instance, and her vault read whole again on the
             # other at its next call (a forget names nothing in the store's log).
@@ -541,7 +541,7 @@ async def _scenario(instances, upstream, prefix, monkeypatch) -> Seen:  # noqa: 
             named = _store(a, person.id).by_original(NAME)
             assert named is not None
             assert (await two.delete(f"{API}/vault/{named.id}", headers=UI)).status_code == 200
-            await until(lambda: _store(a, person.id).by_original(NAME) is None)
+            await until_async(lambda: _store(a, person.id).by_original(NAME) is None, seconds=5.0)
             again = await _masked(two, secret, TEXT)
             assert _clear_of(again, *CANARIES) and again != masked
             stale = (await _apps(two, secret, "unmask", {"texts": [masked]}))["results"][0]
@@ -561,7 +561,7 @@ async def _scenario(instances, upstream, prefix, monkeypatch) -> Seen:  # noqa: 
             assert _clear_of(sent, *CANARIES)
             for identity in (key, person):
                 store = (await a.spaces.runtime(identity)).store
-                await until(lambda store=store: store.words_complete() and store.prints_complete(), 60)
+                await until_async(lambda store=store: store.words_complete() and store.prints_complete(), seconds=60)
             told = {m.get("kind") for channel, m in seen.published if channel.startswith("identity:")}
             assert {"rule", "words", "where"} <= told
             # Each instance's last calls, on the vaults made again.
@@ -615,13 +615,13 @@ def _met_by_chance(words: set[str]) -> list[str]:
     )
 
 
-async def test_valkey_holds_no_value_word_or_print(instances, upstream, prefix, monkeypatch):  # noqa: F811
+async def test_valkey_holds_no_value_word_or_print(instances, default_upstream, prefix, monkeypatch):
     """What Valkey holds under the server's prefix once the instances worked, and every byte they sent it meanwhile
     (its commands, pipelines, scripts, publishes and subscriptions: what a reader of Valkey or of its traffic sees),
     hold none of the needles, none of their words and none of their prints, nor any keyed hash the vault keeps in
     PostgreSQL. A whole read of a vault past a bound, and the thread that makes its base again, send Valkey nothing at
     all."""
-    seen = await _scenario(instances, upstream, prefix, monkeypatch)
+    seen = await _scenario(instances, default_upstream, prefix, monkeypatch)
     assert b"conv:" in seen.held and b"instance:" in seen.held  # it holds the conversations and the beats
     # What the spy sees: a pipeline sent at once, a script, a publish, and the ears' subscriptions on the asyncio side.
     assert any(b"MULTI" in sent and b"EXEC" in sent for sent in seen.wire)
@@ -634,11 +634,11 @@ async def test_valkey_holds_no_value_word_or_print(instances, upstream, prefix, 
     assert seen.whole_reads and seen.rebases and seen.from_whole == []
 
 
-async def test_a_vaults_messages_carry_ids_kinds_and_counts_alone(instances, upstream, prefix, monkeypatch):  # noqa: F811
+async def test_a_vaults_messages_carry_ids_kinds_and_counts_alone(instances, default_upstream, prefix, monkeypatch):
     """Every message of an identity's channel says a kind of ``KINDS`` and the keys of that kind alone, each an entry's
     id, a space's name, a conversation's keyed name or a count; and no message of any channel (the beats, the
     identities', the feeds', the shared settings') holds a needle, a word, a print or a keyed hash."""
-    seen = await _scenario(instances, upstream, prefix, monkeypatch)
+    seen = await _scenario(instances, default_upstream, prefix, monkeypatch)
     vault = [message for channel, message in seen.published if channel.startswith("identity:")]
     channels = {channel for channel, _ in seen.published if channel.startswith("identity:")}
     assert channels == {f"identity:{identity_id}" for identity_id in seen.identities[:3]}
@@ -660,11 +660,11 @@ async def test_a_vaults_messages_carry_ids_kinds_and_counts_alone(instances, ups
         assert not any(name in json.dumps(message) for name in seen.identities[3:]), channel
 
 
-async def test_a_beat_carries_numbers_and_the_version_alone(instances, upstream, prefix, monkeypatch):  # noqa: F811
+async def test_a_beat_carries_numbers_and_the_version_alone(instances, default_upstream, prefix, monkeypatch):
     """An instance's beat, as a worker hands it to its supervisor on its pipe, as its key in Valkey and its message on
     the beat's channel hold it, and as the status lists every instance: the fields of ``TELEMETRY`` alone, its id, its
     worker's number, the version, booleans and counts, never an identity, a needle, a word or a print."""
-    seen = await _scenario(instances, upstream, prefix, monkeypatch)
+    seen = await _scenario(instances, default_upstream, prefix, monkeypatch)
     beats = [message for channel, message in seen.published if channel == "beat"]
     assert len(beats) >= 2 and len(seen.piped) == 2 and len(seen.keys) == 2
     said = [json.loads(raw) for _, raw in seen.piped] + [json.loads(raw) for raw in seen.keys] + beats + seen.status
@@ -687,10 +687,10 @@ async def test_a_beat_carries_numbers_and_the_version_alone(instances, upstream,
         assert _in_clear(text.encode(), seen) == []
 
 
-async def test_the_logs_hold_no_canary(instances, upstream, prefix, monkeypatch):  # noqa: F811
+async def test_the_logs_hold_no_canary(instances, default_upstream, prefix, monkeypatch):
     """What the instances logged over the whole scenario, at the debug level: no needle in any of its forms, none of
     their words, none of their prints and no keyed hash of the vault."""
-    seen = await _scenario(instances, upstream, prefix, monkeypatch)
+    seen = await _scenario(instances, default_upstream, prefix, monkeypatch)
     assert "POST /applications 200" in seen.logs  # the calls were logged
     assert _in_clear(seen.logs.encode(), seen) == []
 

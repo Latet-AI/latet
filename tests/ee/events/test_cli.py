@@ -14,12 +14,13 @@ import latet.cli.admin  # noqa: F401 - register commands before a test replaces 
 from latet.cli.agent import MARKERS
 from latet.doctor.checks import FAIL, OK, WARN
 from latet.ee.events.schema import checked
-from latet.ee.events.store import MemoryEvents, gap_event
+from latet.ee.events.store import gap_event
 from latet.ee.license import License, Standing, State
 from latet.ee.settings import EnterpriseSettings, SiemOutput, SiemSettings, siem_bound
 from latet.events import make_event
 from latet.server.client import ServerError
 
+from ..memory_stores import MemoryEvents
 from ..people.server_support import BY_HAND, NOW, as_admin, paused
 from .receivers import HttpsReceiver, certificate
 from .servers import quiet

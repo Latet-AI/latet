@@ -13,7 +13,8 @@ from latet.engine.build import build_masker
 from latet.engine.detectors.base import DetectContext
 from latet.engine.detectors.terms import WORD_INDEX_FROM
 from latet.engine.known import value_chars
-from latet.engine.pipeline import Engine, Session
+from latet.engine.pipeline import Engine
+from latet.engine.session import Session
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Vault
 

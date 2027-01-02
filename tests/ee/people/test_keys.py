@@ -348,6 +348,45 @@ def test_a_keys_vault_in_its_space_is_postgresqls_and_a_value_forgotten_anywhere
     assert not any(value in repr(recorded) for value in (*MAILS, IBAN))
 
 
+def test_a_search_of_a_keys_vault_is_a_read_though_a_post(cluster, monkeypatch, caplog):
+    """The Vault page of a key's space sends its search in a body, which a proxy in front of the server does not log as
+    it does an address. It is a read as the GET is: for who may open the space and nobody else, under the same bounds,
+    while a license is paused, and never a change of the administration log, nor refused when none can be written."""
+    on_trial(cluster)
+    key, secret = cluster.server.identities.add_key("Billing CI")
+    daniel = add_person(cluster, "Daniel Okafor", "daniel.okafor@acme.com")
+    cluster.people.add_controller(key.id, daniel.id, actor=BY_HAND)
+    search = f"{API}/ee/keys/{key.id}/space/vault/search"
+    sign_in_as(cluster, add_person(cluster, "Priya Shah", "priya.shah@acme.com"))
+    refused = cluster.a.post(search, headers=UI, json={"q": MAILS[1]})
+    assert refused.status_code == 403 and refused.json()["space"] == "closed"
+    sign_in_as(cluster, daniel)
+    text = f"write to {MAILS[0]} or {MAILS[1]}, IBAN {IBAN}"
+    masked = cluster.a.post(f"{APPS}/mask", json={"texts": [text]}, headers={"authorization": f"Bearer {secret}"})
+    assert masked.status_code == 200, masked.text
+    caplog.set_level(logging.DEBUG)
+
+    def unwritten(*args, **kwargs):
+        raise ConnectionError("no entry is written now")
+
+    for asked, total in (({}, 4), ({"q": MAILS[1]}, 1), ({"q": "okafor"}, 0), ({"type": "iban"}, 1), ({"page": 9}, 4)):
+        by_address = cluster.b.get(f"{API}/ee/keys/{key.id}/space/vault", params=asked)
+        with monkeypatch.context() as unrecorded:
+            unrecorded.setattr(cluster.server.audit, "record", unwritten)
+            found = cluster.a.post(search, headers=UI, json=asked)
+        assert found.status_code == 200 and found.json()["total"] == total, (asked, found.text)
+        assert found.json() == by_address.json()
+    assert cluster.a.post(search, json={"q": MAILS[1]}).status_code == 403  # no X-Latet-UI
+    too_long = cluster.a.post(search, headers=UI, json={"q": MAILS[1] + "x" * 200})
+    assert too_long.status_code == 400 and MAILS[1] not in too_long.text
+    paused(cluster)
+    sign_in_as(cluster, daniel)
+    assert cluster.a.post(search, headers=UI, json={"q": MAILS[1]}).json()["total"] == 1
+    assert cluster.server.audit.query(action="key.space.changed") == []
+    said = [r.getMessage() for r in caplog.records if not r.name.startswith("httpx")]  # the client's own addresses
+    assert said and not any(value in line for line in said for value in (*MAILS, IBAN))
+
+
 def _rows(cluster, key_id):
     """How many rows the key's history and its local reviewer's remembered answers have."""
     with cluster.server.db.connection() as conn:

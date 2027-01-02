@@ -19,6 +19,7 @@ from latet.engine.reviewer import certificate as certificates
 
 # Certificates are checked against the operating system's store, as for the providers.
 _SSL = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+_MODELS_UNREADABLE = "the server's list of models could not be read"
 
 
 def key_id(key: str | None) -> str | None:
@@ -63,13 +64,16 @@ class ReviewClient:
         try:
             response = await self._http.get(f"{self.url}/models")
             response.raise_for_status()
-            return [str(m["id"]) for m in response.json().get("data") or [] if isinstance(m, dict) and "id" in m]
+            listed = response.json()
+            if not isinstance(listed, dict):
+                raise ReviewError(_MODELS_UNREADABLE)
+            return [str(m["id"]) for m in listed.get("data") or [] if isinstance(m, dict) and "id" in m]
         except httpx.HTTPStatusError as exc:
             raise ReviewError(f"the server answered HTTP {exc.response.status_code}") from None
         except httpx.HTTPError as exc:
             raise ReviewError(self._unreachable(exc)) from None
         except (ValueError, KeyError, TypeError):
-            raise ReviewError("the server's list of models could not be read") from None
+            raise ReviewError(_MODELS_UNREADABLE) from None
 
     async def props(self) -> dict[str, Any] | None:
         """llama.cpp's own settings (``/props``): the context of each slot and how many slots. Other

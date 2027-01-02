@@ -38,7 +38,7 @@ Claude Code: restored
 Codex: restored
 OpenCode: not applied
 autostart: removed
-daemon: stopped
+daemon: Latet stopped.
 ```
 
 Restart your agents afterwards. To revert a single agent instead, run
@@ -82,7 +82,8 @@ If you set `LATET_DATA_DIR` or `LATET_CONFIG`, look there instead. The data fold
   `claude-marketplace/` (the copy of the Claude Code plugin), `tutorial.json` (the chapters of the
   [tutorial](../tutorial/) you finished), `repositories.json` (the folders of the repositories with a
   `latet.yaml` that Latet has seen), `port-reservations.json` (on Windows, the ports Latet
-  reserved), and `root.key` if your system has no credential store.
+  reserved), `root.key.first` (where the vault's key is kept, never the key), and `root.key`, that
+  key, if your system has no credential store, or if Latet could not use it when it first started.
 
 The key that encrypts the vault lives in your operating system's credential store (Windows
 Credential Manager, macOS Keychain, or the desktop keyring on Linux), under the service name

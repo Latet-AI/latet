@@ -29,7 +29,8 @@ from latet.engine.build import build_masker
 from latet.engine.detectors.gitleaks import RULESET_VERSION, _etype, load_ruleset, rule_types
 from latet.engine.detectors.latet import TOKEN_TYPES
 from latet.engine.detectors.recognizers import compile_one
-from latet.engine.pipeline import Engine, Session
+from latet.engine.pipeline import Engine
+from latet.engine.session import Session
 from latet.engine.surrogates import prefixes
 from latet.engine.surrogates.generators import GENERATORS, Drbg, gen_jwt, gen_secret, shape
 from latet.engine.surrogates.prefixes import ANY_VALUE, RULE_PREFIXES, RULESET, public_prefix

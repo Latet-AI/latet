@@ -3,7 +3,7 @@
 // server it may wait for someone else (your company's security team, or the people who control an API key): then the
 // card names them and offers Undo alone.
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { ApiError, api } from '../api/client'
@@ -14,6 +14,7 @@ import { formatRelative } from '../lib/format'
 import { useMe } from '../lib/me'
 import { refusedWords, unrecorded } from '../lib/refused'
 import { useFormat } from '../lib/useFormat'
+import { useNow } from '../lib/useNow'
 import { FloorRefused } from '../ee/components/Locked'
 import { floorRefusal } from '../ee/lib/policy'
 import { DocsWhyLink } from './DocsLinks'
@@ -22,24 +23,13 @@ import { ExceptionsAsked } from './RequestExceptions'
 import { useToast } from './Toast'
 import { errorText } from './ui'
 
-/** Seconds since the epoch, ticking every 15 seconds while `active`. */
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now() / 1000)
-  useEffect(() => {
-    if (!active) return
-    const timer = setInterval(() => setNow(Date.now() / 1000), 15000)
-    return () => clearInterval(timer)
-  }, [active])
-  return now
-}
-
 /** The daemon's error, as a sentence. */
 const sentence = (message: string) => message.charAt(0).toUpperCase() + message.slice(1)
 
 /** The change to your settings waiting for you (at most one), each with its Approve and Undo buttons. */
 export function PendingChanges() {
   const { changes } = useApprovals()
-  const now = useNow(changes.length > 0)
+  const now = useNow(15000, changes.length > 0)
   if (changes.length === 0) return null
   return (
     <div className="mb-4 space-y-3">

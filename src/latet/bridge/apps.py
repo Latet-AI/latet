@@ -65,11 +65,11 @@ from starlette.routing import Route
 from latet import observe
 from latet.bridge.api import STORE_UNAVAILABLE, a_store_not_answering
 from latet.bridge.review import MASKED, inline_review
-from latet.engine import wellformed
 from latet.engine.guard import Unmasked
 from latet.engine.lookup import LookupLimitExceeded
 from latet.engine.masker import MaskReport
-from latet.engine.pipeline import WITHHELD_DUMP, Session
+from latet.engine.pipeline import WITHHELD_DUMP
+from latet.engine.session import Session
 from latet.engine.stored import StoredVault
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import MaskingError
@@ -77,7 +77,8 @@ from latet.events import apps_event
 from latet.gateway import request_policy
 from latet.gateway.mediate import Masked, Mediator, ReviewItem
 from latet.gateway.recorder import replacement_dicts
-from latet.logline import Paced, described
+from latet.http_inputs import json_object
+from latet.logline import Paced, described, since
 from latet.server.settings import APPS_API
 from latet.server.vault import NotRecorded, TooManyCandidates, VaultFull
 
@@ -117,11 +118,7 @@ def _error(status: int, words: str, headers: dict[str, str] | None = None) -> JS
 
 def _object(raw: bytes) -> dict[str, Any] | None:
     """A call's body as a JSON object; None where it is not one (not JSON, nested too deep, another value)."""
-    try:
-        data = wellformed.loads(raw)
-    except (ValueError, RecursionError):
-        return None
-    return data if isinstance(data, dict) else None
+    return json_object(raw, well_formed=True)
 
 
 def _listed(data: dict[str, Any]) -> list[str] | str:
@@ -179,11 +176,8 @@ def values_asked(raw: bytes) -> tuple[list[str]] | str:
     """In the bridge's thread (in the administration's, for its own forget): the values a forget's body names
     (``{"values": [value, ...]}``, ``MOST_TEXTS`` at most, each a text); or the words of its refusal (400), which quote
     nothing of it."""
-    try:
-        data = wellformed.loads(raw)
-    except (ValueError, RecursionError):
-        data = None
-    if not isinstance(data, dict):
+    data = _object(raw)
+    if data is None:
         return 'the body is a JSON object: {"values": [value, ...]}'
     values = data.get("values")
     if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
@@ -406,8 +400,7 @@ class Apps:
                 if a_store_not_answering(exc):
                     return self._not_answering(exc)
                 if count := self._failed.due():
-                    many = f" ({count} since the line before)" if count > 1 else ""
-                    log.error("an applications API call failed (%s)%s", described(exc), many)
+                    log.error("an applications API call failed (%s)%s", described(exc), since(count, times=False))
                 return _error(500, FAILED)
 
         return endpoint
@@ -416,8 +409,10 @@ class Apps:
         """A call refused because the space's settings were being applied (or could not be put back): 503, in fixed
         words, said in the log once a minute."""
         if count := self._unsettled.due():
-            many = f" ({count} since the line before)" if count > 1 else ""
-            log.warning("an applications API call was answered 503: the space's settings were being applied%s", many)
+            log.warning(
+                "an applications API call was answered 503: the space's settings were being applied%s",
+                since(count, times=False),
+            )
         return _error(503, SETTINGS_CHANGED)
 
     def _never_asked(self, operation: str) -> Response:
@@ -426,21 +421,19 @@ class Apps:
         nothing is answered across a save unchecked; said in the log once a minute, with the operation's name (the
         review of the 0.12.1 minors, L2)."""
         if count := self._unasked.due():
-            many = f" ({count} since the line before)" if count > 1 else ""
             log.error(
                 "an applications API call was refused: its operation (%s) never asked whether the space's settings "
                 "changed over it%s",
                 operation,
-                many,
+                since(count, times=False),
             )
         return _error(503, SETTINGS_CHANGED)
 
     def _not_answering(self, exc: BaseException) -> Response:
         """A call a store did not answer: 503, said in the log once a minute by the error's type."""
         if count := self._unanswered.due():
-            many = f" ({count} since the line before)" if count > 1 else ""
             said = "an applications API call was answered 503: a store did not answer (%s)%s"
-            log.warning(said, described(exc), many)
+            log.warning(said, described(exc), since(count, times=False))
         return _error(503, STORE_UNAVAILABLE)
 
     async def nowhere(self, request: Request) -> Response:
@@ -531,8 +524,11 @@ class Apps:
             record(event)
         except Exception as exc:  # by its type: its words could quote what it was given
             if count := self._unrecorded.due():
-                many = f" ({count} since the line before)" if count > 1 else ""
-                log.warning("an applications API call's event was not recorded (%s)%s", described(exc), many)
+                log.warning(
+                    "an applications API call's event was not recorded (%s)%s",
+                    described(exc),
+                    since(count, times=False),
+                )
 
     def _mask(
         self, texts: list[str], kind: SlotKind
@@ -615,9 +611,10 @@ class Apps:
             await self.on_server.audit("apps.unmasked", details, address)
         except Exception as exc:  # by its type alone: a driver's words can name an address
             if count := self._unlogged.due():
-                many = f" ({count} since the line before)" if count > 1 else ""
                 log.error(
-                    "an unmask was refused: the administration log did not take its entry (%s)%s", described(exc), many
+                    "an unmask was refused: the administration log did not take its entry (%s)%s",
+                    described(exc),
+                    since(count, times=False),
                 )
             return _error(503, NO_LOG)
         answer = await self.mediator.run_bridge(_rendered, {"results": results})
@@ -707,8 +704,11 @@ class Apps:
             ids, unknown, generation = await self.on_server.forget(values, details, address)
         except NotRecorded as exc:
             if count := self._unlogged.due():
-                many = f" ({count} since the line before)" if count > 1 else ""
-                log.error("a forget was refused: the administration log did not take its entry (%s)%s", exc, many)
+                log.error(
+                    "a forget was refused: the administration log did not take its entry (%s)%s",
+                    exc,
+                    since(count, times=False),
+                )
             return _error(503, NO_FORGET_LOG)
         await self.mediator.run_bridge(self._forgotten, ids, generation, values)
         observe.apps("forget", len(values), len(ids))

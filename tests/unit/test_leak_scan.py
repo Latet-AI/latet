@@ -196,15 +196,15 @@ def test_the_users_terms_and_recognizers_are_used():
 class FakeKnown:
     def __init__(self, since=None, masked=None, began=None, horizon=None):
         self._since, self._masked, self._began, self._horizon = since, dict(masked or {}), began, horizon
-        self.since_calls: list[tuple[str, str]] = []
-        self.masked_calls: list[tuple[str, str]] = []
+        self.since_calls: list[str] = []
+        self.masked_calls: list[str] = []
 
-    def since(self, etype, value):
-        self.since_calls.append((etype, value))
+    def since(self, value):
+        self.since_calls.append(value)
         return self._since
 
-    def masked_in(self, etype, value):
-        self.masked_calls.append((etype, value))
+    def masked_in(self, value):
+        self.masked_calls.append(value)
         return self._masked
 
     def latet_since(self):

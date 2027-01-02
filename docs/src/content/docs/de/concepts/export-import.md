@@ -177,7 +177,10 @@ Einstellungen den Schutz gegenüber Ihren verringert, und fragt Sie. Dann:
   unter dem ersten Ordner unter den zweiten. Ordner, die es hier nicht gibt, werden aufgelistet.
 - **Hier gibt es schon einen Tresor:** Hat der Tresor dieses Rechners eigene Werte, wird er nur mit
   `--replace` ersetzt. Diese Werte werden zuerst in `before-restore-<date>.latet` neben dem Tresor
-  gesichert, mit derselben Passphrase, damit `latet restore` sie zurückholen kann.
+  gesichert, mit derselben Passphrase, damit `latet restore` sie zurückholen kann. Lässt sich der
+  Schlüssel des hiesigen Tresors nicht lesen, kann dieser Tresor nicht gesichert werden, und nichts
+  wird ersetzt: Der Befehl sagt, was zu tun ist, nämlich es erneut zu versuchen, sobald der Schlüssel
+  lesbar ist, oder, wenn er verloren ist, diesen Tresor aus dem Datenordner von Latet zu verschieben.
 - **Der Daemon** wird davor gestoppt und danach wieder gestartet, und nichts startet ihn, solange
   eine Wiederherstellung läuft. Eine abgebrochene Wiederherstellung (ein Absturz, ein Stromausfall)
   lässt ihn gestoppt, bis `latet restore --abort` den vorherigen Zustand wiederherstellt.

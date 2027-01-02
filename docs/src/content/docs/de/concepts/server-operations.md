@@ -328,6 +328,11 @@ einem Ersatzwert:
   abgelehnt, nie mit `503` beantwortet.
 - **Startschlüssel** von Agenten, die Latet auf verbundenen Rechnern gestartet hat: ein versiegelter
   Datensatz von höchstens 16 KiB pro gerade offenem Start, höchstens 64 gleichzeitig pro Identität.
+  Geht die Antwort von Valkey zu einem Start verloren oder hält seine Instanz mittendrin an, behält der
+  Start seinen Platz unter den 64 etwa sechs Minuten lang; danach beendet ihn eine beliebige Instanz und
+  gibt den Platz frei. PostgreSQL bewahrt zu jedem Start einen kleinen Eintrag auf, nur mit IDs, Zeiten
+  und schlüsselabhängigen Hashes, höchstens 256 pro Identität und 4.096 für den ganzen Server: Er
+  verschwindet, sobald das Ende des Agenten bestätigt ist, oder einen Tag nach dem Ende des Starts.
 - **Anfrageausnahmen, die bei ausgeschaltetem Verlauf verwendet wurden**: eine Zeile pro Instanz und
   Identität, nur mit IDs und Zahlen, aufgefrischt, wenn die Instanz ihre Bereiche prüft, und 30
   Sekunden nach dem Anhalten der Instanz verschwunden. Valkey, wie das Compose-Profil es ausliefert,
@@ -837,7 +842,8 @@ Die ausgegebenen Variablen enthalten den Routenschlüssel: Halten Sie sie so geh
 einem Repository oder einem gemeinsam genutzten Profil. Nur das erste Token des Schlüssels hat diese
 Adressen: Ein Token, das mit `keys add-token` erstellt wurde, hat keine, welche Berechtigungen es auch
 hat, und ruft nur die API für Anwendungen auf. `latet env` fragt den Server, welcher Art das Token ist:
-Für ein solches Token gibt es keine Variable aus und weist darauf hin.
+Bei einem solchen Token weist es darauf hin, schlägt fehl und gibt statt der Adressen des Servers die
+dieses Computers aus, damit keine Anfrage des Programms unmaskiert seinen Anbieter erreicht.
 
 Das Programm muss dem Zertifikat des Servers vertrauen: einem Zertifikat einer Zertifizierungsstelle, der es schon
 vertraut, oder dem Zertifikat, das seinen eigenen Vertrauenseinstellungen hinzugefügt wurde.
@@ -936,5 +942,7 @@ Sichern Sie PostgreSQL, den passenden Hauptschlüssel und die Betriebskonfigurat
 angemessenen Zugriffskontrollen. Testen Sie die Wiederherstellung in einer isolierten
 Umgebung, bevor Sie sich auf die Sicherung verlassen. Eine ältere Datenbank kann auch
 alte Berechtigungen wiederherstellen. Gleichen Sie Zugangsdaten und Widerrufe ab, bevor
-Sie den Dienst wieder öffnen. Die Aufbewahrungsfrist des Verlaufs und das Leeren im
+Sie den Dienst wieder öffnen. Agenten, die zu dem Zeitpunkt mit einem Startschlüssel liefen,
+werden abgelehnt, bis sie neu gestartet werden; ein von Hand eingerichteter oder mit `latet run`
+gestarteter Agent läuft weiter. Die Aufbewahrungsfrist des Verlaufs und das Leeren im
 Dashboard löschen weder Sicherungen noch den Tresor. Überwachen Sie diese Speicher getrennt.

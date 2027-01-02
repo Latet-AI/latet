@@ -17,13 +17,11 @@ from latet.bridge.api import STORE_UNAVAILABLE
 from latet.bridge.apps import APPS_API
 from latet.engine import lookup
 from latet.engine.stored import HELD_SECRETS, StoredVault
-from latet.gateway.routes import Upstream
 from latet.server.app import create_server_app
 from latet.server.db import Database
 from latet.server.settings import ServerSettings, load_server_settings
 from latet.server.tokens import route_key
 
-from ..e2e.fake_upstream import FakeUpstream
 from .support import DATABASE, URL, VALKEY, captured_logs, close_test_server, listening, open_test_server
 
 pytestmark = pytest.mark.server
@@ -336,16 +334,7 @@ async def test_a_call_past_what_one_call_may_weigh_is_refused_422(server, monkey
             assert "lanzavecchia" not in answer.text
 
 
-@pytest.fixture
-def upstream(monkeypatch):
-    fake = FakeUpstream().start()
-    # OpenAI's route of every space built in the test leads to the stub model on 127.0.0.1, which says back what it got.
-    monkeypatch.setattr("latet.gateway.app.DEFAULT_UPSTREAMS", (Upstream("openai", "/openai", fake.url),))
-    yield fake
-    fake.stop()
-
-
-def test_the_gateway_still_restores_a_keys_conversation(server, upstream):
+def test_the_gateway_still_restores_a_keys_conversation(server, default_upstream):
     _working(server)
     _, secret = server.identities.add_key("Billing CI")
     with TestClient(create_server_app(server), base_url=URL) as client:
@@ -353,7 +342,7 @@ def test_the_gateway_still_restores_a_keys_conversation(server, upstream):
         assert first.status_code == 200
         texts = [f"login by {_email(n)}" for n in range(500)]
         assert client.post(f"{APPS_API}/mask", json={"texts": texts}, headers=_bearer(secret)).status_code == 200
-        before = len(upstream.received)
+        before = len(default_upstream.received)
         body = {
             "model": "gpt-4.1-mini",
             "messages": [{"role": "user", "content": f"write to {FIRST} about the invoice"}],
@@ -369,4 +358,4 @@ def test_the_gateway_still_restores_a_keys_conversation(server, upstream):
         for choice in json.loads(line.removeprefix("data: ")).get("choices", [])
     )
     assert FIRST in said  # the answer restored
-    assert FIRST not in b"".join(upstream.received[before:]).decode()  # what left was masked
+    assert FIRST not in b"".join(default_upstream.received[before:]).decode()  # what left was masked

@@ -21,7 +21,6 @@ from latet.runtime import make_runtime
 
 from ..conftest import ROOT_KEY
 from ..unit.test_reviewer import FakeServer
-from .fake_upstream import FakeUpstream
 
 pytestmark = pytest.mark.e2e
 
@@ -51,13 +50,6 @@ class ColumnsServer(FakeServer):
                 stream = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
                 return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=stream.encode())
         return await super().__call__(request)
-
-
-@pytest.fixture(scope="module")
-def upstream():
-    fake = FakeUpstream().start()
-    yield fake
-    fake.stop()
 
 
 def _daemon(tmp_path, monkeypatch, upstream, **settings):
@@ -116,8 +108,8 @@ def _orders_exchange(
     return summary["id"], next(i for i, slot in enumerate(slots) if slot["kind"] == "tool_result")
 
 
-def test_the_columns_of_an_output_masked_in_strict_data_mode(tmp_path, monkeypatch, upstream):
-    rt = _daemon(tmp_path, monkeypatch, upstream)
+def test_the_columns_of_an_output_masked_in_strict_data_mode(tmp_path, monkeypatch, module_upstream):
+    rt = _daemon(tmp_path, monkeypatch, module_upstream)
     with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283") as client:
         _login(client, rt)
         exchange, slot = _orders_exchange(client, rt)
@@ -135,7 +127,9 @@ def test_the_columns_of_an_output_masked_in_strict_data_mode(tmp_path, monkeypat
     rt.close()
 
 
-def test_a_column_a_repository_file_masks_is_said_held_by_the_file_whatever_you_choose(tmp_path, monkeypatch, upstream):
+def test_a_column_a_repository_file_masks_is_said_held_by_the_file_whatever_you_choose(
+    tmp_path, monkeypatch, module_upstream
+):
     """Review minor 4 and re-review minor 1 (Ruling 098-R2): a column a project's latet.yaml masks stays masked there
     whatever you choose, for this project or for everywhere, the stricter of the two rules applying: the panel says the
     file holds it (where it advised This project, which changes nothing for it), and that a rule for everywhere would
@@ -144,7 +138,7 @@ def test_a_column_a_repository_file_masks_is_said_held_by_the_file_whatever_you_
     root = tmp_path / "shop"
     (root / ".git").mkdir(parents=True)
     (root / "latet.yaml").write_text("fields: [{name: stato}, {name: cliente, type: URL}]\n", "utf-8")
-    rt = _daemon(tmp_path, monkeypatch, upstream, policies={"URL": "allow"})
+    rt = _daemon(tmp_path, monkeypatch, module_upstream, policies={"URL": "allow"})
     with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283") as client:
         _login(client, rt)
         with _launched(client, rt, root) as key:
@@ -169,11 +163,11 @@ GUESTS = (
 
 @pytest.mark.parametrize("kind", ["attachment", "other"])
 def test_a_command_you_run_with_a_bang_in_claude_code_is_masked_as_the_bash_tools_output(
-    tmp_path, monkeypatch, upstream, kind
+    tmp_path, monkeypatch, module_upstream, kind
 ):
     """Claude Code puts the output of a command you run with ! (bash mode) in your conversation as a text of yours,
     between <bash-stdout> tags: it is a command's output all the same, and strict data mode masks its values."""
-    rt = _daemon(tmp_path, monkeypatch, upstream)
+    rt = _daemon(tmp_path, monkeypatch, module_upstream)
     try:
         with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283") as client:
             token = {"x-latet-token": rt.gateway.bridge_token}
@@ -187,9 +181,9 @@ def test_a_command_you_run_with_a_bang_in_claude_code_is_masked_as_the_bash_tool
     )
 
 
-def test_a_prompt_that_quotes_a_command_output_stays_a_prompt(tmp_path, monkeypatch, upstream):
+def test_a_prompt_that_quotes_a_command_output_stays_a_prompt(tmp_path, monkeypatch, module_upstream):
     """What you type is a prompt, even when you paste such an output in it: strict data mode is for outputs."""
-    rt = _daemon(tmp_path, monkeypatch, upstream)
+    rt = _daemon(tmp_path, monkeypatch, module_upstream)
     try:
         with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283") as client:
             token = {"x-latet-token": rt.gateway.bridge_token}
@@ -200,14 +194,14 @@ def test_a_prompt_that_quotes_a_command_output_stays_a_prompt(tmp_path, monkeypa
     assert "Milano City Center" in item["text"]
 
 
-def test_the_columns_of_an_output_with_strict_data_mode_off(tmp_path, monkeypatch, upstream):
+def test_the_columns_of_an_output_with_strict_data_mode_off(tmp_path, monkeypatch, module_upstream):
     """The dashboard asks for them to tell an exchange holds structure strict data mode would mask: the
     output's structure is read the same with the mode off, and the answer says it is off."""
-    rt = _daemon(tmp_path, monkeypatch, upstream, data="normal")
+    rt = _daemon(tmp_path, monkeypatch, module_upstream, data="normal")
     with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283") as client:
         _login(client, rt)
         exchange, slot = _orders_exchange(client, rt)
-        assert b"SPEDITO" in upstream.received[-1]  # the values left as they are
+        assert b"SPEDITO" in module_upstream.received[-1]  # the values left as they are
         answer = client.get(f"{API}/exchanges/{exchange}/columns", params={"slot": slot}).json()
         found = {c["name"]: c for c in answer["columns"]}
         assert answer["strict"] is False and answer["applies"] is True  # a query: strict data mode would mask it
@@ -233,15 +227,15 @@ ROWS = json.dumps([{"id": 101, "stato": "SPEDITO"}, {"id": 102, "stato": "IN_COR
     ],
 )
 def test_the_answer_says_whether_strict_data_mode_covers_the_tool(
-    tmp_path, monkeypatch, upstream, tool, data_tools, applies
+    tmp_path, monkeypatch, module_upstream, tool, data_tools, applies
 ):
     """The same rule as the masking: with strict data mode on, the output's values leave masked exactly when the
     answer says it applies, and its columns are read either way."""
-    rt = _daemon(tmp_path, monkeypatch, upstream, data_tools=data_tools)
+    rt = _daemon(tmp_path, monkeypatch, module_upstream, data_tools=data_tools)
     with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283") as client:
         _login(client, rt)
         exchange, slot = _orders_exchange(client, rt, tool, ROWS)
-        assert (b"SPEDITO" in upstream.received[-1]) is not applies
+        assert (b"SPEDITO" in module_upstream.received[-1]) is not applies
         answer = client.get(f"{API}/exchanges/{exchange}/columns", params={"slot": slot}).json()
         assert answer["applies"] is applies and answer["strict"] is True
         assert {c["name"] for c in answer["columns"]} == {"id", "stato"}
@@ -249,11 +243,11 @@ def test_the_answer_says_whether_strict_data_mode_covers_the_tool(
 
 
 @pytest.mark.parametrize(("tool", "applies"), [("run_sql", True), ("Read", False)])
-def test_the_light_answer_runs_no_detector(tmp_path, monkeypatch, upstream, tool, applies):
+def test_the_light_answer_runs_no_detector(tmp_path, monkeypatch, module_upstream, tool, applies):
     """What the exchange's notice asks (`?shape=1`): the names of the output's columns, whether strict data mode is on
     and whether it covers the tool, as the full answer gives them, with no proposal worked out: no detector runs, name
     detection included. For a tool strict data mode does not cover, the output is not even read for columns."""
-    rt = _daemon(tmp_path, monkeypatch, upstream, data="normal")
+    rt = _daemon(tmp_path, monkeypatch, module_upstream, data="normal")
     with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283") as client:
         _login(client, rt)
         exchange, slot = _orders_exchange(client, rt, tool, ROWS)
@@ -282,8 +276,8 @@ def test_the_light_answer_runs_no_detector(tmp_path, monkeypatch, upstream, tool
     rt.close()
 
 
-def test_the_light_answer_says_strict_data_mode_is_on(tmp_path, monkeypatch, upstream):
-    rt = _daemon(tmp_path, monkeypatch, upstream)
+def test_the_light_answer_says_strict_data_mode_is_on(tmp_path, monkeypatch, module_upstream):
+    rt = _daemon(tmp_path, monkeypatch, module_upstream)
     with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283") as client:
         _login(client, rt)
         exchange, slot = _orders_exchange(client, rt)
@@ -292,12 +286,12 @@ def test_the_light_answer_says_strict_data_mode_is_on(tmp_path, monkeypatch, ups
     rt.close()
 
 
-def test_the_max_profile_alone_turns_strict_data_mode_on(tmp_path, monkeypatch, upstream):
-    rt = _daemon(tmp_path, monkeypatch, upstream, data=None, profile="max")  # `data` not set: max decides
+def test_the_max_profile_alone_turns_strict_data_mode_on(tmp_path, monkeypatch, module_upstream):
+    rt = _daemon(tmp_path, monkeypatch, module_upstream, data=None, profile="max")  # `data` not set: max decides
     with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283") as client:
         _login(client, rt)
         exchange, slot = _orders_exchange(client, rt)
-        assert b"SPEDITO" not in upstream.received[-1]  # the dull values leave masked too
+        assert b"SPEDITO" not in module_upstream.received[-1]  # the dull values leave masked too
         answer = client.get(f"{API}/exchanges/{exchange}/columns", params={"slot": slot}).json()
         assert answer["strict"] is True and {c["name"]: c for c in answer["columns"]}["stato"]["masked"] == 4
     rt.close()
@@ -316,8 +310,8 @@ def server(monkeypatch):
     return fake
 
 
-def test_the_local_reviewer_gives_its_opinion_and_changes_nothing(tmp_path, monkeypatch, upstream, server):
-    rt = _daemon(tmp_path, monkeypatch, upstream, llm_review={"enabled": True, "model": "fake-model"})
+def test_the_local_reviewer_gives_its_opinion_and_changes_nothing(tmp_path, monkeypatch, module_upstream, server):
+    rt = _daemon(tmp_path, monkeypatch, module_upstream, llm_review={"enabled": True, "model": "fake-model"})
     before = (tmp_path / "config.yaml").read_text("utf-8")
     with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283") as client:
         _login(client, rt)
@@ -330,9 +324,9 @@ def test_the_local_reviewer_gives_its_opinion_and_changes_nothing(tmp_path, monk
     rt.close()
 
 
-def test_an_opinion_that_cannot_be_read_is_said(tmp_path, monkeypatch, upstream, server):
+def test_an_opinion_that_cannot_be_read_is_said(tmp_path, monkeypatch, module_upstream, server):
     server.opinion = "no idea"
-    rt = _daemon(tmp_path, monkeypatch, upstream, llm_review={"enabled": True, "model": "fake-model"})
+    rt = _daemon(tmp_path, monkeypatch, module_upstream, llm_review={"enabled": True, "model": "fake-model"})
     with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283") as client:
         _login(client, rt)
         exchange, slot = _orders_exchange(client, rt)
@@ -341,8 +335,8 @@ def test_an_opinion_that_cannot_be_read_is_said(tmp_path, monkeypatch, upstream,
     rt.close()
 
 
-def test_without_the_texts_there_is_nothing_to_read(tmp_path, monkeypatch, upstream):
-    rt = _daemon(tmp_path, monkeypatch, upstream, history="metadata")
+def test_without_the_texts_there_is_nothing_to_read(tmp_path, monkeypatch, module_upstream):
+    rt = _daemon(tmp_path, monkeypatch, module_upstream, history="metadata")
     with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283") as client:
         _login(client, rt)
         call = {"id": "call_2", "type": "function", "function": {"name": "run_sql", "arguments": "{}"}}

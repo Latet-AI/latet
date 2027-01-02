@@ -1,15 +1,19 @@
 import asyncio
 import itertools
 import json
+import os
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
 import zstandard
 
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.verifier import Leak
-from latet.gateway.mediate import VERIFY, Prepared
+from latet.gateway.mediate import VERIFY
+from latet.gateway.prepared import Prepared
 from latet.gateway.recorder import Outcome, Recorder, reconstruct
 from latet.protocols.base import SlotRef
 from latet.storage.exchanges import BlockRecord, ExchangeRecord, ExchangeStore, ImageRecord
@@ -41,6 +45,46 @@ def test_blocks_are_stored_once_and_sealed(tmp_path):
     assert len(store.detail(a)["request"]["slots"]) == 2
     store.close()
     assert marker.encode() not in path.read_bytes()  # encrypted at rest
+
+
+def test_a_record_the_disk_has_no_room_for_raises_the_disks_own_error(tmp_path):
+    """A full disk fails the write and SQLite ends the transaction itself: the record raises that error, not one of a
+    rollback with no transaction left to undo, and the store records again once there is room."""
+    store = ExchangeStore(tmp_path / "x.db", ROOT_KEY)
+    try:
+        pages = store._db.execute("PRAGMA page_count").fetchone()[0]
+        store._db.execute(f"PRAGMA max_page_count = {pages}")  # the file cannot grow, as on a full disk
+        turn = _block(store, os.urandom(100_000).hex())
+        with pytest.raises(sqlite3.OperationalError, match="full"):
+            store.record(ExchangeRecord(_summary(time.time()), [turn]))
+        store._db.execute("PRAGMA max_page_count = 2147483646")
+        store.record(ExchangeRecord(_summary(time.time()), [turn]))
+        assert len(store.list()[0]) == 1
+    finally:
+        store.close()
+
+
+def _refusing_rollback(action: int, statement: str | None, *_: str | None) -> int:
+    """An authorizer under which a ROLLBACK fails, as one can on a damaged or unwritable file."""
+    refused = action == sqlite3.SQLITE_TRANSACTION and statement == "ROLLBACK"
+    return sqlite3.SQLITE_DENY if refused else sqlite3.SQLITE_OK
+
+
+def test_a_record_whose_rollback_fails_raises_the_rollbacks_own_error(tmp_path):
+    """A record that fails part way is rolled back; where that rollback fails too, the record raises the rollback's
+    own error, with the record's as its context."""
+    store = ExchangeStore(tmp_path / "x.db", ROOT_KEY)
+    try:
+        store._db.set_authorizer(_refusing_rollback)
+        unsealable = {"status": 200, "body": {"no JSON": {1}}}  # sealing it fails inside the transaction
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized") as failed:
+            store.record(ExchangeRecord(_summary(time.time()), [_block(store, "turn one")], response=unsealable))
+        assert isinstance(failed.value.__context__, TypeError)
+        store._db.set_authorizer(None)
+        store._db.execute("ROLLBACK")
+        assert store.list()[0] == []
+    finally:
+        store.close()
 
 
 def test_pagination_and_filters(tmp_path):

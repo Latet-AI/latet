@@ -17,6 +17,8 @@ from latet.integrations import agents, base
 from latet.server import client, connection
 from latet.storage import folders
 
+from .connection_support import save_connection
+
 URL = "https://eop-computer.example.test"
 TOKEN = "latet_pat_" + "w" * 43
 KEY = "latet_ck_" + "w" * 43
@@ -115,7 +117,7 @@ def test_failed_keep_reports_uncertain_revocation_without_retry_or_removing_anot
 ):
     command = importlib.import_module("latet.cli.connect")
     old = connection.Connection(url="https://prior.example.test", user="u_priorstate", user_name="Previous Person")
-    connection.save_connection(old)
+    save_connection(old)
     path = connection.connection_path()
     before = path.read_bytes()
     calls = []

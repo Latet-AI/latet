@@ -26,6 +26,11 @@ se conservan. Añade:
 Tus claves de API se quedan en OpenCode como antes: la puerta de enlace las reenvía sin cambios y nunca
 escribe sus valores en los registros ni en el panel. Después, reinicia OpenCode.
 
+Un proveedor cuyo `baseURL` ya indica otra dirección, como la puerta de enlace de tu empresa, no se
+modifica: Latet enviaría sus solicitudes directamente al proveedor, saltándose esa dirección.
+`latet agents apply opencode` deja entonces OpenCode como está e indica la dirección; quítala para pasar
+OpenCode por Latet.
+
 El `opencode.json` propio de un proyecto se lee después de tu archivo global, y una dirección que
 establezca para uno de estos proveedores sustituye a la de Latet: en un proyecto así, inicia OpenCode
 con `latet opencode`, cuyas direcciones OpenCode lee en último lugar.

@@ -17,14 +17,15 @@ import pytest
 
 from latet.ee.events import delivery as delivery_module
 from latet.ee.events.delivery import RETRY_DELAYS, TRIM_EVERY, SiemDelivery
-from latet.ee.events.locks import MemoryLocks
 from latet.ee.events.pipeline import SettingsUnread
 from latet.ee.events.siem import SecretElsewhere, SendError, make_output
-from latet.ee.events.store import MemoryEvents, QueueState
+from latet.ee.events.store import QueueState
 from latet.ee.settings import SiemOutput
 
+from ...waiting import until
+from ..memory_stores import MemoryEvents, MemoryLocks
 from .fakes import Clock, RecordingMetrics
-from .receivers import HttpsReceiver, SyslogReceiver, certificate, trusting, until
+from .receivers import HttpsReceiver, SyslogReceiver, certificate, trusting
 
 T0 = 1_790_000_000.0
 TOKEN = "5f0c" + "9a2e-1b7d-4c3f-8e6a-2d9b0c1e7f45"
@@ -130,7 +131,7 @@ def test_each_receiver_gets_every_event_in_order_after_a_pause_in_the_network_to
     first, second = _events(5), _events(7, start=5)
     queue.put(NAMES, first, at=T0)
     _deliver_all(delivery)
-    assert until(lambda: all(len(ids) == 5 for ids in _received(made).values()))
+    until(lambda: all(len(ids) == 5 for ids in _received(made).values()))
     for receiver in made.values():
         receiver.stop()  # the network goes away
     queue.put(NAMES, second, at=T0)
@@ -144,7 +145,11 @@ def test_each_receiver_gets_every_event_in_order_after_a_pause_in_the_network_to
     clock.now += 10
     _deliver_all(delivery)
     expected = [e["id"] for e in first + second]
-    assert until(lambda: all(ids == expected for ids in _received(made).values())), _received(made)
+    until(
+        lambda: all(len(ids) >= len(expected) for ids in _received(made).values()),
+        what="every receiver took every event",
+    )
+    assert all(ids == expected for ids in _received(made).values()), _received(made)  # in order, each once
     assert all(s.queued == 0 and s.failing_since is None for s in delivery.state().values())
     delivery.close()
 

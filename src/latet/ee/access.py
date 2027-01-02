@@ -29,7 +29,7 @@ from starlette.routing import BaseRoute, Route
 
 from latet.api.rest import ACTING  # the person working in an API key's space: Community's constant, not repeated
 from latet.ee.roles import ACTIONS, PAGES, Role, can
-from latet.logline import Paced
+from latet.logline import Paced, since
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Receive, Scope, Send
@@ -181,13 +181,6 @@ class Access:
         roles = self.people.roles_of(identity_id)
         return Seen(roles, frozenset(action for action in ACTIONS if can(roles, action)), by_roles, identified=True)
 
-    def roles(self, identity_id: Subject) -> frozenset[Role]:
-        return self.seen(identity_id).roles
-
-    def actions(self, identity_id: Subject) -> frozenset[str]:
-        """The actions of ee/roles.py the person may take (``seen``)."""
-        return self.seen(identity_id).actions
-
     def allows(self, identity_id: Subject, action: str) -> bool:
         return self.seen(identity_id).allows(action)
 
@@ -278,7 +271,7 @@ class Access:
                 log.warning(
                     "who may do what could not be read for an Enterprise route (%s): it is refused%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             return 503, UNREAD
 

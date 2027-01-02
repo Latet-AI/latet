@@ -317,6 +317,11 @@ valore fittizio:
   cifrati del provider dove si applica, oppure rifiutato, mai con una risposta `503`.
 - **Le chiavi di avvio** degli agenti avviati da Latet sui computer connessi: un record sigillato di
   al massimo 16 KiB per ogni avvio aperto in quel momento, al massimo 64 alla volta per identità.
+  Quando la risposta di Valkey su un avvio va persa, o la sua istanza si ferma a metà, l'avvio tiene
+  il suo posto tra i 64 per circa sei minuti; poi qualsiasi istanza lo chiude e libera il posto.
+  PostgreSQL conserva una piccola voce di ogni avvio, con soli id, orari e hash con chiave, al massimo
+  256 per identità e 4.096 per l'intero server: scompare quando l'uscita dell'agente è confermata, o un
+  giorno dopo la fine dell'avvio.
 - **Le eccezioni di richiesta usate con la cronologia disattivata**: una riga per istanza e identità,
   con soli id e numeri, aggiornata quando l'istanza controlla i suoi spazi e cancellata 30 secondi
   dopo che l'istanza si ferma. Valkey come lo fornisce il profilo Compose non conserva niente su disco
@@ -802,8 +807,9 @@ latet env --key-file program.key --server https://latet.acme.lan
 Le variabili stampate contengono la chiave di percorso: tienile segrete quanto la chiave, mai in un repository o
 in un profilo condiviso. Solo il primo token della chiave ha questi indirizzi: un token creato con
 `keys add-token` non ne ha, qualunque siano i suoi permessi, e chiama soltanto l'API per le applicazioni.
-`latet env` chiede al server di che tipo è il token: per un token così non stampa alcuna variabile e lo
-segnala.
+`latet env` chiede al server di che tipo è il token: per un token così lo segnala, fallisce e non
+stampa gli indirizzi del server ma quelli di questo computer, così nessuna richiesta del programma
+arriva non mascherata al suo provider.
 
 Il programma deve considerare attendibile il certificato del server: uno emesso da un'autorità che
 considera già attendibile, oppure il certificato aggiunto alle sue impostazioni di attendibilità.
@@ -897,5 +903,7 @@ Esegui backup di PostgreSQL, della chiave principale corrispondente e della conf
 con controlli di accesso appropriati. Prova il ripristino in un ambiente isolato prima
 di affidarti al backup. Ripristinare un vecchio database può ripristinare anche vecchie
 autorizzazioni: riconcilia credenziali e revoche prima di riaprire il servizio.
+Gli agenti che erano in esecuzione con una chiave di avvio vengono rifiutati finché non vengono
+riavviati; uno configurato a mano o avviato con `latet run` continua a funzionare.
 Il periodo di conservazione della cronologia e la sua cancellazione dalla dashboard non eliminano i
 backup né la cassaforte. Controlla questi archivi separatamente.

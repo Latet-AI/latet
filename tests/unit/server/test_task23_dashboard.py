@@ -17,7 +17,10 @@ from starlette.routing import Router
 from latet.api import rest
 from latet.config import Config
 from latet.edition import Community
+from latet.engine.types import EntityClass
+from latet.engine.vault import Entity
 from latet.gateway.app import OnServer
+from latet.runtime import Forgotten
 
 from .conftest import EMILY, URL, as_identity
 
@@ -199,7 +202,8 @@ async def test_existing_server_reads_do_not_call_the_default_executor(monkeypatc
 )
 async def test_forget_clear_and_decide_use_the_existing_saved_turn(monkeypatch, method, route, body):
     dashboard, work_calls, side_effects = _dashboard(), [], []
-    dashboard.rt.forget = lambda identifier: side_effects.append(("forget", identifier)) or object()
+    owned = Entity("owned", "EMAIL", EntityClass.PII, "laura@conti.example", "anna@example.com", 1, 0.0)
+    dashboard.rt.forget = lambda identifier: side_effects.append(("forget", identifier)) or Forgotten(owned, None)
     dashboard.rt.decide_change = lambda *args, **kwargs: side_effects.append(("decide", args)) or "approved"
     dashboard.rt.exchanges.clear = lambda: side_effects.append(("clear",))
 

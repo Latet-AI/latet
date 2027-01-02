@@ -16,6 +16,8 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from latet.server import egress
+
 log = logging.getLogger(__name__)
 
 MAX_BYTES: Final = 1024 * 1024  # a section holds a few kilobytes: a larger one is not kept
@@ -47,7 +49,14 @@ SIEM_SECRETS = "siem-"
 GOOGLE = "https://accounts.google.com"  # its ID tokens say the person's Workspace domain in hd
 _SECRET_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 _DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
-_LOOPBACK_NAMES = ("localhost", "127.0.0.1", "::1")
+# This computer by the names an issuer, an output or a source may give it, as written (Keycloak by hand).
+LOOPBACK_NAMES = ("localhost", "127.0.0.1", "::1")
+
+
+def secure_address(url: str) -> bool:
+    """An issuer Latet may be given: https, or http on this computer (Keycloak in Docker, for a test)."""
+    parts = urlsplit(url)
+    return parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK_NAMES)
 
 
 class SsoSettings(BaseModel):
@@ -76,15 +85,14 @@ class SsoSettings(BaseModel):
     @field_validator("issuer")
     @classmethod
     def _issuer(cls, value: str) -> str:
-        """Its twin is ``latet.ee.oidc.secure_address``: https, or http on this computer (Keycloak by hand)."""
+        """An address the sign-in reaches (``secure_address``): https, or http on this computer (Keycloak by hand)."""
         value = value.strip()
         try:
             parts = urlsplit(value)
             parts.port  # noqa: B018 - a port that is not a number raises here
         except ValueError:
             raise ValueError("the issuer is an https:// address") from None
-        loopback = parts.hostname in _LOOPBACK_NAMES
-        if parts.scheme != "https" and not (parts.scheme == "http" and loopback):
+        if not secure_address(value):
             raise ValueError("the issuer is an https:// address (http:// only on this computer, for a test)")
         if not parts.hostname or parts.query or parts.fragment or parts.username or parts.password:
             raise ValueError("the issuer is an address with no query, no fragment and no user")
@@ -224,7 +232,7 @@ _CREDENTIAL = re.compile(
     r"|(?:^|[-_])(?:key|pass)(?:$|[-_])|(?:^|[-_])auth(?:entication|n|z)?(?:$|[-_])",
     re.I,
 )
-_LOOPBACK = frozenset(_LOOPBACK_NAMES)
+_LOOPBACK = frozenset(LOOPBACK_NAMES)
 # I2: a header Latet sets itself, or one a proxy, a CDN or a browser sets: never an output's (a forged forwarding
 # header sent to a service of the company's network, a second Host, a length that splits the request, a method
 # changed, an answer asked for compressed).
@@ -259,9 +267,6 @@ _PIECE = re.compile(r"[A-Za-z0-9=+]{20,}")
 _HOSTNAME = re.compile(r"[a-z0-9.-]+")
 _HOST = "a host is a name of letters, digits, dots and hyphens, or an IPv6 address in brackets with no zone"
 _THIS_COMPUTER = ipaddress.ip_network("127.0.0.0/8")
-# A host of numbers alone (decimal, octal or hex, dotted or not), which inet_aton reads as an IPv4 address: E3's
-# ``oidc._NUMBERS``, written again here so that the settings import nothing of the sign-in.
-_NUMBERS = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)(?:\.(?:0x[0-9a-f]*|[0-9]+))*")
 _URL_LONGEST = 2048
 _HEADERS_MOST = 32
 _HEADER_LONGEST = 4096
@@ -312,11 +317,6 @@ def _host(host: str) -> str:
     return host.rstrip(".").lower()
 
 
-def _visible(text: str) -> bool:
-    """Visible ASCII, code points 32 to 126: what an HTTP header's value is sent in (I8)."""
-    return all(32 <= ord(c) <= 126 for c in text)
-
-
 def _ipv6(host: str) -> bool:
     """Whether ``host`` is an IPv6 address (ipaddress's words, which quote it, never said)."""
     try:
@@ -334,11 +334,10 @@ _UNREACHED = (
 
 def _unreached(host: str) -> bool:
     """Whether ``host``, as written, is this computer under another name than localhost, 127.0.0.1 or [::1]: a name
-    under ``.localhost``, numbers the system's resolver reads as an address (``127.1``, ``2130706433``, ``0x7f000001``,
-    as E3's ``oidc._loopback`` counts them), another address of 127.0.0.0/8, or [::1] written otherwise. Facts of the
-    address alone, the same at every read; what E0b's egress says of a literal address is asked when the outputs are
-    saved (``siem_problem``), since its answer changes with what it learns (NAT64 prefixes) and with Python's registry,
-    and a read never refuses settings saved before (fix round 1)."""
+    under ``.localhost``, numbers the system's resolver reads as an address (``egress.written_as_number``), another
+    address of 127.0.0.0/8, or [::1] written otherwise. Facts of the address alone, the same at every read; what egress
+    says of a literal address is asked when the outputs are saved (``siem_problem``), since its answer changes with what
+    it learns (NAT64 prefixes) and with Python's registry, and a read never refuses settings saved before."""
     name = _host(host)
     if name in _LOOPBACK:
         return False
@@ -347,7 +346,7 @@ def _unreached(host: str) -> bool:
     try:
         found = ipaddress.ip_address(name)
     except ValueError:
-        return _NUMBERS.fullmatch(name) is not None
+        return egress.written_as_number(name)
     if isinstance(found, ipaddress.IPv6Address):
         if found.ipv4_mapped is None:
             return int(found) == 1
@@ -414,7 +413,7 @@ def _address_checks(
             )
         if len(value) > _HEADER_LONGEST:
             raise ValueError(f"a header's value is {_HEADER_LONGEST} characters at most")
-        if not _visible(value):
+        if not egress.visible_ascii(value):
             raise ValueError("a header's value is one line of visible ASCII characters")
     for name, value in [*parse_qsl(parts.query, keep_blank_values=True), *headers.items()]:
         if _CREDENTIAL.search(name) and "{secret}" not in value:
@@ -515,8 +514,6 @@ def siem_problem(siem: SiemSettings) -> str | None:
     answer changes with what it learns (NAT64 prefixes) and with Python's registry of addresses: an output saved before
     then still reads, and only a save that keeps it is refused. A name is judged when the server connects
     (``siem.pinned``). The twin of E3's ``issuer_problem``; ``with_section`` asks it at every save of the section."""
-    from latet.server import egress  # no server extra needed: a computer's install imports it too
-
     for index, output in enumerate(siem.outputs):
         host = _host(urlsplit(output.url).hostname or "")
         if host in _LOOPBACK:
@@ -647,7 +644,7 @@ class _Document(BaseSource):
     @classmethod
     def _separator(cls, delimiter: str) -> str:
         """One the CSV reader takes: a visible character but the quote, or a tab."""
-        if delimiter != "\t" and (delimiter == '"' or not _visible(delimiter)):
+        if delimiter != "\t" and (delimiter == '"' or not egress.visible_ascii(delimiter)):
             raise ValueError('a CSV field separator is one visible character other than ", or a tab')
         return delimiter
 
@@ -671,7 +668,7 @@ def _inside(path: str) -> str:
     the check and the open), no drive, nothing but visible characters."""
     if (
         not path or len(path) > 255 or "/" in path or "\\" in path or ":" in path or path in (".", "..")
-        or not _visible(path)
+        or not egress.visible_ascii(path)
     ):  # fmt: skip
         raise ValueError(f"the name of a file inside the server's {TERM_FILES} folder, with no folder: customers.csv")
     return path
@@ -736,7 +733,7 @@ class GraphSource(BaseSource):
                 raise ValueError("login_url and graph_url are Microsoft's public addresses, never the server itself")
         if self.group and self.objects != "users":
             raise ValueError("`group` reads a group's members: with `objects: users` only")
-        if self.filter is not None and not _visible(self.filter):
+        if self.filter is not None and not egress.visible_ascii(self.filter):
             raise ValueError("a filter is one line of visible characters")
         return self
 
@@ -780,7 +777,7 @@ class LdapSource(BaseSource):
         if parts.scheme == "ldap" and not self.start_tls and _host(host) not in _LOOPBACK:
             raise ValueError("ldaps://, or ldap:// with start_tls: names and the password cross the network (TLS)")
         for text in (self.bind or "", self.base, self.filter):
-            if not _visible(text):
+            if not egress.visible_ascii(text):
                 raise ValueError("bind, base and filter are one line of visible characters")
         if self.filter.count("(") != self.filter.count(")") or not self.filter.startswith("("):
             raise ValueError("a filter in parentheses, each one closed: (objectClass=person)")
@@ -934,8 +931,6 @@ def terms_problem(settings: TermSyncSettings) -> str | None:
     """Asked when the sources are saved, never when they are read (as ``siem_problem``): why the server never reaches a
     source's literal address, as E0b's egress judges it (a url or a directory inside the company's network allowed,
     Microsoft's clouds public); None when it reaches every one. A name is judged when the server connects."""
-    from latet.server import egress
-
     for index, source in enumerate(settings.sources):
         hosts = (
             [(urlsplit(source.url).hostname or "", True)] if isinstance(source, UrlSource | LdapSource)

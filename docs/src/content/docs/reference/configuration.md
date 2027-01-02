@@ -312,8 +312,8 @@ See [Server operations](../../concepts/server-operations/) for storage, TLS, key
 | `LATET_PORT` | The daemon's port, over `port` in the file (the container is given its port this way). |
 | `LATET_HOST` | The address to listen on; anything but this machine only with `LATET_CONTAINER=1`. |
 | `LATET_CONTAINER` | `1` in the container image: the commands that change your computer refuse. |
-| `LATET_KEYRING` | `off` keeps the root key in `root.key` in the data folder and saves no credential in the OS keyring; an older copy found there makes `latet connect` refuse until `latet disconnect` revokes and removes it, and a locked keychain may ask to be unlocked. |
-| `LATET_ROOT_KEY_FILE` | Read the root key (base64) from this file, such as a Docker secret. |
+| `LATET_KEYRING` | `off` keeps the root key in `root.key` in the data folder and saves no credential in the OS keyring; where the vault is sealed with a root key kept there already, Latet does not start and says what to do. An older credential found there makes `latet connect` refuse until `latet disconnect` revokes and removes it, and a locked keychain may ask to be unlocked. |
+| `LATET_ROOT_KEY_FILE` | Read the root key (base64) from this file, such as a Docker secret. Use it too for a data folder copied from a computer whose keyring kept the key: a `root.key` put there is not read. |
 | `LATET_AUTOSTART` | `0` in Claude Code's settings: the plugin does not start a daemon of its own. |
 | `LATET_CONNECTION` | Read this computer's private server connection record from this file instead of `connection.yaml` in its data folder. It holds server, identity and certificate-pin metadata; the personal token is stored separately. Keep the record private. |
 | `LATET_SERVER_URL` | The public URL of a server instance; also the default server address for administration commands when `--server` is absent. |

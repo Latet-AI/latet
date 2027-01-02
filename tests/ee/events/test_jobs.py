@@ -8,13 +8,12 @@ from types import SimpleNamespace
 import pytest
 
 from latet.ee.events.jobs import Jobs, LicenseWatch, Retention
-from latet.ee.events.locks import MemoryLocks
 from latet.ee.events.schema import checked
-from latet.ee.events.store import MemoryEvents
 from latet.events import make_event
 
+from ...waiting import until
+from ..memory_stores import MemoryEvents, MemoryLocks
 from .fakes import Clock, standing
-from .receivers import until
 
 T0 = 1_790_000_000.0
 DAY = 86_400.0
@@ -34,9 +33,10 @@ def test_jobs_run_on_their_own_thread_and_a_wake_runs_the_first_at_once():
         raise OSError("the database restarts")
 
     jobs = Jobs([(60.0, job("deliver")), (60.0, failing), (60.0, job("prune"))], idle=0.05)
-    assert until(lambda: runs[:2] == ["deliver", "prune"])  # a failing job stops none of the others
+    until(lambda: runs[:2] == ["deliver", "prune"])  # a failing job stops none of the others
     jobs.wake()
-    assert until(lambda: runs.count("deliver") == 2) and runs.count("prune") == 1
+    until(lambda: runs.count("deliver") == 2)
+    assert runs.count("prune") == 1
     jobs.close()
 
 
@@ -164,7 +164,8 @@ def test_a_failing_job_is_said_by_its_type_alone(caplog):
         raise OSError("connection to 10.0.0.9 failed: password authentication failed for user latet")
 
     jobs = Jobs([(60.0, failing)], idle=0.05)
-    assert said.wait(5) and until(lambda: any("(OSError)" in r.getMessage() for r in caplog.records))
+    assert said.wait(5)
+    until(lambda: any("(OSError)" in r.getMessage() for r in caplog.records))
     jobs.close()
     assert not any("10.0.0.9" in r.getMessage() or "password" in r.getMessage() for r in caplog.records)
 
@@ -184,7 +185,7 @@ def test_a_job_is_added_before_the_jobs_start_and_never_after(caplog):
     assert [every for every, _ in jobs.jobs] == [60.0, 3600.0] and not ran.wait(0.2)
     jobs.start()
     assert ran.wait(5)
-    assert until(lambda: any("job CentralApprovals.prune failed (OSError)" in r.getMessage() for r in caplog.records))
+    until(lambda: any("job CentralApprovals.prune failed (OSError)" in r.getMessage() for r in caplog.records))
     with pytest.raises(RuntimeError):
         jobs.add(60.0, lambda: False)
     jobs.close()
@@ -261,7 +262,7 @@ def test_a_failing_job_is_named_in_fixed_words(caplog):
 
     jobs = Jobs([(60.0, failing), (60.0, Delivery(said).round)], idle=0.05)
     assert said.wait(5)
-    assert until(lambda: len([r for r in caplog.records if "failed" in r.getMessage()]) >= 2)
+    until(lambda: len([r for r in caplog.records if "failed" in r.getMessage()]) >= 2)
     jobs.close()
     messages = [r.getMessage() for r in caplog.records if "failed" in r.getMessage()]
     assert "the events' job 1 failed (OSError): it is tried again at its next turn" in messages

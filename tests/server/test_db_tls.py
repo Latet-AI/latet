@@ -63,20 +63,22 @@ def test_a_verified_tls_connection_is_made_as_the_address_says_whatever_the_envi
     tls_database, tmp_path, monkeypatch, migration_master
 ):
     """Every variable libpq reads for an option is set wrong (PGSSLMODE=disable, another PGSSLROOTCERT, PGSSLCERT and
-    PGSSLKEY...; the two that are refused apart), and the server's connection verifies the certificate in full."""
+    PGSSLKEY...; the two that are refused apart), and the server's connection verifies the certificate in full. The
+    environment is put back before the schema's teardown connects, whatever order the fixtures' teardowns run in."""
     address, schema = tls_database
-    for variable, value in hostile(tmp_path).items():
-        if variable not in ("PGSERVICE", "PGREQUIREAUTH"):
-            monkeypatch.setenv(variable, value)
-    db = Database(address, schema=schema)
-    try:
-        assert migrate(db, master=migration_master)[0] == "latet.server.migrations:001_core"
-        with db.connection() as conn:
-            assert conn.pgconn.ssl_in_use
-            assert conn.execute("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()").fetchone() == (True,)
-            assert conn.execute("SHOW search_path").fetchone() == (schema,)
-    finally:
-        db.close()
+    with monkeypatch.context() as environment:
+        for variable, value in hostile(tmp_path).items():
+            if variable not in ("PGSERVICE", "PGREQUIREAUTH"):
+                environment.setenv(variable, value)
+        db = Database(address, schema=schema)
+        try:
+            assert migrate(db, master=migration_master)[0] == "latet.server.migrations:001_core"
+            with db.connection() as conn:
+                assert conn.pgconn.ssl_in_use
+                assert conn.execute("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()").fetchone() == (True,)
+                assert conn.execute("SHOW search_path").fetchone() == (schema,)
+        finally:
+            db.close()
 
 
 def _where(address: str, **query: str) -> str:

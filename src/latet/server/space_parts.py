@@ -97,7 +97,7 @@ from latet.gateway.cards import (
 )
 from latet.gateway.declared_parts import Declared, declared_at, declaring
 from latet.gateway.profile_ids import profile_label
-from latet.logline import Paced
+from latet.logline import Paced, since
 from latet.server.sealing import Sealer
 
 if TYPE_CHECKING:
@@ -375,7 +375,7 @@ class ValkeyHour:
                     doing,
                     type(exc).__name__,
                     HOUR_QUIET,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             return None
 

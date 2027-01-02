@@ -1,7 +1,6 @@
 """Numbers of a model's calls, the answer side (0.19.0's Task 11; design section 6): a JSON number of a tool call that
 holds the fake of a value the conversation was shown comes back as the value where design section 6's eight conditions
-all hold, else stays as the model wrote it and is reported, as in 0.18.0. ``NUMBERS_PUT_BACK`` holds it all back until
-Task 12's last commit; the tests that put numbers back set it by the ``put_back`` fixture.
+all hold, else stays as the model wrote it and is reported, as in 0.18.0.
 
 The table, row by row: `2145.1` and `2145.10` give `4500.0` and `4500.00`; `2145` stays (`number`); `2.1451e3` and
 `-2145.1` stay (`ambiguous`); a value under 4 digits stays, reported; a phone's digits with and without its country code
@@ -30,8 +29,10 @@ from latet.engine.types import EntityClass
 from latet.engine.vault import Entity, Vault
 from latet.gateway import mediate
 from latet.gateway.app import GatewayConfig, create_app
-from latet.gateway.mediate import MarkStopped, Mediator, Prepared, WSResponseRewriter
+from latet.gateway.mediate import Mediator
+from latet.gateway.prepared import Prepared
 from latet.gateway.recorder import Recorder, reconstruct
+from latet.gateway.response_transforms import MarkStopped, WSResponseRewriter
 from latet.protocols.rewrite import GUARD_ON_LOOP, LeftoverHeld, NumbersBack, held_words, marking
 from latet.protocols.sse import serialize
 from latet.storage.exchanges import ExchangeStore
@@ -71,18 +72,6 @@ ROWS: dict[str, tuple[str, str, str | None]] = {
 # An object holds Python's numbers: `2145.10` and `2.1451e3` are the float 2145.1 there, which comes back.
 OBJECT_BACK = {"b": 4500.0, "d": 4500.0}
 OBJECTS = {"anthropic": False, "gemini": True}  # the protocols whose calls an answer gives as objects: whole, or both
-
-
-@pytest.fixture
-def put_back(monkeypatch):
-    """``NUMBERS_PUT_BACK`` on, as Task 12's last commit set it."""
-    monkeypatch.setattr(json_numbers, "NUMBERS_PUT_BACK", True)
-
-
-@pytest.fixture
-def switch_off(monkeypatch):
-    """``NUMBERS_PUT_BACK`` off, as 0.18.0 and every commit before Task 12's last had it: what the switch holds back."""
-    monkeypatch.setattr(json_numbers, "NUMBERS_PUT_BACK", False)
 
 
 def _objects(protocol: str, stream: bool) -> bool:
@@ -205,7 +194,6 @@ def _expected(protocol: str, stream: bool) -> tuple[Any, dict[str, str]]:
 # --- design section 6's table ---------------------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 def test_section_6s_table_row_by_row(protocol, stream):
@@ -225,7 +213,6 @@ def test_section_6s_table_row_by_row(protocol, stream):
     assert not ctx.to_mark & {learnt[name].id for name in ("small", "qty", "land", "long")}
 
 
-@pytest.mark.usefixtures("put_back")
 def test_section_6s_table_in_a_websocket_turn():
     """A Codex WebSocket turn (Responses events over frames) restores its call's numbers as a streamed one does, and
     keeps the values put back to be marked before the frame that holds them goes out (Task 11's review, M6)."""
@@ -258,7 +245,6 @@ def test_section_6s_table_in_a_websocket_turn():
     assert not ctx.to_mark & {learnt[name].id for name in ("small", "qty", "land", "long")}
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 def test_a_value_of_10_to_the_minus_15_comes_back_and_one_under_it_stays(protocol, stream):
@@ -287,7 +273,6 @@ def test_a_value_of_10_to_the_minus_15_comes_back_and_one_under_it_stays(protoco
     assert (json.loads(args) if isinstance(args, str) else args)["a"] == 7319.5
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 def test_a_number_put_back_leaves_as_its_fake_when_the_call_is_sent_back(protocol):
     """The agent sends the call back as it got it, the numbers put back in it marked as given back: the next request
@@ -308,7 +293,6 @@ def test_a_number_put_back_leaves_as_its_fake_when_the_call_is_sent_back(protoco
         assert value not in sent
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 @pytest.mark.parametrize("where", ["another conversation", "after a restart"])
 @pytest.mark.parametrize(
@@ -355,7 +339,6 @@ def test_a_models_own_numbers_with_no_value_behind_them_leave_as_written(protoco
     assert args in [json.loads(a) if isinstance(a, str) else a for a in _sent_args(protocol, sent)]
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 def test_a_value_that_needs_more_decimals_than_the_model_wrote_is_refused(protocol):
     """Condition 6 (P16): `4500.05` for a model's `2145.1` would be a rounding: refused, reported; for `2145.10` it
@@ -372,7 +355,6 @@ def test_a_value_that_needs_more_decimals_than_the_model_wrote_is_refused(protoc
         assert _reported(prepared) == {"a": "ambiguous"}
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 def test_a_value_that_is_another_fakes_number_stays(protocol):
     """Condition 7: the amount's value `4500.00` is the number of another fake the conversation holds (`4500.0`, an
@@ -385,7 +367,6 @@ def test_a_value_that_is_another_fakes_number_stays(protocol):
     assert _reported(prepared) == {"a": "ambiguous"}
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 def test_a_number_comes_back_at_the_turn_after_the_one_that_showed_it(protocol):
     """Rule 8 (``probe_r4_later``): a `DATA` number is restored by its value for every value the conversation was
@@ -402,7 +383,6 @@ def test_a_number_comes_back_at_the_turn_after_the_one_that_showed_it(protocol):
     assert _reported(later) == {}
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", ["chat", "anthropic"])
 def test_a_document_written_anew_for_two_keys_puts_its_numbers_back_too(protocol):
     """A key that is a fake beside the value it stands for: the document is written anew, leaf by leaf
@@ -416,7 +396,6 @@ def test_a_document_written_anew_for_two_keys_puts_its_numbers_back_too(protocol
     assert [block.places for block in prepared.checked if block.tool] != [[]]  # what stays is reported
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", ["chat", "responses"])
 def test_a_document_written_anew_reads_its_numbers_as_an_objects(protocol):
     """A call written as a text that is written anew, leaf by leaf (a key that is a fake beside the value it stands
@@ -431,7 +410,6 @@ def test_a_document_written_anew_reads_its_numbers_as_an_objects(protocol):
     assert ctx is not None and learnt["amount"].id in ctx.to_mark
 
 
-@pytest.mark.usefixtures("put_back")
 def test_a_number_put_back_keeps_each_strings_record_whole():
     """P15 (Task 8): a number put back gives its place and its id like any replacement, so that each string of the
     document is still noted with the ids put back inside it and where (``RestoreContext.restored_in``)."""
@@ -446,7 +424,6 @@ def test_a_number_put_back_keeps_each_strings_record_whole():
     assert ctx.restored_in == {"pay 2145.10 now": ("pay 4500.00 now", (learnt["amount"].id,), ((4, 11),))}
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 def test_a_number_two_fakes_are_stays_reported_once(protocol):
     """Two fakes of the conversation that are one number (`2,145.1`, `2145.10`): a JSON number `2145.1` is neither's
@@ -460,7 +437,6 @@ def test_a_number_two_fakes_are_stays_reported_once(protocol):
     assert _reported(prepared) == reasons
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 def test_two_fakes_an_object_writes_alike_put_neither_back(protocol, stream):
@@ -486,7 +462,6 @@ def test_two_fakes_an_object_writes_alike_put_neither_back(protocol, stream):
         assert ids <= ctx.to_mark
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 @pytest.mark.parametrize("fake", ["-2145.10", "-2145.13"])
@@ -507,7 +482,6 @@ def test_a_refunds_fake_ending_in_zero_comes_back_with_its_sign_in_an_objects_ca
     assert ctx is not None and learnt["refund"].id in ctx.to_mark
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 def test_a_models_integer_equal_to_an_all_zero_fake_stays_reported_where_the_wire_keeps_integers(protocol, stream):
@@ -534,7 +508,6 @@ def test_a_models_integer_equal_to_an_all_zero_fake_stays_reported_where_the_wir
     assert ctx is not None and learnt["amount"].id in ctx.to_mark
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 @pytest.mark.parametrize(
     ("shown", "model"),
@@ -560,7 +533,6 @@ def test_on_gemini_two_fakes_that_are_one_number_put_neither_back(stream, shown,
 # --- leftovers: hold --------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 def test_a_number_put_back_holds_no_call(protocol, stream):
@@ -574,7 +546,6 @@ def test_a_number_put_back_holds_no_call(protocol, stream):
     assert {learnt["amount"].id, learnt["phone"].id} <= ctx.to_mark
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 def test_a_refused_one_does_under_leftovers_hold(protocol, stream):
@@ -674,7 +645,6 @@ async def _through_the_gateway(
         store.close()
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", ["anthropic", "gemini"])
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 def test_a_card_put_back_as_a_number_is_sent_back_hidden_in_an_objects_call(protocol, stream):
@@ -700,8 +670,8 @@ def test_a_card_put_back_as_a_number_is_sent_back_hidden_in_an_objects_call(prot
 @pytest.mark.parametrize("protocol", ["anthropic", "gemini"])
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 def test_a_models_own_fake_card_in_an_objects_call_leaves_as_it_wrote_it(protocol, stream):
-    """The model's own fake card, as a JSON number of a call given as an object and left so (the switch off): the
-    request leaves with it, the card hidden, as it does in a call's JSON text."""
+    """The model's own fake card, as a JSON number of a call given as an object and left so: the request leaves with it,
+    the card hidden, as it does in a call's JSON text."""
     shown = {"card": SHOWN["card"]}
     mediator, _, _ = _shown(protocol, stream, shown)
     doc = json.dumps({name: value for name, (_, value, _) in shown.items()})
@@ -723,7 +693,6 @@ def test_an_unknown_card_a_model_wrote_in_an_objects_call_stops_the_request(prot
     assert sent.block_reason == "sensitive values would leave in clear: CREDIT_CARD[16]"
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", ["anthropic", "gemini"])
 def test_a_number_the_step_wrote_passes_by_itself(protocol, monkeypatch):
     """The two ways through, apart: with no fake of the vault read by its digits (``_fakes_digits`` finding none), the
@@ -781,7 +750,6 @@ def _anthropic():
     return ANTHROPIC, "/anthropic/v1/messages", {"x-api-key": "sk-ant-api-test"}, ""
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 async def test_the_recorders_restored_view_is_the_agents_bytes(tmp_path, protocol, stream):
@@ -808,7 +776,6 @@ async def test_the_recorders_restored_view_is_the_agents_bytes(tmp_path, protoco
     assert set(row["leftovers"]) <= {"number", "ambiguous", "digits"}
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 async def test_a_fake_ending_in_zero_put_back_in_an_objects_call_is_the_historys_too(tmp_path, protocol, stream):
@@ -831,7 +798,6 @@ async def test_a_fake_ending_in_zero_put_back_in_an_objects_call_is_the_historys
     assert found is not None and vault.is_marked(found.id)
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 async def test_a_geminis_whole_double_put_back_is_the_historys_too(tmp_path, stream):
     """`4500.05`, its fake `2145.00`, which Gemini's double writes `2145`: the model's `2145` comes back as `4500.05`
@@ -851,7 +817,6 @@ async def test_a_geminis_whole_double_put_back_is_the_historys_too(tmp_path, str
     assert found is not None and vault.is_marked(found.id)
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", ["chat", "responses"])
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 @pytest.mark.parametrize("model", ["2145.10", "2145.1"], ids=["as shown", "its zero dropped"])
@@ -875,7 +840,6 @@ async def test_a_document_written_anew_is_the_historys_as_the_clients(tmp_path, 
     assert found is not None and vault.is_marked(found.id)
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", PROTOCOLS)
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
 @pytest.mark.parametrize("long", [False, True], ids=["checked on the loop", "checked off the loop"])
@@ -912,7 +876,6 @@ def _unmarked(ids: Any) -> list[str]:
 SHAPES = [*((p, "streamed") for p in PROTOCOLS), *((p, "whole") for p in PROTOCOLS), ("responses", "websocket")]
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize(("protocol", "shape"), SHAPES)
 async def test_a_number_put_back_whose_mark_fails_stops_the_answer(protocol, shape):
     """Task 11's review, M6: a call whose numbers come back (an amount, a phone's digits) while the store of marks does
@@ -980,7 +943,6 @@ async def test_a_number_put_back_whose_mark_fails_stops_the_answer(protocol, sha
 # --- Gemini's streamed arguments --------------------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("put_back")
 def test_geminis_streamed_number_value_passes_as_it_came_and_is_reported():
     """A request that asks for its calls' arguments streamed in pieces puts no number back (``Prepared.numbers_back``):
     a piece's `numberValue` that holds a fake passes as it came, and is reported; a whole `args` of the same answer
@@ -1019,38 +981,12 @@ def test_geminis_streamed_number_value_passes_as_it_came_and_is_reported():
     assert reasons.count("ambiguous") == 2  # the piece's number and the whole call's
 
 
-# --- the switch -------------------------------------------------------------------------------------------------------
+# --- where nothing puts numbers back -----------------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("switch_off")
-@pytest.mark.parametrize("protocol", PROTOCOLS)
-@pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
-def test_numbers_stay_as_in_0_18_until_the_switch(protocol, stream):
-    """With the switch off (``NUMBERS_PUT_BACK``, on since Task 12's last commit) every number of a call stays as the
-    model wrote it and is reported as in 0.18.0 (an exponent unread, a landline's lost 0 by its last digits), and a
-    `DATA` number by value comes back for the request's own values alone."""
-    assert json_numbers.NUMBERS_PUT_BACK is False
-    mediator, prepared, _ = _shown(protocol, stream)
-    wire = _answer(mediator, prepared, protocol, stream, _args(ROWS))
-    args = _client_args(protocol, stream, wire)
-    if _objects(protocol, stream):
-        assert json.loads(args) == json.loads(_args(ROWS))
-    else:
-        assert args == _args(ROWS)
-    reasons = {key: "ambiguous" for key in "abefghikl"} | {"c": "number", "j": "digits"}
-    if _objects(protocol, stream):
-        reasons["d"] = "ambiguous"  # the float 2145.1: the exact fake
-    assert _reported(prepared) == reasons
-    doc = json.dumps({name: value for name, (_, value, _) in SHOWN.items()})
-    later = _prepare(mediator, protocol, [*_turns(doc), ("said", "Found it."), ("user", "Pay it.")], stream=stream)
-    assert later.current == frozenset()
-    wire = _answer(mediator, later, protocol, stream, '{"text":"2145.10"}')
-    assert json.loads(_client_args(protocol, stream, wire)) == {"text": "2145.10"}
-
-
-def test_puts_back_says_no_until_the_switch_and_where_nothing_puts_numbers_back(put_back, monkeypatch):
-    """The one test of both sides (the (*) rule): the switch, the request's word (``numbers_back``) and a conversation
-    Latet keeps (not an application's) each say no alone; ``comes_back`` decides the rest."""
+def test_puts_back_says_no_where_nothing_puts_numbers_back():
+    """The one test of both sides (the (*) rule): the request's word (``numbers_back``) and a conversation Latet keeps
+    (not an application's) each say no alone; ``comes_back`` decides the rest."""
     mediator = _mediator()
     amount = _learn(mediator.engine, "DATA", EntityClass.STRUCT, AMOUNT, AMOUNT_FAKE)
     session = mediator.engine.session("one")
@@ -1059,9 +995,6 @@ def test_puts_back_says_no_until_the_switch_and_where_nothing_puts_numbers_back(
     assert not puts_back("2145.1", amount, session, (), False)
     assert not puts_back("2145.1", amount, session, ("4500",), True)
     session.kept = False
-    assert not puts_back("2145.1", amount, session, (), True)
-    session.kept = True
-    monkeypatch.setattr(json_numbers, "NUMBERS_PUT_BACK", False)
     assert not puts_back("2145.1", amount, session, (), True)
 
 
@@ -1082,7 +1015,6 @@ def _numbers_made(monkeypatch: pytest.MonkeyPatch) -> tuple[list[tuple[str, dict
     return made, phase
 
 
-@pytest.mark.usefixtures("put_back")
 def test_the_numbers_of_a_conversations_fakes_are_made_once_where_its_request_is_prepared(monkeypatch):
     """Task 11's review, M5: the numbers the conversation's fakes are, which every JSON number of its answers' calls is
     read by (condition 7, and a number no restore matched), are made where its request is prepared, off the event loop,
@@ -1128,7 +1060,6 @@ def _shared_made(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[str]]
     return made, phase
 
 
-@pytest.mark.usefixtures("put_back")
 @pytest.mark.parametrize("protocol", ["anthropic", "gemini"])
 def test_the_numbers_two_fakes_are_are_made_where_the_request_is_prepared(monkeypatch, protocol):
     """Task 13's re-review 1, Minor 1: the numbers two fakes of the conversation or more are
@@ -1145,25 +1076,11 @@ def test_the_numbers_two_fakes_are_are_made_where_the_request_is_prepared(monkey
     assert made == ["prepared"]
 
 
-@pytest.mark.usefixtures("switch_off")
-@pytest.mark.parametrize("protocol", ["chat", "anthropic"])
-def test_until_the_switch_nothing_makes_the_numbers_of_a_conversations_fakes(monkeypatch, protocol):
-    """With ``NUMBERS_PUT_BACK`` off no number of a call is put back nor read as a fake by its value: neither its
-    request nor its answers make the numbers its fakes are, nor those two of them are (what they cost stays
-    0.18.0's)."""
-    made, _ = _numbers_made(monkeypatch)
-    shared, _ = _shared_made(monkeypatch)
-    mediator, prepared, _ = _shown(protocol, False, {"amount": SHOWN["amount"]})
-    _answer(mediator, prepared, protocol, False, '{"a":2145.1,"limit":10}')
-    assert made == [] and shared == []
-
-
 def _other_script(number: str) -> str:
     """``number`` written in Arabic-Indic digits, its point as it is."""
     return "".join(chr(0x0660 + int(c)) if c.isdigit() else c for c in number)
 
 
-@pytest.mark.usefixtures("put_back")
 def test_a_value_that_would_not_be_marked_is_never_put_back_as_a_number():
     """The request reads a number of a call the agent sends back by its mark alone: a value that would not mark as
     given back (``marking`` says no: an entry no mark is taken for) stays its fake, refused."""
@@ -1178,7 +1095,6 @@ def test_a_value_that_would_not_be_marked_is_never_put_back_as_a_number():
     assert NumbersBack(session, [], True, lambda entity_id, written: True).written("2145.1", amount.id) is None
 
 
-@pytest.mark.usefixtures("put_back")
 def test_a_secrets_number_is_never_put_back_once_memory_let_go_of_its_entry():
     """N2 of 0.19.0's final review: a server's vault lets an entry go once its conversation's hold lapsed, and
     ``marking`` counts one memory does not hold as one that marks (its mark reads it from the store). The entity the
@@ -1385,7 +1301,6 @@ def _back_for(etype: str, written: str, value: str, fake: str) -> str | None:
     return next((back for key, back in pairs if key and written == key), None)
 
 
-@pytest.mark.usefixtures("put_back")
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture, HealthCheck.filter_too_much])  # fmt: skip
 @given(
     etype=st.sampled_from(["DATA", "DATA", "PHONE", "CREDIT_CARD"]),

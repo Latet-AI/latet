@@ -337,9 +337,10 @@ def test_a_folder_that_cannot_be_deleted_is_named(run, yours, monkeypatch):
     def rmtree(path, *args, **kwargs):
         raise PermissionError(13, "in use")
 
-    monkeypatch.setattr(shutil, "rmtree", rmtree)
-    monkeypatch.setattr(time, "sleep", lambda seconds: None)
-    result = invoke()
+    with monkeypatch.context() as stuck:  # for the command alone: the test's own home is deleted with the real one
+        stuck.setattr(shutil, "rmtree", rmtree)
+        stuck.setattr(time, "sleep", lambda seconds: None)
+        result = invoke()
     root = run.calls[0].root
     assert result.exit_code == 0 and f"Could not delete {root}" in result.output
     assert root.exists()  # and the run that left it is gone, so the next one's sweep will delete it

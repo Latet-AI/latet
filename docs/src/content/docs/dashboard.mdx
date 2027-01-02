@@ -266,16 +266,17 @@ what is *new* in each request stands out.
 
 ### Vault
 
-Every value Latet knows and its surrogate. Originals are revealed on request only.
-*Forget* removes a value from the vault, and from the whole history with it, from the local
-reviewer's remembered answers that hold it (on a computer), and, while Latet 0.9.10 or a later release runs, from the
-copies `latet upgrade` keeps of the vault too. Since Latet 0.19.0 it also takes the value's
-mark as [given back](../concepts/production-data/#once-a-value-is-given-back), and the
-records Latet keeps of the model's texts and lines that named it: the other values given back in
-those texts are then found only as in any other text, so a date given back beside the value may
-leave in clear. Nothing is kept of the value, so a conversation that goes on may send it again in
-clear: start a new one after a *Forget*. The values come fifty a page, the newest first, with the
-page links under the table.
+Every value Latet knows and its surrogate. Originals are revealed on request only. *Forget* removes
+a value from the vault, and from the whole history with it, from the local reviewer's remembered
+answers that hold it (on a computer), and, while Latet 0.9.10 or a later release runs, from the
+copies `latet upgrade` keeps of the vault too: when one of them may still hold the value, a notice
+says so, and the [security page](../security/#how-latet-protects-itself) what you can do. Since
+Latet 0.19.0 it also takes the value's mark as [given
+back](../concepts/production-data/#once-a-value-is-given-back), and the records Latet keeps of the
+model's texts and lines that named it: the other values given back in those texts are then found
+only as in any other text, so a date given back beside the value may leave in clear. Nothing is kept
+of the value, so a conversation that goes on may send it again in clear: start a new one after a
+*Forget*. The values come fifty a page, the newest first, with the page links under the table.
 
 ### Rules of a project
 
@@ -380,7 +381,9 @@ result of the health checks. In the agents table, **Through Latet** says Yes whe
 requests pass through Latet and leave masked, Partly when only part of Latet's settings are in
 place, No when they go to the provider unprotected, With latet gemini when Gemini CLI goes through
 Latet only when started with that command, and Not installed when the agent is not on this
-computer; for Partly and No, the agent's notes give the command that sets it right. **Where requests go** lists your [company endpoints](../agents/company-endpoints/):
+computer; for Partly and No, the agent's notes give the command that sets it right. Settings unreadable
+means the agent's settings file has a mistake that keeps Latet from reading it: correct the file.
+**Where requests go** lists your [company endpoints](../agents/company-endpoints/):
 each destination's address, the agent whose settings named it and when it was last used. *Remove*
 takes away that one destination and no other. One still in use cannot be removed: Claude Code's or
 Codex's settings, or your organization's managed settings, point at it, or it was registered since

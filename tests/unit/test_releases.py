@@ -3,6 +3,7 @@ dashboard), with local name detection and the text in images. What `latet upgrad
 commands say when those two are missing."""
 
 import contextlib
+import errno
 import importlib.util
 import json
 import os
@@ -21,10 +22,12 @@ from typer.testing import CliRunner
 
 import latet.cli.admin as admin  # registers upgrade
 import latet.cli.agent as agent_module
-from latet import releases
+from latet import releases, sudo
 from latet.cli.main import app
+from latet.service import daemon
 
 from ..conftest import ROOT_KEY
+from .owners import PERSON, ROOT, run_as
 
 WHEEL = "https://github.com/Latet-AI/latet/releases/download/v1.2.0/latet-1.2.0-py3-none-any.whl"
 LATEST = {
@@ -298,8 +301,9 @@ def upgrade(monkeypatch, tmp_path):
     monkeypatch.setattr(releases, "latest", lambda client=None: releases.Release("1.2.0", WHEEL))
     monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False, port=5283))  # none: never asked
     monkeypatch.setattr(daemon, "stop", lambda: calls.append(["daemon stop"]) or True)
-    monkeypatch.setattr(daemon, "start", lambda: calls.append(["daemon start"]))
+    monkeypatch.setattr(daemon, "start", lambda: calls.append(["daemon start"]) or daemon.Status(True, port=5283))
     monkeypatch.setattr(ner, "runtime_available", lambda: False)
     monkeypatch.setattr(models, "runtime_available", lambda: False)
     monkeypatch.setattr(admin, "_running_files_stay", lambda: False)  # macOS and Linux; Windows has tests of its own
@@ -324,6 +328,150 @@ def test_upgrade_installs_the_latest_release_with_names_and_images(upgrade):
         ["/tools/latet", "start"],
     ]
     assert "1.2.0" in result.output
+
+
+def test_with_sudo_a_persons_own_latet_is_not_upgraded(upgrade, monkeypatch):
+    monkeypatch.setenv("SUDO_UID", str(PERSON))
+    run_as(monkeypatch, ROOT)
+    result = CliRunner().invoke(app, ["upgrade"])
+    assert result.exit_code == 2
+    assert result.output == "`latet upgrade` works in your own home: run it as yourself, without sudo.\n"
+    assert upgrade[0] == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sudo's root has a home of its own on macOS and Linux")
+@pytest.mark.parametrize("fails", [False, True], ids=["installed", "uv-failed"])
+def test_with_sudo_a_latet_of_the_whole_computer_is_upgraded_and_the_home_left_alone(upgrade, monkeypatch, fails):
+    """Installed by root for everyone: root upgrades it. The person's daemon is stopped, which writes nothing, before
+    its files are replaced; the copy of their data and their agents' settings are theirs to do: as root, each would
+    leave files of root's in their home. uv itself works in root's."""
+    calls, failing = upgrade
+    home = Path.home()
+    stopped_with: list[tuple[str | None, int]] = []
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(True, pid=4242, port=5283))
+    monkeypatch.setattr(daemon, "stop", lambda: stopped_with.append((os.environ.get("LATET_DATA_DIR"), len(calls))))
+    monkeypatch.setattr(daemon, "wait_exit", lambda pid, timeout=15.0: True)
+    monkeypatch.setenv("SUDO_UID", str(PERSON))
+    monkeypatch.setenv("UV_CACHE_DIR", str(home / ".cache" / "uv"))
+    monkeypatch.setenv("UV_FIND_LINKS", os.pathsep.join(["/srv/wheels", str(home / "wheels")]))
+    monkeypatch.setenv("LATET_TEST_KEPT", os.pathsep.join(["/srv/one", "home"]))
+    monkeypatch.setenv("LATET_DATA_DIR", str(home / "latet"))
+    monkeypatch.setenv("PATH", str(home / "bin"))
+    for name, value in dict(os.environ).items():  # put back after the test: the command changes them
+        monkeypatch.setenv(name, value)
+    run_as(monkeypatch, ROOT, owners={Path(sudo.__file__): ROOT})
+    if fails:
+        failing.update({f"latet[ner,ocr] @ {WHEEL}", f"latet @ {WHEEL}"})
+    seen: list[dict[str, str]] = []
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: seen.append(dict(os.environ)) or run(*a, **k))
+    before = sorted(home.rglob("*"))
+    result = CliRunner().invoke(app, ["upgrade"])
+    assert result.exit_code == (1 if fails else 0), result.output
+    assert {call[0] for call in calls} == {"/tools/uv"}  # no daemon started, no agent's settings
+    assert stopped_with == [(str(home / "latet"), 0)]  # the person's, before anything is installed
+    said = " ".join(result.output.split())
+    assert said.index("takes no copy of your vault") < said.index("installed." if not fails else "The upgrade failed")
+    assert "`latet backup` as yourself" in said and "`latet start`" in said  # the daemon is the person's to start
+    assert ("run `latet agents refresh` and `latet start`" in said) is not fails
+    for environment in seen:
+        assert environment["HOME"] == os.path.expanduser("~root")
+        assert [n for n, value in environment.items() if n != "PATH" and str(home) in value] == []
+        assert environment["LATET_TEST_KEPT"] == os.pathsep.join(["/srv/one", "home"])
+    assert sorted(home.rglob("*")) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sudo's root has a home of its own on macOS and Linux")
+def test_an_upgrade_with_sudo_sees_through_a_home_reached_by_a_link(upgrade, monkeypatch, tmp_path):
+    _calls, _ = upgrade
+    home, linked = Path.home(), tmp_path / "tom"
+    linked.symlink_to(home, target_is_directory=True)
+    monkeypatch.setenv("SUDO_UID", str(PERSON))
+    monkeypatch.setenv("UV_CACHE_DIR", str(home.resolve() / ".cache" / "uv"))
+    monkeypatch.setenv("HOME", str(linked))
+    monkeypatch.setattr(Path, "home", lambda: Path(os.environ["HOME"]))
+    run_as(monkeypatch, ROOT, owners={Path(sudo.__file__): ROOT})
+    seen: list[dict[str, str]] = []
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: seen.append(dict(os.environ)) or run(*a, **k))
+    assert CliRunner().invoke(app, ["upgrade"]).exit_code == 0
+    assert seen and all("UV_CACHE_DIR" not in environment for environment in seen)
+
+
+def test_an_upgrade_with_sudo_whose_daemon_does_not_end_installs_nothing(upgrade, monkeypatch):
+    calls, _ = upgrade
+    monkeypatch.setenv("SUDO_UID", str(PERSON))
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(True, pid=4242, port=5283))
+    monkeypatch.setattr(daemon, "wait_exit", lambda pid, timeout=15.0: False)
+    run_as(monkeypatch, ROOT, owners={Path(sudo.__file__): ROOT})
+    result = CliRunner().invoke(app, ["upgrade"])
+    assert result.exit_code == 1 and "nothing installed" in result.output
+    assert calls == [["daemon stop"]]
+
+
+@pytest.mark.parametrize(
+    ("home_of", "latet_of", "in_it", "refused"),
+    [
+        (ROOT, ROOT, True, False),  # macOS: root's own Latet, in /var/root
+        (PERSON, ROOT, False, False),  # one for the whole computer
+        (PERSON, ROOT, True, True),  # the person's, whose files an earlier sudo left root's
+        (PERSON, PERSON, False, True),
+    ],
+)
+def test_whose_latet_an_upgrade_as_root_upgrades(upgrade, monkeypatch, tmp_path, home_of, latet_of, in_it, refused):
+    file = Path(sudo.__file__)
+    home = file.parents[1] if in_it else tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    for name in ("SUDO_UID", "DOAS_USER"):
+        monkeypatch.delenv(name, raising=False)
+    run_as(monkeypatch, ROOT, "darwin", owners={home: home_of, file: latet_of}, tom=tmp_path / "tom")
+    result = CliRunner().invoke(app, ["upgrade"])
+    assert (result.exit_code, upgrade[0] == []) == ((2, True) if refused else (0, False)), result.output
+
+
+def test_upgrade_waits_for_the_daemon_s_process_to_end_before_uv_replaces_its_files(upgrade, monkeypatch):
+    """The daemon's port closes before its process ends (it still closes its vault and history), and on Windows uv
+    replacing the files of a program that runs leaves the install half gone."""
+    from latet.service import daemon
+
+    calls, _ = upgrade
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(True, pid=4242, port=5283))
+    monkeypatch.setattr(daemon, "wait_exit", lambda pid, timeout=15.0: calls.append(["wait", str(pid)]) or True)
+    result = CliRunner().invoke(app, ["upgrade"])
+    assert result.exit_code == 0, result.output
+    assert calls[:3] == [["daemon stop"], ["wait", "4242"], [*INSTALL, f"latet[ner,ocr] @ {WHEEL}"]]
+
+
+@pytest.mark.parametrize("windows", [False, True], ids=["posix", "windows"])
+def test_an_upgrade_whose_daemon_does_not_end_installs_nothing_and_copies_nothing(installation, monkeypatch, windows):
+    """Each try would otherwise leave a copy, and push out the oldest, which may be the one that leads back."""
+    from latet.service import daemon
+
+    calls, data, _, _ = installation
+    started: list[list[str]] = []
+    monkeypatch.setattr(admin, "_running_files_stay", lambda: windows)
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: started.append(list(argv)))
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(True, pid=4242, port=5283))
+    monkeypatch.setattr(daemon, "wait_exit", lambda pid, timeout=15.0: False)
+    result = CliRunner().invoke(app, ["upgrade"])
+    assert result.exit_code == 1, result.output
+    assert "The daemon did not stop: nothing installed. Try again." in " ".join(result.output.split())
+    assert calls == [["daemon stop"]] and started == []  # neither uv nor the window that runs it
+    assert not (data / "backups").exists()
+
+
+def test_an_upgrade_with_no_daemon_running_waits_for_no_process_an_old_pid_file_names(upgrade, monkeypatch):
+    """A daemon.pid left by a daemon that did not stop on its own (the computer shut down) can name another program
+    since: waited for, it would hold the upgrade, then stop it."""
+    from latet.service import daemon
+
+    calls, _ = upgrade
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False, pid=4242, port=5283))
+    waited: list[int] = []
+    monkeypatch.setattr(daemon, "wait_exit", lambda pid, timeout=15.0: waited.append(pid) or False)
+    result = CliRunner().invoke(app, ["upgrade"])
+    assert result.exit_code == 0, result.output
+    assert waited == [] and [*INSTALL, f"latet[ner,ocr] @ {WHEEL}"] in calls
 
 
 def test_upgrade_goes_on_without_names_and_images_where_they_cannot_be_installed(upgrade):
@@ -769,7 +917,8 @@ def installation(upgrade, monkeypatch, tmp_path):
 
 
 def _copies(data: Path) -> list[Path]:
-    return sorted(p for p in (data / "backups").iterdir() if p.name.startswith("before-"))
+    folder = data / "backups"
+    return sorted(p for p in folder.iterdir() if p.name.startswith("before-")) if folder.exists() else []
 
 
 def _values(path: Path) -> set[str]:
@@ -794,7 +943,7 @@ def test_an_upgrade_copies_the_vault_the_history_and_the_settings_before_anythin
     result = CliRunner().invoke(app, ["upgrade"])
     assert result.exit_code == 0, result.output
     [copy] = _copies(data)
-    assert seen == [[copy]] and calls[0] == ["daemon stop"]  # taken before the daemon stopped and uv ran
+    assert seen == [[]] and calls[0] == ["daemon stop"]  # taken once nothing writes the files, before uv ran
     assert re.fullmatch(r"before-1\.2\.0-\d{8}T\d{6}Z", copy.name)
     assert f"{copy}" in result.output and len([line for line in result.output.splitlines() if str(copy) in line]) == 1
     manifest = json.loads((copy / "manifest.json").read_text(encoding="utf-8"))
@@ -818,9 +967,12 @@ def test_an_upgrade_copies_the_vault_the_history_and_the_settings_before_anythin
 def test_a_copy_that_cannot_be_made_stops_the_upgrade_with_nothing_changed(installation, monkeypatch):
     import sqlite3
 
+    from latet.service import daemon
     from latet.storage import upgrade_copies
 
     calls, data, config, _ = installation
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(True, pid=4242, port=5283))
+    monkeypatch.setattr(daemon, "wait_exit", lambda pid, timeout=15.0: True)
     copied = upgrade_copies._backup
 
     def refused(source: Path, target: Path) -> None:  # the vault copied, then the disk refuses the history
@@ -831,11 +983,67 @@ def test_a_copy_that_cannot_be_made_stops_the_upgrade_with_nothing_changed(insta
     monkeypatch.setattr(upgrade_copies, "_backup", refused)
     before = {p: p.read_bytes() for p in (data / "latet.db", data / "exchanges.db", config)}
     result = CliRunner().invoke(app, ["upgrade"])
-    assert result.exit_code == 1 and calls == []  # the daemon never stopped, uv never ran
+    assert result.exit_code == 1 and calls == [["daemon stop"], ["daemon start"]]  # running again, uv never ran
     assert "nothing changed" in result.output.lower()
     # No copy half made: the lock the copies are worked on under is all there is (a lock file stays, deleted it races)
     assert not (data / "backups").exists() or [p.name for p in (data / "backups").iterdir()] == [upgrade_copies.LOCK]
     assert {p: p.read_bytes() for p in before} == before
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["upgrade", "put-back"])
+def test_an_upgrade_stopped_during_its_copy_starts_the_daemon_again(installation, monkeypatch, back):
+    """A Ctrl+C while the vault and the history are copied (a large one takes seconds) ends the upgrade with nothing
+    installed: the daemon stopped for the copy runs again, or the agents' requests would fail until `latet start`."""
+    from latet.service import daemon
+    from latet.storage import upgrade_copies
+
+    calls, _, _, _ = installation
+    argv = ["upgrade"]
+    if back:  # going back to 1.1.0, the copy taken under it put back: yours are copied first
+        _went_to_1_2_0(installation, monkeypatch)
+        monkeypatch.setattr(agent_module, "at_your_terminal", lambda strict=False: True)
+        argv = ["upgrade", "--to", "1.1.0"]
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(True, pid=4242, port=5283))
+    monkeypatch.setattr(daemon, "wait_exit", lambda pid, timeout=15.0: True)
+
+    def interrupted(source: Path, target: Path) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(upgrade_copies, "_backup", interrupted)
+    result = CliRunner().invoke(app, argv, input="y\n")
+    assert result.exit_code != 0 and calls == [["daemon stop"], ["daemon start"]]  # running again, uv never ran
+
+
+@pytest.mark.parametrize("ends", [False, True], ids=["stays", "ends"])
+def test_an_upgrade_installs_nothing_over_a_latet_that_does_not_answer(installation, monkeypatch, ends):
+    """A busy one holds the vault open: nothing is copied, nor replaced, before it has ended."""
+    from latet.service import daemon, listener
+    from latet.storage import upgrade_copies
+
+    calls, data, _, _ = installation
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(False, pid=4242, port=5283))
+    monkeypatch.setattr(listener, "listens", lambda pid, port: pid == 4242)
+    monkeypatch.setattr(daemon, "stop", lambda: calls.append(["daemon stop"]) or daemon.Stopped(ends))
+    monkeypatch.setattr(daemon, "wait_exit", lambda pid, timeout=15.0: calls.append(["wait", str(pid)]) or ends)
+    monkeypatch.setattr(upgrade_copies, "_free", lambda path: 1024)  # no room for the copy
+    result = CliRunner().invoke(app, ["upgrade"])
+    assert result.exit_code == 1 and _copies(data) == []
+    if ends:
+        assert calls == [["daemon stop"], ["wait", "4242"], ["daemon start"]]  # as it was before
+    else:
+        assert calls == [["daemon stop"]] and "The daemon did not stop: nothing installed." in result.output
+
+
+def test_an_upgrade_that_stops_says_so_when_the_daemon_does_not_start_again(installation, monkeypatch):
+    from latet.service import daemon
+    from latet.storage import upgrade_copies
+
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(True, pid=4242, port=5283))
+    monkeypatch.setattr(daemon, "wait_exit", lambda pid, timeout=15.0: True)
+    monkeypatch.setattr(daemon, "start", lambda: daemon.Status(False, port=5283))  # the port taken meanwhile, say
+    monkeypatch.setattr(upgrade_copies, "_free", lambda path: 1024)  # no room for the copy
+    result = CliRunner().invoke(app, ["upgrade"])
+    assert result.exit_code == 1 and "The daemon did not start again: run `latet start`." in result.output
 
 
 def test_the_three_newest_copies_are_kept_and_only_copies_of_their_kind_are_deleted(installation, monkeypatch):
@@ -1170,7 +1378,7 @@ def test_an_upgrade_never_holds_more_than_three_copies_and_needs_room_for_the_ne
     monkeypatch.setattr(upgrade_copies, "_free", lambda path: 1024)
     calls.clear()
     result = CliRunner().invoke(app, ["upgrade"])
-    assert result.exit_code == 1 and calls == [] and len(_copies(data)) == 3  # nothing changed
+    assert result.exit_code == 1 and calls == [["daemon stop"]] and len(_copies(data)) == 3  # nothing installed
     assert "free" in result.output and "MB" in result.output
 
 
@@ -1331,6 +1539,180 @@ def test_a_copy_put_back_first_loses_what_was_removed_while_it_was_in_use(follow
     assert gone.id not in _rows(data / "latet.db", "entities")
 
 
+def test_a_copy_in_use_whose_forget_cannot_be_kept_for_later_is_never_offered_back_with_the_value(
+    followed, held, monkeypatch, caplog
+):
+    """No room to keep beside the copies what could not be done to one in use: the copy is deleted, or set aside where
+    it cannot be, rather than left to bring the forgotten value back once put back."""
+    from latet.storage import upgrade_copies
+
+    backends, data, copy, gone, _, _ = followed
+    monkeypatch.setattr(upgrade_copies, "_BUSY_SECONDS", 0.05, raising=False)
+    vault = held(copy.folder / "latet.db")
+    written = upgrade_copies._write_whole
+
+    def full(path: Path, text: str) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(upgrade_copies, "_write_whole", full)
+    with caplog.at_level("WARNING"):
+        backends.vault.forget_entity(gone.id)
+    monkeypatch.setattr(upgrade_copies, "_write_whole", written)
+    _let_go(vault)
+    offered = upgrade_copies.copies(data)
+    assert all(gone.id not in _rows(each.folder / "latet.db", "entities") for each in offered)
+    said = [r.getMessage() for r in caplog.records if "upgrade cop" in r.getMessage()]
+    assert said and not [line for line in said if "the next time" in line], said
+    assert [line for line in said if "is in use and what was asked to forget a value could not be kept" in line], said
+    assert not [line for line in said if "could not be opened" in line], said
+    assert "mario" not in " ".join(said)
+
+
+def test_a_forget_says_when_a_copy_in_use_could_not_be_cleaned_yet(followed, held, monkeypatch):
+    from latet.storage import upgrade_copies
+
+    backends, _, copy, gone, _, _ = followed
+    monkeypatch.setattr(upgrade_copies, "_BUSY_SECONDS", 0.05)
+    vault = held(copy.folder / "latet.db")
+    assert backends.vault.forget_in_copies([gone.id]) == "later"
+    _let_go(vault)
+    assert backends.vault.forget_in_copies(["another"]) is None  # what was kept for later is done with it
+    assert gone.id not in _rows(copy.folder / "latet.db", "entities")
+
+
+@pytest.mark.parametrize("case", ["in use", "not opened", "not reached"])
+def test_a_forget_says_when_a_copy_may_keep_the_value(followed, held, monkeypatch, case):
+    """A copy in use for which nothing could be kept, or one that could not be opened, neither of them deleted; and the
+    copies not reached at all."""
+    from latet.storage import upgrade_copies
+
+    backends, _, copy, gone, _, _ = followed
+    monkeypatch.setattr(upgrade_copies, "_BUSY_SECONDS", 0.05)
+
+    def refused(*args, **kwargs):
+        raise PermissionError(13, "Access is denied")
+
+    if case == "in use":
+        held(copy.folder / "latet.db")
+        monkeypatch.setattr(upgrade_copies, "_write_whole", refused)
+    elif case == "not opened":
+        (copy.folder / "latet.db").write_bytes(b"not a database " * 64)
+    else:
+        monkeypatch.setattr(upgrade_copies, "file_held", refused)
+    with monkeypatch.context() as undeletable:  # let go before the test's own folder is deleted
+        undeletable.setattr(upgrade_copies.shutil, "rmtree", refused)
+        assert backends.vault.forget_in_copies([gone.id]) == "kept"
+
+
+@pytest.mark.parametrize("manifest", ["says so", "gone"])
+def test_a_forget_goes_on_saying_that_a_copy_set_aside_may_keep_the_value(followed, manifest):
+    """A copy set aside where it could not be deleted: no pass cleans it, so it may hold what is forgotten later too,
+    until the person deletes its folder."""
+    from latet.storage import upgrade_copies
+
+    backends, _, copy, gone, _, _ = followed
+    assert upgrade_copies._withdraw(copy.folder)
+    if manifest == "gone":
+        (copy.folder / upgrade_copies.MANIFEST).unlink()
+    assert backends.vault.forget_in_copies([gone.id]) == "kept"
+    shutil.rmtree(copy.folder)
+    assert backends.vault.forget_in_copies([gone.id]) is None
+
+
+@pytest.fixture
+def unreadable(followed, monkeypatch):
+    """A copy's folder that this account may not look in, as `sudo latet upgrade` leaves one, beside the copy."""
+    other = followed[1] / "backups" / "before-1.1.5-20261201T090000Z"
+    other.mkdir()
+    (other / "latet.db").write_bytes(b"root's")
+
+    def refusing(real):
+        def asking(self, *args, **kwargs):
+            if self.parent == other:
+                raise PermissionError(13, "Permission denied")
+            return real(self, *args, **kwargs)
+
+        return asking
+
+    monkeypatch.setattr(Path, "stat", refusing(Path.stat))
+    monkeypatch.setattr(Path, "lstat", refusing(Path.lstat))
+    return other
+
+
+def test_a_copy_in_use_loses_the_value_later_beside_a_copy_that_cannot_be_read(followed, held, unreadable, monkeypatch):
+    from latet.storage import upgrade_copies
+
+    backends, _, copy, gone, _, _ = followed
+    monkeypatch.setattr(upgrade_copies, "_BUSY_SECONDS", 0.05)
+    vault = held(copy.folder / "latet.db")
+    assert backends.vault.forget_in_copies([gone.id]) == "kept"  # the one that cannot be read may keep it
+    _let_go(vault)
+    backends.vault.forget_in_copies(["another"])
+    assert gone.id not in _rows(copy.folder / "latet.db", "entities")
+
+
+def test_a_copy_in_use_loses_its_history_later_beside_a_copy_that_cannot_be_read(
+    followed, held, unreadable, monkeypatch
+):
+    from latet.storage import upgrade_copies
+
+    backends, _, copy, _, _, _ = followed
+    monkeypatch.setattr(upgrade_copies, "_BUSY_SECONDS", 0.05)
+    history = held(copy.folder / "exchanges.db")
+    backends.history.clear()
+    _let_go(history)
+    backends.history.prune()
+    assert _exchanges(copy.folder / "exchanges.db") == set()
+
+
+def test_a_forget_says_that_a_copy_cut_off_by_a_crash_may_keep_the_value(followed):
+    backends, data, copy, gone, _, _ = followed
+    cut = copy.folder.rename(data / "backups" / f".{copy.folder.name}.partial")
+    assert backends.vault.forget_in_copies([gone.id]) == "kept"
+    shutil.rmtree(cut)
+    assert backends.vault.forget_in_copies([gone.id]) is None
+
+
+def test_a_forget_says_nothing_of_a_copy_cleaned_or_deleted_for_it(followed):
+    backends, _, copy, gone, _, _ = followed
+    assert backends.vault.forget_in_copies([gone.id]) is None
+    (copy.folder / "latet.db").write_bytes(b"not a database " * 64)
+    assert backends.vault.forget_in_copies([gone.id]) is None and not copy.folder.exists()
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_forget_while_the_copies_are_all_held_says_what_becomes_of_it(followed, monkeypatch, kept):
+    """Another of Latet's threads works on the copies past the wait: what was asked is done to them the next time, or,
+    where it could not be kept, a copy may hold the value."""
+    import threading
+
+    from latet.storage import upgrade_copies
+
+    backends, data, _, gone, _, _ = followed
+    monkeypatch.setattr(upgrade_copies, "_FOLLOW_WAIT", 0.05)
+    if not kept:
+
+        def full(path: Path, text: str) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(upgrade_copies, "_write_whole", full)
+    entered, release = threading.Event(), threading.Event()
+
+    def holding() -> None:
+        with upgrade_copies.locked(data):
+            entered.set()
+            release.wait(30)
+
+    thread = threading.Thread(target=holding)
+    thread.start()
+    try:
+        assert entered.wait(10)
+        assert backends.vault.forget_in_copies([gone.id]) == ("later" if kept else "kept")
+    finally:
+        release.set()
+        thread.join()
+
+
 def test_the_work_on_the_copies_is_done_one_at_a_time_here_and_across_processes(followed, monkeypatch, tmp_path):
     """Forget, Clear history and the retention run in threads of their own, and `latet upgrade` in a process of its
     own: the copies are worked on one at a time (a lock in the process, and a lock on a file beside the copies for the
@@ -1379,6 +1761,103 @@ def test_the_work_on_the_copies_is_done_one_at_a_time_here_and_across_processes(
     assert upgrade_copies.take(data, data.parent / "config.yaml", "1.1.0", "1.3.0") is not None
 
 
+def _locks_refused(monkeypatch, error: int) -> None:
+    """The system refuses each lock on a file with ``error``."""
+
+    def refused(*args):
+        raise OSError(error, os.strerror(error))
+
+    if sys.platform == "win32":
+        import msvcrt
+
+        monkeypatch.setattr(msvcrt, "locking", refused)
+    else:
+        import fcntl
+
+        monkeypatch.setattr(fcntl, "flock", refused)
+
+
+@pytest.mark.parametrize("error", [errno.ENOLCK, errno.EOPNOTSUPP], ids=["no-locks", "not-supported"])
+def test_a_disk_that_takes_no_locks_is_not_waited_for(monkeypatch, tmp_path, error):
+    """A network disk may have none: it answers so at once, and for good."""
+    from latet.storage import upgrade_copies
+
+    _locks_refused(monkeypatch, error)
+    started = time.monotonic()
+    with pytest.raises(upgrade_copies.CopyError, match="takes no locks"), upgrade_copies.file_held(tmp_path / "l", 6):
+        pass
+    assert time.monotonic() - started < 4
+
+
+@pytest.mark.parametrize("error", [errno.EAGAIN, errno.EACCES, errno.EDEADLK], ids=["again", "denied", "deadlock"])
+def test_a_lock_another_holds_is_waited_for(monkeypatch, tmp_path, error):
+    from latet.storage import upgrade_copies
+
+    _locks_refused(monkeypatch, error)
+    started = time.monotonic()
+    with pytest.raises(upgrade_copies.CopyError, match="in use"), upgrade_copies.file_held(tmp_path / "l", 0.5):
+        pass
+    assert time.monotonic() - started >= 0.5
+
+
+def test_an_upgrade_on_a_disk_that_takes_no_locks_installs_nothing_and_says_why(installation, monkeypatch):
+    """Without its turn on the copies it would take none, and the vault would be migrated with no way back."""
+    from latet.storage import upgrade_copies
+
+    calls, data, _, _ = installation
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(True, pid=4242, port=5283))
+    monkeypatch.setattr(daemon, "wait_exit", lambda pid, timeout=15.0: True)
+    monkeypatch.setattr(upgrade_copies, "_LOCK_WAIT", 6.0)
+    _locks_refused(monkeypatch, errno.ENOLCK)
+    result = CliRunner().invoke(app, ["upgrade"])
+    assert result.exit_code == 1 and calls == [["daemon stop"], ["daemon start"]] and _copies(data) == []
+    said = " ".join(result.output.split())
+    assert "takes no locks" in said and "nothing changed" in said and "another Latet process" not in said
+
+
+def test_what_is_forgotten_where_the_copies_disk_takes_no_locks_is_kept_for_them_and_said(
+    followed, monkeypatch, caplog
+):
+    backends, data, copy, gone, _, _ = followed
+    with monkeypatch.context() as here:
+        _locks_refused(here, errno.ENOLCK)
+        backends.vault.forget_entity(gone.id)
+    assert gone.id in _rows(copy.folder / "latet.db", "entities")
+    assert list((data / "backups").glob(".asked-*.json"))
+    said = [r.getMessage() for r in caplog.records if "upgrade copies" in r.getMessage()]
+    assert len(said) == 1 and "takes no locks" in said[0] and "in use" not in said[0], said
+    assert "once their folder is on a disk that takes them" in said[0] and "the next time" not in said[0], said
+    backends.history.clear()  # the next pass, with locks again
+    assert gone.id not in _rows(copy.folder / "latet.db", "entities")
+
+
+@pytest.mark.parametrize(
+    ("there", "answer"), [("a-copy", "kept"), ("no-copy", None), ("one-left-aside", "kept"), ("unread", "kept")]
+)
+def test_a_forget_on_a_disk_that_takes_no_locks_speaks_of_copies_only_where_one_may_hold_the_value(
+    followed, monkeypatch, caplog, there, answer
+):
+    """`latet agents apply` makes the same folder for its own backups, and no upgrade copy can be taken there."""
+    from latet.storage import upgrade_copies
+
+    _, data, copy, gone, _, _ = followed
+    if there == "no-copy":
+        shutil.rmtree(copy.folder)
+        (data / "backups" / "settings.json.20270101-120000.bak").write_text("{}")
+    elif there == "one-left-aside":
+        (copy.folder / upgrade_copies.MANIFEST).unlink()
+    elif there == "unread":
+
+        def closed(data):
+            raise PermissionError(errno.EACCES, "Permission denied")
+
+        monkeypatch.setattr(upgrade_copies, "copies", closed)
+    _locks_refused(monkeypatch, errno.ENOLCK)
+    assert upgrade_copies.Follow(data, ROOT_KEY).forget_entities([gone.id]) == answer
+    assert bool(list((data / "backups").glob(".asked-*.json"))) is (answer is not None)
+    assert bool([r for r in caplog.records if "upgrade copies" in r.getMessage()]) is (answer is not None)
+
+
 def test_a_copy_that_can_be_neither_opened_nor_deleted_is_never_offered_back(followed, monkeypatch, caplog):
     """It holds the value forgotten: set aside (its manifest says so), it is no copy to put back any more, and the next
     upgrade deletes it."""
@@ -1424,13 +1903,14 @@ def test_the_new_copy_is_taken_before_an_older_one_is_deleted_and_needs_room_bes
     monkeypatch.setattr(upgrade_copies, "_backup", refused)
     calls.clear()
     result = CliRunner().invoke(app, ["upgrade"])
-    assert result.exit_code == 1 and "nothing changed" in result.output.lower() and calls == []
+    assert result.exit_code == 1 and "nothing changed" in result.output.lower() and calls == [["daemon stop"]]
     assert _copies(data) == three
     monkeypatch.setattr(upgrade_copies, "_backup", copied)
     short = upgrade_copies.needed(data, config) - 1  # the older copies' room is not counted: they go after
     monkeypatch.setattr(upgrade_copies, "_free", lambda path: short)
+    calls.clear()
     result = CliRunner().invoke(app, ["upgrade"])
-    assert result.exit_code == 1 and _copies(data) == three and calls == []
+    assert result.exit_code == 1 and _copies(data) == three and calls == [["daemon stop"]]
 
 
 def test_forgetting_many_values_at_once_opens_each_copy_once(followed, monkeypatch):

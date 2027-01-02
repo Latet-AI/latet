@@ -18,7 +18,7 @@ from latet.bridge.review import MASKED
 from latet.config import Config
 from latet.engine.build import build
 from latet.engine.masker import AllowList, Masker, MaskReport
-from latet.engine.pipeline import Session
+from latet.engine.session import Session
 from latet.engine.stored import StoredVault
 from latet.engine.surrogates.generators import Drbg, shape
 from latet.engine.types import EntityClass, Policy, Replacement, SlotKind
