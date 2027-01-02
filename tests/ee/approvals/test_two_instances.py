@@ -414,7 +414,9 @@ def _send(client, route: str, text: str):
 
 
 def _waits(cluster, mark, but: frozenset[str] = frozenset(), seconds: float = 15.0) -> dict:
-    """The batch that waits for the security team, read through the second instance as Mark: one not in ``but``."""
+    """The batch that waits for the security team, read through the second instance as Mark: one not in ``but``. The
+    servers' clock goes on meanwhile: a read that comes between a text's row in the record and its batch in the queue
+    hides it for RECONCILE_EVERY seconds, for good under a clock that stands still."""
     company_session(cluster, mark, "sso")
     deadline = time.monotonic() + seconds
     while True:
@@ -424,6 +426,7 @@ def _waits(cluster, mark, but: frozenset[str] = frozenset(), seconds: float = 15
             return cluster.b.get(f"{QUEUE}/batches/{fresh[0]}").json() | {"id": fresh[0]}
         assert time.monotonic() < deadline, "nothing waits for the security team"
         time.sleep(0.05)
+        cluster.clock.advance(0.05)
 
 
 def _decide(cluster, batch: dict, approve: bool) -> None:
@@ -460,6 +463,7 @@ def _ended(cluster, mark, pool: ThreadPoolExecutor, seconds: float = 30.0) -> No
         for batch in cluster.b.get(QUEUE).json()["batches"]:
             cluster.b.post(f"{QUEUE}/batches/{batch['id']}", json={"action": "reject"}, headers=UI)
         time.sleep(0.05)
+        cluster.clock.advance(0.05)
 
 
 def _waits_again(cluster, mark, pool, client, route: str, text: str, seen: set[str]) -> None:

@@ -1267,7 +1267,12 @@ def test_selected_history_pages_keep_original_group_after_other_store_reuses_row
     try:
         count = history._SUMMARIES_AT_ONCE + 1  # actual production page boundary; no cap/time override
         ids = [
-            selecting.record(ExchangeRecord({"ts": float(n), "session": "P25_PRIVATE_ORIGINAL_SESSION", "flags": []}))
+            # Ids of its own: of the many made in one millisecond here, two are the same now and then.
+            selecting.record(
+                ExchangeRecord(
+                    {"id": f"ex_{n:017x}", "ts": float(n), "session": "P25_PRIVATE_ORIGINAL_SESSION", "flags": []}
+                )
+            )
             for n in range(count)
         ]
         old_rowid, old_summary = selecting._db.execute(
