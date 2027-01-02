@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import sys
 import threading
@@ -22,13 +23,14 @@ from websockets.sync.server import serve
 from latet.gateway import outcome, request_policy, request_profiles, request_transport, ws
 from latet.gateway.capture import Capture
 from latet.gateway.coverage import Envelope, EnvelopeProof, envelope_of, frame_envelope, inventory
-from latet.gateway.mediate import Prepared
 from latet.gateway.outcome import Block, Forward
+from latet.gateway.prepared import Prepared
 from latet.gateway.routes import RouteTable, Upstream
 from latet.server.egress import EgressRefused
 
 from ..request_send_guard import SendGuard, UnguardedSend, installed
-from .test_request_outcomes import EMAIL, _Client, _mediator, _until, _Upstream
+from ..waiting import until_async
+from .test_request_outcomes import EMAIL, _Client, _mediator, _Upstream
 
 
 def _handshake(destination: str = "relay") -> Envelope:
@@ -117,7 +119,7 @@ async def test_a_handshake_is_decided_before_it_connects_and_the_adapter_sees_th
     try:
         relaying = asyncio.create_task(ws.relay(client.socket, routes, Capture(None), mediator))
         client.incoming.put_nowait({"type": "websocket.receive", "text": turn})
-        await _until(lambda: len(client.texts()) == 1)
+        await until_async(lambda: len(client.texts()) == 1)
         client.incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
         await asyncio.wait_for(relaying, 10)
     finally:
@@ -357,7 +359,7 @@ async def test_a_busy_turn_is_a_minted_block_answered_as_before_and_refuse_keeps
     try:
         relaying = asyncio.create_task(ws.relay(client.socket, routes, Capture(None), _mediator()))
         client.incoming.put_nowait({"type": "websocket.receive", "text": json.dumps({"type": "response.create"})})
-        await _until(lambda: len(client.texts()) == 1)
+        await until_async(lambda: len(client.texts()) == 1)
         client.incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
         await asyncio.wait_for(relaying, 10)
     finally:
@@ -373,3 +375,14 @@ async def test_a_busy_turn_is_a_minted_block_answered_as_before_and_refuse_keeps
     with pytest.raises(ValueError, match="says why"):
         outcome.refuse("ws-handshake", "relay", "no-route", "", 1000)
     assert outcome.refuse("ws-handshake", "relay", "no-route", "", 4404).status == 4404
+
+
+def test_a_websocket_as_relayed_prints_nothing_it_carries():
+    """``_Opened`` (a WebSocket as ``_handshake`` opened it: its client's headers, its conversation, the connection to
+    its provider), ``_Connection`` (the same as its legs relay it, with the turns it holds) and ``_FrameAudit`` (a
+    frame of its client's as it is read, its preparation holding the frame) print as their type alone: a log line or
+    an error that formats one shows none of what it carries."""
+    secret = "sk-planted-0123456789abcdef"
+    for kind in (ws._Opened, ws._Connection, ws._FrameAudit):
+        made = kind(**{f.name: secret for f in dataclasses.fields(kind)})
+        assert secret not in repr(made) and secret not in str(made), kind.__name__

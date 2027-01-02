@@ -18,7 +18,8 @@ from latet.server.app import create_server_app
 from latet.server.master import root_key
 from latet.server.vault import PgVaultStore, vault_usage
 
-from .support import URL, captured_logs, listening, until
+from ..waiting import until_async
+from .support import URL, captured_logs, listening
 
 pytestmark = pytest.mark.server
 
@@ -149,7 +150,7 @@ async def test_a_limit_below_what_the_vault_holds_is_accepted_and_refuses_new_va
         lowered = await _limit(client, administrator, key.id, 1000)
         assert lowered.status_code == 200  # not refused: the values are kept, the vault takes no more
         assert (lowered.json()["identity"]["vault_limit"], lowered.json()["identity"]["vault_values"]) == (1000, 1100)
-        await until(lambda: _room_of(server, key.id) == 1000)
+        await until_async(lambda: _room_of(server, key.id) == 1000, seconds=5.0)
         refused = await _mask(client, secret, [f"write to {CANARY}"])
         known = await _mask(client, secret, [f"login by {_email(1000)}"])
         assert refused.status_code == 507 and refused.json() == {"error": FULL.format(1000)}
@@ -158,7 +159,7 @@ async def test_a_limit_below_what_the_vault_holds_is_accepted_and_refuses_new_va
         assert (mine["vault_limit"], mine["vault_values"]) == (1000, 1100)  # more values than its limit: GET says so
         # The server's limit again: the vault has room.
         assert (await _limit(client, administrator, key.id, None)).json()["identity"]["vault_limit"] is None
-        await until(lambda: _room_of(server, key.id) == server.settings.vault_limit)
+        await until_async(lambda: _room_of(server, key.id) == server.settings.vault_limit, seconds=5.0)
         assert (await _mask(client, secret, [f"write to {CANARY}"])).status_code == 200
 
 
@@ -171,10 +172,10 @@ async def test_the_limit_reaches_both_instances(instances):
         assert (await _mask(second, secret, ["hello"])).status_code == 200
         assert _room_of(a, key.id) == _room_of(b, key.id) == a.settings.vault_limit
         assert (await _limit(first, administrator, key.id, 5000)).status_code == 200
-        await until(lambda: _room_of(a, key.id) == _room_of(b, key.id) == 5000, 10)
+        await until_async(lambda: _room_of(a, key.id) == _room_of(b, key.id) == 5000)
         assert (await _read(second, administrator, key.id))["vault_limit"] == 5000
         assert (await _limit(second, administrator, key.id, None)).status_code == 200
-        await until(lambda: _room_of(a, key.id) == _room_of(b, key.id) == a.settings.vault_limit, 10)
+        await until_async(lambda: _room_of(a, key.id) == _room_of(b, key.id) == a.settings.vault_limit)
 
 
 async def test_a_limit_whose_announcement_was_lost_reaches_the_space_at_the_next_check(instances, monkeypatch):
@@ -195,7 +196,7 @@ async def test_a_limit_whose_announcement_was_lost_reaches_the_space_at_the_next
         await asyncio.sleep(0.3)  # a moment for what might be heard
         assert _room_of(b, key.id) == b.settings.vault_limit  # nobody heard it
         await b.check()
-        await until(lambda: _room_of(b, key.id) == 5000, 10)
+        await until_async(lambda: _room_of(b, key.id) == 5000)
 
 
 async def test_the_status_warns_at_ninety_per_cent_of_the_keys_own_limit(server):

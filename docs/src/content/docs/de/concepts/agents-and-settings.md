@@ -7,8 +7,8 @@ description: Lassen Sie Ihren Agenten die Einstellungen von Latet ansehen und ä
 Damit kann Ihnen ein Agent helfen, Latet und Ihre Projekte einzurichten, ohne den Schutz
 versehentlich zu verringern. Gegen einen Agenten, der gezielt versucht, das zu umgehen, oder einen,
 der durch eine Prompt-Injection getäuscht wurde, hilft das nicht: Der Agent läuft unter Ihrem
-Benutzerkonto. Eine echte Grenze erfordert mehr, etwa dass Latet unter einem anderen Benutzer oder
-auf einem anderen Rechner läuft: siehe [was das wert ist](#woran-latet-es-erkennt-und-was-das-wert-ist).
+Benutzerkonto. Eine echte Grenze erfordert mehr: Latet auf einem Server, unter einem anderen Benutzer
+oder auf einem anderen Rechner. Siehe [was das wert ist](#woran-latet-es-erkennt-und-was-das-wert-ist).
 :::
 
 Sie können Ihren Agenten bitten, Latet für Sie einzurichten:
@@ -104,9 +104,8 @@ Das sind Schutzvorkehrungen gegen Versehen, keine Schlösser:
 - **Ein Agent läuft unter Ihrem Benutzerkonto.** Einer, der es darauf anlegt oder von gelesenem Text
   getäuscht wird (einer Prompt-Injection), kann seine Variablen entfernen, die Dateien lesen, die
   Latet liest, und seine eigene Änderung über die lokale Schnittstelle des Daemons freigeben. Latet
-  kann nicht verhindern, was Ihr eigenes Benutzerkonto tun kann: Dafür muss Latet unter einem
-  anderen Benutzer oder auf einem anderen Rechner laufen
-  ([Latet auf einem Server](../server/)).
+  kann nicht verhindern, was Ihr eigenes Benutzerkonto tun kann: Dafür braucht es
+  [Latet auf einem Server](../server/), unter einem anderen Benutzer oder auf einem anderen Rechner.
 
 Für einen Agenten, den Sie beaufsichtigen, genügt das: Er kann Latet nicht versehentlich schwächen,
 und Sie sehen jede Änderung, die den Schutz verringert, bevor sie gilt. Siehe

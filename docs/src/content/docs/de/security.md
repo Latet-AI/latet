@@ -147,9 +147,9 @@ Siehe [Projekte](../concepts/projects/#vertrauenswürdig-und-behauptet).
   der es darauf anlegt, Latet zu umgehen, oder einer, der durch eine Prompt-Injection verleitet wird,
   lesen, was Latet liest, und über die lokale Schnittstelle des Daemons eine Sitzung des Dashboards
   öffnen und seine eigene Änderung freigeben, oder die Karte, die seine eigene Anfrage geöffnet hat.
-  Eine echte Grenze erfordert, dass Latet als anderer Benutzer oder auf einem anderen Rechner läuft
-  ([Latet auf einem Server](../concepts/server/)), wo eine Karte nur in der angemeldeten Sitzung der
-  Person freigegeben wird. Siehe [Agenten und Ihre Einstellungen](../concepts/agents-and-settings/).
+  Eine echte Grenze erfordert [Latet auf einem Server](../concepts/server/), unter einem anderen
+  Benutzer oder auf einem anderen Rechner, wo eine Karte nur in der angemeldeten Sitzung der Person
+  freigegeben wird. Siehe [Agenten und Ihre Einstellungen](../concepts/agents-and-settings/).
 - **Etwas Neues, einmal freigegeben.** Unter `unknown_members: ask` entscheidet eine Person über das,
   was eine neue Version eines Agenten sendet und Latet noch nicht kennt, und diese Risiken bleiben:
   - ein kurzes Wort, das kein Detektor erkennt, etwa der Codename eines Projekts in einem Wert, geht
@@ -310,11 +310,25 @@ Einstellungen nach `backups/before-<Version>-<Zeit>` im Datenordner von Latet
 - **Versiegelt wie der Tresor.** Die Datenbanken werden so kopiert, wie sie sind, ihre Werte mit dem
   Schlüssel dieses Rechners versiegelt, der nicht mitkopiert wird; der Ordner ist nur für Sie
   lesbar.
-- **Die Kopien folgen dem, was Sie entfernen**, solange Latet 0.9.10 oder eine spätere Version läuft.
-  *Vergessen* entfernt einen Wert aus jeder Kopie, das
-  Löschen des Verlaufs löscht auch ihren, und ihr Verlauf wird nicht länger aufbewahrt als Ihrer.
-  Eine Kopie, die sich nicht bereinigen lässt, wird gelöscht oder beiseitegelegt und nie wieder
-  angeboten.
+- **Die Kopien folgen dem, was Sie entfernen**, solange Latet 0.9.10 oder eine spätere Version
+  läuft. *Vergessen* entfernt einen Wert aus jeder Kopie, das Löschen des Verlaufs löscht auch
+  ihren, und ihr Verlauf wird nicht länger aufbewahrt als Ihrer. Aus einer Kopie, die ein anderes
+  Programm gerade benutzt, verschwindet das Entfernte innerhalb weniger Stunden, nachdem sie frei
+  ist, solange Latet läuft, und in jedem Fall, bevor sie zurückgespielt wird. Eine Kopie, die sich
+  nicht bereinigen lässt, wird gelöscht oder beiseitegelegt und nie wieder angeboten. Eine Kopie
+  kann nur dann behalten, was entfernt wurde, wenn Latet sie weder bereinigen noch löschen kann,
+  wenn sie nicht lesbar oder nicht erreichbar ist, wenn ein Absturz sie beim Anlegen unterbrochen
+  hat (das nächste Upgrade löscht sie) oder wenn neben den Kopien nichts geschrieben werden kann
+  (etwa bei voller Festplatte), während eine andere Aufgabe von Latet an ihnen arbeitet. daemon.log
+  nennt die Kopien, die Latet nicht bereinigen konnte.
+- **Das Dashboard sagt, wenn eine Kopie noch einen vergessenen Wert enthalten kann.** Nach einem
+  *Vergessen* erscheint dann ein Hinweis auf der Seite Tresor. Ist die Kopie in Benutzung, schließen
+  Sie das Programm, das sie benutzt, oder warten Sie: Latet bereinigt sie, sobald es das nächste Mal
+  an den Kopien arbeitet. Kann eine Kopie den Wert behalten, löschen Sie in `backups`, im
+  Datenordner von Latet, die Ordner `before-<Version>-<Zeit>`, die Sie nicht brauchen, und die,
+  deren Name mit `.before-` beginnt: Jeder ist eine Kopie, die `latet upgrade` dann nicht mehr
+  zurückspielen kann. Die anderen Ordner dort sind die Einstellungen Ihrer Agenten aus der Zeit vor
+  Latet: Lassen Sie sie dort, denn `latet global-uninstall` und `latet disconnect` brauchen sie.
 - **Höchstens drei, und die Rückkehr entscheiden Sie.** Das Zurückspielen einer Kopie wird nur in
   einem eigenen Terminal angeboten, und ein Agent kann `latet upgrade --to` auf eine ältere
   Version nicht ausführen.

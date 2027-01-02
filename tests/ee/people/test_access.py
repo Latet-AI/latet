@@ -60,9 +60,9 @@ def _status(access, method, path, identity_id=EMILY.id):
 def test_the_administration_token_may_take_every_action_and_no_identity_none():
     # R21: every edition is a server's; the administration token is named by its sentinel alone (L2), never by None.
     access = Access(_People(), _Licensing("roles", "sso"))
-    assert access.actions(ADMINISTRATION) == frozenset(ACTIONS)  # `latet server`'s calls: Who(ADMINISTRATION, …)
-    assert access.roles(ADMINISTRATION) == frozenset()
-    assert access.actions(None) == frozenset() and access.roles(None) == frozenset()
+    assert access.seen(ADMINISTRATION).actions == frozenset(ACTIONS)  # `latet server`'s calls: Who(ADMINISTRATION, …)
+    assert access.seen(ADMINISTRATION).roles == frozenset()
+    assert access.seen(None).actions == frozenset() and access.seen(None).roles == frozenset()
     assert not access.allows(None, "people.manage") and not access.reads(None, "audit.read")
 
 
@@ -100,7 +100,7 @@ def test_without_roles_in_the_license_everyone_reads_and_nobody_changes_from_the
         "on this server, the Enterprise settings are changed with `latet server`",
     )
     assert access.refusal(rule_for(EE + "/people"), "GET", EMILY.id) == (403, "this needs Latet Enterprise with roles")
-    assert access.actions(EMILY.id) == frozenset()
+    assert access.seen(EMILY.id).actions == frozenset()
     # Everyone reads them while roles do not decide; E4: nobody reads reports or the log.
     assert access.pages(EMILY, ["license", "reports", "audit"], sign_in_ready=False) == ["license", "sign-in"]
 

@@ -177,6 +177,7 @@ ENVELOPE_STATUSES: Mapping[str, int] = MappingProxyType(
     {
         "coverage-limit": 422,
         "envelope-state-unavailable": 503,
+        "too-large": 413,  # a body, or a WebSocket's turn, that would decode past the bound (max_request_mb)
         **dict.fromkeys(
             (
                 "envelope-binding",
@@ -229,7 +230,8 @@ ENVELOPE_STATUSES: Mapping[str, int] = MappingProxyType(
 
 
 def envelope_status(code: str) -> int:
-    """RC-REC-5: policy400, exhausted coverage bounds422, unavailable required state503; no word inference."""
+    """The status a refusal of ``code`` is answered with, by its code alone: 400 for a policy, 413 for a body past the
+    bound, 422 for exhausted coverage bounds, 503 for required state that is unavailable."""
     return ENVELOPE_STATUSES[code]
 
 

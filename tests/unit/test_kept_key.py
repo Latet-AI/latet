@@ -3,7 +3,7 @@ parts of it that come before the text's own (the conversation, where the text si
 its project's, the ids typed before it, the conversation's marked entries) framed and fed to a keyed hash once, kept
 with what they were made at (the length of the conversation's log, the epoch of its ids, the marks' count, the rules'
 version, its project's rules, whether it was shown a strict value, the ids typed before the text, by their object, and
-the vault's version), and copied for each text. Each text's key is 0.19.0's to the byte (``pipeline.READ_WHOLE``), and
+the vault's version), and copied for each text. Each text's key is 0.19.0's to the byte (``read_whole``), and
 once any of what they were made at moves, they are made again."""
 
 from __future__ import annotations
@@ -12,21 +12,21 @@ import contextlib
 import contextvars
 import hmac
 import json
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from latet.engine import pipeline
-from latet.engine.pipeline import RequestScope, Scope, Session, request_scope
+from latet.engine.pipeline import RequestScope, request_scope
+from latet.engine.session import Scope, Session
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity
 from latet.gateway import mediate
 from latet.gateway.mediate import Mediator
 from latet.state.protocols import Left
 
+from .. import engine_oracles
 from .test_given_back import AMOUNT, AMOUNT_FAKE, CODE, CODE_FAKE, _given, _mediator, _prepare
 from .test_unmask_checked import _learn
 
@@ -67,14 +67,6 @@ def _making(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
     return made
 
 
-@contextlib.contextmanager
-def _whole() -> Iterator[None]:
-    """0.19.0's key while it is open: every part made for each text (``pipeline.READ_WHOLE``)."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(pipeline, "READ_WHOLE", True)
-        yield
-
-
 def _kept_key(
     mediator: Mediator, session: Session, text: str, way: dict[str, Any], typed: frozenset[str]
 ) -> tuple[bytes, int, bool]:
@@ -83,9 +75,9 @@ def _kept_key(
     them."""
     engine = mediator.engine
     kind, from_model, numbers_back = way["kind"], way["from_model"], way["numbers_back"]
-    hides = not from_model and engine.hides_numbers(session, numbers_back)
+    hides = not from_model and engine.last_step.hides_numbers(session, numbers_back)
     flags = {
-        "gated": way.get("gated", engine.step_open(session)),
+        "gated": way.get("gated", engine.last_step.step_open(session)),
         "numbers": way.get("numbers", engine.json_numbers(session, kind, way["tool"], way["path"])),
         "both": way.get("both", kind == SlotKind.TOOL_RESULT and hides),
     }
@@ -131,7 +123,7 @@ _OPS = st.lists(
 
 def test_the_kept_key_is_the_same_bytes_with_its_part_made_once(monkeypatch):
     """Over a conversation's history (values shown, marked, forgotten; the rules, its project, the ids typed, the vault
-    and the step's gate moving), each text's K is 0.19.0's (``READ_WHOLE``), byte for byte, in each of the ways a text
+    and the step's gate moving), each text's K is 0.19.0's (``read_whole``), byte for byte, in each of the ways a text
     sits; the parts before a text's own are made at most once for two texts asked in turn, and not at all where
     nothing moved since they were made for that way and the same ids typed (one kept for each way: the ids typed
     before a request's texts change along it, never back)."""
@@ -171,7 +163,7 @@ def test_the_kept_key_is_the_same_bytes_with_its_part_made_once(monkeypatch):
                         if keyed.get(way) == (moves, ids):
                             assert made == []  # nothing moved since they were made: copied
                         keyed[way] = (moves, ids)
-                        with _whole():
+                        with engine_oracles.read_whole():
                             assert _kept_key(mediator, session, text, WAYS[way], typed[ids]) == first
                             assert _kept_key(mediator, session, other, WAYS[way], typed[ids]) == second
                     continue
@@ -269,7 +261,7 @@ def _move(
 @pytest.mark.parametrize("moved", MOVES)
 def test_each_moved_value_makes_the_part_again(monkeypatch, moved):
     """Each of what K's parts before a text's own are kept with, moved alone: the parts are made again, and the text's
-    key is 0.19.0's (``READ_WHOLE``); where 0.19.0's key moves with it, parts kept from before would have given the key
+    key is 0.19.0's (``read_whole``); where 0.19.0's key moves with it, parts kept from before would have given the key
     of the conversation as it was."""
     made = _making(monkeypatch)
     mediator = _mediator(profile="balanced")
@@ -289,7 +281,7 @@ def test_each_moved_value_makes_the_part_again(monkeypatch, moved):
         assert _moved(values, _values(mediator, session, typed)) == {moved}
         after = _kept_key(mediator, session, _TEXT, _CALL, typed)[0]
         assert len(made) == 2
-        with _whole():
+        with engine_oracles.read_whole():
             assert _kept_key(mediator, session, _TEXT, _CALL, typed)[0] == after
         assert (after != before) == (moved in _KEY_MOVES)
 
@@ -364,7 +356,7 @@ def test_a_requests_kept_texts_make_the_parts_once_for_each_way(monkeypatch):
 
 def test_a_typed_amount_makes_the_parts_once_on_each_side_of_its_text(monkeypatch):
     """A history sent again, the step's gate open (strict data mode), a person's text in the middle of it typing a marked
-    amount in clear (``Engine.typed_in``): the calls and results before that text are given one object of the ids typed
+    amount in clear (``LastStep.typed_in``): the calls and results before that text are given one object of the ids typed
     before them, those after it another, holding the amount (``Mediator.typed_before``); the parts before a text's own
     are made once for each way its texts sit on each side of it, not once for each text."""
     mediator = _mediator(profile="max")

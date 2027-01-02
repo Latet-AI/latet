@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from latet.config import Config, IdentityConfig, RequestException
-from latet.ee.approvals import CentralApprovals, MemoryRecords
+from latet.ee.approvals import CentralApprovals
 from latet.ee.policy import parse_policy
 from latet.ee.roles import Role
 from latet.ee.settings import ApprovalsSettings
@@ -25,6 +25,7 @@ from latet.server.spaces import _exception_logged
 
 from ...conftest import ROOT_KEY
 from ...floors import FloorEdition
+from ..memory_stores import MemoryRecords
 from .stand_ins import FakeDirectory, Served, Spaces
 
 run = asyncio.to_thread

@@ -170,7 +170,7 @@ def test_a_stored_vault_never_asks_its_store_about_a_key_holding_texts_words():
     remembered as no fake; masked, it is kept as a value like any other, by its own keyed hash. Where the masking
     keeps fakes, each other value found is asked whether it is a fake by its own keyed hash alone:
     ``test_a_stored_vault_never_looks_up_a_live_key_by_its_keyed_hash``.)"""
-    from latet.engine.pipeline import Session
+    from latet.engine.session import Session
     from latet.engine.types import SlotKind
 
     from .test_stored_vault import _email, _engine, _many, _Store, _vault
@@ -240,7 +240,7 @@ def test_a_stored_vault_never_asks_its_store_about_a_key_holding_texts_words_to_
     fake its detectors of fakes find (``by_surrogate``, ``by_reading``), one memory let go meanwhile included: it looks
     them up in memory alone (``Vault.memory_alone``), as ``fakes_out_of_memory`` does (the minors after 0.11, item
     11)."""
-    from latet.engine.pipeline import Session
+    from latet.engine.session import Session
     from latet.engine.types import SlotKind
 
     from .test_stored_vault import _email, _engine, _held, _many, _Store, _vault
@@ -297,7 +297,7 @@ def test_a_stored_vault_never_looks_up_a_live_key_by_its_keyed_hash(path: str):
     keyed hash. No fake that ever left Latet has a key's shape (a stand-in has 32 characters after the prefix, never
     43), so nothing is lost: an old fake out of memory in the same text is still asked for by its own keyed hash,
     leaves as the fake the model saw and is restored to its value."""
-    from latet.engine.pipeline import Session
+    from latet.engine.session import Session
     from latet.engine.types import SlotKind
 
     from .test_stored_vault import _email, _engine, _held, _many, _Store, _vault
@@ -331,18 +331,55 @@ def test_a_stored_vault_never_looks_up_a_live_key_by_its_keyed_hash(path: str):
     assert not [miss for miss in vault._misses if _KEY in miss]  # never kept as a string that is no fake
 
 
-def test_the_verify_only_test_is_written_once():
-    """P2-6a's re-review, R-4: whether a request is one Latet only checks decides both whether a live key in its texts
-    is screened before masking and how it is prepared; one helper answers both, so they cannot drift."""
-    import ast
-    import inspect
+def _messages(tool_output: str) -> bytes:
+    """A Messages turn whose tool printed ``tool_output``."""
+    return json.dumps(
+        {
+            "model": "m",
+            "max_tokens": 20,
+            "messages": [
+                {"role": "user", "content": "Look at the environment."},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}]},
+                {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": tool_output}],
+                },
+            ],
+        }
+    ).encode()
 
-    from latet.gateway import mediate
 
-    tree = ast.parse(inspect.getsource(mediate))
-    subscription = [node for node in ast.walk(tree) if isinstance(node, ast.Constant) and node.value == "sk-ant-oat"]
-    assert len(subscription) == 1, "the verify-only test is written more than once"
-    helper = mediate.verify_only
-    assert "sk-ant-oat" in inspect.getsource(helper)
-    prepare = inspect.getsource(mediate.Mediator._prepare)
-    assert prepare.count("verify_only(") == 1, "the preparation asks the helper once and uses its answer for both"
+@pytest.mark.parametrize("token", ["sk-ant-oat01-fixture", "sk-ant-api03-fixture"], ids=["subscription", "api-key"])
+def test_a_requests_token_decides_both_its_launch_key_screen_and_how_it_is_prepared(token: str):
+    """Whether a request is one Latet only checks decides both whether a live key in its texts is screened before
+    masking and how it is prepared, by one answer, so the two never drift: a subscription's token (``sk-ant-oat``) is
+    checked only, and a launch key in its texts refused there, as nothing masks it; the same request under an API key
+    is rewritten, the key masked like any secret."""
+    from latet.gateway.body_coverage import PROTECTED_LAUNCH
+    from latet.gateway.mediate import REWRITE, VERIFY
+
+    from .test_request_outcomes import _mediator
+
+    mediator = _mediator()
+    headers = {
+        "content-type": "application/json",
+        "anthropic-version": "2023-06-01",
+        "authorization": f"Bearer {token}",
+    }
+    subscription = token.startswith("sk-ant-oat")
+    held = []
+    try:
+        clean = mediator.prepare(_COMPANY, "POST", "/company/v1/messages", headers, _messages("PATH=/usr/bin\n"))
+        held.append(clean)
+        assert clean.mode == (VERIFY if subscription else REWRITE) and clean.block_reason is None
+        keyed = mediator.prepare(_COMPANY, "POST", "/company/v1/messages", headers, _messages(_ENV))
+        held.append(keyed)
+        if subscription:
+            assert keyed.block_reason == PROTECTED_LAUNCH
+        else:
+            assert keyed.mode == REWRITE and keyed.block_reason is None
+            assert _KEY not in keyed.body.decode() and "x-latet-launch-key: " in keyed.body.decode()
+    finally:
+        for prepared in held:
+            if prepared.lease is not None:
+                prepared.lease.release()

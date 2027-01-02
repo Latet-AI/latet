@@ -27,7 +27,9 @@ from latet.engine.build import build
 from latet.engine.types import EntityClass
 from latet.engine.vault import Vault
 from latet.gateway.app import GatewayConfig, OnServer, create_app
-from latet.gateway.mediate import Mediator, Prepared, WSResponseRewriter
+from latet.gateway.mediate import Mediator
+from latet.gateway.prepared import Prepared
+from latet.gateway.response_transforms import WSResponseRewriter
 from latet.gateway.routes import Upstream
 from latet.protocols.sse import serialize
 

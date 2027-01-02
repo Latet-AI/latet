@@ -17,8 +17,9 @@ from latet.server.app import create_server_app
 from latet.server.logs import REFUSED
 from latet.state.local import CODE_TTL
 
+from ..waiting import until_async
 from .conftest import valkey_dump
-from .support import listening, until
+from .support import listening
 from .test_app import KEYS, SERVER, _asgi, _location
 
 pytestmark = pytest.mark.server
@@ -268,7 +269,7 @@ async def test_500_requests_of_one_code_have_one_redeem_and_one_session(server, 
         monkeypatch.setattr(server.bus.client, "getdel", held)
         winner = asyncio.create_task(_login(app, code))
         try:
-            await until(entered.is_set)
+            await until_async(entered.is_set, seconds=5.0)
             duplicates = await asyncio.wait_for(asyncio.gather(*(_login(app, code) for _ in range(499))), 5)
             assert all(where == "/_latet/ui/?login=expired" for where, _, _ in duplicates)
             assert all(b"set-cookie" not in headers and scope.get(REFUSED) for _, headers, scope in duplicates)
@@ -409,12 +410,12 @@ async def test_cancelled_signin_keeps_one_redeem_until_its_worker_finishes(serve
         duplicate = None
         verified_duplicate = False
         try:
-            await until(entered.is_set, seconds=5)
+            await until_async(entered.is_set, seconds=5)
             request.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(request, 2)
             duplicate = asyncio.create_task(_login(app, code))
-            await until(lambda: duplicate.done() or len(jobs) > 1, seconds=3)
+            await until_async(lambda: duplicate.done() or len(jobs) > 1, seconds=3)
             assert jobs == ["signed_in"], "duplicate submitted another credentials job while owner still ran"
             where, headers, scope = await asyncio.wait_for(duplicate, 2)
             assert where == "/_latet/ui/?login=expired" and b"set-cookie" not in headers and scope.get(REFUSED)
@@ -430,11 +431,11 @@ async def test_cancelled_signin_keeps_one_redeem_until_its_worker_finishes(serve
             try:
                 tasks = [request] + ([duplicate] if duplicate is not None else [])
                 await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
-                await until(lambda: len(finished) == len(jobs), seconds=5)
-                await until(lambda: not server.redeeming and machines.waiting_calls() == waiting, seconds=5)
+                await until_async(lambda: len(finished) == len(jobs), seconds=5)
+                await until_async(lambda: not server.redeeming and machines.waiting_calls() == waiting, seconds=5)
                 if verified_duplicate:
                     gc.collect()
-                    await until(lambda: errors or all(owner() is None for owner in owners), seconds=5)
+                    await until_async(lambda: errors or all(owner() is None for owner in owners), seconds=5)
                     assert errors == [], "detached redemption owner left an unobserved task failure"
             finally:
                 loop.set_exception_handler(previous_handler)

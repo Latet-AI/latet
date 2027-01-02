@@ -13,8 +13,6 @@ from latet.cli.main import app
 from latet.gateway.launch_keys import LocalLaunchKeys
 from latet.gateway.local_launch import take_local_launch
 
-from .test_wrapper_routes import launched  # noqa: F401 - fixture
-
 SRC = Path(__file__).resolve().parents[2] / "src" / "latet"
 # Where the path form may be named: the computer's ingress that takes it, the server's gate that refuses it, the
 # access-log redactor and the server log's note on it. No launcher, wrapper or integration builds such a URL.
@@ -31,7 +29,7 @@ def test_no_launcher_builds_the_path_form():
 
 
 @pytest.mark.parametrize("agent", ["codex", "opencode", "gemini", "copilot"])
-def test_no_launched_agent_is_given_the_path_form(launched, agent):  # noqa: F811
+def test_no_launched_agent_is_given_the_path_form(launched, agent):
     runs, _, _ = launched
     args = [agent, "exec", "hi"] if agent == "codex" else [agent, "-p", "hi"]
     result = CliRunner().invoke(app, args)

@@ -42,7 +42,6 @@ from .test_new_parts_company import (
     on_a,
     waited,
 )
-from .test_routes import company  # noqa: F401 - the fixture: Emily asks, Mark and Daniel are security, Alice audits
 
 pytestmark = SERVER_TESTS
 COMPANY = PartsScope("company", "")
@@ -122,12 +121,12 @@ def company_approvals(cluster) -> list[Any]:
     return [entry for entry in cluster.server.audit.query(action=APPROVED) if entry.details["scope"] == "company"]
 
 
-def test_mark_s_own_approval_records_his_requests(company, monkeypatch):  # noqa: F811
+def test_mark_s_own_approval_records_his_requests(company_of_four, monkeypatch):
     """The addendum's A.3 example: Mark is security, but his own cards go to himself. He approves Codex's new value for
     himself, and his request carrying it passes: the record holds him for that value, under the company's scope, before
     it left. Emily's request with it waits for the security team; Mark is among its requesters, so he may not approve it
     for everyone with her alone (403 ``requesters``), and may once Bob and Alice met it too."""
-    cluster, emily, mark, _, alice = company
+    cluster, emily, mark, _, alice = company_of_four
     sent = provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     deciding_their_own(cluster, monkeypatch, mark)
@@ -151,11 +150,11 @@ def test_mark_s_own_approval_records_his_requests(company, monkeypatch):  # noqa
     assert len(company_approvals(cluster)) == 1
 
 
-def test_a_key_s_request_let_through_by_its_controllers_approval_is_recorded(company, monkeypatch):  # noqa: F811
+def test_a_key_s_request_let_through_by_its_controllers_approval_is_recorded(company_of_four, monkeypatch):
     """A key whose cards go to its controllers, Mark controlling it: he approves Codex's new value for the key, and the
     key's request carrying it passes: the record holds the key for that value, under the company's scope, Mark behind
     it."""
-    cluster, _, mark, _, _ = company
+    cluster, _, mark, _, _ = company_of_four
     sent = provider(monkeypatch)
     _who_decides(cluster, "self")
     key, secret = a_key(cluster)
@@ -178,11 +177,11 @@ async def _passed_each(server, identity_id: str, values: list[str]) -> None:
         await space.passed(admission, **where)
 
 
-def test_an_any_text_approval_of_one_s_own_writes_one_field_row(company, monkeypatch):  # noqa: F811
+def test_an_any_text_approval_of_one_s_own_writes_one_field_row(company_of_four, monkeypatch):
     """Review Focus 4: Mark approves a new field of his own as any text. His requests with other values there pass, and
     so do 2,000 more values through his space: the record keeps the field for him, one field row and no value row,
     written once (the instance remembers the field, and asks nothing of the database for the others)."""
-    cluster, _, mark, _, _ = company
+    cluster, _, mark, _, _ = company_of_four
     sent = provider(monkeypatch)
     deciding_their_own(cluster, monkeypatch, mark)
     token = machine(cluster, mark)
@@ -202,11 +201,11 @@ def test_an_any_text_approval_of_one_s_own_writes_one_field_row(company, monkeyp
     assert met_by(cluster, flag("turn-1")) == {}
 
 
-def test_a_company_approval_writes_nothing(company, monkeypatch):  # noqa: F811
+def test_a_company_approval_writes_nothing(company_of_four, monkeypatch):
     """A part a company approval admitted is not recorded: everyone may send it. Emily's request held back is, and once
     Daniel approves it for everyone, her request and Bob's pass and ask nothing of the record: Bob, who never met it held
     back, is not in it."""
-    cluster, emily, _, daniel, _ = company
+    cluster, emily, _, daniel, _ = company_of_four
     sent = provider(monkeypatch)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     hers, his = machine(cluster, emily), machine(cluster, bob)
@@ -225,10 +224,10 @@ def test_a_company_approval_writes_nothing(company, monkeypatch):  # noqa: F811
     assert met_by(cluster) == {emily.id: frozenset()}
 
 
-def test_the_same_value_twice_in_a_day_writes_once(company, monkeypatch):  # noqa: F811
+def test_the_same_value_twice_in_a_day_writes_once(company_of_four, monkeypatch):
     """Spec §5.2 on the passing path: Mark's second request with the value his own approval lets through, within a day
     of the first, asks nothing of the database (the instance remembers the pair, read on the event loop)."""
-    cluster, _, mark, _, _ = company
+    cluster, _, mark, _, _ = company_of_four
     sent = provider(monkeypatch)
     deciding_their_own(cluster, monkeypatch, mark)
     token = machine(cluster, mark)
@@ -246,11 +245,11 @@ def test_the_same_value_twice_in_a_day_writes_once(company, monkeypatch):  # noq
     assert met_by(cluster) == {mark.id: frozenset()}
 
 
-def test_a_passing_record_that_fails_still_sends(company, monkeypatch, caplog):  # noqa: F811
+def test_a_passing_record_that_fails_still_sends(company_of_four, monkeypatch, caplog):
     """Review Focus 1: the record's write fails (its words naming Mark and the value): Mark's request his own approval
     lets through is sent all the same, and the log says so once, by the error's type alone. That meeting is lost."""
     caplog.set_level(logging.WARNING)
-    cluster, _, mark, _, _ = company
+    cluster, _, mark, _, _ = company_of_four
     sent = provider(monkeypatch)
     deciding_their_own(cluster, monkeypatch, mark)
     token = machine(cluster, mark)
@@ -274,12 +273,12 @@ def test_a_passing_record_that_fails_still_sends(company, monkeypatch, caplog): 
     assert met_by(cluster) == {}
 
 
-def test_a_key_s_request_whose_controllers_cannot_be_read_still_sends(company, monkeypatch, caplog):  # noqa: F811
+def test_a_key_s_request_whose_controllers_cannot_be_read_still_sends(company_of_four, monkeypatch, caplog):
     """A key whose cards go to its controllers, Mark controlling it, its request let through by his approval: who
     controls it cannot be read (``controlling_now``, its words naming the key). The request is sent all the same, and
     the log says so once, by the error's type alone. That meeting is lost."""
     caplog.set_level(logging.WARNING)
-    cluster, _, mark, _, _ = company
+    cluster, _, mark, _, _ = company_of_four
     sent = provider(monkeypatch)
     _who_decides(cluster, "self")
     key, secret = a_key(cluster)
@@ -318,11 +317,11 @@ async def _flooded(record: NewPartMet, requester: str, count: int) -> None:
     )  # fmt: skip
 
 
-def test_one_requester_s_flood_does_not_delay_another_s(company, monkeypatch):  # noqa: F811
+def test_one_requester_s_flood_does_not_delay_another_s(company_of_four, monkeypatch):
     """Review Focus 2: eight of Mark's passing requests at once, each with a value of its own, his first write held:
     his meetings run one at a time (one of the passing threads busy), so Emily's request her own approval lets through
     is recorded and sent meanwhile; once Mark's write is let go, each of his values is recorded."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     sent = provider(monkeypatch)
     _who_decides(cluster, "self")
     token = machine(cluster, emily)

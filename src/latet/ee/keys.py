@@ -12,7 +12,8 @@ controller's way in is their own work, as the user role, and does not); a path t
 its catch-all is answered
 404 here; then the key's app is built; a request that may change something there is then recorded in the
 administration log, by that person, its path written as its route's template (F7: never a project's id, nor a
-value's), before it is handed on: the key's app writes the change itself (F8). But for the forget of a value of the
+value's), before it is handed on: the key's app writes the change itself (F8). A search of the vault changes nothing,
+though it is a POST, and is handed on as a read. But for the forget of a value of the
 key's vault (``DELETE /vault/{id}``), which the key's app takes as `latet server keys forget` does and records itself,
 in the forget's own transaction (``key.forgotten`` by that person). A stream open there (a dashboard's live
 view) is the person's, counted with their own by the server's gate (``spaces._long``), and asks again every
@@ -41,7 +42,7 @@ from latet.ee.people_api import subject_by_id, subject_of
 from latet.ee.routes import VIA, EeRoute, Refused, Who, company_sign_in, json_body
 from latet.ee.server import settings_in
 from latet.floor import FloorUnavailable, unavailable
-from latet.logline import Paced
+from latet.logline import Paced, since
 from latet.server.grants import GATEWAY
 from latet.server.identities import IDENTITY_ID, NAME_LENGTH, NoSuchIdentity, NoSuchToken, SeveralTokens, clean
 from latet.server.machines import client_of
@@ -70,6 +71,8 @@ _READS = ("GET", "HEAD")
 # The change of a key's space recorded by the key's app itself, in its own transaction: a value of its vault forgotten
 # (``key.forgotten`` by the person working there, ``api.rest.Dashboard._forget_kept``).
 _RECORDED_THERE = frozenset({("DELETE", "/vault/***")})
+# The read that is a POST: its words go in a body, never in an address, which a proxy logs.
+_READ_BY_POST = ("POST", "/vault/search")
 _PARAMETER = re.compile(r"\{[^{}]*\}")  # a route's parameter in its template: "{id}", "{rest:path}"
 # A template that is one path parameter: the dashboard's catch-all, which serves no route of Latet's.
 _CATCH_ALL = re.compile(r"/\{[^{}/]*:path\}")
@@ -267,9 +270,7 @@ def _said(paced: Paced, what: str, exc: BaseException) -> None:
     """A store's failure, said by its type alone (its words can name the database's or Valkey's address), once a
     minute."""
     if count := paced.due():
-        log.warning(
-            "%s (%s)%s", what, type(exc).__name__, f" ({count} times since the line before)" if count > 1 else ""
-        )
+        log.warning("%s (%s)%s", what, type(exc).__name__, since(count))
 
 
 class KeySpace:
@@ -427,7 +428,8 @@ class _Served:
             if template is None:  # only the catch-all: nothing of the key's is reached, nothing recorded
                 raise Refused(404, "not found")
             app = await self._built(key)  # before the entry: what building it raises is answered, nothing recorded (F8)
-            changes = scope["method"] not in _READS and (scope["method"], template) not in _RECORDED_THERE
+            asked = (scope["method"], template)
+            changes = scope["method"] not in _READS and asked != _READ_BY_POST and asked not in _RECORDED_THERE
             if changes and not template.startswith("/ee/"):  # no key's space reaches /ee/
                 await self._recorded(scope, person, key, template)
         except Refused as refused:

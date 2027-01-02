@@ -69,10 +69,9 @@ def _kept(*values: tuple[str, str], key: bytes = ROOT_KEY) -> dict[str, Entity]:
         store.close()
 
 
-def _daemon(requests: list[tuple[dict[str, str], str]]) -> dict[str, str]:
+def _daemon(requests: list[tuple[dict[str, str], str]]) -> None:
     """Each request (its headers, its user's text) through this computer's daemon as `latet serve` builds it, to a
-    provider that answers it: masked, sent, and recorded in the history of the data folder. The types its vault keeps
-    the values under, by value."""
+    provider that answers it: masked, sent, and recorded in the history of the data folder."""
     rt = make_runtime(CONFIG, data=data_dir(), config_file=data_dir().parent / "config.yaml")
     try:
 
@@ -98,7 +97,6 @@ def _daemon(requests: list[tuple[dict[str, str], str]]) -> dict[str, str]:
 
         asyncio.run(send())
         assert rt.recorder is not None and rt.recorder.drain(10)
-        return {e.original: e.etype for e in rt.built.vault.entities()}
     finally:
         rt.close()
 
@@ -107,18 +105,18 @@ def test_the_vault_answers_when_it_first_saw_a_value(computer):
     kept = _kept(("GITHUB_TOKEN", SECRET))
     known = local_known()
     assert known is not None
-    assert known.since("GITHUB_TOKEN", SECRET) == datetime.fromtimestamp(kept[SECRET].created, UTC)
-    assert known.since("GITHUB_TOKEN", OTHER) is None
-    assert known.masked_in("GITHUB_TOKEN", SECRET) == {}  # no history here
+    assert known.since(SECRET) == datetime.fromtimestamp(kept[SECRET].created, UTC)
+    assert known.since(OTHER) is None
+    assert known.masked_in(SECRET) == {}  # no history here
 
 
 def test_a_value_kept_under_another_type_is_known(computer):
-    """The type of a value's first sighting is its type for good (``Vault.intern``): a value the vault keeps as a
-    password is known when the scan finds it as a token."""
+    """The type of a value's first sighting is its type for good (``Vault.intern``), and the vault answers for a value
+    by the value alone: one it keeps as a password is known, whatever type the scan found it as."""
     kept = _kept(("PASSWORD", SECRET))
     known = local_known()
     assert known is not None
-    assert known.since("GITHUB_TOKEN", SECRET) == datetime.fromtimestamp(kept[SECRET].created, UTC)
+    assert known.since(SECRET) == datetime.fromtimestamp(kept[SECRET].created, UTC)
 
 
 @pytest.mark.parametrize(
@@ -136,7 +134,7 @@ def test_a_value_written_in_escapes_is_found_as_the_vault_reads_it(computer, kep
     entity = _kept(("PASSWORD", kept))[kept]
     known = local_known()
     assert known is not None
-    assert known.since("PASSWORD", written) == datetime.fromtimestamp(entity.created, UTC)
+    assert known.since(written) == datetime.fromtimestamp(entity.created, UTC)
 
 
 @pytest.mark.parametrize("keyring_mode", ["off", "on"])
@@ -173,7 +171,7 @@ def test_the_key_is_found_where_latet_keeps_it(computer, monkeypatch, tmp_path, 
         (data_dir() / "root.key").write_text(encoded)
     assert find_root_key(data_dir()) == key == load_root_key(data_dir())
     known = local_known()
-    assert known is not None and known.since("GITHUB_TOKEN", SECRET) is not None
+    assert known is not None and known.since(SECRET) is not None
 
 
 def test_a_vault_sealed_with_another_key_gives_no_answer(computer):
@@ -199,7 +197,7 @@ def test_a_connected_computer_has_no_local_answer(computer, monkeypatch):
 def test_the_history_names_the_sessions_a_value_was_masked_in(computer):
     """Each session the history shows a value masked in, with the first time it does: its request's."""
     before = datetime.now(UTC)
-    types = _daemon(
+    _daemon(
         [
             ({"x-claude-code-session-id": CLAUDE_SESSION}, f"deploy with the token {SECRET}"),
             ({"session-id": CODEX_SESSION, "user-agent": "codex_cli_rs/0.162.0"}, f"the token again: {SECRET}"),
@@ -209,12 +207,12 @@ def test_the_history_names_the_sessions_a_value_was_masked_in(computer):
     after = datetime.now(UTC)
     known = local_known()
     assert known is not None
-    masked = known.masked_in(types[SECRET], SECRET)
+    masked = known.masked_in(SECRET)
     assert set(masked) == {CLAUDE_SESSION, CODEX_SESSION}
     assert before <= masked[CLAUDE_SESSION] <= masked[CODEX_SESSION] <= after  # sent in this order
-    assert known.since(types[OTHER], OTHER) is not None
-    assert known.masked_in(types[OTHER], OTHER) == {}  # masked, in a request no agent's session id names
-    assert known.masked_in(types[SECRET], "ghp_" + "N0tK3ptAnyWh3r3" * 2 + "abcdef") == {}
+    assert known.since(OTHER) is not None
+    assert known.masked_in(OTHER) == {}  # masked, in a request no agent's session id names
+    assert known.masked_in("ghp_" + "N0tK3ptAnyWh3r3" * 2 + "abcdef") == {}
 
 
 def test_an_older_latets_history_names_its_sessions_too(computer):
@@ -244,7 +242,7 @@ def test_an_older_latets_history_names_its_sessions_too(computer):
         store.close()
     known = local_known()
     assert known is not None
-    assert known.masked_in("GITHUB_TOKEN", SECRET) == {CLAUDE_SESSION: datetime.fromtimestamp(at, UTC)}
+    assert known.masked_in(SECRET) == {CLAUDE_SESSION: datetime.fromtimestamp(at, UTC)}
 
 
 def test_a_secret_masked_in_a_session_is_replaced_and_confirmed(computer):
@@ -255,7 +253,7 @@ def test_a_secret_masked_in_a_session_is_replaced_and_confirmed(computer):
     _daemon([({"x-claude-code-session-id": CLAUDE_SESSION}, f"deploy with the token {SECRET}")])
     known = local_known()
     assert known is not None
-    since = known.since("GITHUB_PAT", SECRET)
+    since = known.since(SECRET)
     assert since is not None and typed < since
     report = scan(
         [
@@ -289,7 +287,7 @@ def test_a_value_forgotten_and_met_again_keeps_the_sessions_the_history_names(co
     _daemon([({"x-claude-code-session-id": SECOND_SESSION}, f"the token once more {SECRET}")])
     known = local_known()
     assert known is not None
-    since = known.since("GITHUB_PAT", SECRET)
+    since = known.since(SECRET)
     assert since is not None and since > datetime.fromtimestamp(entity.created, UTC)
     report = scan(
         [
@@ -307,13 +305,13 @@ def test_a_value_forgotten_and_met_again_keeps_the_sessions_the_history_names(co
 def test_no_private_copy_is_left_behind(computer, monkeypatch, tmp_path):
     """The private copies of the vault and of the history are deleted once read (``tempfile.tempdir`` pointed at a
     folder of the test's own)."""
-    types = _daemon([({"x-claude-code-session-id": CLAUDE_SESSION}, f"deploy with the token {SECRET}")])
+    _daemon([({"x-claude-code-session-id": CLAUDE_SESSION}, f"deploy with the token {SECRET}")])
     temp = tmp_path / "temp"
     temp.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(temp))
     known = local_known()
     assert known is not None and list(temp.iterdir()) == []
-    assert set(known.masked_in(types[SECRET], SECRET)) == {CLAUDE_SESSION}
+    assert set(known.masked_in(SECRET)) == {CLAUDE_SESSION}
     assert known.latet_since() is not None
     assert list(temp.iterdir()) == []
 
@@ -335,12 +333,12 @@ def test_a_history_in_a_later_format_never_stops_the_scan(computer):
         store.close()
     known = local_known()
     assert known is not None
-    assert known.masked_in("GITHUB_TOKEN", SECRET) == {}
+    assert known.masked_in(SECRET) == {}
 
 
 def test_the_store_is_opened_read_only(computer):
     """Nothing is written in the data folder: no file changed, none made beside the databases (their -wal, -shm)."""
-    types = _daemon([({"x-claude-code-session-id": CLAUDE_SESSION}, f"deploy with the token {SECRET}")])
+    _daemon([({"x-claude-code-session-id": CLAUDE_SESSION}, f"deploy with the token {SECRET}")])
 
     def folder() -> dict[str, tuple[int, int]]:
         return {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in Path(data_dir()).iterdir() if p.is_file()}
@@ -349,22 +347,22 @@ def test_the_store_is_opened_read_only(computer):
     assert "latet.db" in before and "exchanges.db" in before
     known = local_known()
     assert known is not None
-    assert known.since(types[SECRET], SECRET) is not None
-    assert set(known.masked_in(types[SECRET], SECRET)) == {CLAUDE_SESSION}
+    assert known.since(SECRET) is not None
+    assert set(known.masked_in(SECRET)) == {CLAUDE_SESSION}
     assert known.latet_since() is not None
     assert folder() == before
 
 
 def test_a_time_no_date_can_be_made_of_is_left_out(computer):
     """A damaged row's time (one past any date) names nothing and never stops the scan."""
-    types = _daemon([({"x-claude-code-session-id": CLAUDE_SESSION}, f"deploy with the token {SECRET}")])
+    _daemon([({"x-claude-code-session-id": CLAUDE_SESSION}, f"deploy with the token {SECRET}")])
     with closing(sqlite3.connect(data_dir() / "exchanges.db")) as history, history:
         history.execute("UPDATE exchanges SET ts = 1e300")
     with closing(sqlite3.connect(data_dir() / "latet.db")) as vault, vault:
         vault.execute("UPDATE entities SET created = 1e300")
     known = local_known()
     assert known is not None
-    assert known.since(types[SECRET], SECRET) is None and known.masked_in(types[SECRET], SECRET) == {}
+    assert known.since(SECRET) is None and known.masked_in(SECRET) == {}
     assert known.latet_since() is None
 
 
@@ -409,7 +407,10 @@ def test_why_latet_gives_no_answer_here_is_said(computer, monkeypatch):
     monkeypatch.setenv("LATET_ROOT_KEY", base64.b64encode(os.urandom(32)).decode())
     assert answer() == (None, NoAnswer(NO_KEY))  # a key of another install's
     monkeypatch.setenv("LATET_ROOT_KEY", "abc")
-    assert answer() == (None, NoAnswer(UNREADABLE_KEY, "it is not in base64"))
+    assert answer() == (
+        None,
+        NoAnswer(UNREADABLE_KEY, "LATET_ROOT_KEY holds no usable root key: 32 bytes in base64 are expected"),
+    )
     monkeypatch.setenv("LATET_ROOT_KEY", base64.b64encode(ROOT_KEY).decode())
     assert answer()[1] is None
 

@@ -94,7 +94,7 @@ class Replacement:
 
     start: int  # offsets in the ORIGINAL text
     end: int
-    original: str
+    original: str = field(repr=False)  # never in a log line
     replacement: str
     etype: str
     eclass: EntityClass

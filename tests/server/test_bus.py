@@ -141,6 +141,7 @@ def test_rate_limits_count_in_a_window(bus):
     assert bus.allow("enrol:10.0.0.5", 3, 0.5)
 
 
+@pytest.mark.timing
 def test_a_slot_is_taken_in_one_step_and_a_good_credential_gives_it_back(bus):
     """The limiter the gate and the administration share (Task 15's ruling): ``take`` counts and answers whether the
     count is within the limit, in one step of Valkey's, the window's end given at its first slot; ``give_back`` returns
@@ -174,6 +175,7 @@ def test_slots_taken_at_once_are_counted_each_once(bus):
     assert taken.count(True) == 10 and bus.get(bus.rate_key("route-miss:10.0.0.5")) == b"64"
 
 
+@pytest.mark.timing
 def test_a_slot_past_its_limit_says_how_long_its_window_has_left(bus):
     """What an instance remembers a bucket past its limit for (``machines.Limits``): its window's end, as Valkey has
     it."""

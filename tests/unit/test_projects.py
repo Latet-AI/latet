@@ -47,6 +47,7 @@ from latet.protocols import openai_chat, openai_responses
 from latet.state.local import LocalRepositories
 
 from ..conftest import ROOT_KEY
+from .test_transfer import YAML_MISTAKES
 
 
 def _repo(tmp_path, text=None, name="acme"):
@@ -766,13 +767,16 @@ def test_your_own_settings_may_loosen_and_add():
 
 
 def test_a_term_of_signs_alone_is_left_out_and_said(tmp_path):
-    root = _repo(tmp_path, "terms: [{value: '--'}, {value: Project Falcon, type: PROJECT}]\n")
+    """Said by its place, and never quoted: a term is a value of yours, whatever is wrong with it."""
+    root = _repo(tmp_path, "terms: [{value: '-@-/-@-'}, {value: Project Falcon, type: PROJECT}]\n")
     settings, _ = read_project_file(root / PROJECT_FILE)
-    personal = ProjectEntry(path="/p", terms=[TermConfig(value="###"), TermConfig(value="Acme", type="CLIENT")])
+    personal = ProjectEntry(path="/p", terms=[TermConfig(value="Acme", type="CLIENT"), TermConfig(value="#*#*#*")])
     config, more = effective_config(Config(), settings, personal)
     assert [t.value for t in config.terms] == ["Project Falcon", "Acme"]
     assert [(n.source, n.key, n.level) for n in more] == [("repo", "terms", "error"), ("personal", "terms", "error")]
-    assert "--" in more[0].message and "a letter or a digit" in more[0].message and "###" in more[1].message
+    assert more[0].message.startswith("entry 1 left out: ") and more[1].message.startswith("entry 2 left out: ")
+    assert all("a letter or a digit" in n.message for n in more)
+    assert "-@-" not in more[0].message and "#*#" not in more[1].message
 
 
 def test_a_projects_term_that_matches_more_forms_than_the_global_one_of_its_value_is_kept():
@@ -804,6 +808,19 @@ def test_a_broken_or_huge_file_has_no_effect(tmp_path):
     (root / PROJECT_FILE).write_text(bomb, "utf-8")
     settings, notices = read_project_file(root / PROJECT_FILE)
     assert settings is None and "aliases" in notices[0].message
+
+
+@pytest.mark.parametrize(("text", "place"), YAML_MISTAKES)
+def test_a_yaml_mistake_in_a_repositorys_file_is_said_by_its_place_alone(tmp_path, text, place):
+    settings, [notice] = read_project_file(_repo(tmp_path, text) / PROJECT_FILE)
+    assert settings is None and (notice.level, notice.message) == ("error", f"not valid YAML {place}")
+
+
+def test_a_repositorys_file_that_is_not_utf8_is_said_without_what_it_holds(tmp_path):
+    root = _repo(tmp_path, "")
+    (root / PROJECT_FILE).write_bytes("terms: [{value: Società Zorgonia}]\n".encode("cp1252"))
+    settings, [notice] = read_project_file(root / PROJECT_FILE)
+    assert settings is None and (notice.level, notice.message) == ("error", "not valid YAML: not UTF-8 text")
 
 
 def test_the_written_file_keeps_only_what_it_may_set():

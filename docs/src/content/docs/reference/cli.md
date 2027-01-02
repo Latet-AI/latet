@@ -203,6 +203,9 @@ Show whether the local daemon runs, or whether the connected server accepts this
 
 Print the environment variables that route a client through Latet.
 
+Where Latet cannot tell the address, it says why, ends with an error and prints this computer's own: an agent
+started in that shell then fails, and never reaches its provider without Latet.
+
 | Option | Default | Description |
 | --- | --- | --- |
 | `--shell` `TEXT` |  | powershell, bash or cmd (default: this system's usual shell). |
@@ -276,19 +279,33 @@ Take Latet out of your agents for good: what `latet global-install` did, undone.
 Every agent's settings go back as they were, byte for byte; Latet no longer starts at login;
 the daemon stops. Your rules stay in config.yaml, for `latet claude` and the others.
 
+An agent whose settings still lead to Latet, with no record here that Latet changed them, is named with its
+file, which is left as it is, and the command exits 1.
+
+The command also exits 1 when a settings file that Latet changed can no longer be read: Claude Code's
+settings.json or OpenCode's opencode.json that is not valid JSON, a config.toml of Codex's that is not valid
+TOML. It names the file, leaves it as it is (with Latet's plugin, for Claude Code), and undoes the rest. Once
+you have corrected the file, `latet agents revert` takes Latet out of it. Where Latet's own config.yaml cannot
+be read, the agents are undone all the same, and the daemon, whose port is in that file, is not stopped. A
+daemon that was asked to stop and has not ended is another reason to exit 1.
+
 ## `latet upgrade`
 
 Install the latest release of Latet from GitHub, with local name detection and the text in images.
 
-First it copies what a new version may migrate, your vault, history and settings, into a folder of Latet's
-data folder (`backups/before-<version>-<time>`; the three newest copies are kept): a copy that cannot be
-made stops the upgrade with nothing changed. Then it stops the daemon and starts it again after. On Windows,
+First it stops the daemon. Once the daemon has ended, it copies what a new version may migrate, your vault,
+history and settings, into a folder of Latet's data folder (`backups/before-<version>-<time>`; the three
+newest copies are kept): a copy that cannot be made stops the upgrade with nothing changed, the daemon
+started again. After the install it starts the daemon again. On Windows,
 which replaces no file of a program that runs, it installs the release in a window of its own once the
 command has ended. Where name detection and the text in images cannot be installed, a Latet that has
 neither is installed without them; one that has them is left as it was. The other extras this Latet was
 installed with stay (a server's `server`), as uv's record of that install names them. A Latet uv installed
 in folders other than the ones it installs in now (a server's, with UV_TOOL_DIR) is left as it is: the
 command stops before anything changes and says the command to run instead.
+
+With sudo it upgrades only a Latet root installed for the whole computer. It stops your daemon first, and leaves
+the rest of what is yours to you: it takes no copy, sets up no agent and starts no daemon.
 
 With `--to` it installs that release instead; an older one only when you run it yourself, never an agent.
 Going back to a version a copy was taken under, it offers to put that copy back, and says how many values
@@ -307,7 +324,8 @@ up first), Latet started at login, the profile and the countries, what is masked
 identity, Claude Code's auto mode reviewer, and the port. `latet global-uninstall` takes it all
 away. The options choose otherwise than the defaults, such as `--agents claude --no-autostart`.
 Run by an agent or a script, it needs `--yes`, once the user agreed: without a terminal of yours it
-changes nothing.
+changes nothing. An agent that cannot be set up does not stop the rest: the agents that failed are
+listed at the end with the reason, and the command exits with code 1.
 
 | Option | Default | Description |
 | --- | --- | --- |
@@ -460,6 +478,9 @@ Show which agents are installed and whether they go through Latet.
 
 Route the agents through Latet (backed up, revertible with `agents revert`).
 
+Each agent is set up on its own: one that fails is said with the reason, the others are applied, and
+the command then exits with code 1.
+
 | Argument | | Description |
 | --- | --- | --- |
 | `NAMES`... | optional | claude, codex, opencode (default: all installed). |
@@ -471,6 +492,9 @@ Route the agents through Latet (backed up, revertible with `agents revert`).
 ## `latet agents revert`
 
 Undo what `agents apply` changed (byte for byte when the files were not edited since).
+
+An agent that could not be undone, or whose settings still lead to Latet with no record here that Latet
+changed them, is named with its file, which is left as it is, and the command exits 1.
 
 | Argument | | Description |
 | --- | --- | --- |

@@ -27,6 +27,11 @@ bleiben erhalten. Hinzugefügt wird:
 Ihre API-Schlüssel bleiben wie bisher in OpenCode: Das Gateway leitet sie unverändert weiter und
 schreibt ihre Werte nie in Logs oder ins Dashboard. Starten Sie OpenCode danach neu.
 
+Ein Anbieter, dessen `baseURL` bereits auf eine andere Adresse zeigt, etwa auf das Gateway Ihres
+Unternehmens, wird nicht umgestellt: Latet würde seine Anfragen direkt an den Anbieter senden, an dieser
+Adresse vorbei. `latet agents apply opencode` lässt OpenCode dann unverändert und nennt die Adresse;
+entfernen Sie sie, um OpenCode über Latet zu leiten.
+
 Die eigene `opencode.json` eines Projekts wird nach Ihrer globalen Datei gelesen, und eine Adresse,
 die sie für einen dieser Anbieter setzt, tritt an die Stelle der Adresse von Latet: Starten Sie
 OpenCode in einem solchen Projekt mit `latet opencode`, dessen Adressen OpenCode zuletzt liest.

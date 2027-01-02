@@ -73,7 +73,7 @@ from latet.floor import BelowFloor, FloorUnavailable, company_decides
 from latet.gateway.app import OnServer, create_app
 from latet.gateway.provenance import LocalEchoes
 from latet.gateway.request_audit import RequestAudit, _SweepLease
-from latet.logline import Paced, described
+from latet.logline import Paced, described, since
 from latet.projects import Projects, masker_weight
 from latet.protection import loosened
 from latet.runtime import Runtime, SpaceFull, make_runtime
@@ -601,11 +601,6 @@ def _loose_wanted(space: Space) -> bool:
     )
 
 
-def _since(count: int) -> str:
-    """What a paced line adds (``logline.Paced``): how many times it happened since the line before."""
-    return f" ({count} times since the line before)" if count > 1 else ""
-
-
 def _read_counts(db: Database, owners: list[str]) -> dict[str, int]:
     """The change counts of ``owners`` (an identity's id, ``""`` for the shared settings): 0 for one with none yet."""
     with db.connection() as conn:
@@ -822,7 +817,8 @@ def _forget(space: Space, entity_id: str) -> None:
 
 def _forget_held(space: Space, entity_id: str) -> None:
     """``_forget``'s part under the runtime's lock: the value learnt again where PostgreSQL holds its entry again,
-    else forgotten here, its mark with it."""
+    else forgotten here, its mark with it. Of the reviews under way, the value alone is not learnt where its entry is
+    in memory here; where it is not, nothing they find is, until a text that holds it is sent again."""
     runtime, store = space.runtime, space.parts.vault
     vault = runtime.built.vault
     entity, held = None, True
@@ -841,12 +837,13 @@ def _forget_held(space: Space, entity_id: str) -> None:
             runtime.built.engine.rules_changed()
     else:
         # Out of the conversations this instance holds too: Valkey's forgot it, when its value was forgotten by
-        # itself (Ruling 11b-R1), and an update would write it back. And an API key's local reviewer forgets the
-        # answers it remembers in memory, every one: the value is not known here, its entry's id alone (review
-        # 11b's N3).
+        # itself (Ruling 11b-R1), and an update would write it back. And the local reviewer forgets the answers it
+        # remembers in memory, and keeps none on its way: those that found the value where memory holds its entry, every
+        # one where it does not, as the value is not known then, its entry's id alone (review 11b's N3).
         space.parts.conversations.forgotten((entity_id,))
-        if isinstance(vault, StoredVault) and runtime.mediator.reviewer is not None:
-            runtime.mediator.reviewer.forget_answers()
+        if runtime.mediator.reviewer is not None:
+            known = vault.in_memory(entity_id)
+            runtime.mediator.reviewer.forget_answers([known.original] if known is not None else None)
         # Its mark with it, held in memory or not; no reading of the marks in between (``Vault.forgetting``): one
         # begun before the forget committed, which read its mark, holds it before this drops it, never after.
         with vault.forgetting():
@@ -1739,7 +1736,8 @@ class Spaces:
         # spaces' builds hold for seconds (Task 9's T9.13). Imported here: ``machines`` imports this module.
         from latet.server.machines import in_work
 
-        runtime.gateway.work = in_work
+        # Not every one is a request's (a page counted out, an approval's end told): who asked says what follows.
+        runtime.gateway.work = functools.partial(in_work, then="")
         # What a request's body may decode to: the server's bound on the wire, once decoded too (Task 14's C1).
         runtime.mediator.body_limit = server.settings.max_request_mb * 1024 * 1024
         parts.conversations.learn = functools.partial(_learn_ids, runtime, parts.vault)
@@ -1774,7 +1772,7 @@ class Spaces:
                         "is closed, and made again at its next use%s",
                         identity_id,
                         described(exc),
-                        f" ({count} times since the line before)" if count > 1 else "",
+                        since(count),
                     )
                 raise SpaceUnavailable(
                     "the space could not take what it missed while it was built: try again"
@@ -1859,7 +1857,7 @@ class Spaces:
             if space.index_off:
                 space.index_off = False
                 if count := self._index_on_said.due():
-                    log.info("the vault index of %s is used again%s", space.identity.id, _since(count))
+                    log.info("the vault index of %s is used again%s", space.identity.id, since(count))
             return
         space.index_tries += 1
         space.index_tried = time.monotonic()
@@ -1887,7 +1885,7 @@ class Spaces:
                 space.identity.id,
                 why,
                 "while its space lasts" if space.index_refused else "until it is built again",
-                _since(count),
+                since(count),
             )
 
     def _fill_prints(self, space: Space) -> None:
@@ -1922,7 +1920,7 @@ class Spaces:
                     "build of its index starts their fill again%s",
                     space.identity.id,
                     type(exc).__name__,
-                    _since(count),
+                    since(count),
                 )
             return
         if made:
@@ -1989,7 +1987,7 @@ class Spaces:
                         "the vault index of %s could not be judged (%s): it is judged again at the next check%s",
                         space.identity.id,
                         type(exc).__name__,
-                        _since(count),
+                        since(count),
                     )
                 continue
             building += 1
@@ -2052,7 +2050,7 @@ class Spaces:
                     "until they are, and the next check starts their job again%s",
                     space.identity.id,
                     type(exc).__name__,
-                    _since(count),
+                    since(count),
                 )
             return
         self._loose_made(space)
@@ -2092,7 +2090,7 @@ class Spaces:
                         "check%s",
                         space.identity.id,
                         type(exc).__name__,
-                        _since(count),
+                        since(count),
                     )
 
     async def _started(self, built: _Built) -> Space:
@@ -2510,7 +2508,7 @@ class Spaces:
                 "the space of %s on this instance did not learn a value another instance kept, past its share of the "
                 "memory: it is closed, and made again from PostgreSQL at its next use%s",
                 space.identity.id,
-                f" ({count} times since the line before)" if count > 1 else "",
+                since(count),
             )
         self._discard(space, _PAST_SHARE_CLOSED)
 

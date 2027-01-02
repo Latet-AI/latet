@@ -101,10 +101,12 @@ cartella che non è uno dei tuoi progetti non richiede chiave.
   conversazione.
 - **Posseduta, non associata a un processo.** Qualsiasi programma che possiede la chiave conta come
   quell'avvio. Viene eseguito con lo stesso utente, e Latet non pretende di distinguere i programmi.
-- **Sconosciuta, finita o di qualcun altro.** Una richiesta con una chiave che Latet non conosce (il
-  suo daemon è stato riavviato, per esempio) viene decisa come dichiarata, mai rifiutata per questo.
-  Una chiave il cui avvio è finito, o inviata per un altro progetto o da un'altra persona, viene
-  rifiutata.
+- **Sconosciuta, finita o di qualcun altro.** Una chiave inviata per un altro progetto o da un'altra
+  persona viene rifiutata, e così una il cui avvio è finito. Su un computer, Latet dimentica un avvio
+  finito dopo un giorno al massimo, e tutti gli avvii quando il suo daemon viene riavviato: una
+  richiesta con una chiave che non conosce viene decisa come dichiarata, mai rifiutata per questo. Un
+  server di Latet conserva i suoi avvii nel database e rifiuta anche una chiave che non conosce: dice
+  all'agente che va chiuso e riavviato da un nuovo terminale.
 - **Nell'indirizzo.** Su un computer, Latet accetta la chiave anche all'inizio del percorso
   dell'indirizzo, una forma che nessun comando di avvio usa; un server di Latet la rifiuta.
 

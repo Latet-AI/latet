@@ -28,10 +28,12 @@ from latet.engine.surrogates.data.names import ordinary
 from latet.engine.types import EntityClass
 from latet.engine.vault import Entity, Vault
 from latet.gateway.app import GatewayConfig, create_app
-from latet.gateway.mediate import Prepared, WSResponseRewriter
+from latet.gateway.prepared import Prepared
+from latet.gateway.response_transforms import WSResponseRewriter
 from latet.protocols import rewrite
 from latet.protocols.sse import serialize
 
+from .. import engine_oracles
 from ..conftest import ROOT_KEY
 from .test_conversation_loose import (
     AMOUNT,
@@ -691,9 +693,9 @@ def test_the_plugins_rehydrate_checks_each_item():
 
 def test_show_reads_no_strict_value_once_the_gate_is_open(monkeypatch):
     """0.19.1's Task 3 (survey R3): a conversation's strict values are counted (``Session.strict_shown``) for the gate
-    of the last step of masking alone, which asks whether there is any (``Engine.step_open``): once one is counted,
+    of the last step of masking alone, which asks whether there is any (``LastStep.step_open``): once one is counted,
     ``show`` reads no more of them, and 1,000 values shown after it are each kept with the conversation, none read for
-    its kind. The count stays at its first value, the gate open. Read whole (``pipeline.READ_WHOLE``), each is read and
+    its kind. The count stays at its first value, the gate open. Read whole (``read_whole``), each is read and
     counted, as 0.19.0 did."""
     read: list[str] = []
     strict = pipeline._strict
@@ -713,8 +715,8 @@ def test_show_reads_no_strict_value_once_the_gate_is_open(monkeypatch):
     engine.show(session, codes[1:])
     assert (session.strict_shown, read) == (1, codes[:1])  # none of the 1,000 read
     assert session.entity_ids == set(codes)
-    monkeypatch.setattr(pipeline, "READ_WHOLE", True)
-    whole = engine.session("cc:s2")
-    engine.show(whole, codes[:1])
-    engine.show(whole, codes[1:])
+    with engine_oracles.read_whole():
+        whole = engine.session("cc:s2")
+        engine.show(whole, codes[:1])
+        engine.show(whole, codes[1:])
     assert whole.strict_shown == 1001 and sorted(read) == sorted([codes[0], *codes])

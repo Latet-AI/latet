@@ -110,7 +110,11 @@ async def test_a_dashboards_stream_ends_at_once_when_the_daemon_stops(runtime, r
             server.should_exit = True
             await asyncio.wait_for(task, 1)
             assert sent[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
-            if route == "approvals_stream":  # its subscription let go: one dashboard fewer watching
+            if route == "approvals_stream":  # its subscription let go: one dashboard fewer watching, soon after
+                for _ in range(100):
+                    if approvals.viewers == 0:
+                        break
+                    await asyncio.sleep(0.01)
                 assert (watched, approvals.viewers) == (1, 0)
         finally:
             client_left.set()

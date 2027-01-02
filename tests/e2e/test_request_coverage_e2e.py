@@ -11,7 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from latet.cli import main as cli
-from latet.engine.pipeline import Scope
+from latet.engine.session import Scope
 from latet.gateway import forward, outcome, request_policy, request_profiles, request_transport
 from latet.gateway.coverage import EnvelopeProof, inventory
 from latet.gateway.outcome import Attempted, Block, Forward, NotAttempted, Pass
@@ -296,26 +296,16 @@ def test_expired_signing_credentials_send_nothing(turns):
     assert isinstance(turns[-1].execution, NotAttempted)
 
 
-@pytest.mark.parametrize("entry", ["cli", "direct"])
-def test_passthrough_is_gone_and_its_hidden_flag_exits_with_a_clear_message(entry, monkeypatch):
-    from latet import config
-
-    startup: list[str] = []
-
-    def forbidden():
-        startup.append("data-dir")
-        raise AssertionError("passthrough reached startup")
-
-    monkeypatch.setattr(config, "data_dir", forbidden)
-    if entry == "cli":
-        result = CliRunner().invoke(cli.app, ["serve", "--passthrough"])
-        assert startup == [] and result.exit_code == 2
-        assert "passthrough" in result.output.lower() and "mask" in result.output.lower()
-        assert "--passthrough" not in CliRunner().invoke(cli.app, ["serve", "--help"]).output
-    else:
-        with pytest.raises(SystemExit) as ended:
-            cli.run_server(passthrough=True)
-        assert startup == [] and ended.value.code == 2
+def test_what_starts_latet_with_passthrough_starts_it_with_every_request_masked(monkeypatch):
+    """A service or a login entry may still name the option: Latet starts as without it, and says that it does nothing."""
+    started: list[tuple[tuple, dict]] = []
+    monkeypatch.setattr(cli, "run_server", lambda *args, **kwargs: started.append((args, kwargs)))
+    plain = CliRunner().invoke(cli.app, ["serve", "--port", "19421"])
+    named = CliRunner().invoke(cli.app, ["serve", "--passthrough", "--port", "19421"])
+    assert (plain.exit_code, plain.output, named.exit_code) == (0, "", 0), named.output
+    assert len(started) == 2 and started[0] == started[1]
+    assert "--passthrough does nothing" in named.output and "masks every request" in named.output
+    assert "--passthrough" not in CliRunner().invoke(cli.app, ["serve", "--help"]).output
 
 
 def test_an_actual_off_scope_refuses_and_sends_nothing(turns, monkeypatch):

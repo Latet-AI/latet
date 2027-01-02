@@ -100,6 +100,9 @@ session, with a made-up key; then turn it on for every session, when you are rea
    It also says how to take it all away: `latet global-uninstall`. Options change
    the defaults, such as `--agents claude --no-autostart`; `--yes` applies it without asking.
 
+   An agent that cannot be set up does not stop the rest: the agents that failed are listed at the
+   end, each with the reason and the command that tries again, and the command exits with code 1.
+
 2. **Restart your agents** so they pick up the new configuration. From now on every session goes
    through Latet, in the terminal and in the IDE.
 

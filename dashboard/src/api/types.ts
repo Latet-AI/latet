@@ -464,6 +464,9 @@ export interface Session {
   blocked: number
 }
 
+/** What an upgrade copy may still hold of a value forgotten: `later`, one in use, cleaned at its next turn; `kept`, one that may keep it. */
+export type CopiesLeft = 'later' | 'kept'
+
 export interface VaultEntity {
   id: string
   type: string
@@ -901,7 +904,7 @@ export interface AgentIntegration {
   name: string
   installed: boolean
   version: string | null
-  status: string // "applied" | "partial" | "not applied" | "wrapper" (through Latet when run with its command)
+  status: string // "applied" | "partial" | "not applied" | "unreadable" | "wrapper" (through Latet when run with its command)
   notes: string[]
   /** The same notes with their codes (a daemon older than them gives none). */
   notes_coded?: AgentNote[]

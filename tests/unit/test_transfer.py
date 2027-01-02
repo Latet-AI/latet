@@ -8,7 +8,9 @@ from typer.testing import CliRunner
 
 from latet.config import Config, Profile, ProjectEntry, ProjectSettings, load_config, load_yaml, save_config
 from latet.protection import loosened
-from latet.transfer import FORMAT, RulesError, export_rules, merge_rules, read_rules, rules_data, rules_of
+from latet.transfer import FORMAT, Merged, RulesError, export_rules, merge_rules, read_rules, rules_data, rules_of
+
+from ..collected import as_a_server_is
 
 ALICE = Config(
     profile="max",
@@ -85,7 +87,7 @@ def test_an_import_adds_protection_and_holds_back_the_rest():
 def test_a_term_of_signs_alone_is_not_read():
     settings, notices = read_rules("terms: [{value: '--'}, {value: Banca Ligure, type: CLIENT}]\n")
     assert [t.value for t in settings.terms] == ["Banca Ligure"]
-    assert len(notices) == 1 and notices[0].startswith("terms: entry 1: a term needs a letter or a digit")
+    assert len(notices) == 1 and notices[0].startswith("terms: entry 1 left out: a term needs a letter or a digit")
 
 
 def test_a_weaker_value_is_held_back():
@@ -415,10 +417,11 @@ def test_sharing_a_field_says_what_may_share_a_field_says_of_each_name(names):
         assert shares(rule) == any(may_share_a_field(rule, name) for name in names), (rule, names)
 
 
-def test_a_large_import_over_large_settings_is_weighed_in_a_fraction_of_a_second():
-    """Weighing each addition alone over the whole settings, each a deep copy checked again, took 56 s for this file over
-    these settings (R3-5): only what can lower a folder is weighed alone, on a copy that shares what it does not
-    change, and what is held back stays held."""
+@pytest.fixture(scope="module")
+def a_large_import_over_large_settings() -> tuple[Config, str, ProjectSettings, list[str], Merged, list[float]]:
+    """A latet.yaml of 500 recognizers and 500 field rules that masks images, merged three times over settings of 5,000
+    terms and 200 folders, one of them at max: the settings, the file, what was read of it and its notices, the last
+    merge and the seconds each took."""
     folders = [ProjectEntry(path=f"C:/work/client-{i:03d}", terms=[{"value": f"Client {i:03d}"}]) for i in range(199)]
     mine = Config(
         terms=[{"value": f"Customer Company {i:05d}", "type": "ORG"} for i in range(5_000)],
@@ -429,18 +432,35 @@ def test_a_large_import_over_large_settings_is_weighed_in_a_fraction_of_a_second
     ]
     fields = [{"name": f"column_{i:03d}", "type": "NOTE"} for i in range(500)]
     text = yaml.safe_dump({"latet_rules": FORMAT, "images": "mask", "recognizers": recognizers, "fields": fields})
-    assert len(text.encode()) > 40 * 1024
     settings, notices = read_rules(text)
-    assert notices == [] and len(settings.recognizers) == 500
     took = []
-    for _ in range(3):
-        started = time.perf_counter()
-        merged = merge_rules(mine, settings)
-        took.append(time.perf_counter() - started)
+    with as_a_server_is():  # made before the timing test's call, the only part the conftest freezes
+        for _ in range(3):
+            started = time.perf_counter()
+            merged = merge_rules(mine, settings)
+            took.append(time.perf_counter() - started)
+    return mine, text, settings, notices, merged, took
+
+
+@pytest.mark.timing
+def test_a_large_import_over_large_settings_is_weighed_in_a_fraction_of_a_second(a_large_import_over_large_settings):
+    """Weighing each addition alone over the whole settings, each a deep copy checked again, took 56 s for this file over
+    these settings."""
+    *_, took = a_large_import_over_large_settings
+    assert min(took) < 1.0, f"{min(took):.2f} s"
+
+
+def test_a_large_import_over_large_settings_holds_back_what_lowers_a_folder_and_adds_the_rest(
+    a_large_import_over_large_settings,
+):
+    """Only what can lower a folder is weighed alone, on a copy that shares what it does not change, and what is held
+    back stays held."""
+    mine, text, settings, notices, merged, _ = a_large_import_over_large_settings
+    assert len(text.encode()) > 40 * 1024
+    assert notices == [] and len(settings.recognizers) == 500
     assert [s for s in merged.report.held] == ["images: mask (yours: allow)"]  # it lowers the payroll folder
     assert len(merged.report.added) == 1_000 and loosened(mine, merged.protective) == []
     assert len(merged.protective.recognizers) == 500 and merged.full.images == "mask"
-    assert min(took) < 1.0, f"{min(took):.2f} s"
 
 
 def test_a_recognizer_that_would_put_one_of_a_folders_own_out_of_use_is_held_back():
@@ -543,10 +563,22 @@ def test_what_cannot_be_read():
     assert settings.profile == "max" and settings.review_guidance == "Wards." and len(notices) == 1
 
 
-def test_a_yaml_mistake_is_said_by_its_place():
-    with pytest.raises(RulesError, match=r"not valid YAML: .* \(line 2, column \d+\)") as refused:
-        read_rules("profile: max\nterms: Falcon Holdings: Northwind\n")
-    assert "Falcon" not in str(refused.value)
+# Terms written without quotes that YAML reads as something else, and where: PyYAML's own words for the first two quote
+# the term, and for the others a character of it.
+YAML_MISTAKES = [
+    ("terms:\n  - value: !Zorgonia2026\n", "(line 2, column 12)"),  # a tag
+    ("terms:\n  - value: &Zorgonia2026 a\n  - value: &Zorgonia2026 b\n", "(line 3, column 12)"),  # an anchor, twice
+    ("terms:\n  - value: @Zorgonia2026\n", "(line 2, column 12)"),  # a character that starts no value
+    ("terms:\n  - value: Zorgonia\a2026\n", "(line 2, column 20)"),  # one that no YAML holds
+    ("profile: max\nterms: Zorgonia: 2026\n", "(line 2, column 16)"),
+]
+
+
+@pytest.mark.parametrize(("text", "place"), YAML_MISTAKES)
+def test_a_yaml_mistake_is_said_by_its_place_alone(text, place):
+    with pytest.raises(RulesError) as refused:
+        read_rules(text)
+    assert str(refused.value) == f"not valid YAML {place}"
 
 
 def test_what_is_not_read_is_said_by_its_place_never_quoting_a_term_or_a_pattern():
@@ -561,8 +593,8 @@ def test_what_is_not_read_is_said_by_its_place_never_quoting_a_term_or_a_pattern
     )
     _, notices = read_rules(text)
     assert notices == [
-        "terms: entry 2: a term needs a letter or a digit: a fake keeps the signs of a value, so signs alone, such as "
-        "-- or ###, cannot be masked",
+        "terms: entry 2 left out: a term needs a letter or a digit: a fake keeps the signs of a value, so signs alone, "
+        "such as -- or ###, cannot be masked",
         "recognizers: entry 2 is left out: a problem with its pattern",
     ]
 

@@ -11,10 +11,11 @@ import pytest
 from latet.ee.events import pipeline as pipeline_module
 from latet.ee.events.pipeline import EventPipeline, Pseudonyms, SettingsCache, SettingsUnread
 from latet.ee.events.schema import NotAnEvent, checked
-from latet.ee.events.store import MOST_PROJECTS, OTHER, MemoryEvents
+from latet.ee.events.store import MOST_PROJECTS, OTHER
 from latet.ee.settings import EnterpriseSettings, ReportSettings, SiemOutput, SiemSettings
 from latet.events import make_event
 
+from ..memory_stores import MemoryEvents
 from .fakes import Clock, Features, RecordingMetrics
 
 T0 = 1_790_000_000.0

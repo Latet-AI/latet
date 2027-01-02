@@ -19,7 +19,8 @@ import pytest
 
 from latet.engine.types import EntityClass, SlotKind
 from latet.gateway import mediate
-from latet.gateway.mediate import Mediator, Prepared
+from latet.gateway.mediate import Mediator
+from latet.gateway.prepared import Prepared
 
 from .test_given_back import CODE, CODE_FAKE, _mediator, _prepare
 from .test_unmask_checked import CARD, PHONE, _learn
@@ -58,7 +59,7 @@ def _conversation(*, open_gate: bool = False) -> Mediator:
     session = engine.session("session-id:one")
     if open_gate:
         engine.show(session, [strict.id])
-    assert engine.step_open(session) == open_gate
+    assert engine.last_step.step_open(session) == open_gate
     return mediator
 
 
@@ -163,9 +164,9 @@ def _phone_shown(mediator: Mediator) -> None:
     phone = engine.vault.by_original(OTHER_PHONE)
     assert phone is not None
     session = engine.session("session-id:one")
-    count, conversation = engine.vault.marks_count, engine.step_conversation(session)
+    count, conversation = engine.vault.marks_count, engine.last_step.step_conversation(session)
     engine.show(session, [phone.id])
-    assert engine.vault.marks_count == count and engine.step_conversation(session) != conversation
+    assert engine.vault.marks_count == count and engine.last_step.step_conversation(session) != conversation
 
 
 def _marked(mediator: Mediator) -> None:

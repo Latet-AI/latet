@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ExchangeSummary } from '../api/types'
-import { aggregateByType, cacheReadRatio, dayRange, fillDays, niceMax, niceTicks, OTHER, rankEntries, share, totals } from './stats'
+import { cacheReadRatio, dayRange, fillDays, niceTicks, OTHER, rankEntries, share, totals } from './stats'
 
 describe('totals', () => {
   it('sums exchanges, masked values and blocked requests over the days', () => {
@@ -46,7 +45,6 @@ describe('niceTicks', () => {
   it('rounds the top to a nice value', () => {
     expect(niceTicks(37)).toEqual([0, 10, 20, 30, 40])
     expect(niceTicks(1234)).toEqual([0, 500, 1000, 1500])
-    expect(niceMax(87)).toBe(100)
   })
 
   it('allows fractional steps for ratios', () => {
@@ -91,15 +89,5 @@ describe('ratios and aggregates', () => {
   it('returns null for a share of nothing', () => {
     expect(share(1, 0)).toBeNull()
     expect(share(1, 4)).toBe(0.25)
-  })
-
-  it('sums masked values per type over exchanges', () => {
-    const base = { by_type: {} } as ExchangeSummary
-    expect(
-      aggregateByType([
-        { ...base, by_type: { EMAIL: 2, PASSWORD: 1 } },
-        { ...base, by_type: { EMAIL: 1 } },
-      ]),
-    ).toEqual({ EMAIL: 3, PASSWORD: 1 })
   })
 })

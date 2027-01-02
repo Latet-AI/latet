@@ -38,12 +38,11 @@ from latet.gateway import request_policy, request_transport
 from latet.gateway.app import GatewayConfig, OnServer, create_app
 from latet.gateway.aws import profile_tag
 from latet.gateway.coverage import envelope_of
-from latet.gateway.forward import too_large
 from latet.gateway.mediate import Mediator, provider_name
 from latet.gateway.routes import destination_upstream
 from latet.projects import Projects
 from latet.protocols.base import ImageRef
-from latet.protocols.codec import DecodedTooLarge
+from latet.protocols.codec import DecodedTooLarge, too_large_words
 from latet.runtime import image_masking, make_runtime, personal_names
 from latet.server import egress
 from latet.server.queue import BatchRefused
@@ -55,12 +54,13 @@ from latet.storage.exchanges import ExchangeStore
 from latet.transfer import export_rules
 from latet.vision import models
 from latet.vision import pool as pool_module
-from latet.vision.masking import WITHHELD, ImageMasking
+from latet.vision.masking import WITHHELD, ImageMasking, ImageWork
 from latet.vision.ocr import (
     BATCH_COLUMNS,
     MAX_LINE_WIDTH,
     OcrBusy,
     OcrTooLong,
+    OnnxOcr,
     shared_ocr,
 )
 from latet.vision.pool import (
@@ -72,7 +72,8 @@ from latet.vision.pool import (
 )
 
 from ...conftest import ROOT_KEY
-from ...fake_ocr import ModelSession, blank_image, lines_map, long_lines_map, nothing_read, stand_in_ocr
+from ...fake_ocr import ModelSession, blank_image, lines_map, long_lines_map, nothing_read, queued, stand_in_ocr
+from ...waiting import until
 from ..test_request_worker_freeze import _decided_handshake
 from .conftest import EMILY, SHARED, URL, MemorySettings, as_identity, refused_on_v6
 
@@ -214,19 +215,35 @@ def test_one_text_recognition_serves_every_space(tmp_path):
     assert shared_ocr(tmp_path / "det-2", tmp_path / "rec") is not first
 
 
-def test_a_read_waits_its_turn_for_a_bounded_time_and_reads_take_turns_in_order(tmp_path):
-    """One identity's read holds the shared text recognition: another's waits its turn at most ``wait`` seconds, and is
-    then not read (``OcrBusy``); reads that wait take their turns in the order they asked, so that no identity passes
-    another's read."""
+@pytest.mark.timing
+def test_a_read_waits_its_turn_for_a_bounded_time():
+    """One identity's read holds the shared text recognition: another's waits its turn at most ``wait`` seconds."""
+    go = threading.Event()
+    ocr = stand_in_ocr(det=ModelSession(lines_map, go=go))
+    first = threading.Thread(target=ocr.read, args=(blank_image(),))
+    first.start()
+    try:
+        assert ocr._det.started.wait(5)
+        started = time.monotonic()
+        with pytest.raises(OcrBusy):
+            ocr.read(blank_image(), wait=0.2)
+        assert time.monotonic() - started < 2
+    finally:
+        go.set()
+        first.join(10)
+
+
+def test_a_read_that_waited_its_turn_in_vain_is_not_read_and_reads_take_turns_in_order():
+    """One identity's read holds the shared text recognition: another's that waits past ``wait`` seconds is not read
+    (``OcrBusy``); reads that wait take their turns in the order they asked, so that no identity passes another's
+    read."""
     go = threading.Event()
     ocr = stand_in_ocr(det=ModelSession(lines_map, go=go))
     first = threading.Thread(target=ocr.read, args=(blank_image(),))
     first.start()
     assert ocr._det.started.wait(5)
-    started = time.monotonic()
     with pytest.raises(OcrBusy):
         ocr.read(blank_image(), wait=0.2)
-    assert time.monotonic() - started < 2
     order: list[str] = []
 
     def read(name: str) -> None:
@@ -235,10 +252,10 @@ def test_a_read_waits_its_turn_for_a_bounded_time_and_reads_take_turns_in_order(
 
     second = threading.Thread(target=read, args=("second",))
     second.start()
-    time.sleep(0.2)  # the second asks before the third
+    until(lambda: queued(ocr) == 1, seconds=5.0)  # the second asks before the third
     third = threading.Thread(target=read, args=("third",))
     third.start()
-    time.sleep(0.2)
+    until(lambda: queued(ocr) == 2, seconds=5.0)
     go.set()
     for thread in (first, second, third):
         thread.join(10)
@@ -248,7 +265,8 @@ def test_a_read_waits_its_turn_for_a_bounded_time_and_reads_take_turns_in_order(
 def test_a_read_that_asks_again_at_once_waits_behind_the_one_that_was_waiting():
     """The identity that held the shared text recognition asks for it again as soon as it gives it back (its next image):
     the read that was waiting has its turn first, so that one identity's images in a row never keep another's out."""
-    turns, order = stand_in_ocr()._lock, []
+    reader, order = stand_in_ocr(), []
+    turns = reader._lock
     turns.acquire()
 
     def waiting() -> None:
@@ -258,7 +276,7 @@ def test_a_read_that_asks_again_at_once_waits_behind_the_one_that_was_waiting():
 
     other = threading.Thread(target=waiting)
     other.start()
-    time.sleep(0.2)  # it waits its turn
+    until(lambda: queued(reader) == 1, seconds=5.0)  # it waits its turn
     turns.release()
     assert turns.acquire(5)  # at once, before the other thread has run
     order.append("again")
@@ -267,12 +285,20 @@ def test_a_read_that_asks_again_at_once_waits_behind_the_one_that_was_waiting():
     assert order == ["waiting", "again"]
 
 
-def test_a_read_stops_once_it_has_run_its_budget_and_lets_the_next_one_read():
+@pytest.mark.timing
+def test_a_read_stops_once_it_has_run_its_budget():
     ocr = stand_in_ocr(rec=ModelSession(nothing_read, seconds=0.05))
     started = time.monotonic()
     with pytest.raises(OcrTooLong):
+        ocr.read(blank_image(height=2000), budget=0.1)
+    assert time.monotonic() - started < 2
+
+
+def test_a_read_past_its_budget_is_ended_before_its_last_batch_and_lets_the_next_one_read():
+    ocr = stand_in_ocr(rec=ModelSession(nothing_read, seconds=0.05))
+    with pytest.raises(OcrTooLong):
         ocr.read(blank_image(height=2000), budget=0.1)  # 100 lines: 13 batches would read them all
-    assert time.monotonic() - started < 2 and ocr._rec.runs < 6
+    assert ocr._rec.runs < 6
     assert ocr.read(blank_image(height=40), wait=1, budget=5).text == ""  # the turn was given back
 
 
@@ -288,18 +314,32 @@ def _ref(image) -> ImageRef:
     )
 
 
-def test_a_line_too_long_for_its_height_is_not_read_and_its_image_withheld_at_once():
-    """`probe_ocr_width.py`: an image within a server's ceiling but of an extreme shape (one line of text across 100,000
-    pixels, 20 high) would have the recognizer read one tensor of hundreds of megabytes (25.7 GiB at 4,000,000 by 4),
-    under the turn every space shares. It is not read: its image is withheld, and the turn is free again at once."""
+def _a_line_too_long_for_its_height() -> tuple[ImageWork, list[tuple[int, ...]], OnnxOcr, float]:
+    """An image within a server's ceiling but of an extreme shape (one line of text across 100,000 pixels, 20 high),
+    masked in a space: its work, the shapes the recognizer was given, the shared text recognition and the seconds it
+    took."""
     seen: list[tuple[int, ...]] = []
     shared = stand_in_ocr(rec=ModelSession(lambda inputs: _shapes(inputs, seen)))
     mine = ImageMasking(SpaceReads(shared, wait=0.2, budget=5), max_pixels=SPACE_MAX_PIXELS)
     started = time.monotonic()
     work = mine.work(_ref(blank_image(100_000, 20)))
+    return work, seen, shared, time.monotonic() - started
+
+
+def test_a_line_too_long_for_its_height_is_not_read_and_its_image_withheld():
+    """`probe_ocr_width.py`: such an image would have the recognizer read one tensor of hundreds of megabytes (25.7 GiB
+    at 4,000,000 by 4), under the turn every space shares. It is not read: its image is withheld, and the turn is free
+    again."""
+    work, seen, shared, _ = _a_line_too_long_for_its_height()
     assert work.state == WITHHELD and "could not be read" in (work.reason or "") and seen == []
-    assert time.monotonic() - started < 2 and shared._lock.acquire(0)  # nobody waits behind it
+    assert shared._lock.acquire(0)  # nobody waits behind it
     shared._lock.release()
+
+
+@pytest.mark.timing
+def test_a_line_too_long_for_its_height_is_withheld_at_once():
+    _, _, _, took = _a_line_too_long_for_its_height()
+    assert took < 2
 
 
 def test_a_batch_of_long_lines_holds_a_bounded_tensor_whatever_the_images_shape():
@@ -1189,11 +1229,8 @@ def test_a_websocket_to_a_shared_destination_is_answered_a_clear_error_for_a_red
     assert elsewhere.heads == []
 
 
-def test_a_name_that_does_not_resolve_in_time_holds_a_save_no_longer_than_the_bound(space, monkeypatch):
-    """The save resolves the names of the identity's own destinations in the egress threads, its lookups counted for
-    the identity, and waits for them a bounded time: a name that has not answered by then is judged when the server
-    connects."""
-    rt, _ = space
+def _names_that_do_not_resolve(monkeypatch) -> tuple[threading.Event, list[str]]:
+    """Names that answer only once the event returned is set, each lookup's thread named in the list returned."""
     release, threads = threading.Event(), []
 
     def stuck(host, port):
@@ -1203,14 +1240,36 @@ def test_a_name_that_does_not_resolve_in_time_holds_a_save_no_longer_than_the_bo
 
     monkeypatch.setattr(egress, "resolve", stuck)
     monkeypatch.setattr(egress, "RESOLVE_SECONDS", 0.3)
+    return release, threads
+
+
+def test_a_name_that_does_not_resolve_in_time_is_looked_up_in_the_egress_threads_and_judged_when_the_server_connects(
+    space, monkeypatch
+):
+    """The save resolves the names of the identity's own destinations in the egress threads, its lookups counted for
+    the identity, and waits for them a bounded time: a name that has not answered by then is judged when the server
+    connects."""
+    rt, _ = space
+    release, threads = _names_that_do_not_resolve(monkeypatch)
+    try:
+        with _client(rt) as c:
+            assert _put(c, "/config", MINE).status_code == 200
+            assert threads and all(name.startswith("latet-egress") for name in threads)
+            stopped = c.post("/gw/v1/chat/completions", json=CHAT, headers=BEARER)
+            assert stopped.status_code == 400 and "did not resolve in time" in stopped.text
+    finally:
+        release.set()
+
+
+@pytest.mark.timing
+def test_a_name_that_does_not_resolve_in_time_holds_a_save_no_longer_than_the_bound(space, monkeypatch):
+    rt, _ = space
+    release, _ = _names_that_do_not_resolve(monkeypatch)
     try:
         with _client(rt) as c:
             started = time.monotonic()
             saved = _put(c, "/config", MINE)
             assert time.monotonic() - started < 3 and saved.status_code == 200
-            assert threads and all(name.startswith("latet-egress") for name in threads)
-            stopped = c.post("/gw/v1/chat/completions", json=CHAT, headers=BEARER)
-            assert stopped.status_code == 400 and "did not resolve in time" in stopped.text
     finally:
         release.set()
 
@@ -1280,7 +1339,7 @@ def test_a_request_stopped_for_decoding_past_the_limit_is_on_the_dashboard_as_st
     assert row["status"] == 413 and "blocked" in row["flags"] and "error" not in row["flags"]
     assert row["block_reason"] == "too-large"  # its category: the 413's words are in the private view
     private = rt.exchanges.detail(row["id"])["sensitive"]
-    assert private is not None and private["block_reason"] == too_large(DecodedTooLarge(1024 * 1024))
+    assert private is not None and private["block_reason"] == too_large_words(DecodedTooLarge(1024 * 1024))
 
 
 def test_a_request_the_live_reviewers_queue_does_not_keep_is_stopped_with_its_reason(space, monkeypatch):

@@ -30,13 +30,13 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from latet.ee.access import ADMINISTRATION, EE, IDENTITY, Subject, rule_for
-from latet.ee.admin import ADMIN_EE, admin_endpoint  # E1's: /_latet/server/v1/admin/ee, behind E0b's gate
+from latet.ee.admin import ADMIN_EE, admin_change  # /_latet/server/v1/admin/ee, behind the administration's gate
 from latet.ee.api import Runner, change_refused, error, managing_route, read_body, refusal, serving_route
-from latet.ee.api import json_body as json_of
 from latet.ee.license import NotLicensed, State, TrialEnded, require, require_serving
 from latet.ee.people import Changing
 from latet.ee.roles import can
 from latet.ee.server import settings_in
+from latet.http_inputs import json_object
 from latet.server.machines import client_of
 
 if TYPE_CHECKING:
@@ -181,11 +181,7 @@ def refused_now(licensing: Licensing, kind: Kind, feature: str, method: str) -> 
 
 
 def _object_of(body: bytes) -> dict[str, Any] | None:
-    try:
-        found = json_of(body or b"{}")
-    except (ValueError, RecursionError):
-        return None
-    return found if isinstance(found, dict) else None
+    return json_object(body, empty_is_object=True)
 
 
 async def json_body(request: Request, who: Who) -> dict[str, Any]:
@@ -250,9 +246,9 @@ def dashboard_route(route: EeRoute, dashboard: Dashboard, edition: EnterpriseEdi
 
 
 def admin_route(route: EeRoute, edition: EnterpriseEdition, gate: AdminGate) -> Route:
-    """The route in the administration API, behind E0b's gate (``admin_endpoint``), everything allowed as for `latet
-    server` (``ADMINISTRATION``), the license weighed as on the dashboard: before the body is read, as this instance
-    sees it, then in the change's own transaction, after the call's token's row (R7). The change's last entry is the
+    """The route in the administration API, behind the administration gate (``AdminGate.admin``), everything allowed as
+    for `latet server` (``ADMINISTRATION``), the license weighed as on the dashboard: before the body is read, as this
+    instance sees it, then in the change's own transaction, after the call's token's row. The change's last entry is the
     call's own (``gate.entry``, its token checked again there); the others are written before it, in the same
     transaction."""
     server, people, licensing = edition.server, edition.people, edition.licensing
@@ -264,20 +260,17 @@ def admin_route(route: EeRoute, edition: EnterpriseEdition, gate: AdminGate) -> 
 
         async def change(work: Callable[[Changing], Any]) -> Any:
             def transaction() -> Any:
-                with server.identities.changing() as changes:
-                    gate.holding(call, changes.conn)  # first: a token gone or past its day changes nothing
-                    if (refused := held(licensing.standing_in(changes.conn), route.kind, route.feature)) is not None:
+                with admin_change(gate, call, server) as change:
+                    if (refused := held(licensing.standing_in(change.conn), route.kind, route.feature)) is not None:
                         raise refused
-                    within = Changing(changes, call.actor, call.address)
+                    within = Changing(change.changes, call.actor, call.address)
                     result = work(within)
                     notes = within.notes
-                    before, last = notes[:-1], (notes[-1] if notes else None)
-                    for action, target, details in before:
-                        server.audit.record(call.actor, action, target, details, call.address, conn=changes.conn)
-                    if last is not None:
-                        gate.entry(call, changes, last[0], last[2] or {}, target=last[1], status=route.answers)
-                if last is not None:
-                    gate.recorded(call, last[0], last[2] or {}, last[1])
+                    for action, target, details in notes[:-1]:
+                        server.audit.record(call.actor, action, target, details, call.address, conn=change.conn)
+                    if notes:
+                        done, target, details = notes[-1]
+                        change.record(done, details or {}, target, status=route.answers)
                 people.committed(within)
                 return result
 
@@ -288,4 +281,4 @@ def admin_route(route: EeRoute, edition: EnterpriseEdition, gate: AdminGate) -> 
         except Refused as exc:
             return exc.answer()
 
-    return Route(ADMIN_EE + route.path, admin_endpoint(gate, route.name, endpoint), methods=[route.method])
+    return Route(ADMIN_EE + route.path, gate.admin(route.name, endpoint), methods=[route.method])

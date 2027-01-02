@@ -34,7 +34,8 @@ sagt, welche Werte darin stehen. Drei Dinge nutzen das:
   `"key": value` in anderem Text, etwa in einer Log-Zeile, anhand seines Schlüssels.
 
 Einen Text von mehr als 2.000.000 Zeichen liest Latet nicht nach Strukturen; die Schlüssel, die Ihre
-Feldregeln nennen, sucht es darin trotzdem.
+Feldregeln nennen, sucht es darin trotzdem, und wo er als Daten gilt (im strikten Datenmodus oder
+als Datei oder Adresse, die eine Regel nennt), wird jede seiner Zeilen ganz maskiert.
 
 ## Geheime Spalten
 

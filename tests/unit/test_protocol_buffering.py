@@ -13,7 +13,7 @@ import pytest
 
 from latet.engine import wellformed
 from latet.engine.rehydrate import Restore
-from latet.gateway.mediate import SSETransform
+from latet.gateway.response_transforms import SSETransform
 from latet.protocols.rewrite import RestoreContext, restore_anthropic_message, restore_chat_completion
 from latet.protocols.sse import ResponseError, SSEParser, serialize
 

@@ -753,8 +753,8 @@ def gen_iban(original: str, rng: Drbg) -> str:
     numeric = "".join(str(int(c, 36)) for c in bban + country + "00")
     check = 98 - int(numeric) % 97
     new_compact = f"{country}{check:02d}{bban}"
-    assert len(new_compact) == len(compact)
-    assert IBAN_LENGTHS.get(country) in (None, len(compact))
+    if len(new_compact) != len(compact) or IBAN_LENGTHS.get(country) not in (None, len(compact)):
+        raise ValueError("no IBAN of its country has its length")
     out, j = [], 0
     for c in original:
         if c in " -":

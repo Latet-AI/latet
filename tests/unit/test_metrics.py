@@ -31,10 +31,12 @@ from latet.server import live, logs, machines
 from latet.server.live import CHAIN_FRESH, ChainVerdicts
 from latet.server.machines import Limits, miss_key
 from latet.server.master import MasterKey
-from latet.server.metrics import CODES, KINDS, Metrics, code_label, metric_type
+from latet.server.metrics import CODES, KINDS, Metrics, PerRegistry, code_label, metric_type
 from latet.server.operations import METRICS, Operations, request_kind
 from latet.server.settings import ServerSettings
 from latet.state.local import LocalApprovals
+
+from ..waiting import until
 
 URL = "https://latet.acme.lan"
 PROMETHEUS = "http://10.0.5.10:7283"  # Prometheus asks an instance's metrics socket by its address
@@ -142,14 +144,6 @@ def _settled(client, clock, *wanted, token=TOKEN):
         clock.advance(1.5)  # past the second in which a text is served again
         time.sleep(0.01)
     raise AssertionError(f"{wanted} never came")
-
-
-def _until(check, seconds=5.0):
-    deadline = time.monotonic() + seconds
-    while not check():
-        if time.monotonic() > deadline:
-            raise AssertionError("not within the time")
-        time.sleep(0.01)
 
 
 # --- the format, the labels, the counts --------------------------------------------------------------------------------
@@ -756,27 +750,43 @@ def test_a_metric_that_fails_is_left_out_alone(server, caplog):
     assert "latet_test_raises" in said and "ZeroDivisionError" in said and "latet_test_text" in said
 
 
-def test_a_store_that_does_not_answer_holds_no_scrape_and_is_asked_once(server, clock):
+def _scraped_while_the_stores_do_not_answer(server, clock) -> tuple[str, str, list[float], list[int], list[int]]:
+    """Eight renders, the gauges' interval past between two, while PostgreSQL and the count of identities do not answer
+    and Valkey's connection is lost: the first text and the last, the seconds each render took, and the pings and counts
+    asked."""
     stuck, pings, counts = threading.Event(), [], []
     server.db = SimpleNamespace(ping=lambda: pings.append(1) or stuck.wait(5))
     server.identities = SimpleNamespace(enabled_count=lambda: counts.append(1) or stuck.wait(5))
     server.bus = SimpleNamespace(ping=lambda: False, rejected=0)  # answered: the connection is lost
     metrics = Metrics(clock=clock, probe_timeout=0.05)
     metrics.watch(server)
+    took: list[float] = []
     try:
         started = time.monotonic()
-        first = metrics.render()
-        took = time.monotonic() - started
+        first = last = metrics.render()
+        took.append(time.monotonic() - started)
         for _ in range(7):
             clock.advance(31)  # past the gauges' interval each time
             started = time.monotonic()
             last = metrics.render()
-            assert time.monotonic() - started < 0.2  # a probe still out is not waited for again
+            took.append(time.monotonic() - started)
     finally:
         stuck.set()
         time.sleep(0.1)
         metrics.close()
-    assert took < 0.05 + 0.2 and "latet_database_up 0" in first and "latet_valkey_up 0" in first
+    return first, last, took, pings, counts
+
+
+@pytest.mark.timing
+def test_a_store_that_does_not_answer_holds_no_scrape(server, clock):
+    _, _, took, _, _ = _scraped_while_the_stores_do_not_answer(server, clock)
+    assert took[0] < 0.05 + 0.2
+    assert max(took[1:]) < 0.2  # a probe still out is not waited for again
+
+
+def test_a_store_that_does_not_answer_is_asked_once_and_said_down(server, clock):
+    first, last, _, pings, counts = _scraped_while_the_stores_do_not_answer(server, clock)
+    assert "latet_database_up 0" in first and "latet_valkey_up 0" in first
     assert "latet_identities_enabled" not in first  # never read: left out
     assert len(pings) == 1 and len(counts) == 1  # one ping out the whole time, nothing queued behind it
     seconds = float(re.search(r"^latet_database_seconds (\S+)$", last, re.M)[1])
@@ -795,12 +805,12 @@ def test_a_store_read_that_fails_is_asked_again_an_interval_later_never_at_each_
     metrics.watch(server)
     for _ in range(10):  # ten renders within 300 s
         metrics.render()
-        _until(lambda: calls)
+        until(lambda: calls, seconds=5.0)
         clock.advance(25)
     assert len(calls) == 1
     clock.advance(60)
     metrics.render()
-    _until(lambda: len(calls) == 2)
+    until(lambda: len(calls) == 2, seconds=5.0)
 
 
 async def test_fifty_scrapes_at_once_make_one_render(server):
@@ -822,37 +832,50 @@ async def test_fifty_scrapes_at_once_make_one_render(server):
     assert len({answer.text for answer in [*answers, again]}) == 1
 
 
-def test_a_chain_read_that_hangs_changes_neither_a_renders_time_nor_the_chains_gauges_until_their_time(server, clock):
+def _rendered_while_a_chain_read_hangs(server, clock) -> tuple[float, list[str]]:
+    """The chain's verdict read once, then asked again at its interval, a read that hangs: the seconds the render that
+    asked it took, and the texts rendered then, three minutes after the reading came and a little past that."""
     stuck, answers = threading.Event(), iter(["ok"])
     server.chain = SimpleNamespace(read=lambda: next(answers, None) or stuck.wait(30))
     metrics = server.metrics
     metrics.watch(server)
     try:
-        text = _settled(TestClient(Operations(_inner(), server), base_url=PROMETHEUS), clock, "latet_audit_chain_ok 1")
+        _settled(TestClient(Operations(_inner(), server), base_url=PROMETHEUS), clock, "latet_audit_chain_ok 1")
         read_at = clock.now  # its reading came by now
         clock.advance(31)  # its interval: the read is asked again, and hangs
         started = time.monotonic()
-        text = metrics.render()
-        assert time.monotonic() - started < 0.5
-        assert "latet_audit_chain_ok 1" in text and "latet_audit_chain_known 1" in text
+        texts = [metrics.render()]
+        took = time.monotonic() - started
         clock.now = read_at + 170  # its reading is still served for three minutes
-        text = metrics.render()
-        assert "latet_audit_chain_ok 1" in text and "latet_audit_chain_known 1" in text
+        texts.append(metrics.render())
         clock.now = read_at + 185  # and no longer
-        text = metrics.render()
-        assert "latet_audit_chain_ok" not in text and "latet_audit_chain_known 0" in text.splitlines()
+        texts.append(metrics.render())
     finally:
         stuck.set()
+    return took, texts
 
 
-def _served_until(server, clock, wanted, *, until, longer):
-    """``wanted`` once its store answered, still served ``until`` seconds after while every read since fails, and no
+@pytest.mark.timing
+def test_a_chain_read_that_hangs_changes_no_renders_time(server, clock):
+    took, _ = _rendered_while_a_chain_read_hangs(server, clock)
+    assert took < 0.5
+
+
+def test_a_chain_read_that_hangs_changes_no_chain_gauge_until_its_time(server, clock):
+    _, (asked, still, after) = _rendered_while_a_chain_read_hangs(server, clock)
+    assert "latet_audit_chain_ok 1" in asked and "latet_audit_chain_known 1" in asked
+    assert "latet_audit_chain_ok 1" in still and "latet_audit_chain_known 1" in still
+    assert "latet_audit_chain_ok" not in after and "latet_audit_chain_known 0" in after.splitlines()
+
+
+def _served_until(server, clock, wanted, *, till, longer):
+    """``wanted`` once its store answered, still served ``till`` seconds after while every read since fails, and no
     longer ``longer`` seconds after."""
     client = TestClient(Operations(_inner(), server), base_url=PROMETHEUS)
     _settled(client, clock, wanted)
     read_at = clock.now
-    while clock.now < read_at + until:  # a scrape every 30 seconds, each read failing
-        clock.now = min(clock.now + 30, read_at + until)
+    while clock.now < read_at + till:  # a scrape every 30 seconds, each read failing
+        clock.now = min(clock.now + 30, read_at + till)
         assert wanted in server.metrics.render(), clock.now - read_at
     clock.now = read_at + longer
     return server.metrics.render()
@@ -867,7 +890,7 @@ def test_a_store_reading_is_served_for_three_minutes_while_its_store_does_not_an
         return found
 
     server.identities = SimpleNamespace(enabled_count=count)
-    text = _served_until(server, clock, "latet_identities_enabled 7", until=170, longer=185)
+    text = _served_until(server, clock, "latet_identities_enabled 7", till=170, longer=185)
     assert "latet_identities_enabled" not in text and "latet_database_up 1" in text
 
 
@@ -880,12 +903,12 @@ def test_the_vaults_near_their_limit_are_served_for_ten_minutes(server, clock, m
         return found
 
     monkeypatch.setattr("latet.server.vault.vault_usage", usage)
-    text = _served_until(server, clock, "latet_vault_near_limit 1", until=590, longer=605)
+    text = _served_until(server, clock, "latet_vault_near_limit 1", till=590, longer=605)
     assert "latet_vault_near_limit" not in text
 
 
 def test_a_later_parts_store_reading_is_served_for_three_minutes_or_twice_its_interval(server, clock):
-    for name, every, until, longer in (("latet_test_often", 10.0, 170, 185), ("latet_test_seldom", 120.0, 230, 245)):
+    for name, every, till, longer in (("latet_test_often", 10.0, 170, 185), ("latet_test_seldom", 120.0, 230, 245)):
         answers = iter([4])
 
         def kept(answers=answers):
@@ -894,7 +917,7 @@ def test_a_later_parts_store_reading_is_served_for_three_minutes_or_twice_its_in
             return found
 
         server.metrics.gauge(name, "Kept, read from PostgreSQL.", kept, every=every)
-        text = _served_until(server, clock, f"{name} 4", until=until, longer=longer)
+        text = _served_until(server, clock, f"{name} 4", till=till, longer=longer)
         assert f"{name} 4" not in text
 
 
@@ -1036,7 +1059,7 @@ def test_what_the_log_drops_is_counted_while_its_output_is_stalled(server, monke
     metrics.watch(server)
     try:
         writer._put("the line being written\n")
-        _until(lambda: writer._writing)
+        until(lambda: writer._writing, seconds=5.0)
         for _ in range(logs.QUEUE_LINES + 3):
             writer._put("a line\n")
         text = metrics.render()
@@ -1066,3 +1089,22 @@ def test_what_the_log_drops_is_counted_while_its_output_is_stalled(server, monke
 )
 def test_a_request_is_counted_by_its_kind_never_its_path(path, kind):
     assert request_kind(path) == kind and kind in KINDS
+
+
+def test_metrics_registered_once_a_registry_are_made_once_for_each_registry_and_each_kind():
+    class Waiting(PerRegistry):
+        def __init__(self, registry: Metrics) -> None:
+            self.registry = registry
+
+    class Kept(PerRegistry):
+        def __init__(self, registry: Metrics) -> None:
+            self.registry = registry
+
+    first, second = Metrics(), Metrics()
+    try:
+        assert Waiting.of(first) is Waiting.of(first) and Waiting.of(first).registry is first
+        assert Waiting.of(second) is not Waiting.of(first)
+        assert type(Kept.of(first)) is Kept  # another kind on the same registry: its own, never Waiting's
+    finally:
+        first.close()
+        second.close()

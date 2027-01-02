@@ -4,12 +4,14 @@ import {
   approveAllOf,
   approvedActions,
   approvingAnyText,
+  approvingPart,
   companyApprovalActions,
   endingSoon,
   NEW_PARTS_POLL_MS,
   offersAnyText,
   parseShape,
   partShown,
+  REFUSE_ALL,
 } from './newParts'
 
 // What a card and the approvals list say of each new part, from what the daemon's views give: a value as it was sent,
@@ -45,6 +47,11 @@ describe('any text here (notes/unknown-values-design.md §4a)', () => {
 
   it('approves that part alone, for any text there', () => {
     expect(approvingAnyText(2)).toEqual({ action: 'approve', parts: [2], any_text: [2] })
+  })
+
+  it('approves one part alone, or refuses the card whole', () => {
+    expect(approvingPart(2)).toEqual({ action: 'approve', parts: [2] })
+    expect(REFUSE_ALL).toEqual({ action: 'refuse' })
   })
 })
 

@@ -2,7 +2,8 @@
 
 The semantics follow gitleaks v8 ``detect.go``: a keyword prefilter per rule, the secret is the
 ``secretGroup`` (or the first non-empty capture group), entropy must exceed the rule threshold,
-and global/rule allowlists apply to the secret, the match or the line.
+and global/rule allowlists apply to the secret, the match or the line. A ``gitleaks:allow`` comment
+on the line is not honoured: it silences a repository scan, and here the key would leave in clear.
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ from latet.engine.detectors.base import DetectContext, line_bounds, line_pattern
 from latet.engine.types import EntityClass, Span
 
 RULESET_VERSION = "v8.30.1"
-_ALLOW_SIGNATURE = "gitleaks:allow"
 
 
 def _compiled(pattern: str) -> re2._Regexp:
@@ -214,8 +214,6 @@ class GitleaksDetector:
                     continue
                 line_start, line_end = line_bounds(text, m.start(), m.end())
                 line = text[line_start:line_end]
-                if _ALLOW_SIGNATURE in line:
-                    continue
                 match = text[m.start() : m.end()]
                 if any(a.allows(secret, match, line, path) for a in self._global):
                     continue

@@ -5,7 +5,7 @@ event or an output's kind only, each from the set E0c asks for (R13): never an o
 from latet.ee.events.metrics import ServerMetrics
 from latet.server.metrics import Metrics
 
-from .receivers import until
+from ...waiting import until
 
 
 def test_e4s_metrics_are_named_as_e0c_names_them_and_labelled_by_a_type_or_an_outputs_kind_only():
@@ -31,7 +31,7 @@ def test_e4s_metrics_are_named_as_e0c_names_them_and_labelled_by_a_type_or_an_ou
         assert 'latet_siem_sent_total{kind="splunk"} 500' in text and 'latet_siem_failed_total{kind="splunk"} 1' in text
         assert 'latet_siem_dropped_total{kind="splunk"} 4' in text
         # What waits is read from the queue in the metrics' own threads (M12): the same on every instance.
-        assert until(lambda: 'latet_siem_queued{kind="splunk"} 12' in registry.render())
+        until(lambda: 'latet_siem_queued{kind="splunk"} 12' in registry.render())
         text = registry.render()
         assert 'latet_siem_queued{kind="webhook"} 3' in text and "splunk-eu" not in text and "elastic" not in text
     finally:
@@ -50,7 +50,7 @@ def test_an_output_whose_kind_cannot_be_told_is_counted_as_other_and_never_stops
         metrics.sent("hook", 7)  # never raised to the delivery that counts it
         metrics.failed("nothing-of-that-name")
         assert 'latet_siem_sent_total{kind="other"} 7' in registry.render()
-        assert until(lambda: 'latet_siem_queued{kind="other"} 3' in registry.render())
+        until(lambda: 'latet_siem_queued{kind="other"} 3' in registry.render())
     finally:
         registry.close()
 
@@ -69,7 +69,7 @@ def test_a_service_closed_leaves_the_metrics_bound_to_the_one_made_after_it():
         metrics.bind(first, lambda name: "webhook")
         metrics.bind(second, lambda name: "splunk")  # an edition made again on the same server (I10)
         metrics.unbind(first)  # the first one closes after: what is bound now stays
-        assert until(lambda: 'latet_siem_queued{kind="splunk"} 2' in registry.render())
+        until(lambda: 'latet_siem_queued{kind="splunk"} 2' in registry.render())
         metrics.unbind(second)
         metrics.sent("hook", 1)
         assert 'latet_siem_sent_total{kind="other"} 1' in registry.render()

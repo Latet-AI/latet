@@ -33,7 +33,8 @@ things use that:
   fragment inside other text, such as a log line, by its key.
 
 A text of more than 2,000,000 characters is not read for structures; the keys your field rules name
-are still looked for in it.
+are still looked for in it, and where it counts as data (strict data mode, or a file or an address a
+rule names), each of its lines is masked whole.
 
 ## Secret columns
 

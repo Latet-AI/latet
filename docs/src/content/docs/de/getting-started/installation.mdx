@@ -8,6 +8,10 @@ description: Installieren Sie Latet mit einem einzigen Befehl, oder führen Sie 
 - Windows, Linux oder macOS auf einem Mac mit Apple Chip. Ein Intel-Mac wird nicht unterstützt: Für
   cryptography, das Latet braucht, gibt es für Intel-Macs kein fertiges Paket. Keine
   Administratorrechte nötig: Alles wird in Ihr Benutzerkonto installiert.
+- Führen Sie Latets Befehle unter Ihrem eigenen Konto aus, ohne `sudo`: Was sie in Ihren
+  persönlichen Ordner schreiben, würde sonst root gehören, und Ihr eigenes Latet könnte es nicht
+  ändern. Nur die Befehle eines Servers, `latet server`, können es brauchen: Führen Sie diese
+  mit `sudo -H` aus.
 - Python 3.12, 3.13 oder 3.14, die Versionen, mit denen Latet getestet wird. Sie müssen es nicht
   selbst installieren: [uv](https://docs.astral.sh/uv/) holt bei Bedarf eines.
 - Mindestens ein unterstützter Agent: [Claude Code](../../agents/claude-code/),
@@ -126,7 +130,7 @@ nicht mehr startet.
 jeden Teil einer Anfrage und lehnt Aufrufe ab, die 0.10 ungelesen gesendet hat. `latet doctor` zeigt
 vor dem Upgrade, was danach gestoppt wird.
 
-Bevor es den Daemon beendet, kopiert `latet upgrade`, was die neue Version beim Öffnen ändern kann:
+Sobald der Daemon beendet ist, kopiert `latet upgrade`, was die neue Version beim Öffnen ändern kann:
 den Tresor, den Verlauf und Ihre Einstellungen (`config.yaml` und die Einstellungen, die Sie zuletzt
 freigegeben haben), nach `backups/before-<Version>-<Zeit>` im Datenordner von Latet, und nennt den Ort
 in einer Zeile. Die Werte in der Kopie bleiben mit dem Schlüssel dieses Rechners verschlüsselt, der

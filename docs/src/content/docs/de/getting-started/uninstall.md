@@ -41,7 +41,7 @@ Claude Code: restored
 Codex: restored
 OpenCode: not applied
 autostart: removed
-daemon: stopped
+daemon: Latet stopped.
 ```
 
 Starten Sie Ihre Agenten danach neu. Um stattdessen nur einen einzelnen Agenten zurückzusetzen,
@@ -88,8 +88,9 @@ Datenordner enthält:
   geändert hat), `claude-marketplace/` (die Kopie des Plugins für Claude Code), `tutorial.json` (die
   Kapitel des [Tutorials](../tutorial/), die Sie abgeschlossen haben), `repositories.json` (die Ordner
   der Repositorys mit einer `latet.yaml`, die Latet gesehen hat), `port-reservations.json` (unter
-  Windows die Ports, die Latet reserviert hat) und `root.key`, falls Ihr System keinen
-  Anmeldedatenspeicher hat.
+  Windows die Ports, die Latet reserviert hat), `root.key.first` (wo der Schlüssel des Tresors liegt,
+  nie der Schlüssel selbst) und `root.key`, dieser Schlüssel, falls Ihr System keinen
+  Anmeldedatenspeicher hat oder Latet ihn beim ersten Start nicht verwenden konnte.
 
 Der Schlüssel, der den Tresor verschlüsselt, liegt im Anmeldedatenspeicher Ihres Betriebssystems
 (Windows-Anmeldeinformationsverwaltung, macOS-Schlüsselbund oder der Schlüsselbund des Desktops unter

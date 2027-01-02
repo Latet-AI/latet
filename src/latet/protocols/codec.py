@@ -36,6 +36,12 @@ class DecodedTooLarge(ValueError):
         self.limit = limit
 
 
+def too_large_words(error: DecodedTooLarge) -> str:
+    """Why a request or a WebSocket turn whose body would decode past the bound is stopped, over HTTP (413) and in a
+    frame alike: the bound, nothing of the body."""
+    return f"{error}, the most this server takes (max_request_mb)"
+
+
 class UnreadableBody(ValueError):
     """A body that is not what its coding says (not that coding, cut short, followed by what is no part of it), as a
     bounded decode finds it: the request is refused as unreadable. Its words name the coding and the decoder's error by

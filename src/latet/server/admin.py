@@ -107,7 +107,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
-import json
 import logging
 import math
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -129,9 +128,10 @@ from latet.config import Config
 from latet.engine.detectors.latet import holds_a_secret_start
 from latet.floor import BelowFloor, FloorUnavailable, unavailable
 from latet.gateway.security import from_browser
-from latet.http_inputs import same_etag
+from latet.http_inputs import error as _error
+from latet.http_inputs import json_object, same_etag
 from latet.log_paging import LogCursor, LogFilters, finite_time, page_limit
-from latet.logline import Paced
+from latet.logline import Paced, since
 from latet.protection import changed_keys
 from latet.runtime import digest
 from latet.server import egress
@@ -228,7 +228,6 @@ UNKNOWN = "unknown"  # who made a call refused before its token was known
 HELD_IDLE_SECONDS = 600
 HELD_IDLE = "SELECT set_config('idle_in_transaction_session_timeout', %s, true)"  # in its transaction alone
 LOG_LIMIT = 500  # the entries GET log answers when it is not told how many
-LOG_MOST = 10_000  # the entries GET log answers at most: an older page is read with ``until``
 NOT_SETTINGS = "a JSON object: the settings, all of them as GET answers them, and the etag GET answered if you have it"
 FORGET_KEPT = "forget_kept_rules is true, or left out"
 UNRECORDED = (
@@ -302,10 +301,6 @@ async def _in_pool[T](work: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     return await asyncio.get_running_loop().run_in_executor(_POOL, functools.partial(work, *args, **kwargs))
 
 
-def _error(message: str, status: int, **more: Any) -> JSONResponse:
-    return JSONResponse({"error": message, **more}, status_code=status)
-
-
 def _missing() -> JSONResponse:
     return _error("there is no such identity", 404)
 
@@ -324,11 +319,7 @@ async def _object(request: Request) -> dict[str, Any] | None:
 
 def _parsed(body: bytes) -> dict[str, Any] | None:
     """In a worker thread: ``body`` as a JSON object, or None."""
-    try:
-        found = json.loads(body)
-    except (ValueError, RecursionError):
-        return None
-    return found if isinstance(found, dict) else None
+    return json_object(body)
 
 
 def _settings_of(given: dict[str, Any]) -> Config | list[str]:
@@ -383,11 +374,6 @@ def _shared_answer(stored: Config, rules: Any, edition: str) -> JSONResponse:
             "edition": edition,
         }
     )
-
-
-def _log_answer(entries: list[Any]) -> JSONResponse:
-    """In a worker thread: the entries of the log as ``GET log`` answers them."""
-    return JSONResponse({"entries": [asdict(e) for e in entries]})
 
 
 def _token_asked(body: bytes) -> tuple[str, int, bool] | str:
@@ -521,26 +507,6 @@ def _in_utc(moment: float) -> str:
         return datetime.fromtimestamp(moment, UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
     except (OverflowError, OSError, ValueError):
         return f"{moment:.0f} seconds after 1970"
-
-
-def _moment(text: str | None) -> float | None:
-    """A time given in a query, in seconds since 1970: finite. Raises ValueError."""
-    if text is None:
-        return None
-    found = float(text)
-    if not math.isfinite(found):
-        raise ValueError("a time is finite")
-    return found
-
-
-def _count(text: str | None) -> int:
-    """How many entries a query asks for: a whole number from 1 to ``LOG_MOST``. Raises ValueError."""
-    if text is None:
-        return LOG_LIMIT
-    found = int(text)
-    if not 1 <= found <= LOG_MOST:
-        raise ValueError("a limit is from one to LOG_MOST")
-    return found
 
 
 def _from_a_page(request: Request) -> bool:
@@ -705,21 +671,26 @@ def _key_settings(
     return before, after, kept
 
 
-def admin_routes(server: Server) -> list[BaseRoute]:
-    url = server.settings.url
-    https = url.startswith("https://")
-    # Said once a minute, with how many since (the beat says the rest): the calls refused because Valkey could not take
-    # their slot, the refusals that could not be counted against their address's budget of entries, and those past the
-    # server's ceiling of entries.
-    refusals = server.refusals
-    # The administration tokens found valid in the last hour, here or on another instance (kept in Valkey too).
-    known = Known(server.bus, server.master.derive(b"known"), kind="admin")
-    # One save of an identity's settings at a time, by its id: the others wait for it on the event loop, holding no
-    # thread of the administration's (each would hold one on the identity's lock, and the next administrator's call
-    # would find none free).
-    saving = _Turns()
+class _Gate:
+    """The administration's gate, one for the routes here and the edition's (``AdminGate``): who may make a call
+    (``refused``, its address's limiter with it), every call recorded (``admin``, ``record``: a refusal within the
+    server's ceiling of entries), a change's token's row held and its entry written last in the change's own transaction
+    (``holding``, ``still``, ``entry``, ``recorded``); and what the calls share: the identity a call names (``found``),
+    the end of its space (``ended``) and an API key's space (``space_of``). ``admin_routes`` makes one, whose state
+    every call shares: the tokens found valid in the last hour (``known``) and the refusals counted (``refusals``)."""
 
-    def said(paced: Paced, call: _Call, why: str, exc: Exception) -> None:
+    def __init__(self, server: Server) -> None:
+        self.server = server
+        self.url = server.settings.url
+        self.https = self.url.startswith("https://")
+        # Said once a minute, with how many since (the beat says the rest): the calls refused because Valkey could not
+        # take their slot, the refusals that could not be counted against their address's budget of entries, and those
+        # past the server's ceiling of entries.
+        self.refusals = server.refusals
+        # The administration tokens found valid in the last hour, here or on another instance (kept in Valkey too).
+        self.known = Known(server.bus, server.master.derive(b"known"), kind="admin")
+
+    def said(self, paced: Paced, call: _Call, why: str, exc: Exception) -> None:
         """A call Valkey could not count, recorded and said in the instance's log once a minute, with how many since."""
         count = paced.due()
         call.quiet = not count
@@ -729,17 +700,17 @@ def admin_routes(server: Server) -> list[BaseRoute]:
                 "the administration %s: Valkey could not count it for its address (%s)%s",
                 why,
                 type(exc).__name__,
-                f" ({count} times since the line before)" if count > 1 else "",
+                since(count),
             )
 
-    async def once_a_window(key: str) -> bool:
+    async def once_a_window(self, key: str) -> bool:
         """Whether this is the first time ``key`` is asked in its window: the entry that says it for the window."""
         try:
-            return await off_loop(server.bus.allow, key, 1, LOOKUP_WINDOW)
+            return await off_loop(self.server.bus.allow, key, 1, LOOKUP_WINDOW)
         except Exception:  # not known: recorded, the side of the log
             return True
 
-    async def apart(call: _Call, bucket: str, reason: str, response: Response) -> Response:
+    async def apart(self, call: _Call, bucket: str, reason: str, response: Response) -> Response:
         """A call refused before its token is read (a page's, one in clear, one with no administration token): it costs
         no lookup, and never counts toward the limit that guards one, which a page could fill at will and shut an
         administrator's address out with. Its address records the first ``LOOKUP_LIMIT`` of them in a window, then one
@@ -747,37 +718,37 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         nothing is asked of a thread or of Valkey, and its entry is the window's."""
         call.details = {"reason": reason}
         key = f"admin-refused:{bucket}"
-        if server.limits.refuses(key):
+        if self.server.limits.refuses(key):
             call.details["limited"], call.quiet = True, True
             return response
         try:
-            within = await off_loop(counted, server.bus, server.limits, key, LOOKUP_LIMIT, LOOKUP_WINDOW)
+            within = await off_loop(counted, self.server.bus, self.server.limits, key, LOOKUP_LIMIT, LOOKUP_WINDOW)
         except CredentialsBusy:  # its slot not taken: counted with the calls refused while the threads are busy
             call.shed = True
             return response
         except Exception as exc:  # its words can name Valkey's address: only its type goes
             call.uncharged = True
-            said(refusals.uncounted, call, "refused a call", exc)
+            self.said(self.refusals.uncounted, call, "refused a call", exc)
             return response
         if not within:
             call.details["limited"] = True
-            call.quiet = not await once_a_window(f"admin-refused-limited:{bucket}")
+            call.quiet = not await self.once_a_window(f"admin-refused-limited:{bucket}")
         return response
 
-    async def refused(request: Request, call: _Call) -> Response | None:
+    async def refused(self, request: Request, call: _Call) -> Response | None:
         """The answer to a call refused before its token is known; None once its token is (``call.actor`` is then its
-        administrator). A token is looked up only in a slot its address took first (R-6, as the review's ruling has
-        it), and a valid one gives the slot back; but a token found valid in the last hour (``known``, on any instance)
-        takes no slot, so that strangers at its holder's address cannot shut it out, and is looked up all the same:
-        one revoked or expired meanwhile is refused, forgotten, and counted as any miss (Task 14's review)."""
+        administrator). A token is looked up only in a slot its address took first, and a valid one gives the slot back;
+        but a token found valid in the last hour (``known``, on any instance) takes no slot, so that strangers at its
+        holder's address cannot shut it out, and is looked up all the same: one revoked or expired meanwhile is refused,
+        forgotten, and counted as any miss."""
         bucket = address(request)
         if _from_a_page(request):
-            return await apart(call, bucket, "page", _error("browser requests are not accepted here", 403))
-        if https and request.url.scheme != "https":
-            return await apart(call, bucket, "in clear", _error("the administration answers over HTTPS only", 403))
+            return await self.apart(call, bucket, "page", _error("browser requests are not accepted here", 403))
+        if self.https and request.url.scheme != "https":
+            return await self.apart(call, bucket, "in clear", _error("the administration answers over HTTPS only", 403))
         given = request.headers.get("x-latet-admin", "")
         if not given.startswith(ADMIN_PREFIX):  # no lookup reads anything for it
-            return await apart(call, bucket, "no token", _error("unauthorized", 401))
+            return await self.apart(call, bucket, "no token", _error("unauthorized", 401))
         miss = miss_key(bucket)  # one budget with the gate's misses and the machines' calls
 
         def limited() -> Response:
@@ -788,38 +759,38 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         # Past its limit as this instance remembers it: refused here, no thread taken, no round trip, its entry the
         # window's (written when the limit first said so); but a token found valid elsewhere, read in Valkey a batch at
         # a time (``machines.admitted``), which an administrator behind the same address as a flood keeps.
-        if (elsewhere := await admitted(known, server.limits, given, miss)) is None:
+        if (elsewhere := await admitted(self.known, self.server.limits, given, miss)) is None:
             call.details, call.quiet = {"reason": "limited"}, True
             return limited()
-        found_here = elsewhere or await off_loop(known.holds, given)  # Valkey's, past this instance's memory
+        found_here = elsewhere or await off_loop(self.known.holds, given)  # Valkey's, past this instance's memory
         if not found_here:
             try:
-                within = await off_loop(counted, server.bus, server.limits, miss, LOOKUP_LIMIT, LOOKUP_WINDOW)
+                within = await off_loop(counted, self.server.bus, self.server.limits, miss, LOOKUP_LIMIT, LOOKUP_WINDOW)
             except CredentialsBusy:
                 raise
             except Exception as exc:  # its words can name Valkey's address: only its type goes
                 call.details, call.uncharged = {"reason": "unavailable"}, True
-                said(refusals.unavailable, call, "refused a call", exc)
+                self.said(self.refusals.unavailable, call, "refused a call", exc)
                 request.scope[REFUSED] = True  # the server's own refusal, which anyone makes at will: paced in the log
                 unavailable = _error("the administration cannot answer now: try again", 503)
                 unavailable.headers["retry-after"] = QUEUED_RETRY_AFTER  # as the credentials' threads' 503 says it
                 return unavailable
             if not within:
                 call.details = {"reason": "limited"}
-                call.quiet = not await once_a_window(f"admin-limited:{bucket}")
+                call.quiet = not await self.once_a_window(f"admin-limited:{bucket}")
                 return limited()
-        token_id, expired = await off_loop(server.admin.checked, given)
+        token_id, expired = await off_loop(self.server.admin.checked, given)
 
         def forgotten() -> None:  # valid before, refused now: forgotten, and counted as any miss
-            known.forget(given)
+            self.known.forget(given)
             with contextlib.suppress(Exception):
-                counted(server.bus, server.limits, miss, LOOKUP_LIMIT, LOOKUP_WINDOW)
+                counted(self.server.bus, self.server.limits, miss, LOOKUP_LIMIT, LOOKUP_WINDOW)
 
         def kept() -> None:
-            known.keep(given)
+            self.known.keep(given)
             if not found_here:
                 with contextlib.suppress(Exception):  # a slot that is not given back costs its address one miss
-                    given_back(server.bus, miss)
+                    given_back(self.server.bus, miss)
 
         if token_id is None:  # the slot it took stays taken: a miss of its address
             if found_here:
@@ -831,18 +802,18 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         await off_loop(kept)
         return None
 
-    async def within_ceiling() -> bool:
+    async def within_ceiling(self) -> bool:
         """Whether the entry of a call refused before its token was known, its address charged a slot, is within the
         server's ceiling for the window (``REFUSED_ENTRIES``): one step in Valkey's. When Valkey cannot say, it is: the
         side of the log; when the credentials' threads are too busy to ask it, it is not."""
         try:
-            return await off_loop(server.bus.take, "admin-refusals", REFUSED_ENTRIES, LOOKUP_WINDOW)
+            return await off_loop(self.server.bus.take, "admin-refusals", REFUSED_ENTRIES, LOOKUP_WINDOW)
         except CredentialsBusy:  # counted, and said in the entry of the refusals not written one by one
             return False
         except Exception:  # not known: recorded
             return True
 
-    async def record(call: _Call, status: int, raised: bool) -> bool:
+    async def record(self, call: _Call, status: int, raised: bool) -> bool:
         """The call in the administration log with its status (unless its change's transaction wrote it, or the entry
         of its window says it): whether it is there. One that raised is recorded under its own name, what it did first,
         if anything, in its details. Every entry is written in the administration's own threads, a refusal's too: a
@@ -856,12 +827,12 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             return True
         if call.actor == UNKNOWN:
             if call.shed or credentials_busy():
-                if count := refusals.busy.due():
-                    await _in_pool(refusals.write, server.audit, count, "busy")
+                if count := self.refusals.busy.due():
+                    await _in_pool(self.refusals.write, self.server.audit, count, "busy")
                 return True
-            if not call.uncharged and not await within_ceiling():
-                if count := refusals.unrecorded.due():
-                    await _in_pool(refusals.write, server.audit, count, "ceiling")
+            if not call.uncharged and not await self.within_ceiling():
+                if count := self.refusals.unrecorded.due():
+                    await _in_pool(self.refusals.write, self.server.audit, count, "ceiling")
                 return True
         details = {**call.details, "status": status}
         action = call.done or call.name
@@ -869,7 +840,7 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             action, details["done"] = call.name, call.done
         entry = (call.actor, action, call.target, details, call.address)
         try:
-            await _in_pool(server.audit.record, *entry)
+            await _in_pool(self.server.audit.record, *entry)
         except Exception as exc:  # by its type: its words can quote what the database was given
             log.error(
                 "the administration's %s (%d) could not be recorded in its log (%s): its answer is withheld",
@@ -880,13 +851,14 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             return False
         return True
 
-    def admin(name: str, handler: Handler) -> Endpoint:
+    def admin(self, name: str, handler: Handler) -> Endpoint:
+
         async def endpoint(request: Request) -> Response:
             call = _Call(name, client_of(request.scope), _identity_of(request))  # its own address: the bucket counts
             response: Response = _error("internal error", 500)  # until the call answers
             raised = True
             try:
-                response = await refused(request, call) or await handler(request, call)
+                response = await self.refused(request, call) or await handler(request, call)
                 raised = False
             except CredentialsBusy as busy:  # too many calls wait for the credentials' threads: said there
                 call.shed = True  # recorded through none of them, whatever the queue is by then (``record``)
@@ -900,8 +872,8 @@ def admin_routes(server: Server) -> list[BaseRoute]:
                 raised = False
             except Exception as exc:  # by its type: its words can quote what was sent
                 log.error("the administration's %s failed (%s)", name, type(exc).__name__)
-            finally:  # every call is recorded, one that raised too (R-24 (2))
-                kept = await record(call, response.status_code, raised)
+            finally:  # every call is recorded, one that raised too
+                kept = await self.record(call, response.status_code, raised)
             if not kept:
                 response = _error(UNRECORDED, 500)
             response.headers.update(_HEADERS)
@@ -909,20 +881,20 @@ def admin_routes(server: Server) -> list[BaseRoute]:
 
         return endpoint
 
-    def holding(call: _Call, conn: Any) -> AdminTokenInfo:
+    def holding(self, call: _Call, conn: Any) -> AdminTokenInfo:
         """In a worker thread, first in the transaction that makes the call's change, before any other row is touched:
         the token the call was made with, still there, its tag holding and its day not past, its row locked until that
         transaction ends (``AdminTokens.held``), so that a revocation on any instance waits for the change or finds it
         made. Taken before any other row, so that a call waiting for its token's row holds nothing another waits for.
         Raises AdminTokenEnded otherwise: the transaction rolls back, nothing changed or told."""
-        info = server.admin.held(call.token, conn=conn) if call.token is not None else None
-        reason = server.admin.ended(info)
+        info = self.server.admin.held(call.token, conn=conn) if call.token is not None else None
+        reason = self.server.admin.ended(info)
         if info is None or reason is not None:
             raise AdminTokenEnded(reason or "revoked")
         return info
 
     @contextlib.contextmanager
-    def still(call: _Call) -> Iterator[Callable[[], None]]:
+    def still(self, call: _Call) -> Iterator[Callable[[], None]]:
         """``holding`` in a transaction of its own, held open while the block runs: for an API key's settings, applied
         and approved in transactions of their own, so that the token's row stays locked from the check (made before
         anything is applied, once their turn and their runtime's lock are held) until the approval has committed. That
@@ -933,9 +905,9 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         that a revoked token's settings are never approved. The inner settings transactions do not reacquire the token
         row; expiry is judged at this initial check. Other writes take token rows before their other rows, so none
         waits on it holding what this work waits for."""
-        with server.db.transaction() as conn:
+        with self.server.db.transaction() as conn:
             conn.execute(HELD_IDLE, (str(HELD_IDLE_SECONDS * 1000),))
-            holding(call, conn)
+            self.holding(call, conn)
 
             def held() -> None:
                 try:
@@ -946,6 +918,7 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             yield held
 
     def entry(
+        self,
         call: _Call,
         changes: Changes,
         done: str,
@@ -956,13 +929,32 @@ def admin_routes(server: Server) -> list[BaseRoute]:
     ) -> None:
         """In a worker thread, last in the change's own transaction, which took the call's token's row first: the token
         checked again there (``holding``: its row is this transaction's already, its day judged now), then the call's
-        entry, so that the change and the entry that records it are kept together or not at all (H2), and only while
-        the token it was made with serves."""
-        holding(call, changes.conn)
-        record = (call.actor, done, target or call.target, {**details, "status": status}, call.address)
-        server.audit.record(*record, conn=changes.conn)
+        entry, so that the change and the entry that records it are kept together or not at all, and only while the
+        token it was made with serves."""
+        self.holding(call, changes.conn)
+        self.write_entry(call, changes.conn, done, details, target=target, status=status)
 
-    def recorded(call: _Call, done: str, details: dict[str, Any], target: str | None = None) -> None:
+    def write_entry(
+        self,
+        call: _Call,
+        conn: Any,
+        done: str,
+        details: dict[str, Any],
+        *,
+        target: str | None = None,
+        status: int = 200,
+    ) -> None:
+        """In a worker thread, last in the change's own transaction (``conn``): the call's entry, by its actor and from
+        its address, of ``done`` on ``target`` (the call's own when none is given), its details with its status. The
+        token is checked by the caller, not here: earlier in that same transaction for most (``entry`` and the values
+        forgotten, the shared settings and an administration token issued with ``holding``, one revoked with its rows
+        locked), and for an API key's settings in another transaction, the one ``still`` holds open beside it, found
+        still open before the entry is written."""
+        self.server.audit.record(
+            call.actor, done, target or call.target, {**details, "status": status}, call.address, conn=conn
+        )
+
+    def recorded(self, call: _Call, done: str, details: dict[str, Any], target: str | None = None) -> None:
         """In the worker thread, once the change's transaction has committed with its entry: the call is recorded, and
         its end writes no other entry. Set there, not once the event loop hears of it, so that a call cancelled
         meanwhile (the server stopping) is not recorded again when its change ended first."""
@@ -970,47 +962,60 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         if target is not None:
             call.target = target
 
-    async def found(call: _Call) -> Identity | None:
+    async def found(self, call: _Call) -> Identity | None:
         """The identity the call names, as PostgreSQL has it now: read past the instance's memory, and touching none of
-        it (N3). None for an id the server never made, and for one that is not there."""
+        it. None for an id the server never made, and for one that is not there."""
         if call.target is None:
             return None
-        return await _in_pool(server.identities.current, call.target)
+        return await _in_pool(self.server.identities.current, call.target)
 
-    async def ended(identity_id: str, *, removed: bool = False) -> None:
-        """The identity's space on this instance closed (Ruling 22: disabling, removing, revoking a token and rotating a
-        key close it), and its dashboard sessions and codes and its AWS sessions ended, before the call answers,
-        whatever its change counted: the broadcast that does it on every instance comes later, only for a row that
-        changed, and may be lost (the beat's check finds it then, at its next round). When Valkey fails, the server's
-        clean-up tries again at each beat. ``removed``: every key Valkey keeps for it goes too, once (R-21). The call
-        waits for its space here to close (``spaces.CLOSE_SECONDS`` at most, what its recorder holds written first):
-        kept so after Task 15's re-review asked whether the wait is worth it, since the instance that acts answers only
-        once nothing of the identity runs on it; the other instances close theirs when the broadcast reaches them."""
-        await server.spaces.drop(identity_id)  # made again, or never, at its next use
-        try:
-            await _in_pool(server._ended, identity_id)
-        except Exception as exc:  # its words can name Valkey's address: only its type goes
+    async def ended(self, identity_id: str, *, removed: bool = False) -> None:
+        """The identity's space on this instance closed (disabling, removing, revoking a token and rotating a key close
+        it), and its dashboard sessions and codes and its AWS sessions ended, before the call answers, whatever its
+        change counted: the broadcast that does it on every instance comes later, only for a row that changed, and may
+        be lost (the beat's check finds it then, at its next round). When Valkey fails, the server's clean-up tries
+        again at each beat. ``removed``: every key Valkey keeps for it goes too, once. The call waits for its space here
+        to close (``spaces.CLOSE_SECONDS`` at most, what its recorder holds written first): worth the wait, since the
+        instance that acts answers only once nothing of the identity runs on it; the other instances close theirs when
+        the broadcast reaches them."""
+        if (failed := await self.server.end_identity(identity_id, _in_pool, removed=removed)) is not None:
             log.warning(
-                "what %s kept in Valkey could not all be ended at once (%s): the beat tries again",
-                identity_id,
-                type(exc).__name__,
+                "what %s kept in Valkey could not all be ended at once (%s): the beat tries again", identity_id, failed
             )
-            server._clean(identity_id, removed=removed)
-            return
-        if removed:
-            server._clean(identity_id, removed=True)
 
-    # --- people and API keys ------------------------------------------------------------------------------------------
+    async def space_of(
+        self, identity: Identity, unavailable_since: Callable[[], Awaitable[Response]] | None = None
+    ) -> Runtime | Response:
+        """The API key's runtime on this instance, built at its first use. For a key removed or disabled since it was
+        read, what ``unavailable_since`` answers (404 when none is given), awaited once no space is being built."""
+        try:
+            return await self.server.spaces.runtime(identity)
+        except IdentityUnavailable:
+            pass  # removed or disabled meanwhile
+        except SpaceUnavailable:  # this instance does not hear Valkey now, or the space closed while it was built
+            return _error("this instance cannot open the key's space now: try again", 503)
+        except FloorUnavailable as exc:  # the company's policy cannot be read here: no space is built below it
+            return _error(unavailable(exc), 503)
+        return await unavailable_since() if unavailable_since is not None else _missing()
 
-    async def list_identities(request: Request, call: _Call) -> Response:
+
+class _IdentityCalls:
+    """The calls on people and API keys: listed, added, read, changed and removed; an API key's tokens listed, added
+    and revoked, a person's code issued, a key rotated; and the values of an API key's vault forgotten."""
+
+    def __init__(self, gate: _Gate) -> None:
+        self.gate = gate
+        self.server = gate.server
+
+    async def list_identities(self, request: Request, call: _Call) -> Response:
         kind = request.query_params.get("kind") or None
         if kind not in (None, "person", "key"):
             return _error("kind is person or key", 400)
 
         def listed() -> tuple[list[Identity], dict[str, tuple[int, int]], frozenset[str]]:
-            # A person's computers, and whether they are named by their id alone (R2: SCIM sets their name and e-mail).
-            by_id = server.edition.named_by_id() if kind != "key" else frozenset()  # SCIM makes no API key
-            return server.identities.all(kind), server.identities.token_counts(), by_id
+            # A person's computers, and whether they are named by their id alone (SCIM sets their name and e-mail).
+            by_id = self.server.edition.named_by_id() if kind != "key" else frozenset()  # SCIM makes no API key
+            return self.server.identities.all(kind), self.server.identities.token_counts(), by_id
 
         identities, counts, by_id = await _in_pool(listed)
         # Every token's row is counted; those whose tag does not hold (made or changed without the server's key, and
@@ -1024,14 +1029,14 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         call.details = {"count": len(found_)}
         return JSONResponse({"identities": found_})
 
-    async def add_identity(request: Request, call: _Call) -> Response:
+    async def add_identity(self, request: Request, call: _Call) -> Response:
         given = await _object(request)
         if given is None or not set(given) <= {"kind", "name", "email"}:
             return _error("a JSON object: kind (person or key), name, and a person's email if any", 400)
         kind, name, email = given.get("kind"), given.get("name"), given.get("email")
         if kind not in ("person", "key"):
             return _error("kind is person or key", 400)
-        if not isinstance(name, str) or not clean(name, NAME_LENGTH):  # N4: the store's own cleaning
+        if not isinstance(name, str) or not clean(name, NAME_LENGTH):  # the store's own cleaning
             return _error("name is a text, with something left once its invisible characters are taken out", 400)
         if email is not None and (not isinstance(email, str) or kind == "key"):
             return _error("email is a text, and a person's only", 400)
@@ -1039,17 +1044,17 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         done = f"{kind}.added"
 
         def added() -> tuple[Identity, str] | EmailTaken:
-            with server.identities.changing() as changes:
-                holding(call, changes.conn)  # the token's row first, before any other
+            with self.server.identities.changing() as changes:
+                self.gate.holding(call, changes.conn)  # the token's row first, before any other
                 if kind == "person":
                     try:
-                        made, secret = server.identities.add_person(name, email or None, within=changes)
+                        made, secret = self.server.identities.add_person(name, email or None, within=changes)
                     except EmailTaken as taken:  # nothing made: the refusal is recorded as the call ends
                         return taken
                 else:
-                    made, secret = server.identities.add_key(name, within=changes)
-                entry(call, changes, done, {}, target=made.id, status=201)
-            recorded(call, done, {}, made.id)
+                    made, secret = self.server.identities.add_key(name, within=changes)
+                self.gate.entry(call, changes, done, {}, target=made.id, status=201)
+            self.gate.recorded(call, done, {}, made.id)
             return made, secret
 
         result = await _in_pool(added)
@@ -1058,22 +1063,24 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         made, secret = result
         if kind == "person":
             return JSONResponse({"identity": asdict(made), "code": secret}, status_code=201)
-        return JSONResponse({"identity": asdict(made), "key": secret, **routes_of(url, secret)}, status_code=201)
+        return JSONResponse(
+            {"identity": asdict(made), "key": secret, **routes_of(self.gate.url, secret)}, status_code=201
+        )
 
-    async def get_identity(request: Request, call: _Call) -> Response:
-        if (identity := await found(call)) is None:
+    async def get_identity(self, request: Request, call: _Call) -> Response:
+        if (identity := await self.gate.found(call)) is None:
             return _missing()
-        tokens = await _in_pool(server.identities.tokens, identity.id)
-        return JSONResponse({"identity": await _with_values(identity), "tokens": [_token(t) for t in tokens]})
+        tokens = await _in_pool(self.server.identities.tokens, identity.id)
+        return JSONResponse({"identity": await self._with_values(identity), "tokens": [_token(t) for t in tokens]})
 
-    async def _with_values(identity: Identity) -> dict[str, Any]:
+    async def _with_values(self, identity: Identity) -> dict[str, Any]:
         """The identity as the administration answers for one identity: what the store says of it, and how many values
         its vault holds now (``vault_values``: more than its ``vault_limit`` when the limit was lowered under them). A
         listing leaves the count out: one count of every vault is a walk of them all."""
-        return asdict(identity) | {"vault_values": await _in_pool(vault_values, server.db, identity.id)}
+        return asdict(identity) | {"vault_values": await _in_pool(vault_values, self.server.db, identity.id)}
 
-    async def change_identity(request: Request, call: _Call) -> Response:
-        if (identity := await found(call)) is None:
+    async def change_identity(self, request: Request, call: _Call) -> Response:
+        if (identity := await self.gate.found(call)) is None:
             return _missing()
         given = await _object(request)
         if given is None or not set(given) <= {"name", "email", "disabled", "vault_limit", "check_every_unmask"}:
@@ -1103,28 +1110,30 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         def change() -> bool | EmailTaken | None:
             """In one transaction with its entry: whether the change disabled (True) or enabled (False) the identity.
             The fields it names are the ones this change changed, as the store says them, never another administrator's
-            at the same moment; a change that changes nothing is recorded as such (R-24 (3)), once it answers. A person
-            disabled is disabled before their email changes, and enabled after: the email is checked against the other
-            enabled people as it will be (EmailTaken: nothing changed, the refusal recorded as the call ends). An API
-            key's vault limit changed is recorded with the limit (a number, or null for the server's), and its
+            at the same moment; a change that changes nothing is recorded as such, once it answers. A person disabled is
+            disabled before their email changes, and enabled after: the email is checked against the other enabled
+            people as it will be (EmailTaken: nothing changed, the refusal recorded as the call ends). An API key's
+            vault limit changed is recorded with the limit (a number, or null for the server's), and its
             check_every_unmask changed with the setting (true or false)."""
             try:
-                with server.identities.changing() as changes:
-                    holding(call, changes.conn)  # the token's row first, before any other
+                with self.server.identities.changing() as changes:
+                    self.gate.holding(call, changes.conn)  # the token's row first, before any other
                     switched = None
-                    if disabled is True and server.identities.disable(identity.id, within=changes):
+                    if disabled is True and self.server.identities.disable(identity.id, within=changes):
                         switched = True
                     fields: list[str] = []
                     if name is not None or email is not None:
-                        _, fields = server.identities.update(identity.id, name=name, email=email, within=changes)
-                    if disabled is False and server.identities.enable(identity.id, within=changes):
+                        _, fields = self.server.identities.update(identity.id, name=name, email=email, within=changes)
+                    if disabled is False and self.server.identities.enable(identity.id, within=changes):
                         switched = False
                     if switched is not None:
                         fields.append("disabled")
-                    limited = limiting and server.identities.limit_vault(identity.id, limit, within=changes)
+                    limited = limiting and self.server.identities.limit_vault(identity.id, limit, within=changes)
                     if limited:
                         fields.append("vault_limit")
-                    checked = checking and server.identities.check_unmasks(identity.id, every is True, within=changes)
+                    checked = checking and self.server.identities.check_unmasks(
+                        identity.id, every is True, within=changes
+                    )
                     if checked:
                         fields.append("check_every_unmask")
                     details: dict[str, Any] = (
@@ -1138,11 +1147,11 @@ def admin_routes(server: Server) -> list[BaseRoute]:
                     elif fields:
                         done = f"{identity.kind}.updated"
                     if done is not None:
-                        entry(call, changes, done, details)
+                        self.gate.entry(call, changes, done, details)
             except EmailTaken as taken:
                 return taken
             if done is not None:
-                recorded(call, done, details)
+                self.gate.recorded(call, done, details)
             else:
                 call.details = details
             return switched
@@ -1151,40 +1160,44 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         if isinstance(switched, EmailTaken):
             return _error(str(switched), 409)
         if switched:
-            await ended(identity.id)  # their dashboards' sessions end with it, on this instance before the answer
-        now = await _in_pool(server.identities.current, identity.id)
+            await self.gate.ended(
+                identity.id
+            )  # their dashboards' sessions end with it, on this instance before the answer
+        now = await _in_pool(self.server.identities.current, identity.id)
         if now is None:
             return _missing()
         # A vault limit set says how many values the vault holds now, which may be more than the limit it was given.
-        return JSONResponse({"identity": await _with_values(now) if limiting else asdict(now)})
+        return JSONResponse({"identity": await self._with_values(now) if limiting else asdict(now)})
 
-    async def remove_identity(request: Request, call: _Call) -> Response:
-        if (identity := await found(call)) is None:
+    async def remove_identity(self, request: Request, call: _Call) -> Response:
+        if (identity := await self.gate.found(call)) is None:
             return _missing()
         done = f"{identity.kind}.removed"
 
         def removed() -> bool:
-            with server.identities.changing() as changes:
-                holding(call, changes.conn)  # the token's row first, before the cascade's
-                if not server.identities.remove(identity.id, within=changes):  # its space too: the database cascades
+            with self.server.identities.changing() as changes:
+                self.gate.holding(call, changes.conn)  # the token's row first, before the cascade's
+                if not self.server.identities.remove(
+                    identity.id, within=changes
+                ):  # its space too: the database cascades
                     return False
-                entry(call, changes, done, {})
-            recorded(call, done, {})
+                self.gate.entry(call, changes, done, {})
+            self.gate.recorded(call, done, {})
             return True
 
         if not await _in_pool(removed):
-            return _missing()  # removed meanwhile, elsewhere: nothing was done here (N6)
-        await ended(identity.id, removed=True)
+            return _missing()  # removed meanwhile, elsewhere: nothing was done here
+        await self.gate.ended(identity.id, removed=True)
         return JSONResponse({"ok": True})
 
-    async def list_tokens(request: Request, call: _Call) -> Response:
-        if (identity := await found(call)) is None:
+    async def list_tokens(self, request: Request, call: _Call) -> Response:
+        if (identity := await self.gate.found(call)) is None:
             return _missing()
-        tokens = await _in_pool(server.identities.tokens, identity.id)
+        tokens = await _in_pool(self.server.identities.tokens, identity.id)
         return JSONResponse({"tokens": [_token(t) for t in tokens]})
 
-    async def add_token(request: Request, call: _Call) -> Response:
-        if (identity := await found(call)) is None:
+    async def add_token(self, request: Request, call: _Call) -> Response:
+        if (identity := await self.gate.found(call)) is None:
             return _missing()
         if identity.kind != "key":
             return _error("a person's tokens come from their computers", 409)
@@ -1194,12 +1207,12 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         name, permissions = asked
 
         def added() -> tuple[TokenInfo, str]:
-            with server.identities.changing() as changes:
-                holding(call, changes.conn)  # the token's row first, before the key's
-                info, secret = server.identities.add_token(identity.id, name, permissions, within=changes)
+            with self.server.identities.changing() as changes:
+                self.gate.holding(call, changes.conn)  # the token's row first, before the key's
+                info, secret = self.server.identities.add_token(identity.id, name, permissions, within=changes)
                 details = {"token": info.id, "permissions": sorted(info.permissions)}  # never its secret or its name
-                entry(call, changes, "token.added", details, status=201)
-            recorded(call, "token.added", details)
+                self.gate.entry(call, changes, "token.added", details, status=201)
+            self.gate.recorded(call, "token.added", details)
             return info, secret
 
         try:
@@ -1207,60 +1220,62 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         except NoSuchIdentity:
             return _missing()  # removed meanwhile
         token = {"id": info.id, "name": info.label, "permissions": sorted(info.permissions), "created": info.created}
-        return JSONResponse({"token": token, "key": secret, **_addresses(info, url, secret)}, status_code=201)
+        return JSONResponse({"token": token, "key": secret, **_addresses(info, self.gate.url, secret)}, status_code=201)
 
-    async def revoke_tokens(request: Request, call: _Call) -> Response:
-        if (identity := await found(call)) is None:
+    async def revoke_tokens(self, request: Request, call: _Call) -> Response:
+        if (identity := await self.gate.found(call)) is None:
             return _missing()
         token = request.query_params.get("token")
-        if token is not None and not TOKEN_ID.fullmatch(token):  # N2: never a secret in the log; never "every token"
+        if token is not None and not TOKEN_ID.fullmatch(token):  # never a secret in the log; never "every token"
             return _error("token is a token's id (t_ and ten letters or digits), as GET …/tokens lists them", 400)
 
         def revoked() -> int:
-            with server.identities.changing() as changes:
-                holding(call, changes.conn)  # first, whatever the count: a token that ended ends no session either
+            with self.server.identities.changing() as changes:
+                self.gate.holding(
+                    call, changes.conn
+                )  # first, whatever the count: a token that ended ends no session either
                 if token:  # one, named: the entry says what it could do, as token.added does (never its name)
-                    could = server.identities.revoke_one(identity.id, token, within=changes)
+                    could = self.server.identities.revoke_one(identity.id, token, within=changes)
                     count = int(could is not None)
                     details = {"count": count, "token": token} | ({"permissions": could} if could is not None else {})
                 else:
-                    count = server.identities.revoke(identity.id, token, within=changes)
+                    count = self.server.identities.revoke(identity.id, token, within=changes)
                     details = {"count": count}
                 if count:
-                    entry(call, changes, "token.revoked", details)
+                    self.gate.entry(call, changes, "token.revoked", details)
             if count:
-                recorded(call, "token.revoked", details)
+                self.gate.recorded(call, "token.revoked", details)
             else:
                 call.details = details
             return count
 
         count = await _in_pool(revoked)
-        await ended(identity.id)  # whatever the count (H8)
+        await self.gate.ended(identity.id)  # whatever the count
         return JSONResponse({"revoked": count})
 
-    async def new_code(request: Request, call: _Call) -> Response:
-        if (identity := await found(call)) is None:
+    async def new_code(self, request: Request, call: _Call) -> Response:
+        if (identity := await self.gate.found(call)) is None:
             return _missing()
         if identity.kind != "person":
             return _error("an API key has no code: rotate it", 409)
 
         def issued() -> str | None:
-            with server.identities.changing() as changes:
-                holding(call, changes.conn)  # the token's row first, before any other
-                code = server.identities.code(identity.id, within=changes)
+            with self.server.identities.changing() as changes:
+                self.gate.holding(call, changes.conn)  # the token's row first, before any other
+                code = self.server.identities.code(identity.id, within=changes)
                 if code is not None:
-                    entry(call, changes, "code.issued", {})
+                    self.gate.entry(call, changes, "code.issued", {})
             if code is not None:
-                recorded(call, "code.issued", {})
+                self.gate.recorded(call, "code.issued", {})
             return code
 
         code = await _in_pool(issued)
         if code is None:
-            return _missing()  # removed meanwhile: no code was made (N6)
+            return _missing()  # removed meanwhile: no code was made
         return JSONResponse({"code": code})
 
-    async def rotate(request: Request, call: _Call) -> Response:
-        if (identity := await found(call)) is None:
+    async def rotate(self, request: Request, call: _Call) -> Response:
+        if (identity := await self.gate.found(call)) is None:
             return _missing()
         if identity.kind != "key":
             return _error("a person's tokens are revoked, not rotated", 409)
@@ -1271,12 +1286,14 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             return _error(str(exc), 400)
 
         def rotated() -> tuple[str, TokenInfo]:
-            with server.identities.changing() as changes:
-                holding(call, changes.conn)  # the token's row first, before the key's
-                info, secret, replaced = server.identities.rotate_token(identity.id, token_id=named, within=changes)
+            with self.server.identities.changing() as changes:
+                self.gate.holding(call, changes.conn)  # the token's row first, before the key's
+                info, secret, replaced = self.server.identities.rotate_token(
+                    identity.id, token_id=named, within=changes
+                )
                 details = {"token": info.id, "replaced": replaced}  # the one that stands, and the one retired if any
-                entry(call, changes, "key.rotated", details)
-            recorded(call, "key.rotated", details)
+                self.gate.entry(call, changes, "key.rotated", details)
+            self.gate.recorded(call, "key.rotated", details)
             return secret, info
 
         try:
@@ -1287,23 +1304,23 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             return _error(str(several), 409)
         except NoSuchToken as gone:  # nothing done; its words say what to do when the row does not hold
             return _error(str(gone), 404)
-        await ended(identity.id)  # whatever the broadcast does (H8)
+        await self.gate.ended(identity.id)  # whatever the broadcast does
         answer = {"key": secret, "token": info.id, "name": info.label, "permissions": sorted(info.permissions)}
-        return JSONResponse(answer | _addresses(info, url, secret))
+        return JSONResponse(answer | _addresses(info, self.gate.url, secret))
 
-    # --- values of an API key's vault forgotten (Task 11b) ------------------------------------------------------------
+    # --- values of an API key's vault forgotten -----------------------------------------------------------------------
 
-    async def forget_values(request: Request, call: _Call) -> Response:
+    async def forget_values(self, request: Request, call: _Call) -> Response:
         """``{"values": [...]}`` → ``{"forgotten", "unknown"}``: each value, found exactly as it is given, taken out of
         the API key's vault with everything that names it, the local reviewer's answers that found it and the rows of
-        the key's history that name its entry (``PgVaultStore.forget_values``, ``PgHistoryStore.forget_entities``:
-        Ruling 11b-R1), whether the key is enabled or not: a request that values leave is served whatever the key's
-        state. In one transaction: the call's token's row first, then the vault's rows and the history's, then the
-        entry (``key.forgotten``: how many values asked, forgotten and not held; never a value), so that a forget and
-        its entry are kept together or not at all; then out of the key's conversations in Valkey
-        (``shown_forgotten``), and every instance's space of the key is told, this one's too, and drops the values from
-        its memory, its conversations and its masked texts as it hears of it."""
-        if (identity := await found(call)) is None:
+        the key's history that name its entry (``PgVaultStore.forget_values``, ``PgHistoryStore.forget_entities``),
+        whether the key is enabled or not: a request that values leave is served whatever the key's state. In one
+        transaction: the call's token's row first, then the vault's rows and the history's, then the entry
+        (``key.forgotten``: how many values asked, forgotten and not held; never a value), so that a forget and its
+        entry are kept together or not at all; then out of the key's conversations in Valkey (``shown_forgotten``), and
+        every instance's space of the key is told, this one's too, and drops the values from its memory, its
+        conversations and its masked texts as it hears of it."""
+        if (identity := await self.gate.found(call)) is None:
             return _missing()
         if identity.kind != "key":
             return _error("a person forgets the values of their vault in their dashboard (Vault)", 409)
@@ -1313,25 +1330,24 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         (values,) = asked
 
         def forgotten() -> dict[str, Any]:
-            key = root_key(server.db, server.master, identity.id, clock=server.clock)
-            told = vault_changes(server, identity.id, f"{server.instance}:administration")
-            store = PgVaultStore(server.db, identity.id, key, changed=told)
-            history = PgHistoryStore(server.db, identity.id, key)
+            key = root_key(self.server.db, self.server.master, identity.id, clock=self.server.clock)
+            told = vault_changes(self.server, identity.id, f"{self.server.instance}:administration")
+            store = PgVaultStore(self.server.db, identity.id, key, changed=told)
+            history = PgHistoryStore(self.server.db, identity.id, key)
             history.index_entities()  # outside the forget's transaction, its token's row not held yet: once
             details: dict[str, Any] = {}
 
             def first(conn: Any) -> None:
-                holding(call, conn)  # the token's row first, before any row of the vault
+                self.gate.holding(call, conn)  # the token's row first, before any row of the vault
 
             def last(conn: Any, done: int, unknown: int) -> None:
                 details.update({"values": len(values), "forgotten": done, "unknown": unknown})
-                holding(call, conn)  # its row this transaction's since ``first``: its day judged now
-                entry = (call.actor, "key.forgotten", call.target, {**details, "status": 200}, call.address)
-                server.audit.record(*entry, conn=conn)
+                self.gate.holding(call, conn)  # its row this transaction's since ``first``: its day judged now
+                self.gate.write_entry(call, conn, "key.forgotten", details)
 
             done = store.forget_values(values, first=first, gone=history.forget_entities, last=last)
-            recorded(call, "key.forgotten", details)
-            shown_forgotten(server, identity.id, done.ids)
+            self.gate.recorded(call, "key.forgotten", details)
+            shown_forgotten(self.server, identity.id, done.ids)
             return details
 
         try:
@@ -1342,10 +1358,21 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             return _error("the key's vault could not be changed now, and nothing was forgotten: try again", 503)
         return JSONResponse({"forgotten": details["forgotten"], "unknown": details["unknown"]})
 
-    # --- an API key's settings ----------------------------------------------------------------------------------------
 
-    async def a_key(call: _Call) -> Identity | Response:
-        if (identity := await found(call)) is None:
+class _SettingsCalls:
+    """The calls on an API key's settings, which the administration approves as it sets them, and on the shared
+    settings."""
+
+    def __init__(self, gate: _Gate) -> None:
+        self.gate = gate
+        self.server = gate.server
+        # One save of an identity's settings at a time, by its id: the others wait for it on the event loop, holding no
+        # thread of the administration's (each would hold one on the identity's lock, and the next administrator's call
+        # would find none free).
+        self.saving = _Turns()
+
+    async def a_key(self, call: _Call) -> Identity | Response:
+        if (identity := await self.gate.found(call)) is None:
             return _missing()
         if identity.kind != "key":
             return _error("a person's settings are theirs: they change them in their dashboard", 409)
@@ -1353,30 +1380,15 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             return _error("this API key is disabled: enable it to read or change its settings", 409)
         return identity
 
-    async def space_of(
-        identity: Identity, unavailable_since: Callable[[], Awaitable[Response]] | None = None
-    ) -> Runtime | Response:
-        """The API key's runtime on this instance, built at its first use. For a key removed or disabled since it was
-        read, what ``unavailable_since`` answers (404 when none is given), awaited once no space is being built."""
-        try:
-            return await server.spaces.runtime(identity)
-        except IdentityUnavailable:
-            pass  # removed or disabled meanwhile
-        except SpaceUnavailable:  # this instance does not hear Valkey now, or the space closed while it was built
-            return _error("this instance cannot open the key's space now: try again", 503)
-        except FloorUnavailable as exc:  # the company's policy cannot be read here: no space is built below it
-            return _error(unavailable(exc), 503)
-        return await unavailable_since() if unavailable_since is not None else _missing()
-
-    async def get_settings(request: Request, call: _Call) -> Response:
-        if isinstance(identity := await a_key(call), Response):
+    async def get_settings(self, request: Request, call: _Call) -> Response:
+        if isinstance(identity := await self.a_key(call), Response):
             return identity
-        if isinstance(runtime := await space_of(identity), Response):
+        if isinstance(runtime := await self.gate.space_of(identity), Response):
             return runtime
         return await _in_pool(_settings_answer, runtime.config)
 
-    async def put_settings(request: Request, call: _Call) -> Response:
-        if isinstance(identity := await a_key(call), Response):
+    async def put_settings(self, request: Request, call: _Call) -> Response:
+        if isinstance(identity := await self.a_key(call), Response):
             return identity
         given = await _object(request)
         if given is None:
@@ -1388,26 +1400,25 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             return _error("these are not settings", 400, details=config)
         if no_setting := _no_setting(given):
             return _error(no_setting, 400)
-        if named := reviewer_key_named(config):  # the coordinator's ruling on the review
+        if named := reviewer_key_named(config):  # where the reviewer's key is read from is never a setting's
             details = [f"{name}: {REVIEWER_KEY}" for name in named]
             return _error("these settings name a file or a variable of the server's", 400, details=details)
 
         def refused_destinations() -> list[tuple[int, str]]:
-            # Task 11's check, the dashboard's: names resolved in the egress threads for a bounded time (H4).
-            shared = server.shared.get()
-            return own_destinations_refused(shared, config, resolve=egress.bounded(identity.id), server=url)
+            # The dashboard's check: names resolved in the egress threads for a bounded time.
+            shared = self.server.shared.get()
+            return own_destinations_refused(shared, config, resolve=egress.bounded(identity.id), server=self.gate.url)
 
         if refusals := await _in_pool(refused_destinations):
             details = [f"upstreams.{i}: {problem}" for i, problem in refusals]
             return _error("these destinations cannot be an API key's own", 400, details=details)
 
         def changed(conn: Any, keys: list[str]) -> None:
-            """The change's entry, last in the transaction that keeps its approval (H2)."""
-            details: dict[str, Any] = {"keys": keys, "status": 200}
-            server.audit.record(call.actor, "settings.changed", call.target, details, call.address, conn=conn)
+            """The change's entry, last in the transaction that keeps its approval."""
+            self.gate.write_entry(call, conn, "settings.changed", {"keys": keys})
 
-        async with saving.turn(identity.id):  # the space read in its turn: the save before may have closed it
-            if isinstance(runtime := await space_of(identity), Response):
+        async with self.saving.turn(identity.id):  # the space read in its turn: the save before may have closed it
+            if isinstance(runtime := await self.gate.space_of(identity), Response):
                 return runtime
             # What the write names, over the settings in use (which GET answered): a key it leaves out keeps its value.
             try:
@@ -1415,7 +1426,9 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             except ValidationError as exc:
                 return _error("these are not settings", 400, details=wrong_fields(exc))
             try:
-                serving = functools.partial(still, call)  # its token's row, held from the check to the approval
+                serving = functools.partial(
+                    self.gate.still, call
+                )  # its token's row, held from the check to the approval
                 before, after, written = await _in_pool(_key_settings, runtime, whole, etag, changed, serving)
             except _Stale:
                 return _error(STALE, 409)
@@ -1429,13 +1442,13 @@ def admin_routes(server: Server) -> list[BaseRoute]:
                 call.details = {"floor": refused.reasons}  # settings named, never a value
                 return _error(str(refused), 409, floor=refused.reasons)
             except (OSError, _Unapproved) as failure:
-                # Not kept, stale ones too (H7): E0a's apply puts settings in force before it saves them, so the space
-                # here, which runs them already, is closed before the answer, and made again from PostgreSQL at its
-                # next use. Applied, with their own part kept, and not approved: the entry says so, and what changed.
+                # Not kept, stale ones too: the apply puts settings in force before it saves them, so the space here,
+                # which runs them already, is closed before the answer, and made again from PostgreSQL at its next use.
+                # Applied, with their own part kept, and not approved: the entry says so, and what changed.
                 exc = failure
                 if isinstance(failure, _Unapproved):
                     exc, call.details = failure.refused, {"keys": failure.keys, "approved": False}
-                await server.spaces.drop(identity.id)
+                await self.server.spaces.drop(identity.id)
                 if isinstance(exc, SettingsStale):  # another instance wrote them since this one read them
                     return _error(STALE, 409)
                 if isinstance(exc, SettingsTooLarge):
@@ -1450,40 +1463,45 @@ def admin_routes(server: Server) -> list[BaseRoute]:
 
     # --- the shared settings ------------------------------------------------------------------------------------------
 
-    async def get_shared(request: Request, call: _Call) -> Response:
+    async def get_shared(self, request: Request, call: _Call) -> Response:
+
         def answered() -> Response:
             try:
-                config = server.shared.stored()  # as PostgreSQL has them: never a copy left behind by a lost message
+                config = (
+                    self.server.shared.stored()
+                )  # as PostgreSQL has them: never a copy left behind by a lost message
             except UnreadableShared:
                 return _error(UNREADABLE_SHARED, 500)
-            return _shared_answer(config, server.shared.rules, server.edition.name)
+            return _shared_answer(config, self.server.shared.rules, self.server.edition.name)
 
         return await _in_pool(answered)
 
-    def write_shared(given_body: dict[str, Any], etag: str | None, call: _Call, forget: bool = False) -> Config | None:
-        """In a worker thread: ``config`` kept as the shared settings with its entry, in one transaction (H2), the etag
-        compared inside it under the lock every change takes (``SharedSettings.set``, H1), then announced. False when
-        the etag given is not theirs; nothing is written when they are ``config`` already. Written blind, it compares
-        what it read as PostgreSQL has them, and reads them again when another change landed meanwhile: what its entry
-        says it changed is exactly that. Written blind over a row that does not open, it replaces it, nothing of it
-        read, and its entry says so (``unreadable``); with an etag such a row raises UnreadableShared. Raises
-        SharedTooLarge, nothing written, and AdminTokenEnded when the call's token is gone or past its day as the
-        transaction finds it (``holding``, first there). What is written is the settings ``given_body`` names over the
-        row's (``_merged``: a setting it leaves out keeps its value; over a row that does not open, its default), the
-        rules the edition gives as the row holds them (``given``, their keys: no write of the shared settings changes
-        them), and the rules for everyone an earlier version kept in the row (``with_kept_rules``), unless ``forget``,
-        which deletes those alone. Answers the row written, or None when the etag given is not theirs; raises
-        ValidationError when they are no settings together."""
+    def write_shared(
+        self, given_body: dict[str, Any], etag: str | None, call: _Call, forget: bool = False
+    ) -> Config | None:
+        """In a worker thread: ``config`` kept as the shared settings with its entry, in one transaction, the etag
+        compared inside it under the lock every change takes (``SharedSettings.set``), then announced. False when the
+        etag given is not theirs; nothing is written when they are ``config`` already. Written blind, it compares what
+        it read as PostgreSQL has them, and reads them again when another change landed meanwhile: what its entry says
+        it changed is exactly that. Written blind over a row that does not open, it replaces it, nothing of it read, and
+        its entry says so (``unreadable``); with an etag such a row raises UnreadableShared. Raises SharedTooLarge,
+        nothing written, and AdminTokenEnded when the call's token is gone or past its day as the transaction finds it
+        (``holding``, first there). What is written is the settings ``given_body`` names over the row's (``_merged``: a
+        setting it leaves out keeps its value; over a row that does not open, its default), the rules the edition gives
+        as the row holds them (``given``, their keys: no write of the shared settings changes them), and the rules for
+        everyone an earlier version kept in the row (``with_kept_rules``), unless ``forget``, which deletes those alone.
+        Answers the row written, or None when the etag given is not theirs; raises ValidationError when they are no
+        settings together."""
         for _ in range(_TRIES):
             try:
-                before: Config | None = server.shared.stored()
+                before: Config | None = self.server.shared.stored()
             except UnreadableShared:
                 if etag is not None:
                     raise
                 before = None
             read: str | None = None
             details: dict[str, Any] = {"unreadable": True}
-            given = frozenset(server.shared.rules(before)) if before is not None else frozenset()
+            given = frozenset(self.server.shared.rules(before)) if before is not None else frozenset()
             written = with_kept_rules(
                 _merged(before, given_body, (*SETTING_KEYS, *given)), None if forget else before, given=given
             )
@@ -1495,23 +1513,22 @@ def admin_routes(server: Server) -> list[BaseRoute]:
                     return before
                 details = {"keys": keys}
             try:
-                with server.db.transaction() as conn:
-                    holding(call, conn)  # first: a token gone or past its day changes nothing
-                    counter = server.shared.set(
+                with self.server.db.transaction() as conn:
+                    self.gate.holding(call, conn)  # first: a token gone or past its day changes nothing
+                    counter = self.server.shared.set(
                         written, actor=call.actor, etag=read, conn=conn, unreadable=before is None
                     )
-                    entry = (call.actor, "shared.changed", None, {**details, "status": 200}, call.address)
-                    server.audit.record(*entry, conn=conn)
+                    self.gate.write_entry(call, conn, "shared.changed", details)
             except StaleSettings:
                 if etag is not None:
                     return None
                 continue
             call.done, call.details, call.recorded = "shared.changed", details, True
-            server.shared.announce(counter)
+            self.server.shared.announce(counter)
             return written
         return None
 
-    async def put_shared(request: Request, call: _Call) -> Response:
+    async def put_shared(self, request: Request, call: _Call) -> Response:
         given = await _object(request)
         if given is None:
             return _error(NOT_SETTINGS, 400)
@@ -1522,7 +1539,7 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         if forget is not True and forget is not False:
             return _error(FORGET_KEPT, 400)
         if rules := sorted(key for key in given if key in RULE_KEYS):  # never shared: named, never shown
-            return _error(rules_for_everyone(server.edition.name), 400, details=rules)
+            return _error(rules_for_everyone(self.server.edition.name), 400, details=rules)
         if isinstance(config := await _in_pool(_settings_of, given), list):
             return _error("these are not settings", 400, details=config)
         if no_setting := _no_setting(given):
@@ -1530,7 +1547,7 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         if refusals := shared_refusals(config):
             return _error("the shared settings cannot hold these", 400, details=refusals)
         try:
-            written = await _in_pool(write_shared, given, etag, call, forget)
+            written = await _in_pool(self.write_shared, given, etag, call, forget)
         except UnreadableShared:  # an etag can be no etag of theirs: read, they cannot be
             return _error(UNREADABLE_SHARED, 409)
         except ValidationError as exc:  # what it names, over the settings kept, are no settings together
@@ -1541,88 +1558,17 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             return _error(STALE, 409)
         if not call.recorded:
             call.details = {"keys": []}  # they were these already
-        return await _in_pool(_shared_answer, written, server.shared.rules, server.edition.name)
+        return await _in_pool(_shared_answer, written, self.server.shared.rules, self.server.edition.name)
 
-    # --- the administration tokens ------------------------------------------------------------------------------------
 
-    async def list_admin_tokens(request: Request, call: _Call) -> Response:
-        def answered() -> tuple[Response, int, int]:
-            return _tokens_answer(server.admin.listed(), call.token)
+class _StateCalls:
+    """The calls on the administration log, read and verified, and on the server's state."""
 
-        answer, count, tampered = await _in_pool(answered)
-        call.details = {"count": count, "tampered": tampered}
-        return answer
+    def __init__(self, gate: _Gate) -> None:
+        self.gate = gate
+        self.server = gate.server
 
-    async def issue_admin_token(request: Request, call: _Call) -> Response:
-        raw = await _within(request, ENROL_BYTES)  # a label and a choice: past this, refused unparsed
-        if raw is None:
-            return _error(f"a new administration token is asked for in {ENROL_BYTES} bytes at most", 413)
-        if isinstance(asked := await _in_pool(_token_asked, raw), str):
-            return _error(asked, 400)
-        label, days, never = asked
-
-        def issued() -> tuple[str, str, float | None] | float:
-            """In one transaction: the caller's token read first and held until it commits (``holding``), the new one
-            made, ending no later than the caller, and the entry that records it, last (H2). The caller's end when
-            what is asked would end after it: nothing made."""
-            with server.db.transaction() as conn:
-                mine = holding(call, conn)
-                try:
-                    made = server.admin.issued(
-                        label, days=days, never=never, by=mine.id, not_after=mine.expires, conn=conn
-                    )
-                except OutlivesIssuer as outlives:
-                    return outlives.not_after
-                token_id, _, expires = made
-                details: dict[str, Any] = {"days": days} if days else {"never": True} if never else {}
-                if not days and not never and expires is not None and expires == mine.expires:
-                    details["cut"] = True  # the server's default, cut at the caller's end
-                entry = (call.actor, "admin-token.issued", token_id, {**details, "status": 201}, call.address)
-                server.audit.record(*entry, conn=conn)  # its id and how long it lasts: never its label
-            recorded(call, "admin-token.issued", details, token_id)
-            return made
-
-        made = await _in_pool(issued)
-        if not isinstance(made, tuple):  # the caller's end
-            return _error(f"{OUTLIVES_ISSUER}, and the one this call is made with ends on {_in_utc(made)}", 403)
-        token_id, secret, expires = made
-        return JSONResponse({"id": token_id, "token": secret, "expires": expires}, status_code=201)  # shown once
-
-    async def revoke_admin_token(request: Request, call: _Call) -> Response:
-        given = request.path_params.get("token")
-        named = given if isinstance(given, str) and ADMIN_TOKEN_ID.fullmatch(given) else None
-        if named is None:  # never recorded: a text that is no id of the server's may be a token pasted in its place
-            return _error("there is no such administration token", 404)
-
-        def revoked(target: str) -> bool:
-            """In one transaction: the row ``target`` names (its own id, or the listed id of a row written by hand with
-            an id of another shape), then the caller's row and that row locked in the order of their ids, so that two
-            tokens revoking each other wait rather than deadlock, the caller's checked (``holding``'s rule), the row
-            deleted, whether its tag holds or not, and the entry that records it by ``target``, last (H2). Whether it
-            was there."""
-            caller = call.token
-            if caller is None:
-                raise AdminTokenEnded("revoked")
-            with server.db.transaction() as conn:
-                row = server.admin.row_named(target, conn=conn)  # read, nothing locked yet
-                named = {caller} if row is None else {caller, row}
-                rows = {one: server.admin.held(one, conn=conn, update=True) for one in sorted(named)}
-                if (reason := server.admin.ended(rows[caller])) is not None:
-                    raise AdminTokenEnded(reason)
-                if row is None or rows[row] is None or not server.admin.revoke(row, conn=conn):
-                    return False
-                entry = (call.actor, "admin-token.revoked", target, {"status": 200}, call.address)
-                server.audit.record(*entry, conn=conn)
-            recorded(call, "admin-token.revoked", {}, target)
-            return True
-
-        if not await _in_pool(revoked, named):
-            return _error("there is no such administration token", 404)
-        return JSONResponse({"revoked": True})
-
-    # --- the log and the state ----------------------------------------------------------------------------------------
-
-    async def read_log(request: Request, call: _Call) -> Response:
+    async def read_log(self, request: Request, call: _Call) -> Response:
         query = request.query_params
         try:
             if any(len(query.getlist(field)) > 1 for field in ("since", "until", "limit", "action", "actor", "cursor")):
@@ -1640,7 +1586,7 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             request.scope[REFUSED] = True
             return _error("invalid administration log query or cursor", 400)
         try:
-            body, count = await _in_pool(server.audit.read_page, filters, cursor, limit)
+            body, count = await _in_pool(self.server.audit.read_page, filters, cursor, limit)
         except LogReadRefused as refused:
             request.scope[REFUSED] = True
             call.details = {"reason": refused.reason}
@@ -1653,22 +1599,22 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         call.details = {"count": count}
         return Response(body, media_type="application/json")
 
-    async def verify_log(request: Request, call: _Call) -> Response:
+    async def verify_log(self, request: Request, call: _Call) -> Response:
         try:
-            checked = await _in_pool(server.audit.verify)
-        except Exception as exc:  # a walk that fails is a failed check, never an unchecked one (Task 6)
+            checked = await _in_pool(self.server.audit.verify)
+        except Exception as exc:  # a walk that fails is a failed check, never an unchecked one
             log.warning("the administration log could not be walked (%s)", type(exc).__name__)
             call.details = {"ok": False, "checked": 0}
             return JSONResponse({"ok": False, "checked": 0, "broken_at": None, "head": None})
         call.details = {"ok": checked.ok, "checked": checked.checked}
-        # The newest entry walked: what a copy kept elsewhere (E4's export) is compared with, since nothing in the table
-        # shows entries taken off its end.
+        # The newest entry walked: what a copy kept elsewhere (an export of the log) is compared with, since nothing in
+        # the table shows entries taken off its end.
         head = None if checked.head is None else {"id": checked.head[0], "hash": checked.head[1]}
-        # E4 (R3-1): the SIEM's gap markers waiting on the server, each Latet's only when an entry of the log names it;
-        # null in the Community Edition. Left out above, when the walk fails: an answer without it is no Community one.
+        # The SIEM's gap markers waiting on the server, each Latet's only when an entry of the log names it; null in the
+        # Community Edition. Left out above, when the walk fails: an answer without it is no Community one.
         try:
-            gaps = await _in_pool(server.edition.gaps)
-        except Exception as exc:  # by its type: a check that could not run is said, never passed over (R3-1)
+            gaps = await _in_pool(self.server.edition.gaps)
+        except Exception as exc:  # by its type: a check that could not run is said, never passed over
             log.warning("the SIEM's gap markers could not be checked (%s)", type(exc).__name__)
             gaps = {"error": "the SIEM's gap markers could not be checked now: try again"}
         answer = {
@@ -1676,11 +1622,11 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         }  # fmt: skip
         return JSONResponse(answer)
 
-    def _kept_rules_line() -> list[dict[str, str]]:
+    def _kept_rules_line(self) -> list[dict[str, str]]:
         """In a worker thread: a line on the rules for everyone an earlier version kept in the shared settings, when it
         kept any: by their counts and names, never a value."""
         try:
-            kept = server.shared.kept()
+            kept = self.server.shared.kept()
         except UnreadableShared:  # said where the shared settings are read
             return []
         if not kept:
@@ -1692,12 +1638,12 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         )
         return [{"status": "warn", "title": "Rules for everyone", "detail": detail}]
 
-    def _edition_lines() -> list[dict[str, str]]:
+    def _edition_lines(self) -> list[dict[str, str]]:
         """In a worker thread: the lines of the instance's edition (``Edition.checks``), as `latet server status`
         prints them; none in the Community Edition."""
-        return [{"status": c.status, "title": c.title, "detail": c.detail} for c in server.edition.checks()]
+        return [{"status": c.status, "title": c.title, "detail": c.detail} for c in self.server.edition.checks()]
 
-    def _unknown_members() -> str | None:
+    def _unknown_members(self) -> str | None:
         """In a worker thread: how a request member no request profile names is read for every identity (`check`,
         `ask` or `refuse`), as the shared settings in force are raised to the company's floor (an identity's own
         settings may tighten it too); None when it cannot be said now (the shared settings unreadable, the company's
@@ -1706,40 +1652,106 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         from latet.protection import effective_unknown_members
 
         try:
-            return effective_unknown_members(raised_to(server.edition.floor(None), server.shared.get(copy=False)), None)
+            return effective_unknown_members(
+                raised_to(self.server.edition.floor(None), self.server.shared.get(copy=False)), None
+            )
         except (FloorUnavailable, UnreadableShared):  # said where they are read
             return None
         except Exception as exc:  # by its type: its words can name the database, or quote a setting
             log.warning("the status could not say how new request members are read (%s)", type(exc).__name__)
             return None
 
-    def _permanent_exceptions() -> list[dict[str, str]]:
+    def _permanent_exceptions(self) -> list[dict[str, str]]:
         from latet.server.space_settings import listed_exceptions
 
         try:
-            return listed_exceptions(server.db)
+            return listed_exceptions(self.server.db)
         except Exception:  # the database does not answer: none known (its line says database false)
             return []
 
-    def _waiting_cards() -> dict[str, int] | None:
+    def _waiting_cards(self) -> dict[str, int] | None:
         """In a worker thread: how many cards wait on the server, and of them how many for the administration and for
         the people who control an API key (a key's, as the edition routes it): counts alone
         (``space_parts.waiting_counts``); None when the database does not answer."""
         from latet.server.space_parts import waiting_counts
 
         def route(key_id: str) -> str:
-            key = server.identities.get(key_id)
-            return "administration" if key is None else server.edition.parts_go_to(key.ref())
+            key = self.server.identities.get(key_id)
+            return "administration" if key is None else self.server.edition.parts_go_to(key.ref())
 
         try:
-            return waiting_counts(server.db, route)
+            return waiting_counts(self.server.db, route)
         except Exception as exc:  # by its type: its words can name the database
             log.warning("the status could not count the cards that wait (%s)", type(exc).__name__)
             return None
 
-    # --- an API key's new parts (notes/unknown-values-design.md §4, §6, §7) ---------------------------------------
+    async def status(self, request: Request, call: _Call) -> Response:
+        limit = self.server.settings.vault_limit
 
-    async def list_new_parts(request: Request, call: _Call) -> Response:
+        def state() -> dict[str, Any]:
+            try:  # the beat's hourly verdict, sealed: ok or broken while fresh (never an older one), else unknown
+                chain = self.server.chain.read()
+            except Exception:  # Valkey does not answer: no verdict is known
+                chain = "unknown"
+            whole: bool | None = None
+            try:  # every instance alive, each worker of each machine, as its last beat said it
+                instances, whole = self.server.instances_read()
+            except Exception:  # Valkey does not answer: none known (its line says valkey false), whole or not unknown
+                instances = []
+            return {
+                "instances": instances,
+                "instances_whole": whole,
+                "identities": {
+                    "people": len(self.server.identities.all("person")),
+                    "keys": len(self.server.identities.all("key")),
+                    "enabled": self.server.identities.enabled_count(),
+                },
+                "vault": {
+                    "limit": limit,
+                    "near": [
+                        {"id": i, "values": n, "retired": retired, "limit": most}
+                        for i, n, retired, most in vault_usage(self.server.db, limit)
+                    ],
+                },
+                "audit": {"chain": chain},
+                "database": self.server.db.ping(),
+                "valkey": self.server.bus.ping(),
+                # The rules an earlier version kept, then the edition's own lines (a license, its warnings and its end;
+                # whether this instance hears the others' changes), read here in the administration's threads.
+                "edition": [*self._kept_rules_line(), *self._edition_lines()],
+                "exceptions": self._permanent_exceptions(),
+                "unknown_members": self._unknown_members(),
+                "new_parts": self._waiting_cards(),
+            }
+
+        found_ = await _in_pool(state)
+        answer = {
+            "url": self.gate.url, "version": __version__, "instance": self.server.instance,
+            "identities": found_["identities"], "spaces": self.server.spaces.count(),
+            "vault": found_["vault"],  # the identities at 90% of their limit or more
+            "audit": found_["audit"], "database": found_["database"], "valkey": found_["valkey"],
+            "edition": found_["edition"],
+            "instances": found_["instances"],
+            # False when the list was cut at its bound (an instance may be missing), None when Valkey did not answer.
+            "instances_whole": found_["instances_whole"],
+            "exceptions": found_["exceptions"],  # the permanent request exceptions, by id and scope category
+            # `check`, `ask` or `refuse` for every identity, None when it cannot be said now
+            "unknown_members": found_["unknown_members"],
+            # How many cards wait, and of them for the administration: counts, None when they cannot be read
+            "new_parts": found_["new_parts"],
+        }  # fmt: skip
+        return JSONResponse(answer)
+
+
+class _PartCalls:
+    """The calls on an API key's new parts, which wait for the administration, and on the approvals it made of them
+    (notes/unknown-values-design.md §4, §6, §7)."""
+
+    def __init__(self, gate: _Gate) -> None:
+        self.gate = gate
+        self.server = gate.server
+
+    async def list_new_parts(self, request: Request, call: _Call) -> Response:
         """``{cards: [...]}``: the cards that wait for the administration, an API key's, oldest first (``key``: that
         key's alone), each part by its kind, place (none for a new member: its place is its name), holder, leaf and
         counts, never a value, a shape, an example or a length (``space_parts.administration_cards``)."""
@@ -1751,13 +1763,13 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         key = query.get("key") or None
         if key is not None and not IDENTITY_ID.fullmatch(key):
             return _error("key is one API key's id", 400)
-        cards = await _in_pool(administration_cards, server, key)
+        cards = await _in_pool(administration_cards, self.server, key)
         call.details = {"count": len(cards)}
         if key is not None:
             call.target = key
         return JSONResponse({"cards": cards})
 
-    async def decide_new_part(request: Request, call: _Call) -> Response:
+    async def decide_new_part(self, request: Request, call: _Call) -> Response:
         """``{action: "approve" | "refuse", parts?: [int], any_text?: [int]}``: an API key's card decided by the
         administration, for that key alone (issuer ``administration``, approved by this call's token), in the key's
         space on this instance, its parts read again with every detector by the key's own rules and vault before any is
@@ -1787,16 +1799,16 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         call.details = {"card": card, "action": "approve" if approve else "refuse"}
         if wide:
             call.details["any_text"] = len(wide)
-        holders = await _in_pool(card_holder, server.db, card)
+        holders = await _in_pool(card_holder, self.server.db, card)
         if len(holders) != 1:  # none, or two keys' cards met by one id: named by neither
             return _error("no card of an API key waits with that id", 404)
-        identity = await _in_pool(server.identities.current, holders[0])
+        identity = await _in_pool(self.server.identities.current, holders[0])
         if identity is None or identity.kind != "key":
             return _error("no card of an API key waits with that id", 404)
         call.target = identity.id
         if identity.disabled:
             return _error("this API key is disabled: enable it to decide its cards", 409)
-        if isinstance(runtime := await space_of(identity), Response):
+        if isinstance(runtime := await self.gate.space_of(identity), Response):
             return runtime
         parts, fresh = runtime.new_parts, runtime.gateway.exception_fresh
         if parts is None or fresh is None:
@@ -1808,10 +1820,10 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             return _error("the key's cards cannot be read now: try again", 503)
         # Whom the key's cards go to, weighed again in the write's transaction (``check``): what is read outside it
         # (the license, this instance's copy) read here, never while that transaction holds a connection.
-        routed = await _in_pool(server.edition.parts_go_to_in, identity.ref())
+        routed = await _in_pool(self.server.edition.parts_go_to_in, identity.ref())
 
         def check(conn: Any) -> None:
-            holding(call, conn)  # its token's row, held in the write's transaction, first
+            self.gate.holding(call, conn)  # its token's row, held in the write's transaction, first
             # Whom the key's cards go to as that transaction finds them: a route moved since it was weighed (central
             # approvals turned on, a controller granted, while its parts were read again) decides nothing here. A read
             # that fails raises: nothing written.
@@ -1836,7 +1848,7 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         call.details.update(state=decided.state, approvals=len(decided.approvals))
         return JSONResponse({"ok": True, "state": decided.state, "approvals": list(decided.approvals)})
 
-    async def list_approved_parts(request: Request, call: _Call) -> Response:
+    async def list_approved_parts(self, request: Request, call: _Call) -> Response:
         """``{approved: [...]}``: the API keys' approved new parts, newest first (``key``: that key's alone), each by
         its kind, place (none for a new member: its place is its name), holder, leaf, destination, profile, who issued
         it, when, until when, its state now by the database's clock and how many requesters met it; never a value, a
@@ -1850,13 +1862,13 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         key = query.get("key") or None
         if key is not None and not IDENTITY_ID.fullmatch(key):
             return _error("key is one API key's id", 400)
-        approved = await _in_pool(administration_approvals, server, key)
+        approved = await _in_pool(administration_approvals, self.server, key)
         call.details = {"count": len(approved)}
         if key is not None:
             call.target = key
         return JSONResponse({"approved": approved})
 
-    async def revoke_approved_part(request: Request, call: _Call) -> Response:
+    async def revoke_approved_part(self, request: Request, call: _Call) -> Response:
         """An API key's approved new part revoked by the administration, at once: through the key's ``NewParts`` on this
         instance (it narrows: its content epoch moves, and every other instance reads it at its key's next request or
         frame), a disabled key's in its own store without enabling it (``revoke_in_store``: a revoke only narrows), and
@@ -1871,25 +1883,25 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         if not isinstance(approval, str) or not APPROVAL_ID.fullmatch(approval):
             return _error("no approved new part of an API key has that id", 404)
         call.details = {"approval": approval}
-        holders = await _in_pool(approval_holder, server.db, approval)
+        holders = await _in_pool(approval_holder, self.server.db, approval)
         if len(holders) != 1:
             return _error("no approved new part of an API key has that id", 404)
-        identity = await _in_pool(server.identities.current, holders[0])
+        identity = await _in_pool(self.server.identities.current, holders[0])
         if identity is None or identity.kind != "key":
             return _error("no approved new part of an API key has that id", 404)
         call.target = identity.id
         if identity.disabled:  # no space serves it, and none is built for it: one would serve the key
-            return await revoke_in_store(call, identity.id, approval)
+            return await self.revoke_in_store(call, identity.id, approval)
 
         async def disabled_since() -> Response:
             """The key disabled (or removed) since it was read, its space refused: read again, a key that is still there
             has its approval revoked in its store as a disabled key's is; one gone answers 404."""
-            again = await _in_pool(server.identities.current, identity.id)
+            again = await _in_pool(self.server.identities.current, identity.id)
             if again is None or again.kind != "key":
                 return _missing()
-            return await revoke_in_store(call, identity.id, approval)
+            return await self.revoke_in_store(call, identity.id, approval)
 
-        if isinstance(runtime := await space_of(identity, disabled_since), Response):
+        if isinstance(runtime := await self.gate.space_of(identity, disabled_since), Response):
             return runtime
         parts, fresh = runtime.new_parts, runtime.gateway.exception_fresh
         if parts is None or fresh is None:
@@ -1906,13 +1918,13 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         if row.state == "revoked":
             call.details["revoked"] = "already"
             return JSONResponse({"ok": True})
-        with guarded(functools.partial(holding, call)):  # its token's row, held in the write's transaction
+        with guarded(functools.partial(self.gate.holding, call)):  # its token's row, held in the write's transaction
             done = await parts.revoke(approval, identity.id, actor=call.actor)
         if not done:
             return _error("no approved new part of an API key has that id", 404)
         return JSONResponse({"ok": True})
 
-    async def revoke_in_store(call: _Call, key_id: str, approval: str) -> Response:
+    async def revoke_in_store(self, call: _Call, key_id: str, approval: str) -> Response:
         """A disabled API key's approved new part revoked by the administration without enabling the key (a revoke only
         narrows; disabling a key does nothing to its approvals): in the key's own store (``space_parts.key_parts``,
         bound to that key's scope alone, so that no person's approval is ever revoked through it), its space never built
@@ -1926,7 +1938,7 @@ def admin_routes(server: Server) -> list[BaseRoute]:
         from latet.server.space_parts import guarded, key_parts
 
         def read() -> tuple[PgParts, ApprovedPart | None]:
-            store = key_parts(server, key_id)
+            store = key_parts(self.server, key_id)
             rows, _now = store.kept_approvals()
             return store, next((row for row in rows if row.id == approval and row.scope == store.scope), None)
 
@@ -1941,106 +1953,142 @@ def admin_routes(server: Server) -> list[BaseRoute]:
             call.details["revoked"] = "already"
             return JSONResponse({"ok": True})
         try:
-            with guarded(functools.partial(holding, call)):  # its token's row, held in the write's transaction
+            with guarded(
+                functools.partial(self.gate.holding, call)
+            ):  # its token's row, held in the write's transaction
                 done = await store.set_state(approval, "revoked", actor=call.actor)
         finally:
-            server.spaces.parts_narrowed(frozenset({key_id}))
+            self.server.spaces.parts_narrowed(frozenset({key_id}))
         if done is None:
             return _error("no approved new part of an API key has that id", 404)
         return JSONResponse({"ok": True})
 
-    async def status(request: Request, call: _Call) -> Response:
-        limit = server.settings.vault_limit
 
-        def state() -> dict[str, Any]:
-            try:  # the beat's hourly verdict, sealed: ok or broken while fresh (never an older one), else unknown
-                chain = server.chain.read()
-            except Exception:  # Valkey does not answer: no verdict is known
-                chain = "unknown"
-            whole: bool | None = None
-            try:  # Task 10: every instance alive, each worker of each machine, as its last beat said it
-                instances, whole = server.instances_read()
-            except Exception:  # Valkey does not answer: none known (its line says valkey false), whole or not unknown
-                instances = []
-            return {
-                "instances": instances,
-                "instances_whole": whole,
-                "identities": {
-                    "people": len(server.identities.all("person")),
-                    "keys": len(server.identities.all("key")),
-                    "enabled": server.identities.enabled_count(),
-                },
-                "vault": {
-                    "limit": limit,
-                    "near": [
-                        {"id": i, "values": n, "retired": retired, "limit": most}
-                        for i, n, retired, most in vault_usage(server.db, limit)
-                    ],
-                },
-                "audit": {"chain": chain},
-                "database": server.db.ping(),
-                "valkey": server.bus.ping(),
-                # The rules an earlier version kept, then the edition's own lines (a license, its warnings and its end;
-                # whether this instance hears the others' changes), read here in the administration's threads.
-                "edition": [*_kept_rules_line(), *_edition_lines()],
-                "exceptions": _permanent_exceptions(),
-                "unknown_members": _unknown_members(),
-                "new_parts": _waiting_cards(),
-            }
+class _AdminTokenCalls:
+    """The calls on the administration tokens: listed, issued and revoked."""
 
-        found_ = await _in_pool(state)
-        answer = {
-            "url": url, "version": __version__, "instance": server.instance, "identities": found_["identities"],
-            "spaces": server.spaces.count(), "vault": found_["vault"],  # the identities at 90% of their limit or more
-            "audit": found_["audit"], "database": found_["database"], "valkey": found_["valkey"],
-            "edition": found_["edition"],
-            "instances": found_["instances"],
-            # The final re-review's R-4: false when the list was cut at its bound (an instance may be missing), None
-            # when Valkey did not answer.
-            "instances_whole": found_["instances_whole"],
-            "exceptions": found_["exceptions"],  # the permanent request exceptions, by id and scope category (D3)
-            # `check`, `ask` or `refuse` for every identity (0.15.0, 0.16.0), None when it cannot be said now
-            "unknown_members": found_["unknown_members"],
-            # How many cards wait, and of them for the administration (0.16.0): counts, None when they cannot be read
-            "new_parts": found_["new_parts"],
-        }  # fmt: skip
-        return JSONResponse(answer)
+    def __init__(self, gate: _Gate) -> None:
+        self.gate = gate
+        self.server = gate.server
 
+    async def list_admin_tokens(self, request: Request, call: _Call) -> Response:
+
+        def answered() -> tuple[Response, int, int]:
+            return _tokens_answer(self.server.admin.listed(), call.token)
+
+        answer, count, tampered = await _in_pool(answered)
+        call.details = {"count": count, "tampered": tampered}
+        return answer
+
+    async def issue_admin_token(self, request: Request, call: _Call) -> Response:
+        raw = await _within(request, ENROL_BYTES)  # a label and a choice: past this, refused unparsed
+        if raw is None:
+            return _error(f"a new administration token is asked for in {ENROL_BYTES} bytes at most", 413)
+        if isinstance(asked := await _in_pool(_token_asked, raw), str):
+            return _error(asked, 400)
+        label, days, never = asked
+
+        def issued() -> tuple[str, str, float | None] | float:
+            """In one transaction: the caller's token read first and held until it commits (``holding``), the new one
+            made, ending no later than the caller, and the entry that records it, last. The caller's end when what is
+            asked would end after it: nothing made."""
+            with self.server.db.transaction() as conn:
+                mine = self.gate.holding(call, conn)
+                try:
+                    made = self.server.admin.issued(
+                        label, days=days, never=never, by=mine.id, not_after=mine.expires, conn=conn
+                    )
+                except OutlivesIssuer as outlives:
+                    return outlives.not_after
+                token_id, _, expires = made
+                details: dict[str, Any] = {"days": days} if days else {"never": True} if never else {}
+                if not days and not never and expires is not None and expires == mine.expires:
+                    details["cut"] = True  # the server's default, cut at the caller's end
+                # Its id and how long it lasts: never its label.
+                self.gate.write_entry(call, conn, "admin-token.issued", details, target=token_id, status=201)
+            self.gate.recorded(call, "admin-token.issued", details, token_id)
+            return made
+
+        made = await _in_pool(issued)
+        if not isinstance(made, tuple):  # the caller's end
+            return _error(f"{OUTLIVES_ISSUER}, and the one this call is made with ends on {_in_utc(made)}", 403)
+        token_id, secret, expires = made
+        return JSONResponse({"id": token_id, "token": secret, "expires": expires}, status_code=201)  # shown once
+
+    async def revoke_admin_token(self, request: Request, call: _Call) -> Response:
+        given = request.path_params.get("token")
+        named = given if isinstance(given, str) and ADMIN_TOKEN_ID.fullmatch(given) else None
+        if named is None:  # never recorded: a text that is no id of the server's may be a token pasted in its place
+            return _error("there is no such administration token", 404)
+
+        def revoked(target: str) -> bool:
+            """In one transaction: the row ``target`` names (its own id, or the listed id of a row written by hand with
+            an id of another shape), then the caller's row and that row locked in the order of their ids, so that two
+            tokens revoking each other wait rather than deadlock, the caller's checked (``holding``'s rule), the row
+            deleted, whether its tag holds or not, and the entry that records it by ``target``, last. Whether it was
+            there."""
+            caller = call.token
+            if caller is None:
+                raise AdminTokenEnded("revoked")
+            with self.server.db.transaction() as conn:
+                row = self.server.admin.row_named(target, conn=conn)  # read, nothing locked yet
+                named = {caller} if row is None else {caller, row}
+                rows = {one: self.server.admin.held(one, conn=conn, update=True) for one in sorted(named)}
+                if (reason := self.server.admin.ended(rows[caller])) is not None:
+                    raise AdminTokenEnded(reason)
+                if row is None or rows[row] is None or not self.server.admin.revoke(row, conn=conn):
+                    return False
+                self.gate.write_entry(call, conn, "admin-token.revoked", {}, target=target)
+            self.gate.recorded(call, "admin-token.revoked", {}, target)
+            return True
+
+        if not await _in_pool(revoked, named):
+            return _error("there is no such administration token", 404)
+        return JSONResponse({"revoked": True})
+
+
+def admin_routes(server: Server) -> list[BaseRoute]:
+    gate = _Gate(server)
+    admin, people, settings, state = gate.admin, _IdentityCalls(gate), _SettingsCalls(gate), _StateCalls(gate)
+    parts, tokens = _PartCalls(gate), _AdminTokenCalls(gate)
     one = f"{ADMIN_API}/identities/{{id}}"
-    gate = AdminGate(admin=admin, holding=holding, entry=entry, recorded=recorded, run=_in_pool)
+    edition_gate = AdminGate(admin=admin, holding=gate.holding, entry=gate.entry, recorded=gate.recorded, run=_in_pool)
     return [
-        Route(f"{ADMIN_API}/identities", admin("identities.list", list_identities), methods=["GET"]),
-        Route(f"{ADMIN_API}/identities", admin("identity.add", add_identity), methods=["POST"]),
-        Route(one, admin("identity.read", get_identity), methods=["GET"]),
-        Route(one, admin("identity.change", change_identity), methods=["PATCH"]),
-        Route(one, admin("identity.remove", remove_identity), methods=["DELETE"]),
-        Route(f"{one}/tokens", admin("tokens.list", list_tokens), methods=["GET"]),
-        Route(f"{one}/tokens", admin("token.add", add_token), methods=["POST"]),
-        Route(f"{one}/tokens", admin("tokens.revoke", revoke_tokens), methods=["DELETE"]),
-        Route(f"{one}/code", admin("code.issue", new_code), methods=["POST"]),
-        Route(f"{one}/rotate", admin("key.rotate", rotate), methods=["POST"]),
-        Route(f"{one}/forget", admin("key.forget", forget_values), methods=["POST"]),
-        Route(f"{one}/settings", admin("settings.read", get_settings), methods=["GET"]),
-        Route(f"{one}/settings", admin("settings.change", put_settings), methods=["PUT"]),
-        Route(f"{ADMIN_API}/shared", admin("shared.read", get_shared), methods=["GET"]),
-        Route(f"{ADMIN_API}/shared", admin("shared.change", put_shared), methods=["PUT"]),
-        Route(f"{ADMIN_API}/log", admin("log.read", read_log), methods=["GET"]),
-        Route(f"{ADMIN_API}/log/verify", admin("log.verify", verify_log), methods=["GET"]),
-        Route(f"{ADMIN_API}/status", admin("status.read", status), methods=["GET"]),
-        Route(f"{ADMIN_API}/new-parts", admin("new-parts.list", list_new_parts), methods=["GET"]),
+        Route(f"{ADMIN_API}/identities", admin("identities.list", people.list_identities), methods=["GET"]),
+        Route(f"{ADMIN_API}/identities", admin("identity.add", people.add_identity), methods=["POST"]),
+        Route(one, admin("identity.read", people.get_identity), methods=["GET"]),
+        Route(one, admin("identity.change", people.change_identity), methods=["PATCH"]),
+        Route(one, admin("identity.remove", people.remove_identity), methods=["DELETE"]),
+        Route(f"{one}/tokens", admin("tokens.list", people.list_tokens), methods=["GET"]),
+        Route(f"{one}/tokens", admin("token.add", people.add_token), methods=["POST"]),
+        Route(f"{one}/tokens", admin("tokens.revoke", people.revoke_tokens), methods=["DELETE"]),
+        Route(f"{one}/code", admin("code.issue", people.new_code), methods=["POST"]),
+        Route(f"{one}/rotate", admin("key.rotate", people.rotate), methods=["POST"]),
+        Route(f"{one}/forget", admin("key.forget", people.forget_values), methods=["POST"]),
+        Route(f"{one}/settings", admin("settings.read", settings.get_settings), methods=["GET"]),
+        Route(f"{one}/settings", admin("settings.change", settings.put_settings), methods=["PUT"]),
+        Route(f"{ADMIN_API}/shared", admin("shared.read", settings.get_shared), methods=["GET"]),
+        Route(f"{ADMIN_API}/shared", admin("shared.change", settings.put_shared), methods=["PUT"]),
+        Route(f"{ADMIN_API}/log", admin("log.read", state.read_log), methods=["GET"]),
+        Route(f"{ADMIN_API}/log/verify", admin("log.verify", state.verify_log), methods=["GET"]),
+        Route(f"{ADMIN_API}/status", admin("status.read", state.status), methods=["GET"]),
+        Route(f"{ADMIN_API}/new-parts", admin("new-parts.list", parts.list_new_parts), methods=["GET"]),
         # Named ``card``, not ``id``: the identity a call names is the key whose space holds it, found as it is decided.
-        Route(f"{ADMIN_API}/new-parts/{{card}}", admin("new-parts.decide", decide_new_part), methods=["POST"]),
-        Route(f"{ADMIN_API}/approved-parts", admin("approved-parts.list", list_approved_parts), methods=["GET"]),
+        Route(f"{ADMIN_API}/new-parts/{{card}}", admin("new-parts.decide", parts.decide_new_part), methods=["POST"]),
+        Route(f"{ADMIN_API}/approved-parts", admin("approved-parts.list", parts.list_approved_parts), methods=["GET"]),
         Route(
             f"{ADMIN_API}/approved-parts/{{approval}}",
-            admin("approved-parts.revoke", revoke_approved_part),
+            admin("approved-parts.revoke", parts.revoke_approved_part),
             methods=["DELETE"],
         ),
-        Route(f"{ADMIN_API}/admin-tokens", admin("admin-tokens.list", list_admin_tokens), methods=["GET"]),
-        Route(f"{ADMIN_API}/admin-tokens", admin("admin-token.issue", issue_admin_token), methods=["POST"]),
+        Route(f"{ADMIN_API}/admin-tokens", admin("admin-tokens.list", tokens.list_admin_tokens), methods=["GET"]),
+        Route(f"{ADMIN_API}/admin-tokens", admin("admin-token.issue", tokens.issue_admin_token), methods=["POST"]),
         # Named ``token``, not ``id``: the identity a call names (``_identity_of``) is read from ``id`` alone.
         Route(
-            f"{ADMIN_API}/admin-tokens/{{token}}", admin("admin-token.revoke", revoke_admin_token), methods=["DELETE"]
+            f"{ADMIN_API}/admin-tokens/{{token}}",
+            admin("admin-token.revoke", tokens.revoke_admin_token),
+            methods=["DELETE"],
         ),
-        *server.edition.admin_routes(server, gate),  # the edition's, behind this same gate: none in the Community's
+        # The edition's, behind this same gate: none in the Community's.
+        *server.edition.admin_routes(server, edition_gate),
     ]

@@ -22,6 +22,7 @@ from latet.server.settings import ServerSettings
 from latet.server.start_errors import SettingRefused
 
 from ...server.libpq_environment import PASSWORD_IN_THE_FILE, hostile, options
+from ...waiting import until
 
 PASSWORD = "s3cret-pw"
 HERE = "127.0.0.1"
@@ -56,15 +57,6 @@ def _raised(call) -> Exception:
     if isinstance(made, Database):
         made.close()  # the refusal did not come: the pool that was made is not left to run on while the test fails
     pytest.fail("nothing was raised")
-
-
-def _until(check, seconds: float = 8.0) -> bool:
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if check():
-            return True
-        time.sleep(0.05)
-    return False
 
 
 def _libpq_resolves(parameters: dict[str, str]) -> dict[str, str]:
@@ -252,7 +244,7 @@ def test_what_the_driver_says_of_a_failed_connection_is_neither_shown_nor_logged
     db = Database(f"postgresql://latet:{PASSWORD}@{HERE}:5/latet", schema=SCHEMA, connect_timeout=2)
     try:
         error = _raised(lambda: migrate(db, master=MasterKey([b"m" * 32])))
-        assert _until(lambda: any("error connecting" in record.getMessage() for record in caplog.records))
+        until(lambda: any("error connecting" in record.getMessage() for record in caplog.records), seconds=8.0)
     finally:
         db.close()
     assert type(error) is DatabaseError and kind in str(error)
@@ -275,7 +267,7 @@ def test_a_database_that_does_not_answer_is_given_up_after_the_time_it_was_set_t
             error = _raised(lambda: migrate(db, master=MasterKey([b"m" * 32])))
             took = time.monotonic() - started
             # The pool's own worker gave up too, and said so (by the type): its connection has the same limit.
-            assert _until(lambda: any("error connecting" in record.getMessage() for record in caplog.records))
+            until(lambda: any("error connecting" in record.getMessage() for record in caplog.records), seconds=8.0)
             gave_up = time.monotonic() - started
         finally:
             db.close()

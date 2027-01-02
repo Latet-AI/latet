@@ -17,7 +17,8 @@ import pytest
 from PIL import Image
 
 from latet.gateway.body_coverage import D6, NEW_MEMBER_RULE
-from latet.gateway.mediate import Mediator, Prepared, provider_name
+from latet.gateway.mediate import Mediator, provider_name
+from latet.gateway.prepared import Prepared
 from latet.gateway.routes import Upstream
 from latet.protocols import anthropic, codec, openai_responses
 from latet.vision.masking import ImageMasking
@@ -1212,7 +1213,7 @@ for row in json.loads(fixture.read_text()):
                         mediate._defined("responses", level, tools)
                 scan.first(tools)
             else:
-                protocol = mediate.protocol_for(upstream, row["method"], path)
+                protocol = mediate.protocol_for(row["method"], path)
                 if mediate.shape_of(row["method"], path) == "bedrock-count":
                     doc = mediate._counted(doc)
                 scan = mediate._scan(protocol, doc) if protocol and isinstance(doc, dict) else BodyScan()
@@ -1495,7 +1496,7 @@ def test_body_limit_refusal_mints_422_without_sending(monkeypatch, decision_turn
 
 def test_an_off_scope_refuses_and_keeps_nothing_to_send(mediator, monkeypatch):
     """D5: a project where Latet is off refuses its requests; 0.11 sends none of them unread (P2-6)."""
-    from latet.engine.pipeline import Scope
+    from latet.engine.session import Scope
     from latet.gateway.mediate import OFF_THERE
 
     scope = Scope("off", "off", mediator.engine.masker, enabled=False)
@@ -2009,7 +2010,8 @@ async def test_cancelled_actual_forwarder_releases_worker_lease_once(rule, stage
     from latet.gateway.forward import Forwarder
     from latet.gateway.routes import RouteTable
 
-    from .test_request_outcomes import CHAT, OPENAI, _chat, _Provider, _until
+    from ..waiting import until_async
+    from .test_request_outcomes import CHAT, OPENAI, _chat, _Provider
 
     if stored:
         from latet.engine.verifier import Verifier
@@ -2089,7 +2091,7 @@ async def test_cancelled_actual_forwarder_releases_worker_lease_once(rule, stage
         async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
             forwarder = Forwarder(RouteTable([OPENAI]), Capture(None), client, made)
             task = asyncio.create_task(forwarder.handle(Request(scope, receive)))
-            await _until(entered.is_set)
+            await until_async(entered.is_set)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -2144,9 +2146,8 @@ async def test_background_reviewer_answer_after_freeze_invalidates_old_authority
         envelope = _envelope(raw)
         old = _strict(prepared, envelope)
         assert isinstance(old, outcome.Forward)
-        await made.run(
-            made.learn, prepared.session, made.llm_review, prepared.reviews[0], Answer([Finding("Falcon", "person")])
-        )
+        answer, reading = Answer([Finding("Falcon", "person")]), made.reviewer.reading()
+        await made.run(made.learn, prepared.session, made.llm_review, prepared.reviews[0], answer, reading)
         with pytest.raises(outcome.NotSendable, match="stale"):
             outcome.sendable(old, prepared, envelope)
         prepared.refresh_recording()

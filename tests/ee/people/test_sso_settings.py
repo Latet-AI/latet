@@ -136,15 +136,24 @@ def test_the_mapping_compares_groups_of_the_token_as_people_does(claimed):
 
 
 @pytest.mark.parametrize(
-    "issuer",
-    ["https://login.acme.com/realms/acme", "http://localhost:8080/realms/acme", "http://127.0.0.1:8080/r",
-     "http://[::1]:8080/r", "http://login.acme.com/r", "http://10.0.0.1/r", "http://127.1/r", "ftp://login.acme.com/r"],
-)  # fmt: skip
-def test_the_settings_take_an_issuer_as_the_sign_in_reaches_one(issuer):
-    """F16: SsoSettings._issuer and secure_address agree."""
+    ("issuer", "expected"),
+    [
+        ("https://login.acme.com/realms/acme", True),
+        ("http://localhost:8080/realms/acme", True),
+        ("http://127.0.0.1:8080/r", True),
+        ("http://[::1]:8080/r", True),
+        ("http://login.acme.com/r", False),
+        ("http://10.0.0.1/r", False),
+        ("http://127.1/r", False),
+        ("ftp://login.acme.com/r", False),
+    ],
+)
+def test_the_settings_take_an_issuer_as_the_sign_in_reaches_one(issuer, expected):
+    """HTTPS, or plain HTTP to this machine named as the sign-in names it; never plain HTTP elsewhere, a loopback address
+    written as a short number, or another scheme. The settings and the sign-in answer alike."""
     try:
         SsoSettings.model_validate({**BASE, "issuer": issuer})
         taken = True
     except ValidationError:
         taken = False
-    assert taken is secure_address(issuer)
+    assert taken is expected and secure_address(issuer) is expected

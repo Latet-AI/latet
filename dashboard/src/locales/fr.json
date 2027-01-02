@@ -1285,7 +1285,11 @@
       "consequence": "Elle disparaît de tout l'historique : les requêtes passées affichent la valeur factice à sa place, et dans les réponses qui contiennent la valeur factice, la vraie valeur n'est plus remise en place. Si la valeur réapparaît, elle est de nouveau masquée, avec la même valeur factice, sauf si celle-ci figure déjà dans la conversation.",
       "consequenceKey": "Dans l'espace d'une clé d'API, elle est oubliée comme `latet server keys forget` l'oublie : elle quitte le coffre-fort de la clé, les requêtes de son historique qui la contiennent et les réponses gardées du relecteur local, et le journal d'administration note que vous l'avez oubliée. Si la valeur réapparaît, elle reçoit une nouvelle valeur factice.",
       "confirm": "Oublier",
-      "done": "Valeur {{type}} oubliée."
+      "done": "Valeur {{type}} oubliée.",
+      "copies": {
+        "later": "Une copie du coffre-fort faite par `latet upgrade` est en cours d'utilisation et contient peut-être encore une valeur oubliée. Dès qu'elle est libre, Latet l'en retire dans les heures qui suivent, et toujours avant que cette copie soit restaurée.",
+        "kept": "Une copie du coffre-fort faite par `latet upgrade` contient peut-être encore une valeur oubliée : Latet n'a pu ni la nettoyer ni la supprimer. Supprimez de `backups`, dans le dossier de données de Latet, les dossiers `before-...` et `.before-...` dont vous n'avez pas besoin, et laissez les autres."
+      }
     },
     "empty": {
       "title": "Le coffre-fort est vide",
@@ -1822,12 +1826,14 @@
       "installed": "Installé",
       "version": "Version",
       "status": "Passe par Latet",
-      "statusHelp": "Passe par Latet : Oui veut dire que les requêtes de l'agent passent par Latet et partent masquées ; En partie, que seule une partie des réglages de Latet est en place, si bien que certaines requêtes peuvent aller au fournisseur sans protection ; Non, qu'elles y vont toutes. Pour En partie et Non, les notes de l'agent donnent la commande qui corrige cela ; Non installé veut dire que l'agent n'est pas sur cette machine. Avec latet gemini veut dire que ses requêtes passent par Latet quand on le lance avec cette commande, la seule façon dont Gemini CLI prend l'adresse de Latet.",
+      "statusHelp": "Passe par Latet : Oui veut dire que les requêtes de l'agent passent par Latet et partent masquées ; En partie, que seule une partie des réglages de Latet est en place, si bien que certaines requêtes peuvent aller au fournisseur sans protection ; Non, qu'elles y vont toutes. Pour En partie et Non, les notes de l'agent donnent la commande qui corrige cela ; Non installé veut dire que l'agent n'est pas sur cette machine. Avec latet gemini veut dire que ses requêtes passent par Latet quand on le lance avec cette commande, la seule façon dont Gemini CLI prend l'adresse de Latet. Réglages illisibles veut dire que le fichier de réglages de l'agent contient une erreur qui empêche Latet de le lire, laissée par exemple par une modification à la main : corrigez le fichier.",
       "notes": "Remarques",
       "applied": "Oui",
       "partial": "En partie",
       "wrapper": "Avec latet gemini",
       "notApplied": "Non",
+      "unreadable": "Réglages illisibles",
+      "unreadableFix": "Son fichier de réglages contient une erreur qui empêche Latet de le lire, une virgule en trop par exemple : corrigez le fichier.",
       "notInstalled": "Non installé",
       "fix": "Pour le faire passer par Latet, lancez :",
       "empty": "Aucun agent trouvé sur cette machine.",
@@ -1903,6 +1909,7 @@
       "portUnusable": "{{port}} est {{reason}} : `latet global-install` déplace Latet sur un port libre",
       "portReserved": "réservé par Windows ({{start}}-{{end}})",
       "portInUse": "utilisé par un autre programme",
+      "portAnothersLatet": "utilisé par le Latet d'un autre compte",
       "portNotAllowed": "bloqué par le système",
       "checkMasking": "Autotest du masquage",
       "engineOk": "valeurs masquées et restaurées : {{count}} (profil {{profile}})",

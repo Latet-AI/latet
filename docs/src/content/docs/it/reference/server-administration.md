@@ -45,7 +45,9 @@ servizio Windows ne avvia uno ([più istanze su una macchina](../../concepts/ser
 Oppure usa `--admin-token-file FILE`: un file UTF-8 privato con il solo token, o un record
 `{"url": "https://latet.acme.lan", "token": "<administration token>"}`.
 Un record è accettato solo per il proprio server. Su POSIX usa `chmod 600 FILE` (o `0400`
-per l'account che esegue un container), in una cartella che altri utenti non possono modificare.
+per l'account che esegue un container), in una cartella tua o di root che altri utenti non possono
+modificare; su macOS una cartella tua deve anche essere chiusa agli altri (`chmod 700`), e nessuna
+voce del suo elenco di accesso può far entrare un altro account.
 Su Windows il file e la cartella devono consentire l'accesso solo al tuo account, SYSTEM e
 Administrators; segui la correzione `icacls` mostrata dal comando.
 `--admin-token-file -` legge una riga dallo standard input.

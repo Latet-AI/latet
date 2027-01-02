@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from latet.vision.layout import OcrLine, OcrResult, join
 from latet.vision.ocr import OcrError, OnnxOcr
+from latet.vision.pool import OcrPool
 
 FONT_SIZE = 20
 LINE_HEIGHT = 34
@@ -147,6 +148,14 @@ def stand_in_ocr(det=None, rec=None, **options) -> OnnxOcr:
     ocr._det, ocr._rec = det or ModelSession(lines_map), rec or ModelSession(nothing_read)
     ocr._chars = ["", "a", " "]
     return ocr
+
+
+def queued(reads: OnnxOcr | OcrPool) -> int:
+    """How many reads wait for a turn of ``reads``: one reader's (``OnnxOcr._lock``) or a pool's readers'
+    (``OcrPool._turns``). A read blocked on its turn shows nowhere else, so this one place reads those private names and
+    the queue of a ``_Turns`` (``_queue``)."""
+    turns = reads._turns if isinstance(reads, OcrPool) else reads._lock
+    return len(turns._queue)
 
 
 def blank_image(width=300, height=200):

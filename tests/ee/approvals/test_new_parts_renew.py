@@ -40,7 +40,6 @@ from .test_new_parts_company import (
     listed,
     on_a,
 )
-from .test_routes import company  # noqa: F401 - the fixture: Emily asks, Mark and Daniel are security, Alice audits
 
 pytestmark = SERVER_TESTS
 DAYS = timedelta(seconds=APPROVAL_DAYS * 86_400)
@@ -132,11 +131,11 @@ def listing(cluster, who) -> dict[str, Any]:
 # --- renewed by the security team ---------------------------------------------------------------------------------
 
 
-def test_the_security_team_renews_a_company_approval_for_90_days(company):  # noqa: F811
+def test_the_security_team_renews_a_company_approval_for_90_days(company_of_four):
     """Mark approved Emily's card for everyone, which has an hour left: his renewal grants it anew at the database's
     clock for 90 days, the list says it, and the administration log keeps it as ``approval.new_part``, decision
     ``renew``, by kind alone (a new field's name is the client's), never its value."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     ending(cluster, approval, 3600)
     before = listing(cluster, mark)
@@ -159,10 +158,10 @@ def test_the_security_team_renews_a_company_approval_for_90_days(company):  # no
     assert "m1" not in everything_logged(cluster.server)
 
 
-def test_the_security_team_renews_its_approval_for_one_person_alone(company):  # noqa: F811
+def test_the_security_team_renews_its_approval_for_one_person_alone(company_of_four):
     """A card of a destination of Emily's own, which the security team approved for her alone, is on the same list and
     renewed the same way: its entry names her as its target, its scope hers."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     own = Destination("relay", "https://relay.example.test:443")
     assert on_a(cluster, _blocked, cluster.server, emily.id, own, True)[0] == "waiting"
     [card] = listed(cluster, mark)
@@ -173,10 +172,10 @@ def test_the_security_team_renews_its_approval_for_one_person_alone(company):  #
     assert (entry.actor, entry.target, entry.details["scope"]) == (mark.id, emily.id, "identity")
 
 
-def test_a_renewal_on_one_instance_applies_on_the_other(company):  # noqa: F811
+def test_a_renewal_on_one_instance_applies_on_the_other(company_of_four):
     """The approval ends in an hour; Mark renews it through the first instance: Emily's space on the second reads it
     at its next freshness read, and admits her part two hours from now, which it did not before."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     ending(cluster, approval, 3600)
 
@@ -195,11 +194,11 @@ def test_a_renewal_on_one_instance_applies_on_the_other(company):  # noqa: F811
 # --- nobody else, nor without central approvals, nor after a trial -----------------------------------------------
 
 
-def test_the_list_offers_no_renewal_where_whom_the_cards_go_to_cannot_be_read(company, monkeypatch, caplog):  # noqa: F811
+def test_the_list_offers_no_renewal_where_whom_the_cards_go_to_cannot_be_read(company_of_four, monkeypatch, caplog):
     """Whether the company's cards go to the security team read with a failure (the settings or the license): the list
     still answers, its approvals with it (and so their Revoke), and says nothing is renewed (``renewable`` false: it
     fails closed for Renew alone); no line of the log carries the failure's words."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
 
     def unread() -> bool:
@@ -213,11 +212,11 @@ def test_the_list_offers_no_renewal_where_whom_the_cards_go_to_cannot_be_read(co
     assert "db.example.test" not in caplog.text
 
 
-def test_nobody_but_the_security_role_renews(company):  # noqa: F811
+def test_nobody_but_the_security_role_renews(company_of_four):
     """Emily, whom it lets through, Alice, an auditor, Carol, an administrator, and Bob, an API key's controller, renew
     nothing through the security team's route (403 ``not-yours``); Emily's own route keeps answering 403 ``not-yours``
     for it, and the administration's API has no such route. Nothing is written."""
-    cluster, emily, mark, _, alice = company
+    cluster, emily, mark, _, alice = company_of_four
     carol = add_person(cluster, "Carol Diaz", "carol.diaz@acme.com", Role.ADMIN)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     key, _secret = a_key(cluster)
@@ -233,12 +232,12 @@ def test_nobody_but_the_security_role_renews(company):  # noqa: F811
     assert renewals(cluster) == [] and kept(cluster, approval).granted == granted
 
 
-def test_nothing_is_renewed_while_central_approvals_are_off(company, monkeypatch):  # noqa: F811
+def test_nothing_is_renewed_while_central_approvals_are_off(company_of_four, monkeypatch):
     """With the company's cards no longer going to the security team (who decides changed by hand), a renewal widens
     what nobody of the team decides now: 403 ``not-routed``, as a decision, weighed again in the write's own
     transaction (turned off after the route weighed it, no instance told yet), and the list says nothing is renewed;
     a revoke stays the team's (R49)."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     settings = cluster.server.edition.settings_store
     between_the_reads(monkeypatch, lambda: settings.set_section("approvals", {"changes": "self"}, actor=BY_HAND))
@@ -251,10 +250,10 @@ def test_nothing_is_renewed_while_central_approvals_are_off(company, monkeypatch
     assert cluster.a.delete(f"{NEW_PARTS}/approved/{approval}", headers=UI).status_code == 200
 
 
-def test_nothing_is_renewed_once_a_trial_ended(company):  # noqa: F811
+def test_nothing_is_renewed_once_a_trial_ended(company_of_four):
     from ..people.server_support import end_trial, on_trial
 
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     on_trial(cluster)
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
     end_trial(cluster)
@@ -265,12 +264,12 @@ def test_nothing_is_renewed_once_a_trial_ended(company):  # noqa: F811
 # --- the requesters' rule --------------------------------------------------------------------------------------------
 
 
-def test_a_renewal_weighs_the_requesters_rule(company, monkeypatch):  # noqa: F811
+def test_a_renewal_weighs_the_requesters_rule(company_of_four, monkeypatch):
     """As a decision does, over the approval's kept requesters and the record of who met each company field, read
     first and again in the write's own transaction: Mark met V with Emily alone, Daniel approved it, and only Daniel
     renews it; Daniel met W after Mark approved it (the record keeps it), and only Mark renews it; Mark meets Z between
     his renewal's two reads, and it is refused, nothing written, Daniel renewing it then."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     kept_rule = approved_by(cluster, daniel, held_back(cluster, emily.id, mark.id))
     refused(renew(cluster, mark, kept_rule), 403, "requesters")
     assert renew(cluster, daniel, kept_rule).status_code == 200
@@ -289,11 +288,11 @@ def test_a_renewal_weighs_the_requesters_rule(company, monkeypatch):  # noqa: F8
     }  # fmt: skip
 
 
-def test_keys_nobody_controls_are_one_other_at_a_renewal(company):  # noqa: F811
+def test_keys_nobody_controls_are_one_other_at_a_renewal(company_of_four):
     """R39(3) at a renewal: Mark met V with his identity and with two API keys nobody controls, and Daniel, who never
     met it, approved it. The keys count together as one other, so Mark may not renew it (before, two others: renewed);
     Daniel does."""
-    cluster, _, mark, daniel, _ = company
+    cluster, _, mark, daniel, _ = company_of_four
     keys = [a_key(cluster, name)[0] for name in ("CI docs", "CI test")]
     approval = approved_by(cluster, daniel, held_back(cluster, mark.id, *(key.id for key in keys)))
     refused(renew(cluster, mark, approval), 403, "requesters")
@@ -323,13 +322,13 @@ def leaves_the_key(cluster, key, mark, how: str) -> None:
 
 
 @pytest.mark.parametrize("how", ["deleted", "no longer his", "handed to Bob"])
-def test_who_stood_behind_a_key_is_kept_with_the_approval(company, how):  # noqa: F811
+def test_who_stood_behind_a_key_is_kept_with_the_approval(company_of_four, how):
     """Mark controls the API key Billing CI and sends V through it alone; Daniel, who never met it, approves it. Mark
     then leaves the key (it is deleted, he no longer controls it, or its control goes to Bob), and the record of who met
     V lapses. The approval kept who stood behind the key when it was approved, so Mark still may not renew it alone:
     403 ``requesters``, nothing written. Daniel renews it, and the renewal writes that forward: Mark may not after it
     either."""
-    cluster, _, mark, daniel, _ = company
+    cluster, _, mark, daniel, _ = company_of_four
     key, _secret = a_key(cluster)
     cluster.people.add_controller(key.id, mark.id, actor=BY_HAND)
     approval = approved_by(cluster, daniel, held_back(cluster, key.id))
@@ -361,13 +360,13 @@ def renewable_rows(cluster, who) -> dict[str, bool]:
     return {row["id"]: row["renewable"] for row in listing(cluster, who)["approved"]}
 
 
-def test_an_approval_that_kept_nothing_of_its_decision_is_renewed_by_nobody(company, monkeypatch):  # noqa: F811
+def test_an_approval_that_kept_nothing_of_its_decision_is_renewed_by_nobody(company_of_four, monkeypatch):
     """An approval made by 0.17.0 or earlier keeps nothing of what its decision weighed: nobody renews it (409
     ``not-renewable``), whoever met it or not, and the list says it cannot be renewed; it ends, and a new card opens.
     Daniel's card of V was dropped as his oldest and Mark approved Emily's card of it; Billing CI met W alone, Mark
     behind it, and Daniel approved it. One that kept its decision is listed as renewable, and one an older instance
     rewrote between the renewal's first read and its write is refused there, nothing written."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     limits(cluster, monkeypatch, per_requester=1)
     waits(blocked(cluster, daniel.id, V))
     waits(blocked(cluster, daniel.id, Q))  # his card of V dropped, its tally with it
@@ -390,12 +389,12 @@ def test_an_approval_that_kept_nothing_of_its_decision_is_renewed_by_nobody(comp
     assert renewals(cluster) == [] and kept(cluster, kept_one).weighed is None
 
 
-def test_who_stood_behind_a_key_by_its_field_alone_is_kept_too(company, monkeypatch):  # noqa: F811
+def test_who_stood_behind_a_key_by_its_field_alone_is_kept_too(company_of_four, monkeypatch):
     """Mark controls Billing CI, whose record is past its bound of values (narrowed here to one, met at another field),
     so that its meeting of V is kept by V's field alone, Mark behind it. Mark leaves the key before the decision, and
     Daniel approves V, which only the key met. The approval keeps Mark as someone who stood behind the key, apart from
     those it counts: once the record lapsed, Mark may not renew it alone; Daniel may."""
-    cluster, _, mark, daniel, _ = company
+    cluster, _, mark, daniel, _ = company_of_four
     key, _secret = a_key(cluster)
     cluster.people.add_controller(key.id, mark.id, actor=BY_HAND)
     monkeypatch.setattr(cluster.server.edition.new_part_met, "_bound", 1)
@@ -410,13 +409,13 @@ def test_who_stood_behind_a_key_by_its_field_alone_is_kept_too(company, monkeypa
     refused(renew(cluster, mark, approval), 403, "requesters")
 
 
-def test_a_renewal_counts_for_a_key_whom_the_decision_counted(company):  # noqa: F811
+def test_a_renewal_counts_for_a_key_whom_the_decision_counted(company_of_four):
     """Billing CI met V with Mark controlling it; then its control went to Bob, and Daniel met V himself. The decision
     counted the key as Bob, who controlled it then (Mark, behind it in the record, only finds himself): Daniel, among
     the requesters, had one other and was refused; Sara, who never met it, approved it. Once the key stands for nobody
     and the record lapsed, a renewal counts it as Bob alone too: Daniel is refused as the decision refused him, Mark
     finds himself among its requesters, and Sara renews it."""
-    cluster, _, mark, daniel, _ = company
+    cluster, _, mark, daniel, _ = company_of_four
     sara = add_person(cluster, "Sara Lind", "sara.lind@acme.com", Role.SECURITY)
     bob = add_person(cluster, "Bob Stone", "bob.stone@acme.com")
     key, _secret = a_key(cluster)
@@ -439,12 +438,12 @@ def test_a_renewal_counts_for_a_key_whom_the_decision_counted(company):  # noqa:
     assert renew(cluster, sara, approval).status_code == 200
 
 
-def test_a_requester_known_from_the_record_alone_never_renews_alone(company, monkeypatch):  # noqa: F811
+def test_a_requester_known_from_the_record_alone_never_renews_alone(company_of_four, monkeypatch):
     """Daniel met V, and his card of it was dropped as his oldest (one card each here) when he opened one at another
     field: no tally keeps him, the record of who met each company field does. Emily's card of V waits, and Mark, who
     never met it, approves it. Once the record lapsed, Daniel renews it as the decision would have weighed him then:
     among its requesters, with Emily alone besides him, 403 ``requesters``; Mark renews it."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     limits(cluster, monkeypatch, per_requester=1)
     waits(blocked(cluster, daniel.id, V))
     waits(blocked(cluster, daniel.id, W))  # his card of V dropped, its tally with it
@@ -458,12 +457,12 @@ def test_a_requester_known_from_the_record_alone_never_renews_alone(company, mon
     refused(renew(cluster, daniel, approval), 403, "requesters")
 
 
-def test_an_approval_whose_inputs_overflowed_is_renewed_by_nobody(company, monkeypatch):  # noqa: F811
+def test_an_approval_whose_inputs_overflowed_is_renewed_by_nobody(company_of_four, monkeypatch):
     """What the rule weighed of a part is kept whole or not at all: past its bound (narrowed here to one identity),
     the approval keeps only that it overflowed, the list says it cannot be renewed, and nobody renews it (409
     ``not-renewable``, as one that kept nothing), Daniel neither, who never met it; it ends and a new card opens. A
     decision of another part, the bound as it is, keeps its inputs and is renewed."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     most = approved_parts.WEIGHED_MOST
     monkeypatch.setattr(approved_parts, "WEIGHED_MOST", 1)
     approval = approved_by(cluster, mark, held_back(cluster, emily.id))
@@ -481,11 +480,11 @@ def test_an_approval_whose_inputs_overflowed_is_renewed_by_nobody(company, monke
     assert renew(cluster, daniel, whole).status_code == 200
 
 
-def test_an_approval_of_any_text_weighs_whoever_met_its_field(company):  # noqa: F811
+def test_an_approval_of_any_text_weighs_whoever_met_its_field(company_of_four):
     """An approval of any text lets every value of its field through, so its renewal reads the record by the field, as
     its decision did: Daniel met another value of that field after Mark approved it (the record keeps it), so Daniel
     may not renew it and Mark may. Read by its value alone, Daniel would not be found."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     approval = approved_by(cluster, mark, held_back(cluster, emily.id), any_text=True)
     assert kept(cluster, approval).any_text
     meet(cluster, daniel.id, [X])  # another value at V's field, never V itself
@@ -499,10 +498,10 @@ def test_an_approval_of_any_text_weighs_whoever_met_its_field(company):  # noqa:
 # --- in use alone -----------------------------------------------------------------------------------------------------
 
 
-def test_only_an_approval_in_use_is_renewed(company, monkeypatch):  # noqa: F811
+def test_only_an_approval_in_use_is_renewed(company_of_four, monkeypatch):
     """One that ended, was revoked, was declared by a release or is suspended answers 409 ``stale``, nothing written;
     so does one the route read in use and its write finds revoked (another instance's revoke between the two)."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     ended = approved_by(cluster, mark, held_back(cluster, emily.id))
     ending(cluster, ended, 0)
     revoked = approved_by(cluster, mark, held_back(cluster, emily.id, part=W))
@@ -530,12 +529,12 @@ async def _own_store(server, identity_id: str) -> Any:
     return (await _parts_of(server, identity_id)).backend
 
 
-def test_a_person_s_own_renewal_is_refused_when_its_write_finds_it_revoked(company, monkeypatch):  # noqa: F811
+def test_a_person_s_own_renewal_is_refused_when_its_write_finds_it_revoked(company_of_four, monkeypatch):
     """Each person decides their own: Emily approved her own card, and renews it from her own list
     (``POST /approved-parts/{id}/renew``). Another instance's revoke commits after her space read it in use and before
     the renewal's write: the write finds it revoked, 409 ``stale``, nothing written (it stays revoked, its end the
     revoke's, and no renewal in the administration log)."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     settings = cluster.server.edition.settings_store
     settings.set_section("approvals", {"changes": "self"}, actor=BY_HAND)
     for server in cluster.servers:

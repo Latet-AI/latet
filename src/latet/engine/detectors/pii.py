@@ -494,7 +494,7 @@ class PiiDetector:
     # detectors' reference page is made from it.)
 
     id = "pii"
-    mandatory = False
+    mandatory = True
 
     def __init__(
         self,

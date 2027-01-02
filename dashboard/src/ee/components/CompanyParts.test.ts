@@ -131,6 +131,15 @@ describe('a company card without its values', () => {
   test('once a trial ended, nothing is decided nor opened', () => {
     expect(buttons(render(card(), { readOnly: true }))).toEqual([])
   })
+
+  test("a part only one person met is marked on the company's card, as on a person's own, and not on a key's", () => {
+    const parts = [part(), part({ index: 1, alone: true })]
+    const html = render(card({ parts }))
+    expect(html.match(/data-alone/g)).toHaveLength(1)
+    expect(text(html)).toContain(say('newParts.alone'))
+    const key = card({ scope_kind: 'key', waiting_for: 'controllers', owner: 'u_billingcix', owner_name: 'Billing CI', parts })
+    expect(render(key)).not.toContain('data-alone')
+  })
 })
 
 describe('a company card with its values', () => {

@@ -42,3 +42,12 @@ def test_a_bridge_token_from_the_environment_is_used_as_it_is(tmp_path, monkeypa
     monkeypatch.setenv("LATET_BRIDGE_TOKEN", OLD)
     assert keys.load_bridge_token(tmp_path) == OLD
     assert not (tmp_path / "bridge.token").exists()
+
+
+def test_an_empty_bridge_token_left_by_a_write_cut_off_is_made_anew(tmp_path):
+    """The bridge's routes need a token: an empty one turned them off for good."""
+    (tmp_path / "bridge.token").write_text("", "utf-8")
+    token = keys.load_bridge_token(tmp_path)
+    assert NEW.fullmatch(token)
+    assert (tmp_path / "bridge.token").read_text("utf-8").strip() == token
+    assert keys.load_bridge_token(tmp_path) == token

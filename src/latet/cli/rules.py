@@ -11,7 +11,7 @@ import typer
 import yaml
 
 from latet.cli.main import app
-from latet.config import load_value, load_yaml
+from latet.config import NOT_YAML, load_value, load_yaml, yaml_mistake
 from latet.rules_report import ERRORS, OK, WARNINGS
 from latet.rules_report import outcome as _outcome
 from latet.rules_report import report as _report
@@ -36,9 +36,29 @@ def _config_here(ctx: typer.Context) -> None:
     settings_here("config", ctx.invoked_subcommand)
 
 
+class NotRead(Exception):
+    """A file given to a command that cannot be read: why, where the mistake is and never what is written there."""
+
+
 def _read(file: Path) -> Any:
-    text = sys.stdin.read() if str(file) == "-" else file.read_text("utf-8")
-    return load_yaml(text)
+    """FILE (- for stdin) as data. Raises NotRead."""
+    text = ""
+    try:
+        text = sys.stdin.read() if str(file) == "-" else file.read_text("utf-8")
+        return load_yaml(text)
+    except OSError as exc:
+        raise NotRead(f"cannot read it: {exc}") from None
+    except NOT_YAML as exc:
+        raise NotRead(f"not valid YAML{yaml_mistake(exc, text)}") from None
+
+
+def given_value(value: str) -> Any:
+    """A VALUE of the command line (``config.load_value``); one that is not YAML is refused, saying where the mistake is
+    and never what was typed."""
+    try:
+        return load_value(value)
+    except NOT_YAML as exc:
+        raise typer.BadParameter(f"not valid YAML{yaml_mistake(exc, value)}", param_hint="VALUE") from None
 
 
 def _entries(file: Path | None) -> list[Any]:
@@ -49,8 +69,8 @@ def _entries(file: Path | None) -> list[Any]:
         return list(load_config().recognizers)
     try:
         data = _read(file)
-    except (OSError, yaml.YAMLError) as exc:
-        raise typer.BadParameter(f"cannot read it: {exc}", param_hint="FILE") from None
+    except NotRead as exc:
+        raise typer.BadParameter(str(exc), param_hint="FILE") from None
     if isinstance(data, dict) and "recognizers" in data:
         data = data["recognizers"]
     if isinstance(data, dict):
@@ -118,23 +138,11 @@ def rules_test(
 
 def _known_in_vault(values: list[str]) -> list[bool] | None:
     """Which values the running daemon has seen for real (None: it did not answer)."""
-    import urllib.error
-    import urllib.request
+    from latet.service import daemon
 
-    from latet.config import data_dir, load_config
-    from latet.service.daemon import local_urlopen
-    from latet.storage.keys import load_bridge_token
-
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{load_config().port}/_latet/admin/known",
-        data=json.dumps({"values": values}).encode(),
-        method="POST",
-        headers={"x-latet-token": load_bridge_token(data_dir()), "content-type": "application/json"},
-    )
     try:
-        with local_urlopen(request, timeout=10) as response:
-            known = json.loads(response.read()).get("known")
-    except (urllib.error.URLError, OSError, ValueError):
+        known = daemon.call("POST", "/_latet/admin/known", {"values": values}, timeout=10).get("known")
+    except daemon.CallError:
         return None
     return known if isinstance(known, list) else None
 
@@ -451,8 +459,8 @@ def config_validate(
     try:
         data = _read(path) or {}
         config = Config.model_validate(data)
-    except (OSError, yaml.YAMLError) as exc:
-        typer.secho(f"{path}: cannot read it: {exc}", fg="red")
+    except NotRead as exc:
+        typer.secho(f"{path}: {exc}", fg="red")
         raise typer.Exit(ERRORS) from None
     except ValidationError as exc:
         _say(exc.errors(include_url=False, include_context=False, include_input=False))
@@ -594,10 +602,7 @@ def config_set(
             raise typer.BadParameter(f"{key}: `config remove` takes an item out of a list", param_hint="KEY")
         del node[last]
     else:
-        try:
-            node[last] = load_value(value or "")
-        except yaml.YAMLError as exc:
-            raise typer.BadParameter(f"not valid YAML: {exc}", param_hint="VALUE") from None
+        node[last] = given_value(value or "")
     _apply(data, build, wait, kept)
 
 
@@ -615,7 +620,7 @@ def config_add(
     items = node[last]
     if not isinstance(items, list):
         raise typer.BadParameter(f"{key} is not a list: `config set` changes it", param_hint="KEY")
-    item = load_value(value)
+    item = given_value(value)
     if item in items:
         typer.echo(f"{key}: there already")
         return
@@ -637,7 +642,7 @@ def config_remove(
     items = node[last]
     if not isinstance(items, list):
         raise typer.BadParameter(f"{key} is not a list: `config set --unset` resets it", param_hint="KEY")
-    wanted = load_value(value)
+    wanted = given_value(value)
 
     def matches(item: Any) -> bool:
         if item in (wanted, value):
@@ -707,8 +712,10 @@ def rules_import(
 
     try:
         text = sys.stdin.read() if file == "-" else Path(file).read_text("utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+    except OSError as exc:
         raise typer.BadParameter(f"cannot read it: {exc}", param_hint="FILE") from None
+    except UnicodeDecodeError as exc:
+        raise typer.BadParameter(f"not valid YAML{yaml_mistake(exc)}", param_hint="FILE") from None
     try:
         settings, notices = read_rules(text)
         root = locate(project)[0] if project is not None else None

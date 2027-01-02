@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from array import array
 from collections.abc import Callable
 from concurrent.futures import Future
@@ -14,13 +15,18 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from weakref import ReferenceType, ref
 
 from latet.gateway.launch_keys import DIRECTORY_BYTES
+from latet.server.launch_records import log_failure
 
 if TYPE_CHECKING:
     from latet.server.launch_binding import Binding
     from latet.server.launch_sweep import SweepState
     from latet.server.launches import Completion, Publication, Receipt, Ticket
 
-MUTATION_BYTES = 131072
+# What each launch's control is charged: the most an OPEN takes at once, from its request's headers to its answer
+# (about 165 KiB under Python 3.14, for the longest folder with four bytes to a character and a token that the instance
+# looks up again), and 11 KiB to spare. At most about 127 KiB of it comes after the charge is made: the rest, the
+# headers and what the lookup leaves, is there before.
+MUTATION_BYTES = 180224
 MUTATIONS = 1024
 LAUNCH_MUTATION = "latet.launch_mutation"
 
@@ -48,7 +54,12 @@ class OpenOutcome:
 
 
 class ResidentLaunch(Protocol):
+    @property
+    def exited(self) -> OpenOutcome | None: ...
+
     def stop(self) -> None: ...
+
+    def exit(self, address: object) -> bool: ...
 
     async def wait_closed(self) -> None: ...
 
@@ -108,13 +119,14 @@ def _uncertain(outcome: OpenOutcome | None, fallback: OpenOutcome | None) -> Ope
 
 
 class LaunchMutations:
-    __slots__ = ("_free", "_issuers", "_slots", "_stopped")
+    __slots__ = ("_free", "_issuers", "_slots", "_stopped", "stopping")
 
     def __init__(self) -> None:
         self._slots: list[MutationAdmission | None] = [None] * MUTATIONS
         self._free = array("H", reversed(range(MUTATIONS)))
         self._issuers: dict[str, int] = {}
         self._stopped = False
+        self.stopping = asyncio.Event()  # set as it stops, for what waits with a slot in hand
 
     @property
     def retained_bytes(self) -> int:
@@ -159,6 +171,7 @@ class LaunchMutations:
 
     def stop(self) -> None:
         self._stopped = True
+        self.stopping.set()
         for ticket in self._slots:
             if ticket is not None and ticket.driver is not None:
                 ticket.driver.stop()
@@ -172,6 +185,13 @@ class LaunchMutations:
                 and ticket.driver is not None
             ):
                 ticket.driver.stop()
+
+    def claimant(self, issuer: str, launch_id: bytes) -> ResidentLaunch | None:
+        """The hold that has the launch to itself now: an operation of its own under way, or its end."""
+        for ticket in self._slots:
+            if ticket is not None and ticket.claimed and ticket.issuer == issuer and ticket.target == launch_id:
+                return ticket.driver
+        return None
 
     def require_drained(self) -> None:
         if any(
@@ -203,6 +223,7 @@ class MutationAdmission:
         "driver",
         "ingress",
         "issuer",
+        "kept",
         "outcome",
         "owner",
         "slot",
@@ -218,6 +239,7 @@ class MutationAdmission:
         self.driver: ResidentLaunch | None = None
         self.actual: Future[None] | None = None
         self.outcome: OpenOutcome | None = None
+        self.kept = time.monotonic()  # since when it keeps what its last work left
         self._result: OpenResultCell | None = None
         self._on_consume: Callable[[MutationAdmission, bool], None] | None = None
         self._tail: ReferenceType[_Invocation] | None = None
@@ -319,8 +341,9 @@ class MutationAdmission:
         try:
             invocation = _Invocation(fn, argument, result, partial(self._tail_done, loop))
             self._tail = invocation.marker = ref(invocation)
-        except Exception:
+        except Exception as exc:
             # Nothing was submitted. Settle after this frame drops its argument aliases.
+            log_failure("submission", exc)
             del invocation
             with suppress(RuntimeError):
                 loop.call_soon(self._finish, context=Context())
@@ -364,6 +387,7 @@ class MutationAdmission:
         fallback, self._fallback = self._fallback, None
         consumed, self._on_consume = self._on_consume, None
         self.actual = None
+        self.kept = time.monotonic()
         started = result.started
         authoritative = result.take()
         if not started:
@@ -374,8 +398,9 @@ class MutationAdmission:
         try:
             if consumed is not None:
                 consumed(self, started)
-        except Exception:
+        except Exception as exc:
             # Preserve the actual outcome even if the callback cleared the field first.
+            log_failure("completion", exc)
             self.outcome = _uncertain(authoritative, fallback)
         del result, fallback, consumed, authoritative
         self._ready.set()
@@ -387,6 +412,11 @@ class MutationAdmission:
 
     def end_ingress(self) -> None:
         self.ingress = False
+        self._release_if_settled()
+
+    def let_go(self) -> None:
+        """Drop what it keeps, and give its slot back."""
+        self.outcome = None
         self._release_if_settled()
 
     def _release_if_settled(self) -> None:

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from array import array
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
@@ -409,6 +410,13 @@ def readings(written: str, fake: str, *, words: bool) -> tuple[str, str] | None:
         return None
     reading = _decode(fake)
     return (reading.text if reading is not None else fake), value.text
+
+
+def composed_or_not(found: str, reads: str | None) -> set[str]:
+    """How a text found as a fake is written and how it reads, each composed and decomposed too: the fakes and the
+    values are matched in both forms, and the vault keeps each in one."""
+    forms = {found} if reads is None else {found, reads}
+    return forms | {unicodedata.normalize(how, form) for form in forms if not form.isascii() for how in ("NFC", "NFD")}
 
 
 def cased(text: str, upper: bool) -> str:

@@ -436,14 +436,22 @@ def test_stitch_keeps_each_tile_s_boxes_of_an_image_read_whole():
 # --- bounded --------------------------------------------------------------------------------------------------------
 
 
+@pytest.mark.timing
 def test_a_read_in_tiles_stops_once_it_has_run_its_budget():
-    """A server's space reads for a bounded time: the time is checked between tiles too, so that a tall image's tiles
-    stop with the budget, and the next read has its turn."""
     ocr = _ocr(det=_Session(_ink, seconds=0.2))
     started = time.monotonic()
     with pytest.raises(OcrTooLong):
+        ocr.read(Image.new("RGB", (640, 16_000), "white"), budget=0.3)
+    assert time.monotonic() - started < 2
+
+
+def test_a_read_in_tiles_past_its_budget_stops_between_tiles_and_gives_the_turn_back():
+    """A server's space reads for a bounded time: the time is checked between tiles too, so that a tall image's tiles
+    stop with the budget, and the next read has its turn."""
+    ocr = _ocr(det=_Session(_ink, seconds=0.2))
+    with pytest.raises(OcrTooLong):
         ocr.read(Image.new("RGB", (640, 16_000), "white"), budget=0.3)  # 9 tiles
-    assert time.monotonic() - started < 2 and ocr._det.runs <= 3
+    assert ocr._det.runs <= 3
     assert ocr._lock.acquire(0)
     ocr._lock.release()
 
@@ -475,18 +483,37 @@ def _tiles_for(long):
     return len(tiles.tiling(64, long, SIDE).regions)
 
 
-def test_an_image_past_the_tile_cap_is_not_read_and_takes_no_turn():
-    """One image takes at most ``MAX_TILES`` tiles, and so at most that many times what one detection costs: an image
-    longer than that for its width is refused before anything is read, without holding the turn every space shares."""
+def _longest_in_tiles() -> int:
+    """The longest image 64 pixels wide that ``MAX_TILES`` tiles read."""
     longest = next((n for n in range(28_000, 30_000) if _tiles_for(n + 1) > MAX_TILES), None)
     assert longest is not None and _tiles_for(longest) == MAX_TILES
+    return longest
+
+
+@pytest.mark.timing
+def test_an_image_past_the_tile_cap_is_refused_at_once_while_another_read_holds_the_turn():
+    longest = _longest_in_tiles()
     holder = _ocr()
-    assert holder._lock.acquire(0)  # another read holds the turn: refused at once all the same
+    assert holder._lock.acquire(0)
     try:
         started = time.monotonic()
         with pytest.raises(OcrTooManyTiles):
             holder.read(Image.new("RGB", (64, longest + 1), "white"), wait=1)
-        assert holder._det.runs == 0 and time.monotonic() - started < 0.5
+        assert time.monotonic() - started < 0.5
+    finally:
+        holder._lock.release()
+
+
+def test_an_image_past_the_tile_cap_is_not_read_and_takes_no_turn():
+    """One image takes at most ``MAX_TILES`` tiles, and so at most that many times what one detection costs: an image
+    longer than that for its width is refused before anything is read, without holding the turn every space shares."""
+    longest = _longest_in_tiles()
+    holder = _ocr()
+    assert holder._lock.acquire(0)  # another read holds the turn: refused all the same
+    try:
+        with pytest.raises(OcrTooManyTiles):
+            holder.read(Image.new("RGB", (64, longest + 1), "white"), wait=1)
+        assert holder._det.runs == 0
     finally:
         holder._lock.release()
     ocr = _ocr()

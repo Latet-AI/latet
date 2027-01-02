@@ -56,6 +56,16 @@ describe("a card's decision", () => {
   })
 })
 
+describe('Approve all', () => {
+  it('names the texts it is given, and the project it was filtered by', async () => {
+    const { calls } = recording({ 'POST /approvals/approve-all': { approved: 2 } })
+    expect(await api.approveAll(['b1', 'b2'])).toEqual({ approved: 2 })
+    await api.approveAll(['b1'], 'p1')
+    await api.approveAll(['b2'], null)
+    expect(calls.map((call) => call.body)).toEqual([{ ids: ['b1', 'b2'] }, { ids: ['b1'], project: 'p1' }, { ids: ['b2'], project: null }])
+  })
+})
+
 describe("the security team's renewal of an approval", () => {
   it('is a POST to its renew route, with no body, and answers when it ends now', async () => {
     const path = '/ee/approvals/new-parts/approved/a0123456789/renew'
@@ -63,6 +73,23 @@ describe("the security team's renewal of an approval", () => {
     expect(await approvalsApi.renewCompanyApproval('a0123456789')).toEqual({ ok: true, ends: '2027-03-08T12:00:00+00:00' })
     expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([`POST ${path}`])
     expect(calls[0]?.body).toBeUndefined()
+  })
+})
+
+describe("a page of the vault", () => {
+  it('sends what is searched in the body, never in the address, and is called off as a read is', async () => {
+    const asked = vi.fn<typeof fetch>(async () => Response.json({ items: [], total: 0 }))
+    vi.stubGlobal('fetch', asked)
+    setTransport(httpTransport)
+    const { signal } = new AbortController()
+    await api.vault({ q: 'giulia.conti@pec-studio.it', type: 'EMAIL', class: '', page: 2 }, signal)
+    await api.vault({ perPage: 200 })
+    expect(asked.mock.calls.map(([address]) => address)).toEqual([`${API_BASE}/vault/search`, `${API_BASE}/vault/search`])
+    expect(asked.mock.calls.map(([, init]) => [init?.method, JSON.parse(String(init?.body))])).toEqual([
+      ['POST', { q: 'giulia.conti@pec-studio.it', type: 'EMAIL', class: '', page: 2 }],
+      ['POST', { per_page: 200 }],
+    ])
+    expect(asked.mock.calls[0]?.[1]?.signal).toBe(signal)
   })
 })
 
@@ -366,15 +393,13 @@ describe('the routes of the Enterprise pages', () => {
     ])
   })
 
-  it('makes, renames and removes a group and puts a person in it, by an encoded id', async () => {
+  it('makes and removes a group and puts a person in it, by an encoded id', async () => {
     const { calls } = recording({})
     await peopleApi.addGroup('Platform')
-    await peopleApi.renameGroup('g_platformxx', 'Platform team')
     await peopleApi.removeGroup('g_platform xx')
     await peopleApi.join('g_platformxx', 'u_tombeckerx')
     expect(calls).toEqual([
       { method: 'POST', path: '/ee/groups', body: { name: 'Platform' } },
-      { method: 'PUT', path: '/ee/groups/g_platformxx', body: { name: 'Platform team' } },
       { method: 'DELETE', path: '/ee/groups/g_platform%20xx', body: undefined },
       { method: 'POST', path: '/ee/groups/g_platformxx/members', body: { person: 'u_tombeckerx' } },
     ])

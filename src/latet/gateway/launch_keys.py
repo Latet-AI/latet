@@ -29,15 +29,15 @@ HOLDS = 256
 ENTRY_BYTES = 1024
 BINDING_BYTES = 16384
 # What a launch's hold is charged: what it holds (its answer's tasks, among them the one that waits for the app's stop,
-# their frames and futures; about 57 KiB on a server under Python 3.14) and 8 KiB to spare.
+# their frames and futures; about 46 KiB on a server under Python 3.14) and 22 KiB to spare.
 HOLD_BYTES = 69632
 DIRECTORY_BYTES = 65536
 FOLDER_BYTES = 4096
 IDENTIFIER_BYTES = 1024
 PENDING_SECONDS = 60.0
 # How long an ended launch whose child's exit was never confirmed (its launcher killed: a closed terminal) is kept, its
-# key refused, before it is forgotten; a full registry forgets its oldest first. A forgotten key is decided as claimed,
-# which only tightens (the review's Minor 1 on P2-6a).
+# key refused, before it is forgotten; a full registry forgets its oldest first. On a computer a forgotten key is
+# decided as claimed, which only tightens; a server, which takes its day from here (``server/launches.py``), refuses it.
 TOMBSTONE_SECONDS = 24 * 3600.0
 MAX_GENERATION = (1 << 64) - 1
 _KEY = re.compile(r"latet_lk_[A-Za-z0-9_-]{43}\Z")

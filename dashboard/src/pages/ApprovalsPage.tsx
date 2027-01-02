@@ -76,6 +76,7 @@ import { SHORTCUTS, turnedOn, useApprovalShortcuts, type ShortcutAction } from '
 import { codePointMapper, splitByRanges } from '../lib/spans'
 import { useAsync } from '../lib/useAsync'
 import { useFormat } from '../lib/useFormat'
+import { useNow } from '../lib/useNow'
 import { useNarrow } from '../lib/useNarrow'
 
 const FAILED_OTHER = tk('reviewer.failed.other')
@@ -120,17 +121,6 @@ interface Masker {
   suggestion: () => boolean
 }
 
-/** Seconds since the epoch, ticking every second while `active`. */
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now() / 1000)
-  useEffect(() => {
-    if (!active) return
-    const timer = setInterval(() => setNow(Date.now() / 1000), 1000)
-    return () => clearInterval(timer)
-  }, [active])
-  return now
-}
-
 export function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
   const { t } = useTranslation()
   const toast = useToast()
@@ -144,7 +134,6 @@ export function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
   const [images, setImages] = useState<Record<string, Record<number, ImageChoice>>>({})
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null)
   const [error, setError] = useState<{ id: string; message: string } | null>(null)
-  const [confirmAll, setConfirmAll] = useState(false)
   const [approvingAll, setApprovingAll] = useState(false)
   const [filter, setFilter] = useState<ProjectFilter>(undefined)
   // Below 1100 px, one text at a time: a counter and the project menu above it, its decision in a bar at the bottom.
@@ -169,7 +158,12 @@ export function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
   const shown = inProject(batches, filter)
   const decidable = shown.filter((b) => !othersDecide(b)) // approve-all leaves the others' (the daemon approves only these)
   const filtered = shown !== batches
-  const now = useNow(batches.length > 0)
+  // What Approve all asks about, as it is now, and as it was when its dialog opened: the texts counted there are the
+  // ones sent, whatever comes or goes while it is open.
+  const all = { ids: decidable.map((b) => b.id), project: filtered ? filter : undefined }
+  const [confirming, setConfirming] = useState<typeof all | null>(null)
+  const asked = confirming ?? all
+  const now = useNow(1000, batches.length > 0)
   const selected = selectedBatch(shown, selection)
   const selectedMasks = selected ? (masks[selected.id] ?? []) : []
   const anyMasks =
@@ -267,15 +261,14 @@ export function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
     }
   }
 
-  const approveAll = async () => {
+  const approveAll = async ({ ids, project }: typeof all) => {
     setApprovingAll(true)
     try {
-      const waiting = decidable.map((b) => b.id)
-      const result = await api.approveAll(filtered ? filter : undefined)
-      for (const id of waiting) remove(id)
-      forget(waiting)
+      const result = await api.approveAll(ids, project)
+      for (const id of ids) remove(id)
+      forget(ids)
       toast.show(t('approvals.allApproved', { count: result.approved }))
-      setConfirmAll(false)
+      setConfirming(null)
     } catch (err) {
       toast.show(errorText(t, err), 'fail')
     } finally {
@@ -326,7 +319,7 @@ export function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
       if (onTexts && selected && !othersDecide(selected)) maskShown()
     },
     approveAll: () => {
-      if (onTexts && decidable.length > 0) setConfirmAll(true)
+      if (onTexts && decidable.length > 0) setConfirming(all)
     },
     help: () => setShortcutsOpen(true),
   })
@@ -484,7 +477,7 @@ export function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
             <Link to="/rules#live-review" className="link">
               {t('approvals.settings')}
             </Link>
-            <button type="button" className="btn" disabled={decidable.length === 0} onClick={() => setConfirmAll(true)}>
+            <button type="button" className="btn" disabled={decidable.length === 0} onClick={() => setConfirming(all)}>
               <Icon name="check" size={14} />
               {filtered
                 ? t('approvals.approveAllIn', { count: decidable.length, project: projectLabel(filter ?? null) })
@@ -517,19 +510,19 @@ export function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
       </div>
 
       <ConfirmDialog
-        open={confirmAll}
+        open={confirming !== null}
         title={
-          filtered
-            ? t('approvals.approveAllInTitle', { count: decidable.length, project: projectLabel(filter ?? null) })
-            : t('approvals.approveAllTitle', { count: decidable.length })
+          asked.project !== undefined
+            ? t('approvals.approveAllInTitle', { count: asked.ids.length, project: projectLabel(asked.project) })
+            : t('approvals.approveAllTitle', { count: asked.ids.length })
         }
         confirmLabel={
-          filtered
-            ? t('approvals.approveAllIn', { count: decidable.length, project: projectLabel(filter ?? null) })
-            : t('approvals.approveAll', { count: decidable.length })
+          asked.project !== undefined
+            ? t('approvals.approveAllIn', { count: asked.ids.length, project: projectLabel(asked.project) })
+            : t('approvals.approveAll', { count: asked.ids.length })
         }
-        onConfirm={() => void approveAll()}
-        onCancel={() => setConfirmAll(false)}
+        onConfirm={() => void approveAll(asked)}
+        onCancel={() => setConfirming(null)}
         busy={approvingAll}
         destructive={false}
       >

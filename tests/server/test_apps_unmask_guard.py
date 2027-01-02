@@ -105,8 +105,10 @@ async def test_unmask_answers_unrestored_and_restores_regrouped_ibans(server, mo
             }
         ]
     }
-    assert len(asked) == 1 and loose_key(iban_fake) in asked[0]  # the call's keys, asked of the store at once
-    assert words == ["surrogate", "original"]
+    # The call's keys, asked of the store at once; and all of it once more where the store was seen to change meanwhile
+    # (what the masking kept, heard of late), which is done once at most.
+    assert len(asked) in (1, 2) and all(loose_key(iban_fake) in keys for keys in asked)
+    assert words == ["surrogate", "original"] * len(asked)
 
 
 async def test_shown_restores_a_phone_and_a_first_name(server):

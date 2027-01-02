@@ -25,6 +25,11 @@ that is the file you have). The file is backed up first, and its comments are ke
 Your API keys stay in OpenCode as before: the gateway forwards them unchanged and never writes their
 values to logs or to the dashboard. Restart OpenCode afterwards.
 
+A provider whose `baseURL` already names another address, such as your company's gateway, is not taken
+over: Latet would send its requests to the provider itself, around that address.
+`latet agents apply opencode` then leaves OpenCode as it is and names the address; remove it to route
+OpenCode through Latet.
+
 A project's own `opencode.json` is read after your global file, and an address it sets for one of
 these providers takes the place of Latet's: in such a project, start OpenCode with `latet opencode`,
 whose addresses OpenCode reads last.

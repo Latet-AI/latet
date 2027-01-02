@@ -26,6 +26,7 @@ from latet.server import client, connection
 from latet.storage import folders
 
 from . import test_agents_connected as existing
+from .connection_support import save_connection, save_server_token
 from .test_agents_connected import PROXY_AUTHORITY, SPACE, TOKEN
 
 # Reuse test-owned homes, real connection/pin setup and the fake installed-plugin fixture.
@@ -118,7 +119,7 @@ def test_t620_n03_safe_selected_missing_connection_writer_creates_and_loads(
     assert checked is not None
     selected = computer / "safe-new" / "private" / "connection.yaml"
     monkeypatch.setenv("LATET_CONNECTION", str(selected))
-    assert connection.save_connection(checked) == selected
+    assert save_connection(checked) == selected
     assert connection.load_connection() == checked
 
 
@@ -132,7 +133,7 @@ def test_t620_n04_unsafe_selected_missing_writer_creates_nothing(connected, comp
     monkeypatch.setenv("LATET_CONNECTION", str(selected))
     _forbid_creation(monkeypatch, selected.parent)
     with pytest.raises(connection.NotConnected):
-        connection.save_connection(checked)
+        save_connection(checked)
     assert not selected.parent.exists()
 
 
@@ -158,7 +159,7 @@ def test_t620_n06_token_writer_precedes_keyring_mutation(connected, namespace_me
     monkeypatch.setattr(connection, "_keyring", _no_sensitive_work)
     monkeypatch.setattr(connection, "write_atomic", _no_sensitive_work)
     with pytest.raises(connection.NotConnected):
-        connection.save_server_token(data_dir(), checked, TOKEN)
+        save_server_token(data_dir(), checked, TOKEN)
 
 
 def test_t620_n07_wrapper_checks_selected_parent_before_token_and_ca(
@@ -183,7 +184,8 @@ def test_t620_n08_selected_certificate_child_is_admitted_before_content(
     _forbid_content(monkeypatch, folder / f"{checked.fingerprint.removeprefix('sha256:')}.pem")
     try:
         if consumer == "certificate-file":
-            assert connection.server_certificate_file(checked) is None
+            assert wrappers.extra_ca_env("claude") == {}  # no variable names a file
+            assert not (connection.connection_dir() / "claude.pem").exists()  # and none is written
         elif consumer == "agent-pin":
             assert connection.pin_for_agents(checked) == (None, "missing")
         else:
@@ -426,8 +428,8 @@ def test_t620_n18_keep_retains_one_snapshot_after_token_persistence_changes_sele
     monkeypatch.setenv("LATET_DATA_DIR", str(data_b))
     monkeypatch.setenv("LATET_CONNECTION", str(path_b))
     other = checked.model_copy(update={"url": "https://other.latet.lan", "user_name": "Other selected state"})
-    assert connection.save_server_token(data_b, other, "latet_pat_" + "b" * 43) == "file"
-    connection.save_connection(other)
+    assert save_server_token(data_b, other, "latet_pat_" + "b" * 43) == "file"
+    save_connection(other)
     b_token, b_yaml = (data_b / "server.token").read_bytes(), path_b.read_bytes()
     monkeypatch.setenv("LATET_DATA_DIR", str(data_a))
     monkeypatch.setenv("LATET_CONNECTION", str(path_a))
@@ -567,8 +569,8 @@ def test_t620_n21_claude_env_retains_one_snapshot_after_actual_token_read_change
     other = checked.model_copy(update={"url": url_b, "fingerprint": fingerprint_b, "user_name": "State B"})
     monkeypatch.setenv("LATET_DATA_DIR", str(data_b))
     monkeypatch.setenv("LATET_CONNECTION", str(path_b))
-    assert connection.save_server_token(data_b, other, token_b) == "file"
-    connection.save_connection(other)
+    assert save_server_token(data_b, other, token_b) == "file"
+    save_connection(other)
     assert certificates.save(data_b, pem_b) == fingerprint_b
     ordinary_b = wrappers.claude_env()
     bundle_b = Path(ordinary_b["NODE_EXTRA_CA_CERTS"])
@@ -637,8 +639,8 @@ def test_t620_n27_global_install_keeps_initial_checked_connection_through_public
     other = checked.model_copy(update={"url": url_b, "fingerprint": fingerprint_b, "user_name": "State B"})
     monkeypatch.setenv("LATET_DATA_DIR", str(data_b))
     monkeypatch.setenv("LATET_CONNECTION", str(path_b))
-    assert connection.save_server_token(data_b, other, token_b) == "file"
-    connection.save_connection(other)
+    assert save_server_token(data_b, other, token_b) == "file"
+    save_connection(other)
     assert certificates.save(data_b, pem_b) == fingerprint_b
     for agent in agents.ALL.values():
         installed = agent.id == "claude"
@@ -793,7 +795,7 @@ def test_t620_n24_public_apply_publishes_last_reapply_refreshes_and_revert_clean
     assert descriptor.read_bytes() == prior_descriptor and settings.read_bytes() == prior_settings
     monkeypatch.delenv("CLAUDE_CODE_USE_MANTLE")
     replacement = "latet_pat_" + "y" * 43
-    connection.save_server_token(data, checked, replacement)
+    save_server_token(data, checked, replacement)
     claude.apply()
     env = existing._settings_env(claude_home)
     assert env["LATET_BRIDGE_TOKEN"] == replacement and env["LATET_BRIDGE_URL"] != SPACE
@@ -908,8 +910,8 @@ def test_t620_n23_public_claude_session_keeps_env_and_settings_in_one_selected_s
     other = checked.model_copy(update={"url": url_b, "fingerprint": fingerprint_b, "user_name": "State B"})
     monkeypatch.setenv("LATET_DATA_DIR", str(data_b))
     monkeypatch.setenv("LATET_CONNECTION", str(path_b))
-    assert connection.save_server_token(data_b, other, token_b) == "file"
-    connection.save_connection(other)
+    assert save_server_token(data_b, other, token_b) == "file"
+    save_connection(other)
     assert certificates.save(data_b, pem_b) == fingerprint_b
     calls, launches = [], []
 
@@ -1007,7 +1009,7 @@ def test_t620_n22_wrapper_tls_keeps_checked_connection_and_pin_in_the_same_selec
     other = checked.model_copy(update={"fingerprint": fingerprint_b, "user_name": "TLS state B"})
     monkeypatch.setenv("LATET_DATA_DIR", str(data_b))
     monkeypatch.setenv("LATET_CONNECTION", str(path_b))
-    connection.save_connection(other)  # TLS requires no B credential copy.
+    save_connection(other)  # TLS requires no B credential copy.
     assert certificates.save(data_b, pem_b) == fingerprint_b
     assert certificates.save(data_b, connected) == checked.fingerprint  # Public A pin present under B's correct name.
     ordinary_b = wrappers.tls()

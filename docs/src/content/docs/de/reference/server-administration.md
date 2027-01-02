@@ -48,8 +48,10 @@ standardmäßig einer. Mehr als einer braucht Linux oder das Container-Image: Un
 Oder verwenden Sie `--admin-token-file FILE`: eine private UTF-8-Datei mit dem Token allein
 oder einem Datensatz `{"url": "https://latet.acme.lan", "token": "<administration token>"}`.
 Ein Datensatz wird nur für seinen Server akzeptiert. Verwenden Sie unter POSIX `chmod 600 FILE`
-(oder `0400` für das Konto, das einen Container ausführt), in einem Ordner, den andere Benutzer
-nicht beschreiben können. Unter Windows dürfen Datei und Ordner nur Ihrem Konto, SYSTEM und
+(oder `0400` für das Konto, das einen Container ausführt), in einem Ordner, der Ihnen oder root
+gehört und den andere Benutzer nicht beschreiben können; unter macOS muss ein Ordner von Ihnen
+außerdem für andere geschlossen sein (`chmod 700`), und kein Eintrag seiner Zugriffsliste darf ein
+anderes Konto einlassen. Unter Windows dürfen Datei und Ordner nur Ihrem Konto, SYSTEM und
 Administrators Zugriff gewähren; folgen Sie der ausgegebenen `icacls`-Korrektur.
 `--admin-token-file -` liest eine Zeile aus der Standardeingabe.
 

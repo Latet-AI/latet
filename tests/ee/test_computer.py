@@ -8,7 +8,6 @@ import time
 import types
 import typing
 from contextlib import contextmanager
-from types import SimpleNamespace
 
 import typer.main
 from starlette.testclient import TestClient
@@ -92,7 +91,7 @@ def test_latet_status_says_nothing_of_a_license_on_a_computer(tmp_path, licensed
     data = _everything(tmp_path, licensed, monkeypatch)
     monkeypatch.setenv("LATET_DATA_DIR", str(data))
     monkeypatch.setenv("LATET_CONFIG", str(tmp_path / "config.yaml"))
-    monkeypatch.setattr(daemon, "status", lambda *args, **kwargs: SimpleNamespace(running=False))
+    monkeypatch.setattr(daemon, "status", lambda *args, **kwargs: daemon.Status(False))
     result = CliRunner().invoke(app, ["status"])
     assert result.exit_code == 3 and "License" not in result.output and "Enterprise" not in result.output
 

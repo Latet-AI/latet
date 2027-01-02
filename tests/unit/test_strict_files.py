@@ -470,11 +470,13 @@ def test_a_deeply_nested_json_file_is_read_in_bounded_time_and_memory():
 
     deep = "[" * 100_000 + '"Ada Byron"' + "]" * 100_000
     tracemalloc.start()
-    started = time.perf_counter()
-    found = file_cells(deep, "/p/deep.json")
-    elapsed = time.perf_counter() - started
-    peak = tracemalloc.get_traced_memory()[1]
-    tracemalloc.stop()
+    try:
+        started = time.perf_counter()
+        found = file_cells(deep, "/p/deep.json")
+        elapsed = time.perf_counter() - started
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
     assert [deep[c.start : c.end] for c in found] == ["Ada Byron"]
     assert elapsed < 3 and peak < 64 * 1024 * 1024, (elapsed, peak)
 

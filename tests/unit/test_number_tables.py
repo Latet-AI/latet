@@ -4,13 +4,12 @@ written, the scope's values), made once for the scope ``Engine.number_scope`` gi
 log, the epoch of its ids, the vault's version, the rules' version, the marks' count and what memory holds are those it
 was made at; made where the request is prepared (``Engine.ready_restores``), off the event loop. A tool call's input is
 read for its JSON strings once, for its restore and for the memory of the model's texts alike. Every answer restores
-what 0.19.0's did, its tables made for each call (``pipeline.READ_WHOLE``), byte for byte."""
+what 0.19.0's did, its tables made for each call (``read_whole``), byte for byte."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -18,14 +17,16 @@ from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from latet.bridge.api import Bridge
-from latet.engine import json_numbers, pipeline
-from latet.engine.pipeline import SPACE_BLOCK_BYTES, SPACE_CACHE_BYTES, Engine, Session, _number_tables
+from latet.engine import number_scope, pipeline
+from latet.engine.pipeline import SPACE_BLOCK_BYTES, SPACE_CACHE_BYTES, Engine, _number_tables
+from latet.engine.session import Session
 from latet.engine.types import EntityClass
 from latet.engine.vault import Entity
 from latet.gateway.mediate import Mediator
 from latet.protocols import rewrite
 from latet.protocols.sse import serialize
 
+from .. import engine_oracles
 from .test_conversation_loose import PROTOCOLS, _stream
 from .test_conversation_loose import _whole as _whole_answer
 from .test_given_back import _mediator, _prepare
@@ -77,13 +78,6 @@ _EVERY_FORM = '{"k0": "2,145.10 9,974.76", "k1": 9974.760, "k2": "1,709.45 6,080
 _MOVES = ["none", "shown", "kept", "redrawn", "marked", "rules", "dropped", "swapped"]
 
 
-@contextmanager
-def _whole(whole: bool) -> Iterator[None]:
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(pipeline, "READ_WHOLE", whole)
-        yield
-
-
 def _move(mediator: Mediator, session: Session, move: str, entities: list[Entity]) -> None:
     """``move`` made in ``session``, whose values are ``entities`` (``VALUES``, then ``LATER``, which it was not
     shown)."""
@@ -122,7 +116,7 @@ def _restored(protocol: str, stream: bool, move: str, args: str, whole: bool, pa
     texts was handed of it (``RestoreContext.restored_in``), and the plugin's restore of the same input. ``parsed``:
     each text read for its JSON strings (``rewrite.json_strings``); the input, once at most where it is restored as a
     text."""
-    with _whole(whole):
+    with engine_oracles.read_whole(whole):
         mediator = _mediator("max")
         engine = mediator.engine
         entities = [_learn(engine, "DATA", EntityClass.STRUCT, value, fake) for value, fake in [*VALUES, LATER]]
@@ -147,22 +141,20 @@ def _restored(protocol: str, stream: bool, move: str, args: str, whole: bool, pa
         return out
 
 
-@pytest.mark.parametrize("put_back", [True, False], ids=["numbers put back", "numbers stay"])
-def test_number_restores_read_the_same_with_tables_made_once(monkeypatch, put_back):
+def test_number_restores_read_the_same_with_tables_made_once(monkeypatch):
     """Over random tool calls (the fakes' numbers in strings written otherwise, as written, the values, and as JSON
     numbers) in each protocol, streamed and whole, with something moved between the request and its answer or not,
     each answer gives the client the bytes, the restores, the refusals and the memory's notes it gives where the tables
-    are made for each call (``READ_WHOLE``, 0.19.0's), and so does the plugin; the tables made once were read again,
+    are made for each call (``read_whole``, 0.19.0's), and so does the plugin; the tables made once were read again,
     and a tool call's input restored as a text was read for its JSON strings once."""
-    monkeypatch.setattr(json_numbers, "NUMBERS_PUT_BACK", put_back)
     made: dict[bool, int] = {True: 0, False: 0}
-    real = pipeline._made_tables
+    real = number_scope.made_tables
 
     def counted(scope: Any) -> Any:
-        made[pipeline.READ_WHOLE] += 1
+        made[engine_oracles.reading_whole()] += 1
         return real(scope)
 
-    monkeypatch.setattr(pipeline, "_made_tables", counted)
+    monkeypatch.setattr(number_scope, "made_tables", counted)
     parsed: list[str] = []
     parse = rewrite.json_strings
 
@@ -238,38 +230,38 @@ def test_a_new_entry_or_vault_version_makes_new_tables(monkeypatch, part):
     """The tables are made where the request is prepared (``ready_restores``), read by each answer's call while
     nothing moved, made again once any part of what the conversation's number scope is kept by moved: the
     conversation, the length of its log, the epoch of its ids, the vault's version, the rules' version, the marks'
-    count, what memory holds. Read whole (``READ_WHOLE``), they are made for each call, as 0.19.0 made them."""
+    count, what memory holds. Read whole (``read_whole``), they are made for each call, as 0.19.0 made them."""
     made: list[tuple[Entity, ...]] = []
-    real = pipeline._made_tables
+    real = number_scope.made_tables
 
     def counted(scope: Any) -> Any:
         made.append(tuple(scope))
         return real(scope)
 
-    monkeypatch.setattr(pipeline, "_made_tables", counted)
+    monkeypatch.setattr(number_scope, "made_tables", counted)
     engine = _mediator("max").engine
     session, entities = _shown(engine)
     engine.ready_restores(session)
     assert len(made) == 1  # made off the event loop, where the request is prepared
-    scope = engine.number_scope(session, frozenset())
+    scope = engine.number_scope(session)
     assert {e.id for e in scope} == {e.id for e in entities[:-1]}
     tables = _number_tables(scope)
-    assert _number_tables(engine.number_scope(session, frozenset())) is tables and len(made) == 1
-    assert pipeline.conversation_numbers('{"a": "9,974.76"}', scope, frozenset())[0].replacement == "4,500.00"
+    assert _number_tables(engine.number_scope(session)) is tables and len(made) == 1
+    assert pipeline.conversation_numbers('{"a": "9,974.76"}', scope)[0].replacement == "4,500.00"
     assert len(made) == 1  # read again by the answer's call, not made
 
     session = _moved(part)(engine, session, entities)
-    again = engine.number_scope(session, frozenset())
+    again = engine.number_scope(session)
     assert again is not scope
     assert _number_tables(again) is not tables and len(made) == 2
     engine.ready_restores(session)
-    assert _number_tables(engine.number_scope(session, frozenset())) is _number_tables(again) and len(made) == 2
+    assert _number_tables(engine.number_scope(session)) is _number_tables(again) and len(made) == 2
 
-    with _whole(True):  # 0.19.0's: the scope read and its tables made at each call
-        whole = engine.number_scope(session, frozenset())
+    with engine_oracles.read_whole():  # 0.19.0's: the scope read and its tables made at each call
+        whole = engine.number_scope(session)
         assert whole == again and whole is not again
-        _number_tables(again)
-        _number_tables(again)
+        pipeline._number_tables(again)
+        pipeline._number_tables(again)
     assert len(made) == 4
 
 
@@ -280,13 +272,13 @@ def test_a_scope_not_kept_has_no_tables_made_ahead(monkeypatch, why):
     ahead (``ready_restores``): no answer would read them. Its answer's call makes them where it asks, as 0.19.0 did,
     and restores what 0.19.0 restored."""
     made: list[tuple[Entity, ...]] = []
-    real = pipeline._made_tables
+    real = number_scope.made_tables
 
     def counted(scope: Any) -> Any:
         made.append(tuple(scope))
         return real(scope)
 
-    monkeypatch.setattr(pipeline, "_made_tables", counted)
+    monkeypatch.setattr(number_scope, "made_tables", counted)
     engine = _mediator("max").engine
     session, _ = _shown(engine)
     if why == "an id the vault does not find":
@@ -297,6 +289,6 @@ def test_a_scope_not_kept_has_no_tables_made_ahead(monkeypatch, why):
     engine.ready_restores(session)
     assert engine._number_scopes.get(session.key) is None
     assert made == []  # nothing made ahead that no answer reads
-    scope = engine.number_scope(session, frozenset())
-    assert pipeline.conversation_numbers('{"a": "9,974.76"}', scope, frozenset())[0].replacement == "4,500.00"
+    scope = engine.number_scope(session)
+    assert pipeline.conversation_numbers('{"a": "9,974.76"}', scope)[0].replacement == "4,500.00"
     assert len(made) == 1  # made by the call that asks, as 0.19.0 made them

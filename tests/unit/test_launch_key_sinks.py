@@ -41,7 +41,7 @@ from latet.cli.main import app
 from latet.integrations import jsonc, routes
 
 from .test_agents_connected import URL, _connect
-from .test_wrapper_routes import REAL_RUN, launched  # noqa: F401 - fixture
+from .test_wrapper_routes import REAL_RUN
 
 # A canonical base64url encoding of 32 bytes, never an issued credential.
 KEY = "latet_lk_" + base64.urlsafe_b64encode(bytes(range(7, 39))).rstrip(b"=").decode("ascii")
@@ -187,7 +187,7 @@ def _carrier_of(agent: str, env: dict[str, str], argv: list[str], tmp_path: Path
 
 
 @pytest.fixture(params=["computer", "connected"])
-def machine(request, computer, launched, monkeypatch):  # noqa: F811
+def machine(request, computer, launched, monkeypatch):
     """This computer's Latet (the `launched` folders), or the same computer connected to a Latet server: the
     launcher asks the space's launch routes, with the protected registration, and gets a protected answer."""
     _, _, tmp_path = launched

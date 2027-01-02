@@ -410,7 +410,7 @@ def test_entra_disables_with_the_string_false_and_the_sessions_end_on_every_inst
     assert cluster.a.get(f"{API}/me").status_code == 200 and cluster.b.get(f"{API}/me").status_code == 200
     r = cluster.b.patch(f"{SCIM}/Users/{user_id}", json=_replace("active", "False"), headers=scim)
     assert r.status_code == 200 and r.json()["active"] is False
-    # Every instance ends the sessions on E0b's `identities` message (Server._ended), within moments.
+    # Every instance ends the sessions on E0b's `identities` message (Server._end), within moments.
     settle(lambda: cluster.a.get(f"{API}/me").status_code == 401 and cluster.b.get(f"{API}/me").status_code == 401)
     settle(lambda: identities.by_secret(token) is None)
     assert identities.enabled_count() == 0

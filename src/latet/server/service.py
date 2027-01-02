@@ -166,20 +166,21 @@ def _arguments(command: list[str]) -> None:
         raise ValueError("Service arguments cannot contain control characters.")
 
 
+def systemd_quoted(word: str) -> str:
+    """One word of an ExecStart line, kept whole and read literally: no specifier (%) or variable ($) expands in it."""
+    escaped = word.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+    return f'"{escaped}"'
+
+
 def systemd_unit(command: list[str]) -> str:
     _arguments(command)
-
-    def argument(word: str) -> str:
-        escaped = word.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
-        return f'"{escaped}"'
-
     return (
         "[Unit]\n"
         "Description=Latet server\n"
         "Documentation=https://docs.latet.ai/concepts/server-operations/\n"
         "After=network-online.target\nWants=network-online.target\n\n"
         "[Service]\nType=exec\nUser=latet\nGroup=latet\n"
-        f"ExecStart={' '.join(argument(word) for word in command)}\n"
+        f"ExecStart={' '.join(systemd_quoted(word) for word in command)}\n"
         "Environment=LATET_DATA_DIR=/var/lib/latet LATET_KEYRING=off\n"
         "StateDirectory=latet\nRestart=on-failure\nRestartSec=5\n"
         "NoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\n"
@@ -229,7 +230,7 @@ def windows_sddl(
     return f"{ownership}D:P(A;{flags};0x{FULL:x};;;SY)(A;{flags};0x{FULL:x};;;BA)(A;{flags};0x{mask:x};;;{principal})"
 
 
-def acl_problem(metadata: WindowsSecurity | object, folder: str, *, writable: bool = False) -> str | None:
+def acl_problem(metadata: WindowsSecurity | object, *, writable: bool = False) -> str | None:
     """Exact service descriptor policy. Text from icacls is never authorization."""
     return _exact_acl_problem(metadata, SERVICE_SID, writable=writable)
 
@@ -449,7 +450,7 @@ def windows_path_problem(path: Path, *, writable: bool = False) -> str | None:
     if problem := _namespace_problem(path, writable=writable):
         return problem
     try:
-        return acl_problem(windows_security(path), "", writable=writable)
+        return acl_problem(windows_security(path), writable=writable)
     except (OSError, ValueError, TypeError):
         return "service access metadata cannot be read"
 
@@ -460,7 +461,7 @@ def folder_problem(path: Path, *, writable: bool = False) -> str | None:
             metadata = windows_security(path)
             if not metadata.directory:
                 return "service path is not a directory"
-            return _namespace_problem(path, writable=writable) or acl_problem(metadata, "", writable=writable)
+            return _namespace_problem(path, writable=writable) or acl_problem(metadata, writable=writable)
         found = _plain(path)
         if not stat.S_ISDIR(found.st_mode):
             return "service path is not a directory"
@@ -498,7 +499,7 @@ def secret_file_problem(path: Path, *, machine_service: bool = False) -> str | N
             metadata = windows_security(path)
             if metadata.directory:
                 return "secret path is not a regular file"
-            return _namespace_problem(path) or acl_problem(metadata, "")
+            return _namespace_problem(path) or acl_problem(metadata)
         found = _plain(path)
         if not stat.S_ISREG(found.st_mode):
             return "secret path is not a regular file"

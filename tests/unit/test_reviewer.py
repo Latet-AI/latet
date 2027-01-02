@@ -3,23 +3,29 @@
 import asyncio
 import json
 import logging
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait as wait_for
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
-from latet.config import MAX_GUIDANCE, Config, LlmReview, ProjectEntry, ProjectSettings
+from latet.config import MAX_GUIDANCE, Config, IdentityConfig, LlmReview, ProjectEntry, ProjectSettings
 from latet.engine.build import build
 from latet.engine.masker import VALUE_LONGEST, MaskReport
 from latet.engine.reviewer import Answer, ReviewClient, Reviewer, View, pieces, read_answer, readable, view_of
 from latet.engine.reviewer.prompt import CLOSE, GUIDANCE_INTRO, OPEN, SYSTEM, system_for
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Vault
-from latet.gateway.mediate import REWRITE, Mediator
+from latet.gateway.mediate import REWRITE, Mediator, ReviewItem
 from latet.gateway.routes import Upstream
 from latet.projects import effective_config, repo_settings
+from latet.protocols.codec import DecodedTooLarge, too_large_words
+from latet.runtime import make_runtime
 from latet.storage.db import Store
+from latet.storage.forgets import Forgets
 
 from ..conftest import ROOT_KEY
 
@@ -28,6 +34,7 @@ UPSTREAM = Upstream("anthropic", "/anthropic", "http://127.0.0.1:1")
 HEADERS = {"x-api-key": "test", "content-type": "application/json"}
 PROMPT = "mia moglie Maria ha la chemio giovedì, scrivi al dottor Ferri che salto la riunione"
 MODEL = "claude-sonnet-4-5"  # an Anthropic model id, as an agent sends it
+MARIA = '{"text": "Maria", "category": "person"}'
 
 
 class FakeServer:
@@ -232,6 +239,296 @@ async def test_a_review_is_done_once_and_remembered_across_restarts(tmp_path):
     assert len(server.texts) == 1
 
 
+class _Memory:
+    """The reviewer's memory as the vault keeps it, noting the thread each read and write of it runs in: a Forget on
+    another thread holds the vault's SQLite for seconds, and every stream the event loop serves would wait with it."""
+
+    def __init__(self):
+        self.kept: dict[bytes, dict] = {}
+        self.threads: list[int] = []
+        self.forgets = Forgets()
+
+    def load_review(self, key: bytes) -> dict | None:
+        self.threads.append(threading.get_ident())
+        return self.kept.get(key)
+
+    def save_review(self, key: bytes, answer: dict) -> None:
+        self.threads.append(threading.get_ident())
+        self.kept[key] = answer
+
+
+async def test_the_reviewer_reads_and_writes_its_memory_off_the_event_loop():
+    loop = threading.get_ident()
+    memory, server = _Memory(), FakeServer()
+    r = reviewer(server, memory=memory)
+    await r.review(View(PROMPT), PROMPT)
+    got: list[Answer] = []
+    r.submit(View("Ferri called"), "Ferri called", got.append)
+    assert await r.idle(5)
+    assert len(memory.kept) == 2 and memory.threads and loop not in memory.threads
+    assert [f.value for f in got[0].findings] == ["Ferri"]
+    restarted = reviewer(server, memory=memory)
+    assert (await restarted.review(View(PROMPT), PROMPT)).cached
+    assert restarted.known("Ferri called") is not None and len(server.texts) == 2
+
+
+async def test_a_background_text_whose_every_piece_was_read_before_is_remembered_off_the_event_loop():
+    """A text new to the reviewer whose pieces it read already (the same view of another original): its answer is
+    whole at once, and remembered in the store (a server's PostgreSQL) off the event loop before it is told."""
+    loop = threading.get_ident()
+    memory, server = _Memory(), FakeServer()
+    r = reviewer(server, memory=memory)
+    await r.review(View("Ferri called"), "Ferri called")
+    memory.threads.clear()
+    got: list[Answer] = []
+    r.submit(View("Ferri called"), "Ferri called back", got.append)
+    for _ in range(100):
+        if got:
+            break
+        await asyncio.sleep(0.01)
+    assert [f.value for f in got[0].findings] == ["Ferri"] and len(server.texts) == 1
+    assert len(memory.kept) == 2 and memory.threads and loop not in memory.threads
+
+
+async def test_a_servers_reviewer_asks_its_store_in_the_servers_work_threads_never_the_default_executor(monkeypatch):
+    """On a server the reviewer's store (PostgreSQL) is asked in the server's work threads, handed over with the space
+    (``GatewayConfig.work``): an inline review's read and write, a background answer whole at once, and one the worker
+    finished. Never the event loop, nor the default executor, which a server keeps for its spaces' builds."""
+    loop = asyncio.get_running_loop()
+    memory, server, handed, defaulted = _Memory(), FakeServer(), [], []
+    pool = ThreadPoolExecutor(1, thread_name_prefix="server-work")
+    run_in_executor = loop.run_in_executor
+
+    def watched(executor, *args):
+        if executor is None:
+            defaulted.append(args[0])
+        return run_in_executor(executor, *args)
+
+    async def work(job):
+        handed.append(job)
+        return await run_in_executor(pool, job)
+
+    monkeypatch.setattr(loop, "run_in_executor", watched)
+    config = LlmReview(enabled=True, model="fake-model")
+    client = ReviewClient(config.url, config.model, None, transport=httpx.MockTransport(server))
+    r = Reviewer(config, KEY, client=client, memory=memory, work=work)
+    try:
+        await r.review(View("Ferri called"), "Ferri called")
+        got: list[Answer] = []
+        r.submit(View("Ferri called"), "Ferri called back", got.append)  # every piece read before: whole at once
+        r.submit(View(PROMPT), PROMPT, got.append)  # read by the worker
+        assert await r.idle(5)
+        for _ in range(100):
+            if len(got) == 2:
+                break
+            await asyncio.sleep(0.01)
+        assert len(got) == 2 and len(memory.kept) == 3
+        assert defaulted == [] and len(handed) == 4
+        assert set(memory.threads) == {pool.submit(threading.get_ident).result()}
+    finally:
+        pool.shutdown()
+
+
+async def _read(r, text, kind):
+    """``text`` read by the reviewer, before its request leaves or in the background: done once its answer is told."""
+    if kind == "inline":
+        return await r.review(View(text), text)
+    got: list[Answer] = []
+    r.submit(View(text), text, got.append)
+    assert await r.idle(30)
+    return got[0]
+
+
+def _holding_maria(store):
+    return Vault(ROOT_KEY, on_insert=store.save_entity).intern("PERSON", EntityClass.NER, "Maria", rule="reviewer")
+
+
+@pytest.mark.parametrize("kind", ["inline", "background"])
+@pytest.mark.parametrize("lands", ["before it is written", "while it is written"])
+async def test_a_forget_that_lands_while_an_answer_is_being_saved_wins(tmp_path, monkeypatch, lands, kind):
+    """An answer holds the values it found in clear, and is saved off the event loop: a Forget that looked for answers
+    before this one was there would leave the value in it. It is not kept, here or after a restart."""
+    server, store = FakeServer(), Store(tmp_path / "latet.db", ROOT_KEY)
+    maria, save, forgotten = _holding_maria(store), store.save_review, []
+    pool = ThreadPoolExecutor(1)
+
+    async def work(job):
+        if server.texts and lands == "before it is written":  # read, its answer on its way to the store
+            await asyncio.to_thread(store.forget_entity, maria.id)
+        return await asyncio.to_thread(job)
+
+    def saving(key, answer):
+        if lands == "while it is written":
+            forgotten.append(pool.submit(store.forget_entity, maria.id))
+            wait_for(forgotten, timeout=0.5)  # over before the write, unless it waits for it
+        save(key, answer)
+
+    monkeypatch.setattr(store, "save_review", saving)
+    r = reviewer(server, memory=store)
+    r.work = work
+    try:
+        answer = await _read(r, PROMPT, kind)
+        assert "Maria" in {f.value for f in answer.findings}  # its own request is masked with it all the same
+        for done in forgotten:
+            done.result(30)
+        assert store.load_entity(maria.id) is None
+        assert reviewer(server, memory=store).known(PROMPT) is None
+        if lands == "before it is written":
+            assert r.known(PROMPT) is None
+    finally:
+        pool.shutdown()
+        store.close()
+
+
+@pytest.mark.parametrize("kind", ["inline", "background"])
+@pytest.mark.parametrize("told", ["by the store", "by the runtime"])
+async def test_a_forget_that_lands_while_a_text_is_read_keeps_no_piece_of_it(tmp_path, monkeypatch, told, kind):
+    """What the reviewer found in each piece of a text is remembered as the piece is read: a server's store tells of a
+    Forget on its own, as a computer's does, and the runtime of one whose store told nothing."""
+    store = Store(tmp_path / "latet.db", ROOT_KEY)
+    r = reviewer(FakeServer(), memory=store)
+    maria, ask = _holding_maria(store), r.client.ask
+
+    async def asking(*args):
+        if told == "by the store":
+            await asyncio.to_thread(store.forget_entity, maria.id)
+        else:
+            r.forget_answers(["Maria"])
+        return await ask(*args)
+
+    monkeypatch.setattr(r.client, "ask", asking)
+    try:
+        answer = await _read(r, PROMPT, kind)
+        assert "Maria" in {f.value for f in answer.findings}
+        assert r._pieces.get(r._piece_key(PROMPT, None)) is None and r.known(PROMPT) is None
+        await _read(r, "Ferri called", kind)
+        assert r._pieces.get(r._piece_key("Ferri called", None)) is not None  # it found another value
+    finally:
+        store.close()
+
+
+def test_a_text_that_begins_to_be_read_while_its_value_is_being_forgotten_keeps_no_answer():
+    forgets, kept = Forgets(), []
+    with forgets.forgetting(["Maria"]):
+        reading = forgets.begin()
+    for found in ("Maria", "Ferri"):
+        forgets.save(reading, {found}, lambda found=found: kept.append(found))
+        forgets.keep(reading, {found}, lambda found=found: kept.append(found))
+    assert kept == ["Ferri", "Ferri"]
+
+
+@pytest.mark.parametrize("several", [False, True], ids=["one value", "several at once"])
+async def test_a_forget_after_an_answer_is_saved_takes_it_out_of_the_store_and_of_memory(tmp_path, several):
+    """The opposite order: the answer is there when the value is forgotten, in the vault's file and in the reviewer's
+    memory. The text, sent again, is read again, and that answer is kept."""
+    config = Config(identity=IdentityConfig(enabled=False), ner="off")
+    rt = make_runtime(config, data=tmp_path / "data", config_file=tmp_path / "config.yaml", root_key=ROOT_KEY)
+    server = FakeServer()
+    r = rt.mediator.reviewer = reviewer(server, memory=rt.store)
+    try:
+        await r.review(View(PROMPT), PROMPT)
+        await r.review(View("Ferri called"), "Ferri called")
+        maria = rt.built.vault.intern("PERSON", EntityClass.NER, "Maria", rule="reviewer")
+        await asyncio.to_thread(rt.forget_all if several else rt.forget, [maria.id] if several else maria.id)
+        assert r.known(PROMPT) is None and reviewer(server, memory=rt.store).known(PROMPT) is None
+        assert r._pieces.get(r._piece_key(PROMPT, None)) is None
+        assert r.known("Ferri called") is not None  # it found another value
+        await r.review(View(PROMPT), PROMPT)
+        assert len(server.texts) == 3 and reviewer(server, memory=rt.store).known(PROMPT) is not None
+    finally:
+        rt.close()
+
+
+@pytest.mark.parametrize("lands", ["before the answer", "half done as the answer is applied", "right before it"])
+async def test_a_background_answer_teaches_the_vault_no_value_forgotten_since_its_text_began_to_be_read(
+    tmp_path, monkeypatch, lands
+):
+    """What a background review found is masked from then on: a value forgotten meanwhile would come back to the vault,
+    in its file and in memory. The others it found are learnt as ever."""
+    config = Config(identity=IdentityConfig(enabled=False), ner="off", llm_review={"enabled": True, "inline": []})
+    rt = make_runtime(config, data=tmp_path / "data", config_file=tmp_path / "config.yaml", root_key=ROOT_KEY)
+    m, vault = rt.mediator, rt.built.vault
+    r = m.reviewer = reviewer(FakeServer(), config.llm_review, memory=rt.store)
+    maria = vault.intern("PERSON", EntityClass.NER, "Maria", rule="reviewer")
+    asked, answering, half = asyncio.Event(), asyncio.Event(), threading.Event()
+    ask, forget = r.client.ask, rt.store.forget_entities
+
+    async def asking(*args):
+        asked.set()
+        await answering.wait()
+        return await ask(*args)
+
+    def forgetting(*args, **kwargs):  # out of memory already, and not yet of the store
+        half.set()
+        time.sleep(0.5)
+        forget(*args, **kwargs)
+
+    def changed():  # out of both
+        half.set()
+        time.sleep(0.5)
+
+    monkeypatch.setattr(r.client, "ask", asking)
+    if lands == "half done as the answer is applied":
+        monkeypatch.setattr(rt.store, "forget_entities", forgetting)
+    elif lands == "right before it":
+        rt.store.forgets = Forgets()  # a server's store tells the reviewer nothing of a person's Forget
+        monkeypatch.setattr(m.engine, "rules_changed", changed)
+    try:
+        item = ReviewItem(0, PROMPT, SlotKind.USER_TEXT, None, None, False, View(PROMPT), False, PROMPT)
+        m.submit_background(m.engine.session("conv-1"), config.llm_review, [item])
+        await asyncio.wait_for(asked.wait(), 10)
+        forgotten = asyncio.create_task(asyncio.to_thread(rt.forget, maria.id))
+        if lands == "before the answer":
+            await forgotten
+        else:
+            await asyncio.to_thread(half.wait, 10)
+        answering.set()
+        await forgotten
+        assert await r.idle(30)
+        await m.run(lambda: None)  # what the answer teaches is learnt in the engine's thread
+        assert vault.by_original("Maria") is None and rt.store.load_entity(maria.id) is None
+        ferri = vault.by_original("Ferri")
+        assert ferri is not None and rt.store.load_entity(ferri.id) is not None
+    finally:
+        rt.close()
+
+
+async def test_a_forget_of_another_value_leaves_an_answer_being_saved_to_be_kept(tmp_path):
+    server, store = FakeServer(), Store(tmp_path / "latet.db", ROOT_KEY)
+    maria = _holding_maria(store)
+
+    async def work(job):
+        if server.texts:
+            await asyncio.to_thread(store.forget_entity, maria.id)
+        return await asyncio.to_thread(job)
+
+    r = reviewer(server, memory=store)
+    r.work = work
+    try:
+        await r.review(View("Ferri called"), "Ferri called")
+        assert reviewer(server, memory=store).known("Ferri called") is not None
+    finally:
+        store.close()
+
+
+def test_an_answer_read_from_the_store_as_its_value_is_forgotten_is_not_kept_in_memory(tmp_path, monkeypatch):
+    store = Store(tmp_path / "latet.db", ROOT_KEY)
+    maria, load = _holding_maria(store), store.load_review
+    reviewer(FakeServer(), memory=store).remember(PROMPT, read_answer('{"findings": [' + MARIA + "]}", View(PROMPT)))
+
+    def loading(key):
+        found = load(key)
+        store.forget_entity(maria.id)
+        return found
+
+    monkeypatch.setattr(store, "load_review", loading)
+    r = reviewer(FakeServer(), memory=store)
+    try:
+        assert r.known(PROMPT) is not None and r.known(PROMPT) is None
+    finally:
+        store.close()
+
+
 def test_an_answer_remembered_with_a_value_of_signs_alone_is_read_without_it():
     # Remembered before such values were left out: masking it would stop every request that sends the text again.
     answer = Answer.from_json({"findings": [["---", "secret"], ["Maria", "person"]], "unlocated": [["***", "secret"]]})
@@ -247,6 +544,67 @@ async def test_a_slow_or_absent_server_fails_the_review():
 
     absent = reviewer(refuse)
     assert (await absent.review(View(PROMPT), PROMPT)).failed == "unreachable"
+
+
+async def test_a_list_of_models_that_is_not_an_object_fails_the_review_as_a_server_that_does_not_answer():
+    async def listing(request):
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json=[{"id": "fake-model"}])  # a list: OpenAI's API answers an object
+        return await FakeServer()(request)
+
+    unnamed = LlmReview(enabled=True)  # no model: the first the server lists
+    assert (await reviewer(listing, unnamed).review(View(PROMPT), PROMPT)).failed == "unreachable"
+    stopped = await send(mediator(listing, model=None), request())
+    assert stopped.block_reason and "did not answer" in stopped.block_reason
+    sent = await send(mediator(listing, model=None, on_failure="send"), request())
+    assert sent.block_reason is None and "llm-review" in sent.degraded
+
+
+def _failing_once():
+    """A server whose first answer makes the client fail with an error no review error names (a bug in it, say), then
+    answers as ``FakeServer`` does."""
+    server, asked = FakeServer(), []
+
+    async def answer(request):
+        if request.url.path.endswith("/chat/completions"):
+            asked.append(request)
+            if len(asked) == 1:
+                raise RuntimeError("a bug")
+        return await server(request)
+
+    return answer
+
+
+async def test_an_unexpected_failure_of_an_inline_review_follows_on_failure(caplog):
+    with caplog.at_level(logging.ERROR):
+        assert (await reviewer(_failing_once()).review(View(PROMPT), PROMPT)).failed == "unreachable"
+    assert "RuntimeError" in caplog.text and "a bug" not in caplog.text
+    stopped = await send(mediator(_failing_once()), request())
+    assert stopped.block_reason and "did not answer" in stopped.block_reason
+    sent = await send(mediator(_failing_once(), on_failure="send"), request())
+    assert sent.block_reason is None and "llm-review" in sent.degraded
+
+
+async def test_an_unexpected_failure_of_a_background_review_is_answered_and_the_next_one_is_read():
+    r = reviewer(_failing_once())
+    got: list[Answer] = []
+    r.submit(View("Ferri called"), "Ferri called", got.append)
+    r.submit(View("Maria called"), "Maria called", got.append)
+    assert await r.idle(5)
+    assert [answer.failed for answer in got] == ["unreachable", None]
+    assert [f.value for f in got[1].findings] == ["Maria"]
+
+
+async def test_a_server_whose_props_say_no_number_of_slots_is_read_with_one():
+    """A ``/props`` whose ``total_slots`` is not a number (another server's own settings, say): the reviewer reads with
+    one slot, in the background too, where the worker met it first."""
+    server = FakeServer(slots="many")
+    got: list[Answer] = []
+    r = reviewer(server)
+    r.submit(View(PROMPT), PROMPT, got.append)
+    assert await r.idle(5)
+    assert got[0].failed is None and {f.value for f in got[0].findings} == {"Maria", "chemio", "Ferri"}
+    assert r.slots == 1
 
 
 async def test_the_api_key_never_reaches_the_logs(caplog):
@@ -316,6 +674,20 @@ async def test_a_prompt_and_a_tool_output_are_reviewed_before_they_leave():
     again = await send(m, request("ticket 4411: the customer Ferri called twice", "a new output"))
     assert len(server.texts) == reviewed + 1
     assert json.loads(again.body)["messages"][0] == sent[0]
+
+
+@pytest.mark.parametrize("transport", ["http", "websocket"])
+async def test_a_request_the_reviewer_masks_past_the_size_bound_is_refused_for_its_size(transport):
+    m = mediator(FakeServer())
+    if transport == "http":
+        prepared = await m.run(m.prepare, UPSTREAM, "POST", "/anthropic/v1/messages", HEADERS, request())
+    else:
+        turn = json.dumps({"type": "response.create", "model": "gpt-4.1", "input": PROMPT})
+        _, prepared = await m.run(m.mask_ws_frame, turn, m.engine.session("session-id:s-1"))
+    assert prepared is not None and prepared.reviews and prepared.block_reason is None
+    m.body_limit = 64  # it fit as it came; written anew with what the reviewer masked, it does not
+    prepared = await m.review_prepared(prepared)
+    assert prepared.block_reason == too_large_words(DecodedTooLarge(64)) and prepared.envelope_refusal == "too-large"
 
 
 async def test_after_a_restart_resent_history_is_masked_as_before_without_a_review(tmp_path):

@@ -17,7 +17,8 @@ from latet.server.app import create_server_app
 from latet.server.tokens import route_key
 
 from ..floors import CompanyFloor, FloorEdition, TermsFloor
-from .support import URL, close_test_server, listening, open_test_server, until
+from ..waiting import until_async
+from .support import URL, close_test_server, listening, open_test_server
 
 pytestmark = pytest.mark.server
 
@@ -81,7 +82,7 @@ async def test_a_new_floor_reaches_every_space_in_its_own_worker(floored):
         heard = threading.Thread(target=server.spaces.floor_changed, name="latet-ee-listener")  # as the listener hears
         heard.start()
         heard.join()
-        await until(lambda: _locked(first) and _locked(second))
+        await until_async(lambda: _locked(first) and _locked(second), seconds=5.0)
         assert applied_in and all(name.startswith("latet-space") for name in applied_in)
         assert "Northwind" not in first.built.masker.mask("ask Northwind Traders").text
         assert await server.spaces.runtime(emily) is first  # raised in place, not built again
@@ -94,7 +95,7 @@ async def test_a_space_that_cannot_take_a_new_floor_is_closed_and_none_is_built_
         await server.spaces.runtime(emily)
         edition.broken = True
         server.spaces.floor_changed()
-        await until(lambda: server.spaces.count() == 0)
+        await until_async(lambda: server.spaces.count() == 0, seconds=5.0)
         with pytest.raises(FloorUnavailable):
             await server.spaces.runtime(emily)
         edition.broken = False
@@ -164,16 +165,18 @@ async def test_a_floor_heard_while_one_waits_to_be_applied_is_applied_once(floor
         space = server.spaces._spaces[emily.id]
         edition.locked = Counted(FALCON)
         server.spaces.floor_changed()
-        await until(running.is_set)  # the first application runs in the space's worker
+        await until_async(running.is_set, seconds=5.0)  # the first application runs in the space's worker
         server.spaces._enqueue(space, "reapply", {})  # another change, queued behind it
         server.spaces.floor_changed()  # heard while the first runs: queued once, after the other change
         await asyncio.sleep(0.05)
         go.set()
-        await until(reapplying.is_set)  # the other change runs; the floor heard meanwhile waits behind it
+        await until_async(
+            reapplying.is_set, seconds=5.0
+        )  # the other change runs; the floor heard meanwhile waits behind it
         server.spaces.floor_changed()  # one waits already: none more
         await asyncio.sleep(0.05)
         reapply_go.set()
-        await until(lambda: space.queue.empty() and not space.pending)
+        await until_async(lambda: space.queue.empty() and not space.pending, seconds=5.0)
         await asyncio.sleep(0.05)
         assert len(applied) == 2
 

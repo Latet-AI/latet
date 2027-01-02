@@ -13,10 +13,10 @@ import pytest
 from starlette.applications import Starlette
 
 from latet.bridge.api import _LaunchHold
-from latet.server import launch_mutations, machines
+from latet.server import launch_lifecycle, launch_mutations, machines
 from latet.server.launch_binding import BindingCodec, RemoteResult, WireResult
 from latet.server.launch_controls import LaunchHoldAdmission
-from latet.server.launch_lifecycle import _ProtectedHold, _result
+from latet.server.launch_lifecycle import _Control, _ProtectedHold, _result, _retired, _start_control
 from latet.server.launch_mutations import (
     MUTATION_BYTES,
     LaunchMutations,
@@ -26,8 +26,10 @@ from latet.server.launch_mutations import (
     TerminalIntent,
 )
 from latet.server.launch_sweep import LaunchSweep, SweepState, _pending, _Work
-from latet.server.launches import LaunchAuthority, TerminalTarget
+from latet.server.launches import Completion, LaunchAuthority, TerminalTarget
 from latet.server.spaces import Spaces
+
+from ...waiting import until_async
 
 _ISSUER = "u_aaaaaaaaaa"
 _TARGET = b"i" * 16
@@ -386,7 +388,7 @@ class _HoldAuthority:
 
     def submit(self, publication):
         receipt = SimpleNamespace(address=SimpleNamespace(generation=publication.generation + 1))
-        return SimpleNamespace(settled=True, receipt=receipt, wire=WireResult(RemoteResult.SET))
+        return Completion(publication, WireResult(RemoteResult.SET), settled=True, receipt=receipt)
 
     def terminal_control(self, issuer, launch_id, **options):
         self.terminals.append((issuer, launch_id, options["generation"]))
@@ -450,3 +452,29 @@ async def test_a_hold_its_instance_stops_leaves_its_launch_live_for_the_next_ins
             await asyncio.wait_for(asyncio.shield(response.drain_task), 3)
         lease.close()
         await ledger.drain()
+
+
+async def test_an_exit_stops_waiting_for_another_instance_when_its_own_stops(monkeypatch):
+    """The launch has another instance's operation on it for good: the exit's slot is free of its request at once, so
+    that the instance's launch controls drain."""
+    monkeypatch.setattr(launch_lifecycle, "EXIT_SECONDS", 30)
+    ledger = LaunchMutations()
+    ticket = _ticket(ledger)
+    asked = []
+
+    class _Busy:
+        def terminal_control(self, issuer, launch_id, **options):
+            asked.append(options["exit_confirmed"])
+            return TerminalTarget(b"l" * 32, 1, True, True)
+
+    intent = TerminalIntent(_ISSUER, _TARGET, exit_confirmed=True)
+    work = _Control("terminal", cast(LaunchAuthority, _Busy()), _ISSUER, _TARGET, intent=intent)
+    _start_control(ticket, work)
+    waiting = asyncio.create_task(_retired(ticket, work, await ticket.wait()))
+    async with asyncio.timeout(10):  # less than the exit's own wait
+        await until_async(lambda: len(asked) > 1)
+        ledger.stop()
+        outcome = await waiting
+    assert outcome.status == "ended" and outcome.retained is intent  # the sweep's, as it was
+    ticket.end_ingress()
+    await ledger.drain()

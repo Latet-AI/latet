@@ -11,16 +11,15 @@ from contextlib import contextmanager
 
 import pytest
 
-from latet.ee.events.locks import MemoryLocks
 from latet.ee.sync import service
 from latet.ee.sync.records import MAX_BYTES, SourceError, bounds
 from latet.ee.sync.service import CHANNEL, LEASE, LEASE_SECONDS, SyncPaused
 from latet.ee.sync.sources import TIMEOUT
-from latet.ee.sync.store import MemoryTermStore
 from latet.engine.detectors.base import DetectContext
 from latet.floor import TermsUnavailable
 from latet.server.egress import RESOLVE_SECONDS
 
+from ..memory_stores import MemoryLocks, MemoryTermStore
 from .fakes import START, Clock, Published, make_sync, sources
 
 CUSTOMERS = {"name": "customers", "kind": "file", "path": "customers.csv", "mapping": {"company": "CLIENT"}}

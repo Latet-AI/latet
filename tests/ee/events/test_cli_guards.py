@@ -152,9 +152,10 @@ def test_held_event_run_fails_status_and_suggests_skip():
     from datetime import date
 
     from latet.ee.events.checks import check_events
-    from latet.ee.events.store import MemoryEvents
     from latet.ee.license import License, Standing, State
     from latet.ee.settings import EnterpriseSettings, SiemOutput, SiemSettings
+
+    from ..memory_stores import MemoryEvents
 
     store = MemoryEvents()
     store.failed("collector", "events refused", at=1, retry_at=2, held_to=9)

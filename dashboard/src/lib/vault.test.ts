@@ -5,7 +5,24 @@ import es from '../locales/es.json'
 import fr from '../locales/fr.json'
 import it_ from '../locales/it.json'
 import i18n from '../i18n'
-import { revealedText } from './vault'
+import { copiesLeft, revealedText } from './vault'
+
+describe('copiesLeft', () => {
+  it('says what a Forget answers, and nothing when it leaves nothing behind', () => {
+    expect(copiesLeft(null, {})).toBeNull()
+    expect(copiesLeft(null, { copies: 'later' })).toBe('later')
+    expect(copiesLeft('later', { copies: 'kept' })).toBe('kept')
+  })
+
+  it('says no more of a copy in use once a Forget cleans them all', () => {
+    expect(copiesLeft('later', {})).toBeNull()
+  })
+
+  it('goes on saying that a copy may keep a value, whatever the next Forget leaves', () => {
+    expect(copiesLeft('kept', {})).toBe('kept')
+    expect(copiesLeft('kept', { copies: 'later' })).toBe('kept')
+  })
+})
 
 describe('revealedText', () => {
   it('shows a value the vault reveals as it is', () => {

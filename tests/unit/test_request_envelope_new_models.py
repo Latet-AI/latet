@@ -23,8 +23,8 @@ from latet.gateway import request_profiles as rp
 from latet.gateway.body_coverage import _SAFE_CODES, UnknownMembers
 from latet.gateway.cloud import BedrockUpstream, VertexUpstream
 from latet.gateway.coverage import Envelope, EnvelopeRefused, inventory
-from latet.gateway.mediate import Prepared
 from latet.gateway.new_parts import NewPart
+from latet.gateway.prepared import Prepared
 from latet.gateway.routes import DEFAULT_UPSTREAMS, Upstream
 
 from .test_request_coverage import counts, gateway

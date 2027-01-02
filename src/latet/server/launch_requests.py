@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Literal
 
-from latet.gateway.launch_authority import KEY_MISSING, REFUSED, UNAVAILABLE, LaunchChoice, key_project
+from latet.gateway.launch_authority import ENDED, KEY_MISSING, REFUSED, UNAVAILABLE, LaunchChoice, key_project
 from latet.server.launch_binding import Binding, BindingCodec
 from latet.server.launch_records import LaunchUnavailable
 from latet.server.launches import LaunchAuthority, Receipt
@@ -41,11 +41,11 @@ class ServerFreshness:
 
 @dataclass(frozen=True, slots=True, repr=False)
 class ServerLaunchSelection:
-    status: Literal["claimed", "verified", "legacy", "refused", "unavailable"]
+    status: Literal["claimed", "verified", "legacy", "ended", "refused", "unavailable"]
     binding: Binding | None = None
     legacy_project: str | None = None
     freshness: ServerFreshness | None = None
-    key_missing: bool = False  # a session Latet launched (a key it does not know, a marked session) decided as claimed
+    key_missing: bool = False  # a session Latet launched (a marked one), without its key, decided as claimed
 
 
 async def _in_thread(fn: Callable[[], bool]) -> bool:
@@ -79,6 +79,8 @@ class ServerLaunchRequests:
         )
         if selected.status == "unavailable":
             return UNAVAILABLE
+        if selected.status == "ended":
+            return ENDED
         if selected.status == "refused":
             return REFUSED
         project = None
@@ -123,11 +125,9 @@ class ServerLaunchRequests:
                 return ServerLaunchSelection(
                     "verified", decided.binding, freshness=ServerFreshness(self.authority, decided.receipt)
                 )
-            if decided.state == "claimed":
-                # A supplied canonical key with absent PG authority is claimed.
-                # Never fall through to a plugin grant on this request.
-                return ServerLaunchSelection("claimed", key_missing=True)
-            return ServerLaunchSelection("unavailable" if decided.state == "unavailable" else "refused")
+            # A key that grants nothing here refuses its request: it never falls through to a plugin's grant, or to a
+            # claim, which would send what was refused while the launch's entry was there.
+            return ServerLaunchSelection("refused" if decided.state == "live" else decided.state)
         if legacy_eligible and session is not None:
             known = self.plugins.read(session)
             if known is not None and not known.required:

@@ -20,7 +20,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import re2
 import yaml
 from pydantic import ValidationError
 
@@ -28,7 +27,6 @@ from latet.config import (
     MAX_GUIDANCE,
     POLICY_STRICTNESS,
     PROFILE_STRICTNESS,
-    TERM_WITHOUT_LETTERS,
     Config,
     Policy,
     Profile,
@@ -36,9 +34,10 @@ from latet.config import (
     ProjectSettings,
     join_guidance,
     load_yaml,
-    yaml_error_at,
+    pattern_problem,
+    term_problem,
+    yaml_mistake,
 )
-from latet.engine.detectors.base import quiet_options
 from latet.schema import RULES_SCHEMA_URL
 from latet.vision.policy import IMAGES_RANK, image_policy
 
@@ -65,13 +64,8 @@ HEADER = (
 
 
 class RulesError(ValueError):
-    """A file that cannot be imported at all: not YAML, too large, made by a newer Latet."""
-
-    def __init__(self, message: str, *, yaml_mistake: tuple[str, str] | None = None) -> None:
-        super().__init__(message)
-        # Not YAML: PyYAML's words for the mistake (which can quote the file: a tag, a character) and where it is
-        # (`` (line 3, column 7)``), for a caller that says it in Latet's words alone.
-        self.yaml_mistake = yaml_mistake
+    """A file that cannot be imported at all: not YAML, too large, made by a newer Latet. Its words never quote what the
+    file holds."""
 
 
 # --- export -------------------------------------------------------------------------------------------
@@ -174,9 +168,8 @@ def rules_data(text: str) -> dict[str, Any]:
         raise RulesError(f"larger than {MAX_BYTES // (1024 * 1024)} MB")
     try:
         data = load_yaml(text)
-    except yaml.YAMLError as exc:
-        problem, at = str(exc).splitlines()[0], yaml_error_at(exc, text)
-        raise RulesError(f"not valid YAML: {problem}{at}", yaml_mistake=(problem, at)) from None
+    except (yaml.YAMLError, RecursionError) as exc:
+        raise RulesError(f"not valid YAML{yaml_mistake(exc, text)}") from None
     if data is None:
         data = {}
     if not isinstance(data, dict):
@@ -198,7 +191,6 @@ def rules_of(data: dict[str, Any], unread: set[str] | None = None) -> tuple[Proj
     left_out = unread if unread is not None else set()
     from latet.engine.detectors.pii import ALL_PII
     from latet.engine.detectors.recognizers import problem_about
-    from latet.engine.detectors.terms import TERM_LONGEST, has_letter_or_digit
     from latet.rules_report import report
 
     data = dict(data)
@@ -241,19 +233,15 @@ def rules_of(data: dict[str, Any], unread: set[str] | None = None) -> tuple[Proj
         settings.pii = [t for t in settings.pii if t in ALL_PII]
     patterns = []
     for place, pattern in enumerate(settings.allow_patterns, 1):
-        try:
-            re2.compile(pattern, quiet_options())
-        except re2.error:  # by its place: a pattern is made of the values it lets through
-            notices.append(f"allow_patterns: entry {place} is not a valid RE2 pattern, left out")
-            continue
-        patterns.append(pattern)
+        if (why := pattern_problem(pattern)) is not None:
+            notices.append(f"allow_patterns: entry {place} is {why}, left out")
+        else:
+            patterns.append(pattern)
     settings.allow_patterns = patterns
     usable = []
     for place, term in enumerate(settings.terms, 1):
-        if not has_letter_or_digit(term.value):  # by its place, never quoted: a term is a value of yours
-            notices.append(f"terms: entry {place}: {TERM_WITHOUT_LETTERS}")
-        elif len(term.value) > TERM_LONGEST:  # by its place, never quoted: it could leave no rule built (S-03)
-            notices.append(f"terms: entry {place} holds more than {TERM_LONGEST} characters, left out")
+        if (why := term_problem(term.value)) is not None:
+            notices.append(f"terms: entry {place} left out: {why}")
         else:
             usable.append(term)
     settings.terms = usable

@@ -31,6 +31,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from latet import sudo
 from latet.logline import described
 
 log = logging.getLogger(__name__)
@@ -493,7 +494,10 @@ def make_private_folder(folder: Path) -> Path:
     if not stat.S_ISDIR(found.st_mode):
         raise OSError(f"{folder} is not a folder: {_OWN}")
     if sys.platform != "win32" and found.st_uid != os.getuid():
-        raise OSError(f"{folder} belongs to another account of this computer (user id {found.st_uid}): {_OWN}")
+        raise OSError(
+            sudo.left_by_root(folder)
+            or f"{folder} belongs to another account of this computer (user id {found.st_uid}): {_OWN}"
+        )
     tighten_folder(folder)
     return folder
 
@@ -623,29 +627,33 @@ def _darwin_allows(folder: Path, found: os.stat_result) -> list[int]:
             raise OSError(unavailable) from None
 
 
-def private_folder_problem(folder: Path) -> str | None:
+def private_folder_problem(folder: Path, *, root_may_own: bool = False) -> str | None:
     """Why ``folder`` is not the person's alone, for a secret kept in a file there, in words that name the folder and
     the fix; None when it is. On POSIX: owned by the person, writable by nobody else. Darwin private directories also
     permit no group/other mode bits or ALLOW ACL entries (no/empty/known-DENY-only ACLs pass). On Windows: owned by the
     person, SYSTEM or the Administrators, with an access list that allows nobody else (as Windows reads them, CREATOR
     OWNER's entry for what is made inside stands for whoever makes it, OWNER RIGHTS for the owner, and a sandboxed app's
-    own SIDs allow nobody on their own)."""
+    own SIDs allow nobody on their own). ``root_may_own``: on POSIX the folder may be root's, who can open anything on
+    the computer, and its group and other users may then list it: where a server's administrator keeps its secrets
+    (`/etc/latet`)."""
     if sys.platform == "win32":
         return _windows_folder_problem(folder)
+    own = "use a folder of yours, or of root's" if root_may_own else _OWN
     try:
         found = os.stat(folder)
     except OSError as exc:
         if sys.platform == "darwin":
-            return f"the access list of {folder} cannot be read: {_OWN}"
+            return f"the access list of {folder} cannot be read: {own}"
         return f"{folder} cannot be read ({exc.strerror or described(exc)})"
     if not stat.S_ISDIR(found.st_mode):
         return f"{folder} is not a folder"
-    if found.st_uid != os.getuid():
-        return f"{folder} belongs to another user of this computer: use a data folder of your own (LATET_DATA_DIR)"
+    roots = root_may_own and found.st_uid == 0
+    if found.st_uid != os.getuid() and not roots:
+        return sudo.left_by_root(folder) or f"{folder} belongs to another user of this computer: {own}"
     if found.st_mode & 0o022:
         return f"{folder} can be written by its group or by other users: `chmod 700 {folder}`"
     if sys.platform == "darwin":
-        if found.st_mode & 0o077:
+        if found.st_mode & 0o077 and not roots:
             return (
                 f"{folder} can be read by its group or by other users (mode {stat.S_IMODE(found.st_mode):04o}): "
                 f"`chmod 700 {folder}`"
@@ -654,10 +662,10 @@ def private_folder_problem(folder: Path) -> str | None:
             if _darwin_allows(folder, found):
                 return (
                     f"{folder} has an access-list entry that lets another account in (`ls -led {folder}` shows it): "
-                    f"remove its entries with `chmod -N {folder}`, or {_OWN}"
+                    f"remove its entries with `chmod -N {folder}`, or {own}"
                 )
-        except OSError:
-            return f"the access list of {folder} cannot be read: {_OWN}"
+        except OSError:  # one of root's that others may enter but not list is refused too
+            return f"the access list of {folder} cannot be read: {own}{', that you can list' if root_may_own else ''}"
     return None
 
 
@@ -716,6 +724,7 @@ if sys.platform == "win32":
     _SE_FILE_OBJECT = 1
     _OWNER_SECURITY_INFORMATION, _DACL_SECURITY_INFORMATION = 0x1, 0x4
     _TOKEN_QUERY, _TOKEN_USER = 0x0008, 1
+    _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     _ALLOWED = (0x00, 0x09)  # ACCESS_ALLOWED_ACE and ACCESS_ALLOWED_CALLBACK_ACE: the SID follows the mask
     _DENIED = (0x01, 0x06, 0x0A, 0x0C)  # what denies takes nothing away from what is refused here
     _INHERIT_ONLY, _INHERITED = 0x08, 0x10
@@ -767,6 +776,8 @@ if sys.platform == "win32":
         advapi32.LookupAccountNameW.restype = wintypes.BOOL
         kernel32.GetCurrentProcess.argtypes = []
         kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel32.CloseHandle.restype = wintypes.BOOL
         kernel32.LocalFree.argtypes = [ctypes.c_void_p]
@@ -904,9 +915,24 @@ if sys.platform == "win32":
     @functools.cache
     def my_sid() -> str:
         """The SID of the account this process runs as."""
+        return _process_sid(_windows()[1].GetCurrentProcess())
+
+    def sid_of(pid: int) -> str:
+        """The SID of the account process ``pid`` runs as. Raises OSError where Windows does not say, as of another
+        account's."""
+        kernel32 = _windows()[1]
+        process = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not process:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return _process_sid(process)
+        finally:
+            kernel32.CloseHandle(process)
+
+    def _process_sid(process: int) -> str:
         advapi32, kernel32 = _windows()
         token = wintypes.HANDLE()
-        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
+        if not advapi32.OpenProcessToken(process, _TOKEN_QUERY, ctypes.byref(token)):
             raise ctypes.WinError(ctypes.get_last_error())
         try:
             size = wintypes.DWORD()

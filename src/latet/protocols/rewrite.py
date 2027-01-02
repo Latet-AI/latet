@@ -14,17 +14,18 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable, Container, Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from latet.engine import json_numbers, wellformed
+from latet.engine import wellformed
 from latet.engine.guard import ConversationScope, Place, conversation_leftovers, light
 from latet.engine.json_numbers import comes_back, fake_numbers, number_fake, plain, puts_back, shared_numbers
 from latet.engine.loose import number_key, number_value, shifted
 from latet.engine.marks import mark_kind
-from latet.engine.pipeline import Session, conversation_numbers
+from latet.engine.pipeline import conversation_numbers
 from latet.engine.rehydrate import Refusal, Restore, Restored, StreamRehydrator, Tries
+from latet.engine.session import Session
 from latet.engine.stored import on_a_loop
 from latet.engine.vault import Entity, Vault, as_read
 from latet.protocols import sse
@@ -309,7 +310,6 @@ def tool_restored(
     text: str,
     restores: Sequence[Restore],
     scope: Sequence[Entity] = (),
-    current: Container[str] = frozenset(),
     *,
     document: bool,
     _admit: Callable[[str], None] | None = None,
@@ -318,27 +318,27 @@ def tool_restored(
     strings: _Strings | None = None,
 ) -> tuple[Restored, list[Restore], frozenset[str]]:
     """A tool call's arguments restored (design revision items 16 and 18): ``text`` as the model wrote it, a JSON
-    document (``document``, restored by the JSON restores) or a string of one (by the text restores), with
-    ``restores`` and the `DATA` numbers of ``scope`` whose fakes are in ``current`` by their value
-    (``conversation_numbers``); and the restore of each replacement, one for each of its ``spans``. In a document,
-    only its strings (keys and values) are restored: a match outside them, a JSON number (`9974.76`, `[9974,76]`),
-    whatever restore it is of (exact, loose or a number's), is left as written and among its ``refused``, kept for the
-    report. A value put back as a JSON number would leave in clear when the agent sends the call back (the request reads
-    a tool call's numbers as no text, so none is ever given back as the model wrote it), and an agent could read
-    another document; arguments given as an object are restored in their strings alone too (``restore_leaves``), so
-    every shape agrees. The recorder reads a tool call so too (``Recorder._record``), and finds the bytes the client
-    got. And the patterns of those numbers (``conversation_numbers``), which none of ``restores`` is. ``tries``: the
-    tries of ``restores`` made ahead (``Tries``), read where nothing is added to them.
+    document (``document``, restored by the JSON restores) or a string of one (by the text restores), with ``restores``
+    and the `DATA` numbers of ``scope`` by their value (``conversation_numbers``); and the restore of each replacement,
+    one for each of its ``spans``. In a document, only its strings (keys and values) are restored: a match outside them,
+    a JSON number (`9974.76`, `[9974,76]`), whatever restore it is of (exact, loose or a number's), is left as written
+    and among its ``refused``, kept for the report. A value put back as a JSON number would leave in clear when the
+    agent sends the call back (the request reads a tool call's numbers as no text, so none is ever given back as the
+    model wrote it), and an agent could read another document; arguments given as an object are restored in their
+    strings alone too (``restore_leaves``), so every shape agrees. The recorder reads a tool call so too
+    (``Recorder._record``), and finds the bytes the client got. And the patterns of those numbers
+    (``conversation_numbers``), which none of ``restores`` is. ``tries``: the tries of ``restores`` made ahead
+    (``Tries``), read where nothing is added to them.
 
-    ``numbers``, once ``json_numbers.NUMBERS_PUT_BACK`` is on (0.19.0's Task 11, design section 6): a match outside
-    the strings of a document that is one whole JSON number of it is put back as its value where ``numbers`` says so
-    (``NumbersBack.written``), written as a number in its token's place, else left as written and refused; and a JSON
-    number no restore matched that reads as a fake of the conversation by its value (an exponent, a landline that lost
-    its leading 0) is refused too, so that it is reported (``_numbers_read``).
+    ``numbers`` (0.19.0's Task 11, design section 6): a match outside the strings of a document that is one whole JSON
+    number of it is put back as its value where ``numbers`` says so (``NumbersBack.written``), written as a number in
+    its token's place, else left as written and refused; and a JSON number no restore matched that reads as a fake of
+    the conversation by its value (an exponent, a landline that lost its leading 0) is refused too, so that it is
+    reported (``_numbers_read``).
 
     ``strings``: where the strings of ``text`` are (``_Strings``), read once for whoever else reads them (the memory of
     the model's texts, ``RestoreContext.json_checked``); read here where none is given."""
-    by_value = conversation_numbers(text, scope, current) if scope else []
+    by_value = conversation_numbers(text, scope) if scope else []
     patterns = frozenset(r.pattern for r in by_value)
     stream = StreamRehydrator([*restores, *by_value] if by_value else restores, _admit=_admit, tries=tries)
     out = stream.feed(text) + stream.flush()
@@ -346,7 +346,7 @@ def tool_restored(
     matched = stream.matched
     if strings is None or strings.raw is not text:
         strings = _Strings(text)
-    if document and numbers is not None and json_numbers.NUMBERS_PUT_BACK:
+    if document and numbers is not None:
         done, matched = _numbers_read(text, done, matched, numbers, strings())
         return done, matched, patterns
     if not document or not done.sources:
@@ -534,8 +534,8 @@ def _restored(
 
 # The longest block of an answer the guard checks on the event loop (``Guard.check``), in characters; a longer one met
 # there is checked on the engine's thread (``Guard.run_pending``), as an answer too large to restore on the loop is
-# restored there (``mediate.RESTORED_ON_LOOP``). The guard reads 10 KB of coding-agent output in about 3 ms with a
-# conversation of 430 entities (plan 2's Task 10a report), so that a block this long holds the loop some 5 ms at most.
+# restored there (``response_transforms.RESTORED_ON_LOOP``). The guard reads 10 KB of coding-agent output in about 3 ms
+# with a conversation of 430 entities (as measured), so that a block this long holds the loop some 5 ms at most.
 GUARD_ON_LOOP = 16 * 1024
 
 
@@ -784,15 +784,14 @@ class RestoreContext:
     budget: _BufferBudget | None = None
     _admit: Callable[[str], None] | None = None
     _json_scope: bool = False
-    # The entities masked for the first time in the request the answer is to (``Prepared.current``), and the
-    # conversation's `DATA` entities where one of them is a number (``Engine.number_scope``): a `DATA` number a tool
-    # call's arguments write with other separators is put back by its value for a fake of ``current`` alone (design
-    # revision items 15 and 16).
+    # The entities masked for the first time in the request the answer is to (``Prepared.current``), which the guard
+    # reads (design revision items 15 and 16), and the conversation's `DATA` entities where one of them is a number
+    # (``Engine.number_scope``): a `DATA` number a tool call's arguments write with other separators is put back by its
+    # value, whatever the request masked (design section 6, rule 8).
     current: frozenset[str] = frozenset()
     number_scope: tuple[Entity, ...] = ()
     # What a JSON number of a tool call is put back by (``NumbersBack``; design section 6), None where none is: a
-    # conversation's answer whose values mark as given back (``marking``). Read once ``json_numbers.NUMBERS_PUT_BACK``
-    # is on.
+    # conversation's answer whose values mark as given back (``marking``).
     numbers: NumbersBack | None = None
     _objects: NumbersBack | None = None  # ``numbers`` for a call given as an object (``object_numbers``)
     _doubles: NumbersBack | None = None  # and for one whose numbers are doubles alone (Gemini's)
@@ -974,7 +973,6 @@ class RestoreContext:
                 raw,
                 self.json_restores,
                 self.number_scope,
-                self.current,
                 document=True,
                 tries=self.tries(True),
                 numbers=self.object_numbers(doubles),
@@ -1008,17 +1006,16 @@ class RestoreContext:
         is (``tool_restored``'s ``numbers``): its token as Python writes it (an integer's digits, a float's repr), a
         document of that token alone, read as the model wrote it where Python dropped the zeros that end its decimals
         (``object_numbers``: `2145.10` for `2145.1`, none put back where two fakes are its number); the value it is put
-        back as, as Python reads it, kept to be marked as given back. The number as it came where none is put back, and
-        while ``json_numbers.NUMBERS_PUT_BACK`` is off. ``doubles``: Gemini's (``object_numbers``)."""
+        back as, as Python reads it, kept to be marked as given back. The number as it came where none is put back.
+        ``doubles``: Gemini's (``object_numbers``)."""
         numbers = self.object_numbers(doubles)
-        if numbers is None or not json_numbers.NUMBERS_PUT_BACK:
+        if numbers is None:
             return value
         token = json.dumps(value)
         done, _, _ = tool_restored(
             token,
             self.json_restores,
             self.number_scope,
-            self.current,
             document=True,
             tries=self.tries(True),
             numbers=numbers,
@@ -1034,16 +1031,14 @@ class RestoreContext:
         """A number of a call's arguments streamed in pieces (Gemini's `numberValue`), which passes as it came: no
         number is put back in arguments that come so (``Prepared.numbers_back``; a piece is no whole document). Checked
         as a block of its own, the tool's ``name``'s, so that one that holds a fake of the conversation is reported (and
-        held under the rule "hold"), read as a Gemini object's number is (``object_numbers``: a double). Nothing while
-        ``json_numbers.NUMBERS_PUT_BACK`` is off."""
-        if not json_numbers.NUMBERS_PUT_BACK or not is_number(value):
+        held under the rule "hold"), read as a Gemini object's number is (``object_numbers``: a double)."""
+        if not is_number(value):
             return
         token = json.dumps(value)
         done, _, _ = tool_restored(
             token,
             self.json_restores,
             self.number_scope,
-            self.current,
             document=True,
             tries=self.tries(True),
             numbers=numbers.refusing() if (numbers := self.object_numbers(True)) is not None else None,
@@ -1052,7 +1047,7 @@ class RestoreContext:
 
     def leaf(self, value: str) -> str:
         """A string of a tool call's arguments given as an object (``restore_leaves``): restored as a text, and the
-        `DATA` numbers of ``current`` by their value (``tool_restored``), as in arguments written as a text."""
+        conversation's `DATA` numbers by their value (``tool_restored``), as in arguments written as a text."""
         if not self.number_scope:
             return self.text(value)
         admit = self._admit or (self._admission(value) if self._json_scope else None)
@@ -1060,7 +1055,6 @@ class RestoreContext:
             value,
             self.text_restores,
             self.number_scope,
-            self.current,
             document=False,
             _admit=admit,
             tries=self.tries(False),
@@ -1076,7 +1070,7 @@ class RestoreContext:
 
     def json_checked(self, value: str) -> Restored:
         """A JSON document the model wrote as a text (a tool call's arguments), restored where it is written, its keys
-        too, loose matches and the `DATA` numbers of ``current`` among them (``tool_restored``), with where each
+        too, loose matches and the conversation's `DATA` numbers among them (``tool_restored``), with where each
         replacement is and the matches left as written, handed to ``checked``. Two keys of an object that would be one
         so (a fake beside the value it stands for) are each left as the model wrote them, as ``restore_leaves`` leaves
         them: the document is then restored string by string and written anew, compactly (an object holds a key once,
@@ -1088,7 +1082,6 @@ class RestoreContext:
             value,
             self.json_restores,
             self.number_scope,
-            self.current,
             document=True,
             _admit=admit,
             tries=self.tries(True),
@@ -1184,8 +1177,8 @@ def restore_leaves(ctx: RestoreContext, value: Any, doubles: bool = False) -> An
     """Restore every string inside a JSON value (tool_use.input objects), its keys too: a key the model wrote with a
     fake in it gets its value back, as a string does. Two keys that would be one so (a fake beside the value it stands
     for) are each left as the model wrote them: an object holds a key once, and a value would be lost. A number is read
-    as a number of a document is (``RestoreContext.number_leaf``): as it came while ``json_numbers.NUMBERS_PUT_BACK``
-    is off; ``doubles``, Gemini's, whose numbers have no integer form on the wire."""
+    as a number of a document is (``RestoreContext.number_leaf``); ``doubles``, Gemini's, whose numbers have no integer
+    form on the wire."""
     if isinstance(value, str):
         return ctx.leaf(value)
     if isinstance(value, dict):

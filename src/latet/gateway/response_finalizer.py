@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING
 
-from latet.gateway.mediate import RESTORED_ON_LOOP
 from latet.gateway.recorder import Outcome, Recorder, ResponseCapture, _RequestSnapshot
+from latet.gateway.response_transforms import RESTORED_ON_LOOP
 from latet.waiting import shielded
 
 if TYPE_CHECKING:
@@ -143,10 +143,8 @@ class ResponseFinalizer:
         if self.state != "OPEN":
             return
         self.state = "SEALED"
-        if complete and error is None:
-            self.capture.end()
-        else:
-            self.capture.end()
+        self.capture.end()
+        if not complete or error is not None:
             self.capture.omit("response-cancelled" if error == "CancelledError" else "response-incomplete")
         if outcome is not None:
             outcome.capture = None

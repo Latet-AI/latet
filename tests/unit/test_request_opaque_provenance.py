@@ -16,7 +16,6 @@ import pytest
 from starlette.testclient import TestClient
 
 from latet.gateway.app import GatewayConfig, create_app
-from latet.gateway.mediate import JSONTransform, SSETransform, WSResponseRewriter
 from latet.gateway.provenance import (
     ECHO_CONVERSATION_BYTES,
     ECHO_ENTRY_BYTES,
@@ -28,9 +27,11 @@ from latet.gateway.provenance import (
     OpaqueCapture,
 )
 from latet.gateway.request_profiles import opaque_scope
+from latet.gateway.response_transforms import JSONTransform, SSETransform, WSResponseRewriter
 from latet.gateway.routes import DEFAULT_UPSTREAMS, Upstream
 
 from ..request_coverage import RecordingClient, RecordingTransport
+from ..retained import trace as trace
 from ..thread_pools import frame_locals
 from .test_request_coverage import counts, gateway
 from .test_request_outcomes import _mediator
@@ -281,32 +282,13 @@ def test_opaque_metadata_limits_and_reservation_rollback_are_exact():
     assert pending.retained_bytes == 0
 
 
-def test_owned_echo_container_overhead_is_covered_at_capacity_and_after_eviction():
+def test_owned_echo_container_overhead_is_covered_at_capacity_and_after_eviction(trace):
+    memory = trace()
     store = LocalEchoes(entries=64, conversation_limit=128 * ECHO_ENTRY_BYTES)
-    sizes = []
     for index in range(129):
         member = hashlib.sha256(str(index).encode()).digest()
         assert store.keep(b"c" * 32, (member,))
-        # Independently walk actual owned dynamic containers and their fixed-size entries, counting duplicate
-        # references conservatively. No payload or implementation accounting helper derives the expectation.
-        actual = sys.getsizeof(store._items) + sys.getsizeof(store._conversations)
-        actual += sum(
-            sys.getsizeof(key) + sys.getsizeof(pair) + sum(sys.getsizeof(part) for part in pair)
-            for key, pair in store._items.items()
-        )
-        actual += sum(sys.getsizeof(key) + sys.getsizeof(value) for key, value in store._conversations.items())
-        sizes.append(actual)
-        assert actual <= store.retained_bytes
-    print(
-        json.dumps(
-            {
-                "peak_owned": max(sizes),
-                "charged": store.retained_bytes,
-                "entry_constant": ECHO_ENTRY_BYTES,
-                "conversation_constant": ECHO_CONVERSATION_BYTES,
-            }
-        )
-    )
+        assert memory.grown() <= store.retained_bytes
     store.close()
     assert store.retained_bytes == 0
 
@@ -654,7 +636,7 @@ def test_native_cloud_fallback_uses_constructor_and_selected_logical_profile():
 
 
 async def test_capture_precedes_restoration_and_final_rules_reject_changed_bytes(monkeypatch):
-    from latet.gateway import mediate
+    from latet.gateway import response_transforms
 
     mediator = _mediator()
     session = mediator.engine.session("capture-order")
@@ -666,7 +648,7 @@ async def test_capture_precedes_restoration_and_final_rules_reject_changed_bytes
         body["output"][0]["result"] = "restored-form-is-not-observed"
         return body
 
-    monkeypatch.setattr(mediate, "restore_response_body", changing_restore)
+    monkeypatch.setattr(response_transforms, "restore_response_body", changing_restore)
     transform = JSONTransform("responses", mediator.restore_context(session), None, mediator=mediator, opaque=capture)
     try:
         transform.feed(json.dumps({"output": [{"type": "image_generation_call", "result": OPAQUE}]}).encode())
@@ -706,29 +688,22 @@ def test_gateway_backend_failures_lose_evidence_without_turning_into_503(failure
         assert len(sent.sent) == 1
 
 
-def test_actual_capture_containers_and_digest_states_fit_reservations():
+def test_actual_capture_containers_and_digest_states_fit_reservations(trace):
     store = LocalEchoes()
     check = EchoCheck(b"k" * 32, store, EchoScope(("company",), "anthropic"), "s", {})
+    memory = trace()
     capture = OpaqueCapture(check, store)
     for index in range(64):
         capture.event(
             {"type": "content_block_start", "index": index, "content_block": {"type": "thinking", "signature": "abc"}}
         )
-    actual = sum(
-        sys.getsizeof(container)
-        for container in (capture.signatures, capture.pending, capture.citations, capture.blocks)
-    )
-    actual += sum(sys.getsizeof(k) + sys.getsizeof(v) for k, v in capture.blocks.items())
-    actual += sum(
-        sys.getsizeof(k) + sys.getsizeof(v) + sum(sys.getsizeof(p) for p in v) + 256
-        for k, v in capture.signatures.items()
-    )  # conservatively include native HMAC context storage
-    assert actual < capture.charge == store.retained_bytes
+    native = 256 * len(capture.signatures)  # each HMAC's context is OpenSSL's memory, which tracemalloc does not see
+    assert native == 256 * 64 and capture.charge == store.retained_bytes
+    assert memory.grown() + native <= capture.charge // 2  # twice what it takes, so that growth fails here first
     for index in range(64):
         capture.event({"type": "content_block_stop", "index": index})
-    pending = sys.getsizeof(capture.pending) + sum(sys.getsizeof(k) for k in capture.pending)
-    assert pending < capture.charge == store.retained_bytes
-    print(json.dumps({"capture_states": actual, "capture_digests": pending, "capture_charged": capture.charge}))
+    assert not capture.signatures and capture.charge == store.retained_bytes
+    assert memory.grown() <= capture.charge // 2
     capture.close()
     assert store.retained_bytes == 0
 
@@ -948,7 +923,7 @@ def test_prepared_receipt_is_charged_until_explicit_close():
 
 @pytest.mark.parametrize("fallback", [False, True])
 @pytest.mark.parametrize("count", [1, 64, 1023])
-def test_receipt_reservation_boundary_expiry_and_overhead(fallback, count, monkeypatch):
+def test_receipt_reservation_boundary_expiry_and_overhead(fallback, count, monkeypatch, trace):
     store = LocalEchoes()
     scope = EchoScope(("selected",), "anthropic", fallback)
     body = {
@@ -961,17 +936,11 @@ def test_receipt_reservation_boundary_expiry_and_overhead(fallback, count, monke
     assert capture.commit()
     baseline = store.retained_bytes
     store.limit = baseline + (count + 1) * ECHO_ENTRY_BYTES
+    memory = trace()
     check = EchoCheck(b"k" * 32, store, scope, "s", body)
     assert check.found and store.retained_bytes == store.limit
-    measured = (
-        sys.getsizeof(check)
-        + sys.getsizeof(check.__dict__)
-        + sys.getsizeof(check._lock)
-        + sys.getsizeof(check.found)
-        + sum(map(sys.getsizeof, check.found))
-    )
-    assert measured <= check._charge
-    print(f"receipt entries={count} actual={measured} charged={check._charge}")
+    assert memory.grown() <= check._charge
+    memory.stop()
     check.expires = 0
     assert list(check.rules(body).values()) == ([ENCRYPTED_RULE] * count if fallback else [])
     assert store.retained_bytes == baseline
@@ -1003,6 +972,33 @@ def receipt_preparation(mediator):
         first.lease.release()
     raw = json.dumps({"model": "gpt-4o", "input": [item]}).encode()
     return lambda: mediator.prepare(OPENAI, "POST", "/openai/v1/responses", headers, raw)
+
+
+@pytest.mark.parametrize("moves", [0, 1], ids=["prepared-once", "prepared-again"])
+def test_a_preparation_the_moving_rules_superseded_releases_its_receipt_before_the_next_one(moves):
+    """A request that echoes an observed provider item, prepared again because the rules moved while it was prepared
+    (``Forwarder._prepare_settled``), with room in the echo budget for one receipt: the superseded preparation's
+    receipt goes before the next preparation reserves its own, so the request is read and sent as one prepared once
+    is, never refused because it held its own echo twice."""
+    route = Upstream("company", "/company", "https://company.example.invalid")
+    item = {"type": "image_generation_call", "id": "ig_1", "result": OPAQUE}
+    with observed_gateway(route, json.dumps({"output": [item]}).encode()) as (client, sent, mediator):
+        headers, url = {"session-id": SESSION_A}, "/company/v1/responses"
+        assert client.post(url, headers=headers, json={"model": "gpt-4o", "input": "hello"}).status_code == 200
+        echoes = mediator.echoes
+        echoes.limit = echoes.retained_bytes + 2 * ECHO_ENTRY_BYTES  # one receipt: its one item and its own entry
+        prepare, left = mediator.prepare_http, [moves]
+
+        def prepared(*args, **kwargs):
+            if left[0] > 0:
+                left[0] -= 1
+                mediator.engine.rules_changed()  # as a settings change applied while it is prepared
+            return prepare(*args, **kwargs)
+
+        mediator.prepare_http = prepared
+        response = client.post(url, headers=headers, json={"model": "gpt-4o", "input": [item]})
+        assert response.status_code == 200, response.text
+        assert len(sent.sent) == 2 and left == [0] and echoes._reserved == 0
 
 
 def test_failed_preparation_explicitly_releases_receipt(monkeypatch):
@@ -1068,11 +1064,12 @@ async def test_cancelled_preparation_keeps_receipt_charge_until_worker_ends(runn
 async def test_real_websocket_replay_releases_its_receipt_after_final_frame_validation(monkeypatch):
     from websockets.exceptions import ConnectionClosed
 
-    from latet.gateway import mediate, request_transport, ws
+    from latet.gateway import request_transport, response_transforms, ws
     from latet.gateway.capture import Capture
     from latet.gateway.routes import RouteTable
 
-    from .test_request_outcomes import _Client, _until, _Upstream
+    from ..waiting import until_async
+    from .test_request_outcomes import _Client, _Upstream
 
     item = {"type": "image_generation_call", "id": "ig_1", "result": OPAQUE}
 
@@ -1118,10 +1115,12 @@ async def test_real_websocket_replay_releases_its_receipt_after_final_frame_vali
                     "text": json.dumps({"type": "response.create", "model": "gpt-4o", "input": contents}),
                 }
             )
-            await _until(lambda count=count: len(client.texts()) == count)
+            await until_async(lambda count=count: len(client.texts()) == count)
             assert len(rewriters) == 1 and rewriters[0].mediator is mediator
             state = rewriters[0]._target
-            assert isinstance(state, mediate._ResponseState) and state.phase == "terminal" and not state.closed
+            assert (
+                isinstance(state, response_transforms._ResponseState) and state.phase == "terminal" and not state.closed
+            )
             assert state.digest is None and state.token is None
             assert mediator.echoes._reserved == ECHO_ENTRY_BYTES
             assert len(receipts) == count and all(receipt._charge == 0 for receipt in receipts)
@@ -1219,11 +1218,12 @@ def test_http_send_rechecks_receipt_deadline_after_await(boundary, expired, monk
 async def test_ws_send_rechecks_receipt_deadline_at_final_frame_gate(boundary, expired, monkeypatch):
     from websockets.exceptions import ConnectionClosed
 
-    from latet.gateway import mediate, ws
+    from latet.gateway import response_transforms, ws
     from latet.gateway.capture import Capture
     from latet.gateway.routes import RouteTable
 
-    from .test_request_outcomes import _Client, _until, _Upstream
+    from ..waiting import until_async
+    from .test_request_outcomes import _Client, _Upstream
 
     item = {"type": "image_generation_call", "id": "ig_1", "result": OPAQUE}
 
@@ -1277,7 +1277,7 @@ async def test_ws_send_rechecks_receipt_deadline_at_final_frame_gate(boundary, e
                     "text": json.dumps({"type": "response.create", "model": "gpt-4o", "input": contents}),
                 }
             )
-            await _until(lambda count=count: len(client.texts()) == count)
+            await until_async(lambda count=count: len(client.texts()) == count)
         last = json.loads(client.texts()[-1])
         assert last["type"] == ("error" if expired else "response.completed"), "stale receipt reached WS provider"
         if expired:
@@ -1285,7 +1285,7 @@ async def test_ws_send_rechecks_receipt_deadline_at_final_frame_gate(boundary, e
         assert len(upstream.got) == (1 if expired else 2)
         assert len(rewriters) == 1 and rewriters[0].mediator is mediator
         state = rewriters[0]._target
-        assert isinstance(state, mediate._ResponseState) and state.phase == "terminal" and not state.closed
+        assert isinstance(state, response_transforms._ResponseState) and state.phase == "terminal" and not state.closed
         assert state.digest is None and state.token is None
         assert mediator.echoes._reserved == ECHO_ENTRY_BYTES
         assert len(receipts) == 2 and all(receipt._charge == 0 for receipt in receipts)
@@ -1302,8 +1302,8 @@ async def test_ws_send_rechecks_receipt_deadline_at_final_frame_gate(boundary, e
 @pytest.mark.parametrize("expired", [False, True], ids=["fresh-retry", "expired-retry"])
 def test_expiry_refusal_preserves_the_actual_first_aws_attempt(expired, monkeypatch):
     from latet.gateway import forward
-    from latet.gateway.mediate import Prepared
     from latet.gateway.outcome import Attempted
+    from latet.gateway.prepared import Prepared
 
     from .test_request_transport import _Aws, _bedrock, _invoke, _route
 
@@ -1417,11 +1417,12 @@ async def test_fix1_raw_pending_bytes_stay_charged_while_consumer_is_suspended(r
 async def test_fix1_large_noentity_ws_observation_uses_worker_and_replays(monkeypatch):
     from websockets.exceptions import ConnectionClosed
 
-    from latet.gateway import mediate, ws
+    from latet.gateway import response_transforms, ws
     from latet.gateway.capture import Capture
     from latet.gateway.routes import RouteTable
 
-    from .test_request_outcomes import _Client, _until, _Upstream
+    from ..waiting import until_async
+    from .test_request_outcomes import _Client, _Upstream
     from .test_restore_off_the_loop import HELD, _ticking
 
     item = {"type": "image_generation_call", "id": "ig_1", "result": "a" * (512 * 1024)}
@@ -1449,7 +1450,7 @@ async def test_fix1_large_noentity_ws_observation_uses_worker_and_replays(monkey
     )
     loop_thread = get_ident()
     parses, hashes, observations, holds, sizes = [], [], [], [], []
-    size_of = mediate._utf8_size
+    size_of = response_transforms._utf8_size
     live = mediator.live_prepared
     receipts, rewriters = [], []
 
@@ -1469,7 +1470,7 @@ async def test_fix1_large_noentity_ws_observation_uses_worker_and_replays(monkey
         return size_of(text)
 
     loads, member, on_frame, hold = (
-        mediate.wellformed.loads,
+        response_transforms.wellformed.loads,
         EchoCheck.member,
         WSResponseRewriter.on_frame,
         mediator.engine.hold,
@@ -1494,8 +1495,8 @@ async def test_fix1_large_noentity_ws_observation_uses_worker_and_replays(monkey
         holds.append(None)
         return hold(*args)
 
-    monkeypatch.setattr(mediate.wellformed, "loads", parsed)
-    monkeypatch.setattr(mediate, "_utf8_size", sized)
+    monkeypatch.setattr(response_transforms.wellformed, "loads", parsed)
+    monkeypatch.setattr(response_transforms, "_utf8_size", sized)
     monkeypatch.setattr(EchoCheck, "member", hashed)
     monkeypatch.setattr(WSResponseRewriter, "on_frame", observed)
     monkeypatch.setattr(mediator.engine, "hold", held)
@@ -1510,7 +1511,7 @@ async def test_fix1_large_noentity_ws_observation_uses_worker_and_replays(monkey
                     "text": json.dumps({"type": "response.create", "model": "gpt-4o", "input": "hello"}),
                 }
             )
-            await _until(lambda: len(client.texts()) == 1)
+            await until_async(lambda: len(client.texts()) == 1)
             assert client.texts()[0] == wire and observations == [(True, len(holds))]
             assert parses and hashes and sizes and all(thread != loop_thread for thread in parses + hashes + sizes), (
                 "large clean WS observation ran on event loop"
@@ -1523,11 +1524,11 @@ async def test_fix1_large_noentity_ws_observation_uses_worker_and_replays(monkey
                 "text": json.dumps({"type": "response.create", "model": "gpt-4o", "input": [item]}),
             }
         )
-        await _until(lambda: len(client.texts()) == 2)
+        await until_async(lambda: len(client.texts()) == 2)
         assert client.texts()[1] == short and len(upstream.got) == 2
         assert len(rewriters) == 1 and rewriters[0].mediator is mediator
         state = rewriters[0]._target
-        assert isinstance(state, mediate._ResponseState) and state.phase == "terminal" and not state.closed
+        assert isinstance(state, response_transforms._ResponseState) and state.phase == "terminal" and not state.closed
         assert state.digest is None and state.token is None
         assert mediator.echoes._reserved == ECHO_ENTRY_BYTES
         assert len(receipts) == 2 and all(receipt._charge == 0 for receipt in receipts)

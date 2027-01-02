@@ -3,8 +3,8 @@ taught the vault a value (``Mediator.settle``) were each read again by the last 
 conversation's entries: what it kept of each text was keyed by the conversation's name, which moved as the request
 showed the conversation marked values. A text the step wrote nothing in is kept too by its key without the name
 (``Mediator._read_before``), and stands unread while nothing the conversation was shown since is found in it
-(``Engine.found_since``); one that holds such a value is read whole, as 0.19.0 read it. The bytes that leave are those
-of a whole read (``pipeline.READ_WHOLE``), the step runs once for each text of a long history, and a reading kept by one
+(``LastStep.found_since``); one that holds such a value is read whole, as 0.19.0 read it. The bytes that leave are those
+of a whole read (``read_whole``), the step runs once for each text of a long history, and a reading kept by one
 conversation never stands for another (ruling R-c)."""
 
 from __future__ import annotations
@@ -23,14 +23,16 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from latet.config import Config, IdentityConfig, Profile
-from latet.engine import pipeline
+from latet.engine import last_step
 from latet.engine.build import build
-from latet.engine.pipeline import Engine, SlotResult
+from latet.engine.last_step import LastStep
+from latet.engine.session import SlotResult
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, Vault
 from latet.gateway.mediate import Mediator
 from latet.gateway.routes import Upstream
 
+from .. import engine_oracles
 from ..conftest import ROOT_KEY
 from . import test_request_coverage
 from .test_conversation_log import _UNIT, SESSION, _mediator, _turns
@@ -42,21 +44,14 @@ _LATE = ["2048", "pending", "BKR-4410-2981", "LNV-3307-1164", AMOUNT, CODE]
 
 
 @contextmanager
-def _whole(whole: bool) -> Iterator[None]:
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(pipeline, "READ_WHOLE", whole)
-        yield
-
-
-@contextmanager
 def _readings() -> Iterator[dict[str, list[str]]]:
-    """Each reading of the last step of masking (``Engine.given_back_many``) from now on, by the pass that made it: the
+    """Each reading of the last step of masking (``LastStep.given_back_many``) from now on, by the pass that made it: the
     first (``first``) or the request's texts masked again (``settle``); each the texts it read, joined."""
     seen: dict[str, list[str]] = {"first": [], "settle": []}
     pass_of = ["first"]
-    real_given, real_settle = Engine.given_back_many, Mediator.settle
+    real_given, real_settle = LastStep.given_back_many, Mediator.settle
 
-    def given(self: Engine, texts: Any, *args: Any, **kwargs: Any) -> Any:
+    def given(self: LastStep, texts: Any, *args: Any, **kwargs: Any) -> Any:
         seen[pass_of[0]].append("|".join(result.text for result, _, _ in texts))
         return real_given(self, texts, *args, **kwargs)
 
@@ -68,7 +63,7 @@ def _readings() -> Iterator[dict[str, list[str]]]:
             pass_of[0] = "first"
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(Engine, "given_back_many", given)
+        patch.setattr(LastStep, "given_back_many", given)
         patch.setattr(Mediator, "settle", settle)
         yield seen
 
@@ -83,7 +78,7 @@ def _sent(units: list[Any], strict: bool, whole: bool) -> list[tuple[int, bytes]
     the provider."""
     headers = {"session-id": SESSION, "authorization": "Bearer sk-test", "content-type": "application/json"}
     out: list[tuple[int, bytes]] = []
-    with _whole(whole), pytest.MonkeyPatch.context() as patch:
+    with engine_oracles.read_whole(whole), pytest.MonkeyPatch.context() as patch:
         patch.setattr(test_request_coverage, "_mediator", lambda: _mediator(strict))
         with test_request_coverage.gateway() as (client, transport, _, _):
             for turns in (_turns(units), [*_turns(units), ("said", "Done.")]):
@@ -101,7 +96,7 @@ def test_settle_writes_what_a_whole_read_writes(monkeypatch, strict):
     holding values given back, an integer and a word of the conversation's, their fakes) with a model's text among
     them, then a call whose result shows the conversation some of those values late, with an address the vault learns
     there (so the request's texts are masked again), sent at once and then again with one more text (``_sent``), each
-    request sends the provider the bytes it does where the step reads every text whole (``READ_WHOLE``): values shown
+    request sends the provider the bytes it does where the step reads every text whole (``read_whole``): values shown
     late that stand in the request's earlier texts are written there, and texts they do not stand in stand unread.
     Both happened."""
     real = Mediator._stands
@@ -109,20 +104,20 @@ def test_settle_writes_what_a_whole_read_writes(monkeypatch, strict):
 
     def noted(self: Mediator, *args: Any) -> bool:
         done = real(self, *args)
-        if not pipeline.READ_WHOLE:
+        if not engine_oracles.reading_whole():
             stood.append(done)
         return done
 
     monkeypatch.setattr(Mediator, "_stands", noted)
-    real_since = Engine.found_since
+    real_since = LastStep.found_since
     found: list[bool] = []
 
-    def since(self: Engine, *args: Any) -> bool:
+    def since(self: LastStep, *args: Any) -> bool:
         done = real_since(self, *args)
         found.append(done)
         return done
 
-    monkeypatch.setattr(Engine, "found_since", since)
+    monkeypatch.setattr(LastStep, "found_since", since)
 
     @settings(max_examples=100, deadline=None, derandomize=True, database=None,
               suppress_health_check=[HealthCheck.too_slow])  # fmt: skip
@@ -146,7 +141,7 @@ def _settled(turns: list[tuple[str, Any]], whole: bool, session: str = "settled"
     sends, and each reading of the step it made."""
     mediator = _mediator(strict=True)
     try:
-        with _whole(whole), _readings() as seen:
+        with engine_oracles.read_whole(whole), _readings() as seen:
             prepared = _prepare(mediator, "chat", turns, session=session)
         return prepared.body, seen
     finally:
@@ -221,7 +216,7 @@ def _long_request(whole: bool) -> tuple[bytes, dict[str, list[str]], Mediator]:
     history = _history(1_400, (300, 700, 1_100, 1_350), codes)
     body = json.dumps({"model": "gpt-4.1-mini", "messages": history, "stream": True}).encode()
     headers = {"session-id": "bench", "authorization": "Bearer sk-test"}
-    with _whole(whole), _readings() as seen:
+    with engine_oracles.read_whole(whole), _readings() as seen:
         done = mediator.prepare(OPENAI, "POST", "/openai/v1/chat/completions", headers, body)
     assert done.block_reason is None, done.block_reason
     return done.body, seen, mediator
@@ -236,7 +231,7 @@ def test_settle_steps_each_text_once_when_nothing_added_stands():
     body, seen, mediator = _long_request(whole=False)
     try:
         session = mediator.engine.session("session-id:bench")
-        shown = int(mediator.engine.step_conversation(session).split(":")[0])
+        shown = int(mediator.engine.last_step.step_conversation(session).split(":")[0])
     finally:
         mediator.close()
     assert shown >= 4  # the four codes shown: its name moved each time
@@ -252,10 +247,10 @@ def test_settle_steps_each_text_once_when_nothing_added_stands():
 
 def test_a_reading_of_another_conversation_never_stands():
     """Ruling R-c: what the step read of a text is kept by the conversation's key with what it was counted at
-    (``_Counted.key``). Two conversations send the same texts, each shown a code of the vault on the way and taught an
+    (``Counted.key``). Two conversations send the same texts, each shown a code of the vault on the way and taught an
     address of its own, so their texts are masked again: the second reads each of its texts in its first pass and
     stands where the first stood, none of the first's readings standing for it, and both send the bytes of a whole
-    read. ``Engine.found_since`` asked of another conversation's count reads whole, whatever else is the same."""
+    read. ``LastStep.found_since`` asked of another conversation's count reads whole, whatever else is the same."""
     said = "The batch is open, 12 rows."
 
     def turns(address: str) -> list[tuple[str, Any]]:
@@ -271,7 +266,7 @@ def test_a_reading_of_another_conversation_never_stands():
         bodies, seen = [], []
         try:
             for name, address in (("first", "emily.carter@acme.com"), ("second", "daniel.okafor@acme.com")):
-                with _whole(whole), _readings() as read:
+                with engine_oracles.read_whole(whole), _readings() as read:
                     bodies.append(_prepare(mediator, "chat", turns(address), session=name).body)
                 seen.append(read)
         finally:
@@ -286,14 +281,14 @@ def test_a_reading_of_another_conversation_never_stands():
     try:
         engine = mediator.engine
         one, other = engine.session("one"), engine.session("other")
-        since = engine.step_counted(one)
+        since = engine.last_step.step_counted(one)
         assert since.key == "one"
         vault = engine.vault
-        told = pipeline.StepRead(read=True, placed=False, count=vault.marks_count, rest=False)
-        read = pipeline.ReadBefore.of(vault.marks_count, since, told)
+        told = last_step.StepRead(read=True, placed=False, count=vault.marks_count, rest=False)
+        read = last_step.ReadBefore.of(vault.marks_count, since, told)
         assert read is not None
-        assert not engine.found_since(one, ["The batch is open."], read)  # its own: stands
-        assert engine.found_since(other, ["The batch is open."], read)  # another's: read whole
+        assert not engine.last_step.found_since(one, ["The batch is open."], read)  # its own: stands
+        assert engine.last_step.found_since(other, ["The batch is open."], read)  # another's: read whole
     finally:
         mediator.close()
 
@@ -310,33 +305,33 @@ def test_a_text_read_with_other_marks_or_after_a_forget_reads_whole():
         codes = [vault.in_memory(vault.entity_id("DATA", value)) for value in ("BKR-4410-2981", "LNV-3307-1164")]
         assert None not in codes
 
-        def read(key: str) -> pipeline.ReadBefore:
+        def read(key: str) -> last_step.ReadBefore:
             """The text read in the conversation ``key``, then the conversation shown a code: what is kept of the
             reading, with what the conversation was counted at before."""
             session = engine.session(key)
-            told = pipeline.StepRead()
-            engine.given_back(
-                SlotResult(text, [], False), SlotKind.ASSISTANT_TEXT, session, from_model=True, tool=None, path=None,
+            told = last_step.StepRead()
+            engine.last_step.given_back(
+                SlotResult(text, [], False), SlotKind.ASSISTANT_TEXT, session, from_model=True,
                 field=None, number=False, typed=frozenset(), numbers_back=False, told=told,
             )  # fmt: skip
             assert told.read and not told.placed and told.count == vault.marks_count
-            since = engine.step_counted(session)
+            since = engine.last_step.step_counted(session)
             engine.show(session, [code.id for code in codes if code is not None][:1])
-            assert engine.step_counted(session).name != since.name
-            kept = pipeline.ReadBefore.of(told.count, since, told)
+            assert engine.last_step.step_counted(session).name != since.name
+            kept = last_step.ReadBefore.of(told.count, since, told)
             assert kept is not None
             return kept
 
         kept = read("marked")
-        assert not engine.found_since(engine.session("marked"), [text], kept)  # nothing of it in the text
+        assert not engine.last_step.found_since(engine.session("marked"), [text], kept)  # nothing of it in the text
         learnt = vault.intern("DATA", EntityClass.STRUCT, "ZZQ-1180-0001", rule="strict:data")
         assert vault.mark([learnt.id]) == [learnt.id]
-        assert engine.found_since(engine.session("marked"), [text], kept)  # another count of the marks
+        assert engine.last_step.found_since(engine.session("marked"), [text], kept)  # another count of the marks
         kept = read("forgotten")
         session = engine.session("forgotten")
-        assert not engine.found_since(session, [text], kept)
+        assert not engine.last_step.found_since(session, [text], kept)
         session.drop([codes[0].id if codes[0] is not None else ""])  # a Forget: another epoch of its ids
-        assert engine.found_since(session, [text], kept)
+        assert engine.last_step.found_since(session, [text], kept)
     finally:
         mediator.close()
 
@@ -358,7 +353,7 @@ def _held(entry: object) -> list[object]:
             continue
         if type(o) is int and -5 <= o <= 256:
             continue
-        if isinstance(o, pipeline._Counted):
+        if isinstance(o, last_step.Counted):
             seen.add(id(o.key))
         seen.add(id(o))
         held.append(o)
@@ -402,7 +397,7 @@ def test_what_the_step_keeps_without_the_name_is_weighed():
             since = dataclasses.replace(
                 entry.since, **numbers, found=found, digest=digest, name=name, entries=5_000 + n
             )
-            kept.put(n.to_bytes(32, "big"), pipeline.ReadBefore(100_000 + n, since, entry.found, entry.rest))
+            kept.put(n.to_bytes(32, "big"), last_step.ReadBefore(100_000 + n, since, entry.found, entry.rest))
         memory, weights = kept._data, kept._weights
         taken = sys.getsizeof(memory) + sys.getsizeof(weights)
         for key, entry in memory.items():

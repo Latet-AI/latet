@@ -302,11 +302,13 @@ sind als solche gekennzeichnet, sodass in jeder Anfrage hervorsticht, was *neu* 
 
 ### Tresor
 
-Jeder Wert, den Latet kennt, und sein Ersatzwert. Originale werden nur auf Wunsch
-angezeigt. *Vergessen* entfernt einen Wert aus dem Tresor und damit aus dem gesamten Verlauf,
-aus den gemerkten Antworten des lokalen Prüfers, die ihn enthalten (auf einem Rechner), und, solange Latet 0.9.10 oder
-eine spätere Version läuft, auch aus den Kopien des Tresors, die `latet upgrade` aufbewahrt. Seit Latet 0.19.0 entfernt
-es auch die Markierung des Werts als
+Jeder Wert, den Latet kennt, und sein Ersatzwert. Originale werden nur auf Wunsch angezeigt.
+*Vergessen* entfernt einen Wert aus dem Tresor und damit aus dem gesamten Verlauf, aus den gemerkten
+Antworten des lokalen Prüfers, die ihn enthalten (auf einem Rechner), und, solange Latet 0.9.10 oder
+eine spätere Version läuft, auch aus den Kopien des Tresors, die `latet upgrade` aufbewahrt: Kann
+eine davon den Wert noch enthalten, sagt es ein Hinweis, und die [Seite zur
+Sicherheit](../security/#wie-latet-sich-selbst-schützt), was Sie tun können. Seit Latet 0.19.0
+entfernt es auch die Markierung des Werts als
 [zurückgegeben](../concepts/production-data/#wenn-ein-wert-zurückgegeben-wurde) und die
 Aufzeichnungen, die Latet von den Texten des Modells und den Zeilen aufbewahrt, die ihn nannten: Die
 anderen in diesen Texten zurückgegebenen Werte werden dann nur noch wie in jedem anderen Text
@@ -436,7 +438,9 @@ Anfragen eines Agenten über Latet laufen und maskiert hinausgehen, Teilweise, w
 Einstellungen von Latet vorhanden ist, Nein, wenn sie ungeschützt an den Anbieter gehen, Mit
 latet gemini, wenn Gemini CLI nur dann über Latet läuft, wenn es mit diesem Befehl gestartet wird,
 und Nicht installiert, wenn der Agent nicht auf diesem Rechner ist; bei Teilweise und Nein nennen
-die Hinweise des Agenten den Befehl, der das richtet.
+die Hinweise des Agenten den Befehl, der das richtet. Einstellungen unlesbar heißt, die
+Einstellungsdatei des Agenten enthält einen Fehler, der Latet am Lesen hindert: Korrigieren Sie die
+Datei.
 **Wohin Anfragen gehen** listet Ihre
 [Unternehmens-Endpunkte](../agents/company-endpoints/) auf: die Adresse jedes Ziels, den Agenten,
 in dessen Einstellungen es stand, und wann es zuletzt verwendet wurde. *Entfernen* nimmt genau

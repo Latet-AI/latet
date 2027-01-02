@@ -54,6 +54,8 @@ const HELD = REVIEW.includes('mock-held') ? heldExchanges() : []
 let exchanges: MockExchange[] = TUTORIAL ? [] : [...initialExchanges, ...HELD].sort((a, b) => b.summary.ts - a.summary.ts).map(inProject)
 let config: ConfigView = TUTORIAL ? sandboxBase(initialConfig) : structuredClone(initialConfig)
 if (TUTORIAL) vault.entities.clear() // a sandbox knows no value yet
+// ?mock-copies=later (or =kept): a Forget says that a copy of the vault `latet upgrade` made may still hold the value.
+const COPIES = new URLSearchParams(REVIEW).get('mock-copies')
 // ?mock-big-vault: 1,200 more addresses, a month old and a minute apart, to page through.
 if (REVIEW.includes('mock-big-vault')) {
   for (let n = 0; n < 1200; n++) {
@@ -341,7 +343,7 @@ function route(method: Method, path: string, body: unknown): unknown {
 
   if (method === 'GET' && p === '/me') {
     const me: Me = {
-      version: '0.19.7',
+      version: '0.20.0',
       profile: config.profile,
       port: 5283,
       data_dir: 'C:\\Users\\dhayes\\AppData\\Local\\latet',
@@ -410,11 +412,9 @@ function route(method: Method, path: string, body: unknown): unknown {
   if (method === 'GET' && p === '/sessions') {
     return { items: sessions().slice(0, Number(q.get('limit') ?? 50)) }
   }
-  if (method === 'GET' && p === '/vault') {
-    const page = Number(q.get('page') ?? 1)
-    const perPage = Number(q.get('per_page') ?? 50)
-    if (!Number.isInteger(page) || !Number.isInteger(perPage)) throw new ApiError(400, 'invalid page')
-    return vaultPage(q.get('q') ?? '', q.get('type') ?? '', q.get('class') ?? '', page, perPage)
+  if (method === 'POST' && p === '/vault/search') {
+    const asked = body as { q?: string; type?: string; class?: string; page?: number; per_page?: number }
+    return vaultPage(asked.q ?? '', asked.type ?? '', asked.class ?? '', asked.page ?? 1, asked.per_page ?? 50)
   }
   const revealMatch = p.match(/^\/vault\/([^/]+)\/reveal$/)
   if (method === 'POST' && revealMatch) {
@@ -426,7 +426,7 @@ function route(method: Method, path: string, body: unknown): unknown {
   const vaultMatch = p.match(/^\/vault\/([^/]+)$/)
   if (method === 'DELETE' && vaultMatch) {
     if (!vault.forget(decodeURIComponent(vaultMatch[1] ?? ''))) throw new ApiError(404, 'not found')
-    return { ok: true }
+    return COPIES === 'later' || COPIES === 'kept' ? { ok: true, copies: COPIES } : { ok: true }
   }
   if (method === 'GET' && p === '/rules/export') {
     const terms = config.terms.map((term) => `- value: ${term.value}\n  type: ${term.type}`).join('\n')

@@ -108,9 +108,9 @@ An original WebP image is refused there too: export it as PNG. Requests Latet re
 the others) send images written anew, without their metadata, and see no such refusal.
 
 **A project where Latet is off** sends nothing: see [below](#a-project-where-latet-is-off).
-**`latet serve --passthrough`** is gone: the flag stays hidden through 0.11, and exits at once with
-a message, so a service that still names it stops where you can see it. Take it out of the service's
-command, or of the script that starts Latet.
+**`latet serve --passthrough`** no longer forwards anything unmasked: a service that still names the
+flag starts Latet with every request masked, and a line in its output says that the flag does
+nothing. Take it out of the service's command, or of the script that starts Latet.
 
 **A folder named by a request only adds protection:** see
 [Folders a request names](#folders-a-request-names).
@@ -377,14 +377,11 @@ value:
 - the projects where Latet is off (each one's requests will be refused);
 - text recognition not installed, or turned off with `ocr: off` (each request that carries an
   image will be refused);
-- `--passthrough` in an entry that starts Latet at login;
-- the calls seen in your history that no profile covers, by their method and route template,
-  never their path;
+- the requests in your history refused for a call Latet does not support, by destination, never
+  their path;
 - your permanent request exceptions;
 - the agents Latet launched whose requests arrived without their launch key, with the agent and
   its version.
-
-The daemon says the same in its log when it first starts on 0.11.
 
 ## Install text recognition
 
@@ -600,7 +597,7 @@ all: a change to `config.yaml` would then apply without waiting for your approva
 put back the copy the upgrade to 0.11 took, which holds both files as they were before it:
 `latet upgrade --to` offers it as it goes back (it is in the data folder, in
 `backups/before-<version>-<time>`, named after the version installed, for example
-`before-0.19.7-…`). Without that copy (0.11 installed by the installer, which takes
+`before-0.20.0-…`). Without that copy (0.11 installed by the installer, which takes
 none), take the key out of both files before you go back: the `request_profile:` lines in
 `config.yaml`, and each `"request_profile": "…"` member in `config.reviewed.json`, keeping it valid
 JSON.

@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import time
-from collections.abc import Callable
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +26,7 @@ from latet.state.local import CODE_TTL, SESSION_TTL
 from latet.storage.exchanges import BlockRecord, ExchangeRecord, ImageRecord
 
 from ...conftest import ROOT_KEY
+from ...waiting import until
 
 
 class Clock:
@@ -37,15 +37,6 @@ class Clock:
 
     def __call__(self) -> float:
         return self.now
-
-
-def _soon(read: Callable[[], Any], within: float = 5.0) -> Any:
-    """What one process reads of what another wrote a moment before (a server writes what the model wrote and the
-    response ids off the caller's thread): read again until it is there, for a few seconds at most."""
-    deadline = time.monotonic() + within
-    while (found := read()) is None and time.monotonic() < deadline:
-        time.sleep(0.01)
-    return found
 
 
 def _summary(ts: float, session: str = "s", flags: tuple[str, ...] = (), upstream: str = "openai") -> dict[str, Any]:
@@ -422,14 +413,15 @@ class ConversationsContract:
     def test_what_the_model_wrote_is_recalled_by_its_restored_form(self, pair):
         a, b = pair
         a.remember(b"R" * 32, "You said: mail Rachel.Huang@fourthcoffee.example")
-        assert _soon(lambda: b.recall(b"R" * 32)) == "You said: mail Rachel.Huang@fourthcoffee.example"
+        until(lambda: b.recall(b"R" * 32) is not None, seconds=5.0)
+        assert b.recall(b"R" * 32) == "You said: mail Rachel.Huang@fourthcoffee.example"
         assert b.recall(b"S" * 32) is None
 
     def test_the_ids_restored_in_what_the_model_wrote_are_recalled_beside_it(self, pair):
         a, b = pair
         a.remember(b"R" * 32, "You said: mail Rachel.Huang@fourthcoffee.example")
         a.remember_ids(b"R" * 32, ("e1", "e2"))
-        assert _soon(lambda: b.recall_ids(b"R" * 32) or None) == ("e1", "e2")
+        assert until(lambda: b.recall_ids(b"R" * 32) or None, seconds=5.0) == ("e1", "e2")
         assert b.recall(b"R" * 32) == "You said: mail Rachel.Huang@fourthcoffee.example"
         assert b.recall_ids(b"S" * 32) == ()
 
@@ -438,7 +430,7 @@ class ConversationsContract:
         a.remember_lines([(b"L" * 32, ("e1",)), (b"M" * 32, ("e2", "e3"))])
         asked = [b"M" * 32, b"N" * 32, b"L" * 32]
         # Each line is written apart, off the caller's thread: wait for both, not for the first one written alone.
-        assert _soon(lambda: found if None not in (found := b.recall_lines(asked))[::2] else None) == [
+        assert until(lambda: found if None not in (found := b.recall_lines(asked))[::2] else None, seconds=5.0) == [
             ("e2", "e3"),
             None,
             ("e1",),
@@ -454,9 +446,10 @@ class ConversationsContract:
         a.remember(b"S" * 32, "You said: call Emily")
         a.remember_ids(b"S" * 32, ("e3",))
         a.remember_lines([(b"L" * 32, ("e2", "e1")), (b"M" * 32, ("e3",))])
-        assert _soon(lambda: b.recall_lines([b"M" * 32])[0]) == ("e3",)
+        until(lambda: b.recall_lines([b"M" * 32])[0] is not None, seconds=5.0)
+        assert b.recall_lines([b"M" * 32])[0] == ("e3",)
         b.forgotten(["e1"])
-        assert _soon(lambda: (b.recall(b"R" * 32) is None and a.recall_lines([b"L" * 32]) == [None]) or None)
+        until(lambda: (b.recall(b"R" * 32) is None and a.recall_lines([b"L" * 32]) == [None]) or None, seconds=5.0)
         assert a.recall_ids(b"R" * 32) == () and a.recall(b"S" * 32) == "You said: call Emily"
         assert a.recall_ids(b"S" * 32) == ("e3",) and a.recall_lines([b"M" * 32]) == [("e3",)]
 
@@ -464,13 +457,14 @@ class ConversationsContract:
         """That the model wrote a text (``Verifier.wrote``) is kept apart from the records of its texts, as it was."""
         a, b = pair
         a.remember_written(b"W" * 32)
-        assert _soon(lambda: b.recall_written(b"W" * 32) or None)
+        until(lambda: b.recall_written(b"W" * 32) or None, seconds=5.0)
         assert not b.recall_written(b"X" * 32) and b.recall_ids(b"W" * 32) == ()
 
     def test_a_response_names_its_conversation(self, pair):
         a, b = pair
         a.name("resp_1", "conv-1")
-        assert _soon(lambda: b.named("resp_1")) == "conv-1" and b.named("resp_2") is None
+        until(lambda: b.named("resp_1") is not None, seconds=5.0)
+        assert b.named("resp_1") == "conv-1" and b.named("resp_2") is None
 
 
 class SentBlocksContract:

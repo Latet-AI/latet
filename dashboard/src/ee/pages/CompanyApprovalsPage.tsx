@@ -16,12 +16,14 @@ import { EmptyState, ErrorState, errorText, Loading, PageHeader } from '../../co
 import { TeamReviewsBanner } from '../../components/WhoDecides'
 import { tk } from '../../i18n'
 import { approveBody, selectedBatch, type AddedMask } from '../../lib/approvals'
+import { useDecideGuard } from '../../lib/approvalsView'
 import { formatRelative } from '../../lib/format'
 import type { ImageChoice } from '../../lib/images'
 import { useMe } from '../../lib/me'
 import { companySignInNeeded } from '../../lib/refused'
 import { useAsync } from '../../lib/useAsync'
 import { useFormat } from '../../lib/useFormat'
+import { useNow } from '../../lib/useNow'
 import { BatchView, NotifyButton } from '../../pages/ApprovalsPage'
 import { approvalsApi } from '../api'
 import { CompanyNewParts, notOurs, useCompanyNewParts } from '../components/CompanyParts'
@@ -50,16 +52,6 @@ const NOTIFY_ON_HELP = tk('ee.companyApprovals.notify.onHelp')
 /** The words of a text masked again since it was read (409 `changed`), as `companyAnswer` gives them. */
 const CHANGED_KEY = tk('ee.companyApprovals.answer.changed')
 
-/** Seconds since the epoch, ticking every 15 seconds. */
-function useNow(): number {
-  const [now, setNow] = useState(() => Date.now() / 1000)
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now() / 1000), 15000)
-    return () => clearInterval(timer)
-  }, [])
-  return now
-}
-
 /** An answer of the deciders' routes, in the reader's language: by its code, else as any error is said. */
 function useAnswerWords() {
   const { t } = useTranslation()
@@ -74,9 +66,13 @@ export function CompanyApprovalsPage() {
   useEffect(() => watch(), [watch]) // the queue is asked while this page is open, and only then (R39)
   const history = useAsync('ee.approvals.history', (signal) => approvalsApi.history(signal))
   const parts = useCompanyNewParts()
-  const now = useNow()
+  const now = useNow(15000)
   // What was decided lately follows the queue: an item that left it (decided elsewhere, withdrawn) is read there again.
   const listed = queue ? waitingItems(queue).map((item) => item.id).join(' ') : null
+  // A decision is taken only once the queue has shown as it is: what moves up as a change or a text leaves (a card, the
+  // texts' section, the new parts below) is not decided by the second click of a double click.
+  const order = listed ?? ''
+  const mayDecide = useDecideGuard(order)
   const shown = useRef<string | null>(null)
   const reloadHistory = history.reload
   useEffect(() => {
@@ -133,13 +129,13 @@ export function CompanyApprovalsPage() {
             {t('ee.companyApprovals.changes.title')}
           </h2>
           {queue.changes.map((change) => (
-            <CompanyChangeCard key={change.id} change={change} now={now} onDecided={decided} />
+            <CompanyChangeCard key={change.id} change={change} now={now} mayDecide={mayDecide} onDecided={decided} />
           ))}
         </section>
       )}
-      {queue.batches.length > 0 && <CompanyBatches batches={queue.batches} now={now} onDecided={decided} />}
+      {queue.batches.length > 0 && <CompanyBatches batches={queue.batches} order={order} now={now} onDecided={decided} />}
       {/* The security team's approvals show under it whatever waits; its own "nothing waits" only when the page says none. */}
-      {!notOurs(parts) && <CompanyNewParts list={parts} quiet={empty} />}
+      {!notOurs(parts) && <CompanyNewParts list={parts} above={order} quiet={empty} />}
       {queue.more > 0 && (
         // Past the 200 listed: they show as these are decided (oldest first).
         <p role="status" className="mb-6 flex items-start gap-2 text-ui text-ink-2">
@@ -169,7 +165,17 @@ function AskedBy({ item, now }: { item: Asked; now: number }) {
   )
 }
 
-function CompanyChangeCard({ change, now, onDecided }: { change: CompanyChange; now: number; onDecided: () => void }) {
+function CompanyChangeCard({
+  change,
+  now,
+  mayDecide,
+  onDecided,
+}: {
+  change: CompanyChange
+  now: number
+  mayDecide: () => boolean
+  onDecided: () => void
+}) {
   const { t } = useTranslation()
   const toast = useToast()
   const words = useAnswerWords()
@@ -181,7 +187,7 @@ function CompanyChangeCard({ change, now, onDecided }: { change: CompanyChange; 
   const name = change.identity.name
 
   const decide = async (action: 'approve' | 'reject') => {
-    if (busy) return
+    if (busy || !mayDecide()) return
     setBusy(action)
     setCompany(false)
     try {
@@ -274,7 +280,17 @@ function CompanyChangeCard({ change, now, onDecided }: { change: CompanyChange; 
   )
 }
 
-function CompanyBatches({ batches, now, onDecided }: { batches: CompanyBatchRow[]; now: number; onDecided: () => void }) {
+function CompanyBatches({
+  batches,
+  order,
+  now,
+  onDecided,
+}: {
+  batches: CompanyBatchRow[]
+  order: string
+  now: number
+  onDecided: () => void
+}) {
   const { t } = useTranslation()
   const toast = useToast()
   const words = useAnswerWords()
@@ -297,15 +313,19 @@ function CompanyBatches({ batches, now, onDecided }: { batches: CompanyBatchRow[
   useEffect(() => {
     if (trialEnded) reloadMe()
   }, [trialEnded, reloadMe])
-  if (!row) return null
-  const name = row.identity.name
   // The text on screen: the last reading of this one, never an older copy over a read that failed since (useAsync keeps
   // the data it had when a read fails).
-  const opened = !text.error && text.data?.id === row.id ? text.data : null
+  const opened = row && !text.error && text.data?.id === row.id ? text.data : null
+  // A text is decided only once the queue (`order`) and the text opened have shown as they are: as one leaves, the
+  // next opens under the pointer, and a text masked again shows anew.
+  const reading = opened ? `${opened.id}:${opened.version}` : ''
+  const mayDecide = useDecideGuard(`${order} ${reading}`)
+  if (!row) return null
+  const name = row.identity.name
   const readAnswer = companyAnswer(text.error)
 
   const decide = async (action: 'approve' | 'reject') => {
-    if (busy) return
+    if (busy || !mayDecide()) return
     setBusy(action)
     setError(null)
     setCompany(false)

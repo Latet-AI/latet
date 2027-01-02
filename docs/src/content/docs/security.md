@@ -124,9 +124,9 @@ See [Projects](../concepts/projects/#trusted-and-claimed).
   Latet off refuse to run in an agent: a guardrail against mistakes, not a lock. An agent runs as you,
   so one set on getting around it, or misled by a prompt injection, can read what Latet reads and,
   through the daemon's local interface, open a dashboard session and approve its own change, or the
-  card its own request opened. A real boundary needs Latet running as another user, or on another
-  machine ([Latet on a server](../concepts/server/)), where a card is approved only in the person's
-  signed-in session. See [Agents and your settings](../concepts/agents-and-settings/).
+  card its own request opened. A real boundary needs [Latet on a server](../concepts/server/), run
+  as another user or on another machine, where a card is approved only in the person's signed-in
+  session. See [Agents and your settings](../concepts/agents-and-settings/).
 - **Something new, once approved.** Under `unknown_members: ask`, a person decides on what a new
   version of an agent sends that Latet does not know yet, and these risks stay:
   - a short word no detector recognizes, such as a project's code name inside a value, leaves once a
@@ -265,10 +265,22 @@ to one file:
 ([Upgrade](../getting-started/installation/#upgrade)):
 - **Sealed as the vault is.** The databases are copied as they are, their values sealed with this
   computer's key, which is not copied; the folder is readable by you alone.
-- **They follow what you remove**, while Latet 0.9.10 or a later release runs.
-  *Forget* takes a value out of every copy, clearing the history
-  clears theirs, and their history is kept no longer than yours. A copy that cannot be cleaned is
-  deleted, or set aside and never offered back.
+- **They follow what you remove**, while Latet 0.9.10 or a later release runs. *Forget* takes a
+  value out of every copy, clearing the history clears theirs, and their history is kept no longer
+  than yours. A copy another program is using loses what you removed within a few hours of being
+  free, while Latet runs, and always before it is put back. A copy that cannot be cleaned is
+  deleted, or set aside and never offered back. A copy may keep what was removed only when Latet can
+  neither clean it nor delete it, when it cannot be read or reached, when a crash cut it off while
+  it was made (the next upgrade deletes it), or when nothing can be written beside the copies (a
+  full disk, say) while another of Latet's tasks is working on them. daemon.log names the copies
+  Latet could not clean.
+- **The dashboard says when a copy may still hold a forgotten value.** After a *Forget*, a notice
+  then shows on the Vault page. For a copy in use, close the program that is using it, or wait:
+  Latet cleans it the next time it works on the copies. For a copy that may keep the value, delete
+  from `backups`, in Latet's data folder, the folders `before-<version>-<time>` you do not need, and
+  any whose name begins with `.before-`: each is one copy, which `latet upgrade` then can no longer
+  put back. The other folders there are your agents' settings from before Latet: leave them, since
+  `latet global-uninstall` and `latet disconnect` need them.
 - **Three at most, and going back is yours.** Putting a copy back is offered only at a terminal of
   your own, and an agent cannot run `latet upgrade --to` an older release.
 

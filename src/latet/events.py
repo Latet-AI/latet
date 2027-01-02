@@ -157,6 +157,9 @@ _BODY_REFUSED: Final = ("request body refused (", "request coverage limit exceed
 _BODY_SHAPE: Final = "request body refused (shape)"
 _UNCOVERED: Final = ("envelope-", "body-")
 _UNCOVERED_CODES: Final = frozenset({"proof-incomplete", "proof-foreign", "evidence", "coverage-limit"})
+# The one code of an envelope's that says nothing of the request: the store did not answer as the settings it is sent
+# under were read (`gateway/forward.py`, `_state_unread`). A stop for it is `other`, as for a conversation unread.
+_STATE_UNREAD: Final = "envelope-state-unavailable"
 # Latet 0.11.1's refusal of a request whose settings changed after it was prepared, which is not prepared again (its
 # route changed, or it was reviewed under the settings before; on Enterprise, a sync that changed the terms): its code
 # (`gateway/forward.py`, `_SETTINGS_MOVED` its words), never a part left unaccounted for.
@@ -169,8 +172,8 @@ _HELD: Final = "leftover-held"
 # The errors a request the transport refused to send is recorded with (``gateway/forward.py``: after an AWS attempt
 # it keeps no refusal code of its own): its coverage limit, and evidence that expired.
 _UNSENT_ERRORS: Final = frozenset({"coverage-limit", "opaque-expired"})
-# How the gateway words a request whose body would decode past a server's bound (`gateway/forward.py`: `too_large`,
-# from `DecodedTooLarge`): the start of it. The tests build it with the gateway's own words.
+# How the gateway words a request whose body would decode past a server's bound (`protocols/codec.py`:
+# `too_large_words`, from `DecodedTooLarge`): the start of it. The tests build it with the gateway's own words.
 _TOO_LARGE: Final = "the request body is larger than "
 _NOT_TYPE: Final = re.compile(r"[^A-Z0-9_]+")
 _TYPE_LONGEST: Final = 64  # what _TYPE takes
@@ -244,7 +247,7 @@ def stop_code(summary: Mapping[str, Any]) -> str:
     reason = str(summary.get("block_reason") or "")
     code = str(summary.get("block_code") or "")
     sensitive = code == _SENSITIVE
-    uncovered = not sensitive and (
+    uncovered = code not in {_SENSITIVE, _STATE_UNREAD} and (
         code.startswith(_UNCOVERED)
         or code in _UNCOVERED_CODES
         or reason.startswith(_BODY_REFUSED)

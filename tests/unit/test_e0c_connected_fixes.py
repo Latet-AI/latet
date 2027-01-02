@@ -27,6 +27,7 @@ from latet.storage import folders
 
 from . import test_agents_connected as existing
 from .conftest import connect_to, run_cli
+from .connection_support import kept_tokens
 
 _agents_here = existing._agents_here
 claude_home = existing.claude_home
@@ -38,7 +39,7 @@ OTHER = "S-1-5-21-1111111111-2222222222-3333333333-1003"
 
 
 def _token() -> str:
-    [kept] = connection.kept_tokens(data_dir())
+    [kept] = kept_tokens(data_dir())
     return kept.token
 
 

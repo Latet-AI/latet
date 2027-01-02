@@ -20,7 +20,7 @@ from latet.engine.detectors.base import DetectContext, DetectorSkipped, line_pat
 from latet.engine.detectors.gitleaks import GitleaksDetector, line_regex, load_ruleset
 from latet.engine.detectors.pii import PiiDetector
 from latet.engine.masker import JOIN, JOINED_CHARS, MaskReport
-from latet.engine.pipeline import Session
+from latet.engine.session import Session
 from latet.engine.types import EntityClass, Policy, SlotKind, Span
 from latet.engine.vault import Vault
 from latet.gateway.app import OnServer
@@ -693,7 +693,7 @@ def test_each_detector_reads_a_joined_part_as_each_text_alone(kind, rules):
         texts = [*DENSE, *texts[:1500], *DENSE]
     parts = masker._parts(texts, kind)
     assert sum(len(part) for part in parts) > 1000
-    for detector in [*masker.detectors, masker._known_values()]:
+    for detector in [*masker.detectors, masker.known_values()]:
         for part in parts:
             starts = [0]
             for text in part[:-1]:

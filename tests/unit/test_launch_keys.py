@@ -9,6 +9,7 @@ from latet.gateway.capture import Capture
 from latet.logline import redacted
 from latet.server.logs import JsonFormatter, TextFormatter
 
+from ..retained import traced
 from ..thread_pools import frame_locals
 
 # Synthetic canonical base64url encodings of 32 bytes, never issued credentials.
@@ -260,6 +261,13 @@ async def test_two_launch_opens_for_one_folder_have_distinct_keys_and_ids(launch
 
 
 @pytest.fixture
+def memory():
+    """What is allocated from here on. A test names it before the fixtures whose objects it measures."""
+    with traced() as memory:
+        yield memory
+
+
+@pytest.fixture
 def local_launches():
     from latet.gateway.launch_keys import LocalLaunchKeys
 
@@ -282,29 +290,6 @@ def _local_open(owner, identity="computer", binding=None):
         return owner.commit_open(ticket, binding or _launch_binding())
     finally:
         owner.abort(ticket)
-
-
-def _launch_owned_weight(owner):
-    import sys
-
-    from latet.gateway import launch_keys
-
-    seen = set()
-
-    def weight(value):
-        if id(value) in seen:
-            return 0
-        seen.add(id(value))
-        size = sys.getsizeof(value)
-        if isinstance(value, dict):
-            return size + sum(weight(k) + weight(v) for k, v in value.items())
-        if isinstance(value, (set, tuple, list)):
-            return size + sum(weight(v) for v in value)
-        if type(value).__module__ == launch_keys.__name__:
-            return size + sum(weight(getattr(value, slot)) for slot in value.__slots__ if hasattr(value, slot))
-        return size  # shared callback/classes/loop internals are not traversed as registry-owned objects
-
-    return weight(owner)
 
 
 def test_local_launch_keys_draw_256_bits_once_and_retain_only_private_hashes(local_launches, monkeypatch):
@@ -442,8 +427,31 @@ def test_confirmed_absent_exit_advances_the_global_fence_and_abort_releases_rese
     assert local_launches.prepare()["retirement"] == snapshot["retirement"] + 1
 
 
-@pytest.mark.parametrize("bound", ["identity64", "bindings1024", "entries4096", "holds256"])
-def test_real_local_launch_admission_boundaries_do_not_evict_or_leak(local_launches, bound):
+def test_a_registry_full_of_ended_launches_forgets_its_oldest_for_a_new_one(local_launches):
+    """Never launch-capacity until a restart; the forgotten key is then claimed. Live launches still fill it."""
+    keys = []
+    for _ in range(4096):
+        opened = _local_open(local_launches)
+        local_launches.end(opened["launch_id"], "computer")
+        keys.append(opened["key"])
+    newest = _local_open(local_launches)
+    codes = [local_launches.verify(key, "computer").code for key in keys]
+    assert codes.count("unknown") == 1 and codes.count("ended") == 4095
+    assert local_launches.verify(newest["key"], "computer").code == "pending"
+    assert local_launches.counts == {"entries": 4096, "bindings": 1, "holds": 0}
+
+
+def test_what_an_ended_launch_keeps_is_within_its_charge(memory, local_launches):
+    """Measured where the registry's tables have just grown, when each entry has the largest share of them."""
+    empty, charged = memory.grown(), local_launches.retained_bytes
+    for _ in range(342):
+        local_launches.end(_local_open(local_launches)["launch_id"], "computer")
+    assert local_launches.counts == {"entries": 342, "bindings": 0, "holds": 0}
+    assert memory.grown() - empty <= local_launches.retained_bytes - charged
+
+
+@pytest.mark.parametrize("bound", ["identity64", "bindings1024", "holds256"])
+def test_real_local_launch_admission_boundaries_do_not_evict_or_leak(memory, local_launches, bound):
     from latet.gateway.launch_keys import LaunchRefused
 
     holds = []
@@ -459,21 +467,6 @@ def test_real_local_launch_admission_boundaries_do_not_evict_or_leak(local_launc
         before = local_launches.counts
         with pytest.raises(LaunchRefused, match="launch-capacity"):
             _local_open(local_launches, "extra")
-    elif bound == "entries4096":
-        # A registry full of tombstones forgets its oldest for a new launch (the review's Minor 1): never
-        # launch-capacity until a restart; the forgotten key is then claimed. Live launches still fill it.
-        keys = []
-        for _ in range(4096):
-            opened = _local_open(local_launches)
-            local_launches.end(opened["launch_id"], "computer")
-            keys.append(opened["key"])
-        newest = _local_open(local_launches)
-        codes = [local_launches.verify(key, "computer").code for key in keys]
-        assert codes.count("unknown") == 1 and codes.count("ended") == 4095
-        assert local_launches.verify(newest["key"], "computer").code == "pending"
-        assert local_launches.counts == {"entries": 4096, "bindings": 1, "holds": 0}
-        assert _launch_owned_weight(local_launches) <= local_launches.retained_bytes
-        return
     else:
         opened = _local_open(local_launches)
         try:
@@ -485,20 +478,21 @@ def test_real_local_launch_admission_boundaries_do_not_evict_or_leak(local_launc
             with pytest.raises(LaunchRefused, match="launch-capacity"):
                 local_launches.reserve_hold(opened["launch_id"], "computer", 256)
             assert local_launches.counts == before
-            assert _launch_owned_weight(local_launches) <= local_launches.retained_bytes
+            assert memory.grown() <= local_launches.retained_bytes
         finally:
             for hold in holds:
                 hold.close()
         return
     assert local_launches.counts == before
-    assert _launch_owned_weight(local_launches) <= local_launches.retained_bytes
+    assert memory.grown() <= local_launches.retained_bytes
 
 
-def test_local_owner_charges_owned_shapes_and_releases_only_after_detach(local_launches):
+def test_local_owner_charges_owned_shapes_and_releases_only_after_detach(memory, local_launches):
+    assert memory.grown() <= local_launches.retained_bytes
     opened = _local_open(local_launches, binding=_launch_binding(b"/registered/" + b"a" * 4084))
     hold = local_launches.reserve_hold(opened["launch_id"], "computer", 0)
     hold.acknowledge()
-    assert _launch_owned_weight(local_launches) <= local_launches.retained_bytes
+    assert memory.grown() <= local_launches.retained_bytes
     before = local_launches.retained_bytes
     local_launches.close()
     assert 0 < local_launches.retained_bytes <= before
@@ -1169,34 +1163,6 @@ async def test_a_failed_positive_hold_send_ends_and_detaches_once(local_launches
     assert local_launches.counts == {"entries": 1, "bindings": 0, "holds": 0}
 
 
-def _await_chain_function(coroutine, function):
-    """The label of the function a coroutine names as its own definition, when that function is program code.
-
-    The await-chain rule (root's ruling, checkpoint 13): a coroutine on a walked task's own await chain refers to the
-    function it was made from (its frame's function object). That function is program code, not retained data, only
-    when it is a module-level function of a ``latet.*`` module: its code is the coroutine's (identity), it has no
-    closure, and its module and qualname resolve to this very object in the module's globals. Anything else is None:
-    bound methods and library functions are never covered (asyncio's ``Timeout.__aexit__`` keeps its own exact boundary
-    in the HOLD witness), nor is the same function reached any other way.
-    """
-    import sys
-    import types
-
-    if type(coroutine) is not types.CoroutineType or type(function) is not types.FunctionType:
-        return None
-    if function.__code__ is not coroutine.cr_code or function.__closure__ is not None:
-        return None
-    module_name, qualname = function.__module__, function.__qualname__
-    if not isinstance(module_name, str) or not module_name.startswith("latet.") or not isinstance(qualname, str):
-        return None
-    module = sys.modules.get(module_name)
-    if "." in qualname or module is None or function.__globals__ is not vars(module):
-        return None
-    if vars(module).get(qualname) is not function:
-        return None
-    return f"{module_name}.{qualname}"
-
-
 def _constant(value, depth=0):
     """A value a definition may carry as a module constant: an immutable atom, or a tuple or frozenset of them."""
     if type(value) in (str, bytes, int, float, complex, bool, type(None)) or value is Ellipsis:
@@ -1293,7 +1259,6 @@ class _LaunchGraph:
         observer_codes=None,
         private_types=(),
         shared_modules=(),
-        await_chain_functions=False,
     ):
         self.shared = dict(shared)
         self.driver_codes = frozenset(driver_codes)
@@ -1301,11 +1266,8 @@ class _LaunchGraph:
         self.observer_codes = None if observer_codes is None else frozenset(observer_codes)
         self.private_types = tuple(private_types)
         self.shared_modules = frozenset(shared_modules)
-        # Opt-in await-chain rule (_await_chain_function): only the defining function a coroutine on a walked task's
-        # own await chain names is recorded and not descended into; the coroutine, its frame and the task stay counted.
-        self.await_chain_functions = bool(await_chain_functions)
 
-    def measure(self, roots, *, census=None):
+    def measure(self, roots):
         import asyncio
         import sys
         from types import FrameType
@@ -1350,12 +1312,12 @@ class _LaunchGraph:
                     collection = getattr(loop, name, None)
                     assert collection is not None
                     live[id(collection)] = f"current loop {name}"
-            return self._measure(roots, live, census)
+            return self._measure(roots, live)
         finally:
             frames.clear()
             frame = None
 
-    def _measure(self, roots, live, census):
+    def _measure(self, roots, live):
         import asyncio
         import contextvars
         import gc
@@ -1365,7 +1327,7 @@ class _LaunchGraph:
         import weakref
         from collections import deque
         from functools import partial
-        from typing import Any, cast
+        from typing import Any
 
         from starlette.datastructures import Headers, QueryParams, State
         from starlette.requests import Request
@@ -1403,20 +1365,18 @@ class _LaunchGraph:
             if module is not None:
                 boundaries[id(module)] = f"shared module {name}"
                 boundaries[id(module.__dict__)] = f"shared globals {name}"
-        pending: list[tuple[str, Any, tuple[str, ...]]] = [("root", value, ()) for value in roots]
+        pending: list[tuple[str, Any]] = [("root", value) for value in roots]
         seen: dict[int, object] = {}  # keep temporary proxy identities live during this synchronous walk
         totals: dict[str, int] = {}
         counts: dict[str, int] = {}
         cuts: dict[str, int] = {}
         frame_counts: dict[str, int] = {}
-        await_chain: set[int] = set()  # coroutines on a walked task's own await chain (await_chain_functions only)
-        chain_functions: dict[str, int] = {}
         recorded: dict[int, object] = {}  # program code seen through functions: recorded, never counted
         program_code: dict[str, int] = {}
         observation_bytes = 0
         observed = []  # weak references only; no graph snapshot becomes a new owner
         while pending:
-            edge, value, trail = pending.pop()
+            edge, value = pending.pop()
             if id(value) in live:
                 reason = live[id(value)]
                 cuts[reason] = cuts.get(reason, 0) + 1
@@ -1442,14 +1402,6 @@ class _LaunchGraph:
                 if item.cr_code in self.driver_codes:
                     continue
                 children = [item.cr_frame, item.cr_await, *gc.get_referents(item)]
-                if id(item) in await_chain:
-                    defining = [child for child in children if _await_chain_function(item, child) is not None]
-                    if defining:
-                        label = _await_chain_function(item, defining[0])
-                        assert label is not None
-                        chain_functions[label] = chain_functions.get(label, 0) + 1
-                        children = [child for child in children if child is not defining[0]]
-                    del defining
             elif kind is types.FrameType:
                 if item.f_code in self.driver_codes:
                     continue
@@ -1547,15 +1499,6 @@ class _LaunchGraph:
                     waiter = getattr(item, "_fut_waiter", ...)
                     assert waiter is None or isinstance(waiter, asyncio.Future)
                     children.extend((item.get_coro(), item.get_context(), waiter))
-                    if self.await_chain_functions:
-                        step: Any = item.get_coro()
-                        depth = 0
-                        while type(step) is types.CoroutineType:
-                            depth += 1
-                            assert depth <= 64, "await chain exceeds the pinned profile"
-                            await_chain.add(id(step))
-                            step = step.cr_await
-                        del step
                 if hasattr(item, "__dict__"):
                     children.append(vars(item))
             elif kind in (contextvars.Context, contextvars.ContextVar):
@@ -1587,25 +1530,14 @@ class _LaunchGraph:
             elif isinstance(item, BaseException) and kind in (asyncio.CancelledError,):
                 children = [item.args, item.__traceback__, item.__context__, item.__cause__, vars(item)]
             else:
-                lineage = f"; path {' > '.join(trail)}" if trail else ""
-                raise AssertionError(f"unknown private edge {edge}: {category}{lineage}")
+                raise AssertionError(f"unknown private edge {edge}: {category}")
             if (kind.__module__, kind.__name__) == ("builtins", "FrameLocalsProxy"):
                 observation_bytes += sys.getsizeof(item)  # the walker's own artifact: recorded, not counted
             else:
                 totals[category] = totals.get(category, 0) + sys.getsizeof(item)
                 counts[category] = counts.get(category, 0) + 1
-                if census is not None:
-                    # Only the paired fixture keeps this identity live during its synchronous sample.
-                    census[id(item)] = item
             assert sum(totals.values()) <= 262144, "application graph byte inspection bound exceeded"
-            if census is not None and children:
-                owner = category
-                if kind is types.FunctionType:
-                    owner = f"{item.__module__}.{cast(types.FunctionType, item).__qualname__}"
-                elif kind is types.FrameType:
-                    owner = cast(types.FrameType, item).f_code.co_qualname
-                trail = (*trail[-11:], f"{edge} -> {owner[:160]}")
-            pending.extend((f"{category}[{index}]", child, trail) for index, child in enumerate(children))
+            pending.extend((f"{category}[{index}]", child) for index, child in enumerate(children))
         result: Any = {
             "bytes": sum(totals.values()),
             "components": totals,
@@ -1613,8 +1545,8 @@ class _LaunchGraph:
             "live_boundary_edges": cuts,
             "private_frames": frame_counts,
             "observation_proxy_bytes": observation_bytes,
-            # Recorded, not counted (root's ruling, checkpoint 15): shared program code reached through functions and
-            # the walker's own FrameLocalsProxy objects. They never enter "bytes" nor the census.
+            # Recorded, not counted: shared program code reached through functions and the walker's own
+            # FrameLocalsProxy objects. They never enter "bytes".
             "uncounted": {
                 "program_code": sum(program_code.values()),
                 "program_code_components": program_code,
@@ -1622,8 +1554,6 @@ class _LaunchGraph:
             },
         }
         recorded.clear()
-        if self.await_chain_functions:
-            result["await_chain_functions"] = chain_functions
         return result, observed
 
 
@@ -1708,81 +1638,6 @@ def test_the_graph_walk_leaves_nothing_on_a_frame_it_reads():
         assert gone() is None, "the walk kept what the frame it read has deleted since"
     finally:
         suspended.close()
-
-
-def test_await_chain_rule_names_only_a_latet_coroutines_own_module_function(monkeypatch):
-    """The HOLD witness's await-chain rule accepts a latet.* coroutine's own module-level function, nothing else."""
-    import asyncio
-    import types
-    from typing import Any
-
-    from latet.bridge import api as bridge_api
-    from latet.server import spaces as server_spaces
-
-    held: Any = server_spaces._held  # called with inert arguments: each coroutine is closed unstarted
-    space_globals: Any = vars(server_spaces)
-    coroutine = held(None, None, None, None)
-    copy = types.FunctionType(held.__code__, space_globals, held.__name__)
-    copied = copy(None, None, None, None)
-
-    def outer():
-        value = 1
-
-        async def probe():
-            return value
-
-        return probe
-
-    template = outer()
-    name = "_p26a_closure_probe"
-    closure = types.FunctionType(template.__code__, space_globals, name, None, template.__closure__)
-    closure.__qualname__ = name
-    monkeypatch.setitem(vars(server_spaces), name, closure)  # only the closure differs from an accepted function
-    enclosed = closure()
-    method: Any = bridge_api._LaunchHold.__call__
-    bound = method(None, None, None, None)
-    library = asyncio.sleep(0)
-    try:
-        assert _await_chain_function(coroutine, held) == "latet.server.spaces._held"
-        assert _await_chain_function(copied, copy) is None  # its qualname resolves to another object
-        assert _await_chain_function(coroutine, copy) is None
-        assert _await_chain_function(enclosed, closure) is None  # a closure
-        assert _await_chain_function(bound, method) is None  # a method, never a module-level function
-        assert _await_chain_function(library, asyncio.sleep) is None  # a library function
-        assert _await_chain_function(library, held) is None  # another coroutine's code
-    finally:
-        for made in (coroutine, copied, enclosed, bound, library):
-            made.close()
-
-
-async def test_await_chain_rule_applies_only_on_a_walked_tasks_own_await_chain():
-    """The function is recorded, never descended into, only as named by a coroutine on a walked task's own chain."""
-    import asyncio
-    import contextvars
-    from typing import Any
-
-    from latet.server import spaces as server_spaces
-
-    held: Any = server_spaces._held  # inert arguments: the task is cancelled before its first step
-    loop = asyncio.get_running_loop()
-    task = loop.create_task(held(None, None, None, None), context=contextvars.Context())
-    shared = {id(loop): "exact running loop"}
-    codes = (held.__code__,)
-    loose = held(None, None, None, None)
-    try:
-        measured, _ = _LaunchGraph(shared, private_frame_codes=codes, await_chain_functions=True).measure([task])
-        assert measured["await_chain_functions"] == {"latet.server.spaces._held": 1}
-        assert measured["objects"]["builtins.coroutine"] == 1 and measured["private_frames"]["_held"] == 1
-        with pytest.raises(AssertionError, match="unknown shared function"):  # the rule is the witness's choice
-            _LaunchGraph(shared, private_frame_codes=codes).measure([task])
-        with pytest.raises(AssertionError, match="unknown shared function"):  # the same function in retained data
-            _LaunchGraph(shared, private_frame_codes=codes, await_chain_functions=True).measure([task, [held]])
-        with pytest.raises(AssertionError, match="unknown shared function"):  # a coroutine on no task's chain
-            _LaunchGraph(shared, private_frame_codes=codes, await_chain_functions=True).measure([[loose]])
-    finally:
-        loose.close()
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
 
 
 _SHARED_DEFAULT = "d" * 65536  # a module constant, the default of a shared definition below
@@ -1951,20 +1806,58 @@ def test_a_frames_local_names_are_program_code_and_their_values_are_counted():
         large.close()
 
 
-async def test_full_local_asgi_hold_graph_stays_bounded_through_replacement_and_drain(launch_bridge, capsys):
-    import asyncio
-    import contextvars
-    import json
-    from types import CoroutineType
-
+async def test_a_computers_own_app_takes_the_launch_key_off_before_anything_reads_the_request(launch_bridge):
+    """Starlette's error layer is the outermost, a request's launch key is taken off before ``LocalOnlyMiddleware``
+    reads it, and a request whose key was refused is answered only after that."""
     from starlette.middleware.errors import ServerErrorMiddleware
     from starlette.middleware.exceptions import ExceptionMiddleware
-    from starlette.routing import Match, Route, WebSocketRoute
 
     from latet.gateway.app import GatewayConfig, create_app
-    from latet.gateway.launch_keys import HOLD_BYTES
-    from latet.gateway.local_launch import LocalLaunchDispatch, LocalLaunchIngress, LocalRequestLaunch
+    from latet.gateway.launch_keys import LocalLaunchKeys
+    from latet.gateway.local_launch import LocalLaunchDispatch, LocalLaunchIngress
     from latet.gateway.security import LocalOnlyMiddleware
+
+    _client, mediator, _folder = launch_bridge
+    owner = LocalLaunchKeys(b"\x13" * 32)
+    application = create_app(
+        GatewayConfig(mediator=mediator, bridge_token=BRIDGE_KEY, launch_keys=owner, fixed_routes=[])
+    )
+    layers = [application.build_middleware_stack()]
+    while layers[-1].app is not application.router:
+        layers.append(layers[-1].app)
+    assert [type(layer) for layer in layers] == [
+        ServerErrorMiddleware,
+        LocalLaunchIngress,
+        LocalOnlyMiddleware,
+        LocalLaunchDispatch,
+        ExceptionMiddleware,
+    ]
+    assert layers[1].owner is owner and application.max_body_size is None
+
+
+# What is left of a hold's charge beside the most a hold keeps: 16 of the 22 KiB ``launch_keys.HOLD_BYTES`` has to
+# spare, so that a hold that grows fails here while its charge still covers it.
+HOLD_SPARE = 16384
+
+
+async def test_what_a_local_apps_holds_keep_stays_within_their_charge_through_replacement_and_drain(
+    launch_bridge, monkeypatch
+):
+    """Each launch's hold, opened through a computer's own app with the largest request it takes, keeps at most
+    ``HOLD_BYTES`` less ``HOLD_SPARE``: as it is acknowledged, while it waits, beside the one that replaces it, and
+    while both drain after their client left. Sixteen launches, so that what one hold keeps is told from what is made
+    once; the client's own events and callables are counted too. Ended, each of their requests, answers and events, and
+    each task that ran at one of those steps, the requests' own and the drains' among them, is gone without waiting for
+    the garbage collector: that is the precise check. What is left in all, of any other kind, is less than what one hold
+    keeps."""
+    import asyncio
+    import weakref
+
+    from starlette.requests import Request
+
+    from latet.bridge.api import _LaunchHold
+    from latet.gateway.app import GatewayConfig, create_app
+    from latet.gateway.launch_keys import HOLD_BYTES
 
     client, mediator, folder = launch_bridge
     await _registered_launch_folder_is_reachable(client, mediator, folder)
@@ -1973,85 +1866,36 @@ async def test_full_local_asgi_hold_graph_stays_bounded_through_replacement_and_
     )
     owner = bridge.launch_keys
     assert owner is not None
-    opened = (
-        await client.post(
-            "/_latet/engine/v1/launches", headers={"x-latet-token": BRIDGE_KEY}, json={"folder": str(folder)}
-        )
-    ).json()
     application = create_app(
         GatewayConfig(mediator=mediator, bridge_token=BRIDGE_KEY, launch_keys=owner, fixed_routes=[])
     )
-    application.middleware_stack = application.build_middleware_stack()
-    loop = asyncio.get_running_loop()
-    assert not loop.get_debug(), "R133 pins the normal non-debug local profile"
-    shared = {
-        id(application): "shared Starlette app",
-        id(application.router): "shared router",
-        id(loop): "shared loop",
-    }
-    shared[id(owner)] = "separately charged registry"
-    shared[id(application.routes)] = "shared route list"
-    shared[id(application.router.middleware_stack)] = "shared router callable"
-    for match in Match:
-        shared[id(match)] = "shared routing enum"
-    layer: object = application.middleware_stack
-    layers = []
-    while layer is not application.router:
-        assert isinstance(
-            layer,
-            (ServerErrorMiddleware, LocalLaunchIngress, LocalOnlyMiddleware, LocalLaunchDispatch, ExceptionMiddleware),
-        )
-        layers.append(type(layer))
-        if isinstance(layer, LocalLaunchIngress):
-            assert layer.owner is owner  # the separately charged registry
-        shared[id(layer)] = f"shared middleware {type(layer).__name__}"
-        for name in ("_exception_handlers", "_status_handlers"):
-            if hasattr(layer, name):
-                shared[id(getattr(layer, name))] = f"shared middleware {name}"
-        layer = layer.app
-    # A computer's gateway, exactly as gateway/app.py builds it (dc4bd676): Starlette's error layer outermost, the
-    # launch carrier sanitized before LocalOnlyMiddleware, denied carriers refused after it, Starlette's exceptions.
-    assert application.max_body_size is None
-    assert layers == [
-        ServerErrorMiddleware,
-        LocalLaunchIngress,
-        LocalOnlyMiddleware,
-        LocalLaunchDispatch,
-        ExceptionMiddleware,
-    ]
-    for route in application.routes:
-        assert isinstance(route, (Route, WebSocketRoute))
-        shared[id(route)] = "shared route"
-        shared[id(route.app)] = "shared route callable"
-        endpoint = route.endpoint
-        shared[id(endpoint)] = "shared route endpoint"
-        endpoint_owner = getattr(endpoint, "__self__", None)
-        if endpoint_owner is not None:
-            shared[id(endpoint_owner)] = "shared bridge"
-    entry = owner._entries[opened["launch_id"]]
-    shared[id(entry)] = "separately charged entry"
-    assert entry.binding is not None
-    shared[id(entry.binding)] = "separately charged binding"
-    for variable, value in contextvars.copy_context().items():
-        shared[id(variable)] = f"inherited driver context variable {variable.name}"
-        shared[id(value)] = f"inherited driver context value {variable.name}"
-    snapshots = []  # numeric totals and weak references, never owned-object snapshots
-    observers = []
-    requests = []
-    drivers = []
-    driver_codes = set()
-    path = f"/_latet/engine/v1/launches/{opened['launch_id']}/hold"
 
-    def make_driver(generation):
-        started, body_blocked, body_release = asyncio.Event(), asyncio.Event(), asyncio.Event()
-        acknowledged, receiving, draining, release = (asyncio.Event() for _ in range(4))
-        events = (started, body_blocked, body_release, acknowledged, receiving, draining, release)
+    made = {kind: [] for kind in (Request, _LaunchHold, asyncio.Event, asyncio.Task)}  # those made since, by kind
+    for kind in (Request, _LaunchHold, asyncio.Event):  # the tasks are noted at each step
+
+        def noted(one, *args, _made=kind.__init__, _noted=made[kind], **kwargs):
+            _made(one, *args, **kwargs)
+            _noted.append(weakref.ref(one))
+
+        monkeypatch.setattr(kind, "__init__", noted)
+
+    async def opened():
+        response = await client.post(
+            "/_latet/engine/v1/launches", headers={"x-latet-token": BRIDGE_KEY}, json={"folder": str(folder)}
+        )
+        return response.json()
+
+    def held(launch, generation):
+        """A hold's request: its task, and the events of its client (``blocked``: its acknowledgement is being sent,
+        until ``read``; ``receiving`` and ``draining``: it waits for its client to leave, then to end, ``gone``)."""
+        events = {name: asyncio.Event() for name in ("blocked", "read", "receiving", "draining", "gone")}
+        path = f"/_latet/engine/v1/launches/{launch['launch_id']}/hold"
         headers = [(b"host", b"127.0.0.1:5283"), (b"x-latet-token", BRIDGE_KEY.encode())]
         headers.extend((f"x-pad-{index:02}".encode(), b"p") for index in range(29))
         remaining = 4096 - sum(len(name) + len(value) for name, value in headers) - len(b"x-forwarded-for")
         forwarded = b"f" * remaining
         headers.append((b"x-forwarded-for", forwarded))
-        assert len(headers) == 32 and sum(len(k) + len(v) for k, v in headers) == 4096
+        assert len(headers) == 32 and sum(len(name) + len(value) for name, value in headers) == 4096
         query = b"generation=" + str(generation).zfill(20).encode() + b"&" * 33
         assert len(query) == 64
         scope = {
@@ -2072,117 +1916,95 @@ async def test_full_local_asgi_hold_graph_stays_bounded_through_replacement_and_
         assert len(scope["raw_path"]) <= 256
 
         async def receive():
-            receiving.set()
+            events["receiving"].set()
             try:
-                await release.wait()
+                await events["gone"].wait()
             except asyncio.CancelledError:
-                draining.set()
-                await release.wait()
+                events["draining"].set()
+                await events["gone"].wait()
             return {"type": "http.disconnect"}
 
         async def send(message):
             if message["type"] == "http.response.start":
                 assert message["status"] == 200
-                started.set()
             elif message.get("more_body"):
                 assert json.loads(message["body"]) == {"held": True, "generation": generation + 1}
-                assert owner.verify(opened["key"], "computer").code == "active"
-                body_blocked.set()
-                await body_release.wait()
-                acknowledged.set()
+                assert owner.verify(launch["key"], "computer").code == "active"
+                events["blocked"].set()
+                await events["read"].wait()
 
-        for function in (send, receive):
-            shared[id(function)] = "injected transport callable"
-            driver_codes.add(function.__code__)
-        drivers.append(events)
-        task = asyncio.create_task(application(scope, receive, send), name=f"p26a-asgi-{generation}")
-        requests.append(task)
-        return events
+        return asyncio.create_task(application(scope, receive, send)), events
 
-    def owned_drains():
-        found = []
-        for task in asyncio.all_tasks():
-            if task.get_name() == "latet-launch-drain":
-                coroutine = task.get_coro()
-                assert isinstance(coroutine, CoroutineType)
-                frame = coroutine.cr_frame
-                if frame is not None and frame_locals(frame).get("lease") in owner._holds:
-                    found.append(task)
-        assert len(found) <= 2
-        return found
+    async def reached(holds, name):
+        for _task, events in holds:
+            await events[name].wait()
 
-    def checkpoint(label, physical):
-        boundary = dict(shared)
-        for events in drivers:
-            for event in events:
-                boundary[id(event)] = "injected driver event"
-                for waiter in event._waiters:
-                    boundary[id(waiter)] = "injected transport waiter"
-        roots = [task for task in requests if not task.done()]
-        roots.extend(owned_drains())
-        # The two launch layers' module is shared program code, as LocalOnlyMiddleware's is; their frames are still
-        # walked, and the carrier result LocalLaunchIngress leaves in each request's scope is that request's own state:
-        # counted.
-        measured, weak_objects = _LaunchGraph(
-            boundary,
-            driver_codes,
-            private_types=(LocalRequestLaunch,),
-            shared_modules=("latet.gateway.local_launch",),
-        ).measure(roots)
-        observers.extend(weak_objects)
-        snapshots.append((label, physical, measured))
-        with capsys.disabled():
-            print(
-                "P26A_APPLICATION_GRAPH",
-                json.dumps({"checkpoint": label, "physical": physical, **measured}, sort_keys=True),
-            )
-        assert owner.counts["holds"] == physical
-        assert measured["bytes"] + 8192 * physical <= HOLD_BYTES * physical, "candidate lacks the explicit 8KiB reserve"
+    async def through_replacement_and_drain(launches, measure):
+        count = len(launches)
+        first, second = [], []
+        try:
+            first += [held(launch, 0) for launch in launches]
+            await reached(first, "blocked")
+            measure("its acknowledgement being sent", count)
+            for _task, events in first:
+                events["read"].set()
+            await reached(first, "receiving")
+            measure("acknowledged, waiting", count)
+            second += [held(launch, 1) for launch in launches]
+            await reached(second, "blocked")
+            await reached(first, "draining")
+            measure("beside the one that replaces it", 2 * count)
+            for _task, events in second:
+                events["read"].set()
+            await reached(second, "receiving")
+            authorities = [owner.verify(launch["key"], "computer").authority for launch in launches]
+            assert all(authority is not None for authority in authorities)
+            for task, _events in second:
+                task.cancel()
+            await reached(second, "draining")
+            measure("both draining", 2 * count)
+            for task, _events in second:
+                task.cancel()
+            await asyncio.gather(*(task for task, _events in second), return_exceptions=True)
+            measure("both draining, cancelled again", 2 * count)
+            assert all(owner.verify(launch["key"], "computer").code == "ended" for launch in launches)
+            assert not any(owner.validate(authority) for authority in authorities)
+        finally:
+            for _task, events in (*first, *second):
+                events["read"].set()
+                events["gone"].set()
+            await asyncio.gather(*(task for task, _events in (*first, *second)), return_exceptions=True)
+            while owner.counts["holds"]:  # noqa: ASYNC110 - their drains end on the loop's next turns
+                await asyncio.sleep(0)
 
-    try:
-        first = make_driver(0)
-        await asyncio.wait_for(first[1].wait(), 3)
-        checkpoint("blocked-positive-send", 1)
-        first[2].set()
-        await asyncio.wait_for(first[4].wait(), 3)
-        checkpoint("acknowledged-wait", 1)
-        second = make_driver(1)
-        await asyncio.wait_for(second[1].wait(), 3)
-        await asyncio.wait_for(first[5].wait(), 3)
-        checkpoint("replacement-overlap-and-old-drain", 2)
-        second[2].set()
-        await asyncio.wait_for(second[4].wait(), 3)
-        authority = owner.verify(opened["key"], "computer").authority
-        assert authority is not None
-        requests[1].cancel()
-        await asyncio.wait_for(second[5].wait(), 3)
-        assert owner.verify(opened["key"], "computer").code == "ended" and not owner.validate(authority)
-        checkpoint("logical-stop-with-two-physical-drains", 2)
-        requests[1].cancel()
-        await asyncio.gather(requests[1], return_exceptions=True)
-        assert owner.verify(opened["key"], "computer").code == "ended" and not owner.validate(authority)
-        checkpoint("repeated-parent-cancel", 2)
-    finally:
-        for events in drivers:
-            events[2].set()
-            events[6].set()
-        await asyncio.wait_for(asyncio.gather(*requests, *owned_drains(), return_exceptions=True), 3)
-        assert owner.counts["holds"] == 0
-    for task in requests:
-        coroutine = task.get_coro()
-        assert isinstance(coroutine, CoroutineType)
-        assert task.done() and coroutine.cr_frame is None
-    requests.clear()
-    task = coroutine = None
-    await asyncio.sleep(0)  # the observer's gather wakeup callback still owns its completed children
-    assert all(reference() is None for reference in observers), (
-        "request/response survives actual teardown without forced GC"
-    )
-    measured, _ = _LaunchGraph(shared, driver_codes).measure([])
-    assert measured["bytes"] == 0
-    with capsys.disabled():
-        print("P26A_APPLICATION_GRAPH", json.dumps({"checkpoint": "teardown", **measured}, sort_keys=True))
-    assert len(snapshots) == 5
+    async with asyncio.timeout(20):
+        # First untraced: what the app and the event loop make once, for as many requests, is no hold's.
+        await through_replacement_and_drain([await opened() for _ in range(16)], lambda *_: None)
+        launches = [await opened() for _ in range(16)]
+        measured = {}
+        others = asyncio.all_tasks()
+        for references in made.values():
+            references.clear()
+        with traced() as memory:
+
+            def measure(step, holds):
+                assert owner.counts["holds"] == holds
+                measured[step] = memory.grown() // holds
+                running = [weakref.ref(task) for task in asyncio.all_tasks() - others]
+                assert len(running) >= holds
+                made[asyncio.Task].extend(running)
+
+            await through_replacement_and_drain(launches, measure)
+            await asyncio.sleep(0)  # the last wakeups still hold the tasks they woke
+            for kind, references in made.items():
+                assert len(references) >= 2 * len(launches), kind  # one a hold at least
+                assert all(one() is None for one in references), kind
+                references.clear()  # the test's own
+            left = memory.grown()
+    assert len(measured) == 5 and all(each <= HOLD_BYTES - HOLD_SPARE for each in measured.values()), measured
+    # No closer: asyncio's table of its tasks, some 16 KB at most, is counted too when it is made anew in the measure,
+    # which the tests before this one decide.
+    assert left < min(measured.values()), left
 
 
 def _h11_fixture(application, monkeypatch):
@@ -2401,22 +2223,19 @@ async def test_bounded_h11_closes_on_incompatible_unread_storage(monkeypatch):
         await _h11_until(lambda: not state.connections)
 
 
-async def test_held_drain_does_not_retain_fired_timer_from_old_heap(local_launches, capsys):
+async def test_held_drain_does_not_retain_fired_timer_from_old_heap(local_launches):
+    """The event loop keeps its timers in a list it makes again when many are cancelled. A hold whose client left
+    keeps none of an old list while it drains: a 64 KiB timer that was in one and has fired is gone, and what the hold
+    keeps is within its charge."""
     import asyncio
-    import contextvars
-    import gc
     import weakref
     from contextlib import suppress
-    from types import CoroutineType, FrameType
 
     from latet.bridge.api import _LaunchHold
     from latet.gateway.launch_keys import HOLD_BYTES
 
     loop = asyncio.get_running_loop()
     assert not loop.get_debug()
-    run_once = getattr(loop, "_run_once", None)
-    assert run_once is not None
-    run_once_code = run_once.__func__.__code__
 
     def heap():
         scheduled = getattr(loop, "_scheduled", None)
@@ -2426,8 +2245,7 @@ async def test_held_drain_does_not_retain_fired_timer_from_old_heap(local_launch
     assert len(heap()) <= 32
     original_heap = id(heap())
     opened = _local_open(local_launches)
-    lease = local_launches.reserve_hold(opened["launch_id"], "computer", 0)
-    response = _LaunchHold(lease)
+    response = None
     acknowledged, receiving, draining, release, fired = (asyncio.Event() for _ in range(5))
     sentinels = []
 
@@ -2455,107 +2273,45 @@ async def test_held_drain_does_not_retain_fired_timer_from_old_heap(local_launch
         for _ in range(255):
             loop.call_later(60, ignore_timer).cancel()
 
-    def helper_task(drain):
-        coroutine = drain.get_coro()
-        assert isinstance(coroutine, CoroutineType)
-        frame = coroutine.cr_frame
-        assert frame is not None
-        held = frame_locals(frame)
-        assert held["lease"] is lease
-        children = held["tasks"]
-        del held
-        assert len(children) == 2
-        (helper,) = (
-            task for task in children if not getattr(task.get_coro(), "__qualname__", "").endswith(".disconnected")
-        )
-        assert helper.done()
-        return helper
-
-    def retained_sentinel_bytes(drain, heap_id, sentinel):
-        for error in gc.get_referents(helper_task(drain)):
-            if type(error) is not asyncio.CancelledError or error.__traceback__ is None:
-                continue
-            frame: FrameType | None = error.__traceback__.tb_frame
-            for _ in range(16):
-                if frame is None:
-                    break
-                if frame.f_code is run_once_code:
-                    old = frame.f_locals.get("new_scheduled")
-                    if type(old) is list and id(old) == heap_id:
-                        assert old is not heap()
-                        for timer in old:
-                            if timer is sentinel():
-                                args = getattr(timer, "_args", None)
-                                assert type(args) is tuple and len(args) == 1 and type(args[0]) is bytearray
-                                return len(args[0])
-                frame = frame.f_back
-        return 0
-
     def cancel_pending_sentinel():
         if sentinels and (timer := sentinels[0]()) is not None and getattr(timer, "_scheduled", False):
             timer.cancel()
 
-    request = asyncio.create_task(response({"type": "http"}, receive, send))
-    async with asyncio.timeout(3) as deadline:
-        try:
-            await acknowledged.wait()
-            await receiving.wait()
-            authority = local_launches.verify(opened["key"], "computer").authority
-            assert authority is not None and local_launches.validate(authority)
-            request.cancel()
-            loop.call_soon(install_first_batch)
-            await draining.wait()
-            drain = response.drain_task
-            assert drain is not None
-            helper_task(drain)
-            assert local_launches.verify(opened["key"], "computer").code == "ended"
-            assert not local_launches.validate(authority) and local_launches.counts["holds"] == 1
-            first_heap = id(heap())
-            assert first_heap != original_heap and len(sentinels) == 1
-            sentinel = sentinels[0]
-            assert sentinel() is not None and any(timer is sentinel() for timer in heap()) and not fired.is_set()
-            for _ in range(256):
-                loop.call_later(60, ignore_timer).cancel()
-            await asyncio.sleep(0)
-            assert id(heap()) != first_heap and not fired.is_set()
-            await fired.wait()
-            await asyncio.sleep(0)
-            assert all(timer is not sentinel() for timer in heap())
-            retained = retained_sentinel_bytes(drain, first_heap, sentinel)
-            if sentinel() is not None:
-                assert retained == 65536, "live sentinel lacks the owned helper/old heap route"
-            shared = {
-                id(loop): "shared loop",
-                id(local_launches): "separately charged registry",
-                id(lease._entry): "separately charged entry",
-                id(fire): "driver sentinel callback",
-                id(fired): "driver sentinel completion event",
-                id(receive): "injected transport callable",
-                id(send): "injected transport callable",
-            }
-            driver_timer = getattr(deadline, "_timeout_handler", None)
-            assert driver_timer is not None
-            shared[id(driver_timer)] = "active driver deadline"
-            for waiter in release._waiters:
-                shared[id(waiter)] = "injected transport waiter"
-            for variable, value in contextvars.copy_context().items():
-                shared[id(variable)] = "inherited driver context variable"
-                shared[id(value)] = "inherited driver context value"
-            measured, _ = _LaunchGraph(shared, (receive.__code__, send.__code__)).measure([request, drain])
-            with capsys.disabled():
-                print(
-                    "P26A_TIMER_TAIL",
-                    json.dumps({"retained_sentinel_bytes": retained, "physical": 1, **measured}, sort_keys=True),
-                )
-            assert measured["bytes"] + 8192 <= HOLD_BYTES, "old timer heap exceeds the charged physical hold envelope"
-            assert retained == 0 and sentinel() is None
-        finally:
-            cancel_pending_sentinel()
-            release.set()
-            await asyncio.gather(request, return_exceptions=True)
-            if response.drain_task is not None:
-                await asyncio.gather(response.drain_task, return_exceptions=True)
-            assert local_launches.counts["holds"] == 0
-            request = response = drain = None
-            await asyncio.sleep(0)
-            assert not sentinels or sentinels[0]() is None
+    with traced() as memory:
+        response = _LaunchHold(local_launches.reserve_hold(opened["launch_id"], "computer", 0))
+        request = asyncio.create_task(response({"type": "http"}, receive, send))
+        async with asyncio.timeout(3):
+            try:
+                await acknowledged.wait()
+                await receiving.wait()
+                authority = local_launches.verify(opened["key"], "computer").authority
+                assert authority is not None and local_launches.validate(authority)
+                request.cancel()
+                loop.call_soon(install_first_batch)
+                await draining.wait()
+                assert response.drain_task is not None
+                assert local_launches.verify(opened["key"], "computer").code == "ended"
+                assert not local_launches.validate(authority) and local_launches.counts["holds"] == 1
+                first_heap = id(heap())
+                assert first_heap != original_heap and len(sentinels) == 1
+                sentinel = sentinels[0]
+                assert sentinel() is not None and any(timer is sentinel() for timer in heap()) and not fired.is_set()
+                for _ in range(256):
+                    loop.call_later(60, ignore_timer).cancel()
+                await asyncio.sleep(0)
+                assert id(heap()) != first_heap and not fired.is_set()
+                await fired.wait()
+                await asyncio.sleep(0)
+                assert all(timer is not sentinel() for timer in heap())
+                gone, kept = sentinel() is None, memory.grown()
+                assert kept <= HOLD_BYTES - HOLD_SPARE and gone, (kept, gone)
+            finally:
+                cancel_pending_sentinel()
+                release.set()
+                await asyncio.gather(request, return_exceptions=True)
+                if response.drain_task is not None:
+                    await asyncio.gather(response.drain_task, return_exceptions=True)
+                assert local_launches.counts["holds"] == 0
+                request = response = None
+                await asyncio.sleep(0)
+                assert not sentinels or sentinels[0]() is None

@@ -27,8 +27,9 @@ from latet.server.vault import PgVaultStore
 
 from ..e2e.fake_upstream import FakeUpstream
 from ..unit.test_reviewer import FakeServer, reviewer
+from ..waiting import until_async
 from .conftest import dump, valkey_dump
-from .support import URL, captured_logs, listening, until
+from .support import URL, captured_logs, listening
 
 pytestmark = pytest.mark.server
 
@@ -296,9 +297,9 @@ async def test_nothing_of_a_forgotten_value_stays_in_the_database(server, bus, p
 
 async def test_the_reviewers_answers_in_memory_go_with_the_value(instances):
     """Review 11b's N3: the local reviewer remembers its answers in each instance's memory too, values in clear in
-    their findings. The instance that forgot a value, which knows it, drops the answers that found it; another, which
-    hears of the forget by the entry's id alone, drops every answer it remembers in memory (a text sent again finds
-    its answer in PostgreSQL, which the forget took those that held a value from)."""
+    their findings. The instance that forgot a value, and another that hears of the forget by the entry's id and holds
+    that entry in memory, drop the answers that found it, and those alone (one that does not hold it drops every one:
+    ``test_background_learn.py``)."""
     a, b = instances
     key, secret = a.identities.add_key("Billing CI")
     _, eraser = _token(a, key.id, "erasure", ["forget"])
@@ -316,9 +317,10 @@ async def test_the_reviewers_answers_in_memory_go_with_the_value(instances):
         engine = (await b.spaces.runtime(key)).built.engine
         heard = engine.rules_version
         assert (await _forget(first, eraser, ["Maria"])).json() == {"forgotten": 1, "unknown": 0}
-        await until(lambda: engine.rules_version > heard, 10)
-    assert "Maria" not in held(reviewers[0]) and "Ferri" in held(reviewers[0])  # the values known: those alone
-    assert held(reviewers[1]) == set() and len(reviewers[1]._pieces) == 0  # known by their entries: every one
+        await until_async(lambda: engine.rules_version > heard)
+    for one in reviewers:
+        assert "Maria" not in held(one) and "Ferri" in held(one)
+        assert all("Maria" not in answer.values() for answer in one._pieces.values())
 
 
 async def test_another_instance_no_longer_masks_it_with_the_old_fake(instances):
@@ -333,7 +335,7 @@ async def test_another_instance_no_longer_masks_it_with_the_old_fake(instances):
         engine = (await b.spaces.runtime(key)).built.engine
         heard = engine.rules_version
         assert (await _forget(first, eraser, [CANARY])).json() == {"forgotten": 1, "unknown": 0}
-        await until(lambda: engine.rules_version > heard, 10)
+        await until_async(lambda: engine.rules_version > heard)
         there = await _masked(second, secret, f"write to {CANARY}")
         assert there != old and CANARY not in there
         assert await _masked(first, secret, f"write to {CANARY}") == there  # the same new fake on both
@@ -357,7 +359,7 @@ async def test_another_instance_that_let_it_go_from_memory_drops_its_masked_text
         assert all(e.original != CANARY for e in runtime.built.vault.entities())  # out of its memory
         heard = runtime.built.engine.rules_version
         assert (await _forget(first, eraser, [CANARY])).json() == {"forgotten": 1, "unknown": 0}
-        await until(lambda: runtime.built.engine.rules_version > heard, 10)
+        await until_async(lambda: runtime.built.engine.rules_version > heard)
         there = await _masked(second, secret, f"write to {CANARY}")
     assert there != old and CANARY not in there
 
@@ -433,6 +435,7 @@ BAD = [
     pytest.param(json.dumps({"values": [CANARY, 1]}).encode(), id="values-not-all-strings"),
     pytest.param(json.dumps({"values": []}).encode(), id="values-empty"),
     pytest.param(json.dumps({"texts": [CANARY]}).encode(), id="texts-not-values"),
+    pytest.param(json.dumps({"values": [CANARY], "more": float("nan")}).encode(), id="nan"),
     pytest.param(json.dumps({"values": [CANARY] * (MOST_TEXTS + 1)}).encode(), id="too-many-values"),
 ]
 
@@ -535,7 +538,7 @@ async def test_the_administrator_forgets_values_of_a_key(instances):
             f"{ADMIN}/identities/{key.id}/forget", json={"values": [CANARY, OTHER]}, headers=admin
         )
         assert answer.status_code == 200 and answer.json() == {"forgotten": 1, "unknown": 1}
-        await until(lambda: all(e.rules_version > h for e, h in zip(engines, heard, strict=True)), 10)
+        await until_async(lambda: all(e.rules_version > h for e, h in zip(engines, heard, strict=True)))
         new = await _masked(second, secret, f"write to {CANARY}")
         assert new != old and await _masked(first, secret, f"write to {CANARY}") == new
         assert await _unmasked(first, secret, old) == {"text": old, "restored": 0}
@@ -575,7 +578,7 @@ async def test_the_administrators_forget_takes_what_the_gateway_kept_too(instanc
         answer = await first.post(f"{ADMIN}/identities/{key.id}/forget", json={"values": [CANARY]}, headers=admin)
         assert answer.json() == {"forgotten": 1, "unknown": 0}
         assert old.id.encode() not in valkey_dump(bus, prefix)
-        await until(lambda: runtimes[1].built.engine.rules_version > heard, 10)
+        await until_async(lambda: runtimes[1].built.engine.rules_version > heard)
         assert all(old.id not in s.session.entity_ids for s in held)
         after = _rows_of(a, key.id)
         assert after["exchanges"] < before["exchanges"] and after["blocks"] < before["blocks"]
@@ -598,12 +601,20 @@ async def test_the_administration_refuses_what_is_no_forget_of_a_key(server):
     async with _calling(server) as client:
 
         async def forget(identity_id, body):
-            return await client.post(f"{ADMIN}/identities/{identity_id}/forget", json=body, headers=admin)
+            sent = json.dumps(body).encode()  # Python writes NaN and the infinities, which JSON has no name for
+            return await client.post(f"{ADMIN}/identities/{identity_id}/forget", content=sent, headers=admin)
 
         a_person = await forget(person.id, {"values": [CANARY]})
         assert a_person.status_code == 409 and "dashboard" in a_person.json()["error"]
         assert (await forget("u_nosuchidxx", {"values": [CANARY]})).status_code == 404
-        for body in ({"values": []}, {"values": CANARY}, {"texts": [CANARY]}, {"values": [CANARY] * (MOST_TEXTS + 1)}):
+        for body in (
+            {"values": []},
+            {"values": CANARY},
+            {"texts": [CANARY]},
+            {"values": [CANARY] * (MOST_TEXTS + 1)},
+            {"values": [CANARY], "more": float("nan")},
+            {"values": [CANARY], "more": float("-inf")},
+        ):
             refused = await forget(key.id, body)
             assert refused.status_code == 400 and CANARY not in refused.text
         stranger = await client.post(f"{ADMIN}/identities/{key.id}/forget", json={"values": [CANARY]})

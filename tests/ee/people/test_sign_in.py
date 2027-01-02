@@ -10,17 +10,18 @@ from dataclasses import replace
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
+import redis
 from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
 
 from latet.api.rest import COOKIE
 from latet.ee import oidc
 from latet.ee.license import FEATURES, State
-from latet.ee.oidc import LINK, SignInError, secret_bound
+from latet.ee.oidc import LINK, Oidc, SignInError, secret_bound
 from latet.ee.roles import Role
 from latet.ee.settings import SsoSettings
-from latet.logline import Paced
-from latet.server import egress
+from latet.logline import Paced, PacedBy
+from latet.server import egress, machines
 from latet.server.operations import server_app
 
 from ..licenses import at
@@ -738,6 +739,30 @@ def test_the_providers_refusal_is_said_on_the_sign_in_page_in_fixed_words(cluste
         back = cluster.a.get("/_latet/sso/callback", params={"error": error, "state": state}, follow_redirects=False)
     assert _refused(back) == why
     assert "Emily" not in caplog.text and ("other" in caplog.text) is (error == "Emily's own words")
+
+
+def test_work_of_the_sign_in_page_that_does_not_finish_is_said_by_what_follows(cluster, provider, monkeypatch, caplog):
+    """The page that asks whether single sign-on is there shows the other way in, and a sign-in refused already stays
+    refused, with no record of it: neither is a request refused because of the store."""
+
+    def unanswered(*args, **kwargs):
+        raise redis.TimeoutError("Timeout reading from 127.0.0.1:56379")
+
+    monkeypatch.setattr(machines, "UNANSWERED", PacedBy())  # whatever an earlier test made happen
+    started = cluster.a.get("/_latet/sso/login", follow_redirects=False)
+    state = parse_qs(urlsplit(started.headers["location"]).query)["state"][0]
+    with monkeypatch.context() as fault, caplog.at_level(logging.WARNING, logger="latet"):
+        fault.setattr(Oidc, "ready", unanswered)
+        assert cluster.a.get("/_latet/sso").status_code == 404
+        fault.setattr(Oidc, "_record", unanswered)
+        refused = {"error": "access_denied", "state": state}
+        back = cluster.a.get("/_latet/sso/callback", params=refused, follow_redirects=False)
+    assert _refused(back) == "not-allowed"
+    said = [r.getMessage() for r in caplog.records if r.name == "latet.server.machines"]
+    assert said == [
+        "server work did not finish (TimeoutError): the sign-in page offers no single sign-on",
+        "server work did not finish (TimeoutError): the refused sign-in is not recorded",
+    ]
 
 
 def test_a_callback_no_sign_in_waits_for_records_nothing(cluster, provider, monkeypatch):

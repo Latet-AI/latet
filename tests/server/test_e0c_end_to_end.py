@@ -26,8 +26,9 @@ from latet.server.tokens import route_key
 
 from ..e2e.fake_upstream import FakeUpstream
 from ..unit import conftest as computer_fixtures
+from ..waiting import until_async
 from .conftest import dump, valkey_dump
-from .support import captured_logs, until
+from .support import captured_logs
 from .test_two_instances import _forms, _held_nothing
 
 pytestmark = pytest.mark.server
@@ -262,7 +263,10 @@ def test_a_person_and_an_api_key_on_two_instances(cluster):
     assert delegated["id"] in {item["id"] for item in listed.json()["tokens"]}
     assert delegated["token"] not in listed.text
     assert cluster.first.delete(f"{ADMIN}/admin-tokens/{delegated['id']}", headers=admin).status_code == 200
-    asyncio.run(until(lambda: cluster.second.get(f"{ADMIN}/status", headers=other_admin).status_code == 401))
+    # 10 s: room for 250 of these requests (about 16 ms each), 20 ms apart.
+    asyncio.run(
+        until_async(lambda: cluster.second.get(f"{ADMIN}/status", headers=other_admin).status_code == 401, seconds=10)
+    )
 
     for client in (cluster.first, cluster.second):
         assert client.get("/_latet/metrics").status_code == 404
@@ -296,7 +300,10 @@ def test_a_person_and_an_api_key_on_two_instances(cluster):
     disabled = run_cli("server", "people", "disable", "Emily Carter")
     assert disabled.exit_code == 0, disabled.output
     for client in (cluster.first, cluster.second):
-        asyncio.run(until(lambda client=client: _send(client, token, "hello").status_code in (401, 403)))
+        # 7 s: room for 250 of these requests (about 5 ms each), 20 ms apart.
+        asyncio.run(
+            until_async(lambda client=client: _send(client, token, "hello").status_code in (401, 403), seconds=7)
+        )
         assert _send(client, key, "still enabled").status_code == 200
     cluster.route["to"] = cluster.second
     for client in (cluster.first, cluster.second):
@@ -309,7 +316,8 @@ def test_a_person_and_an_api_key_on_two_instances(cluster):
         result = run_cli("status")
         return result.exit_code == 3 and refused_words in " ".join(result.output.split())
 
-    asyncio.run(until(status_refuses_token))
+    # 36 s: room for 250 runs of `latet status` (about 124 ms each), 20 ms apart.
+    asyncio.run(until_async(status_refuses_token, seconds=36))
     status = run_cli("status")
     assert status.exit_code == 3 and refused_words in " ".join(status.output.split())
     assert "`latet disconnect`, then `latet connect" in " ".join(status.output.split())

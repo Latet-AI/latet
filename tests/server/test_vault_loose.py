@@ -23,7 +23,8 @@ from latet.server.prints import loose_prints, part_print, print_key
 from latet.server.vault import LooseRow, PgVaultStore
 
 from ..conftest import ROOT_KEY
-from .support import listening, until
+from ..waiting import until_async
+from .support import listening
 
 pytestmark = pytest.mark.server
 
@@ -549,7 +550,7 @@ async def test_a_spaces_loose_keys_are_made_by_the_fills(server):
             runtime = await server.spaces.runtime(identity)
             assert isinstance(runtime.built.vault, StoredVault)
             found = runtime.store
-            await until(lambda found=found: found.loose_ready, 15)
+            await until_async(lambda found=found: found.loose_ready, seconds=15)
             assert FULL in found.loose_rows([FULL])
 
 

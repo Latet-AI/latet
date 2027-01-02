@@ -2,8 +2,6 @@
 
 export const CMD_DASHBOARD = 'latet dashboard'
 export const CMD_DASHBOARD_PRINT = 'latet dashboard --print-url'
-export const CMD_STATUS = 'latet status'
-export const CMD_START = 'latet start'
 export const CMD_DOCTOR = 'latet doctor'
 export const CMD_CLAUDE = 'latet claude'
 export const CMD_CODEX = 'latet codex'
@@ -26,9 +24,11 @@ export function applyCommand(agentId: string): string {
 export const CMD_APPLY_CLAUDE = applyCommand('claude')
 
 /** What the Protected agents page offers an installed agent to route it through Latet: none when it goes through
- * Latet already, or when it does once started with Latet's own command (`latet gemini`), which Latet never edits. */
+ * Latet already, when it does once started with Latet's own command (`latet gemini`), which Latet never edits, or
+ * when its settings file has a mistake, which applying would not read either. */
 export function fixCommand(agent: { id: string; installed: boolean; status: string }): string | null {
-  return agent.installed && agent.status !== 'applied' && agent.status !== 'wrapper' ? applyCommand(agent.id) : null
+  const none = ['applied', 'wrapper', 'unreadable']
+  return agent.installed && !none.includes(agent.status) ? applyCommand(agent.id) : null
 }
 
 /** On a server, its administrators install the license from the command line. */

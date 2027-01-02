@@ -43,7 +43,8 @@ def test_protected_request_receipt_after_decision(protected_core, ended):
     assert selected.freshness.current() is not ended
 
 
-def test_absent_protected_row_is_claimed_with_stale_authenticated_blob(protected_core):
+def test_a_key_whose_row_is_gone_is_refused_whatever_else_would_let_it_in(protected_core):
+    """Its sealed record still in Valkey, and its session bound by the plugin."""
     _db, bus, authority, codec, _master = protected_core
     opened = _live(authority, codec)
     assert opened.receipt is not None
@@ -59,7 +60,7 @@ def test_absent_protected_row_is_claimed_with_stale_authenticated_blob(protected
     adapter = _requests(protected_core)
     assert adapter.plugins.refresh(_SESSION, _BINDING.project, _BINDING.root, required=False)
     selected = adapter.select(adapter.derive(_KEY), _SESSION, claimed_folder=None, legacy_eligible=True)
-    assert selected.status == "claimed" and selected.binding is None and selected.freshness is None
+    assert selected.status == "ended" and selected.binding is None and selected.freshness is None
 
 
 def test_protected_legacy_refresh_or_expiry_and_recreation(protected_core):

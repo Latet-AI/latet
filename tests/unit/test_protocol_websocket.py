@@ -9,7 +9,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
 from latet.gateway.app import GatewayConfig, create_app
-from latet.gateway.mediate import WSResponseRewriter
+from latet.gateway.response_transforms import WSResponseRewriter
 from latet.gateway.routes import Upstream
 from latet.protocols.rewrite import RestoreContext
 

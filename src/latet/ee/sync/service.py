@@ -23,7 +23,7 @@ from latet.ee.sync.store import Asked, Run, SealedElsewhere, StoredTerm, TermSto
 from latet.engine.detectors.terms import LiveTerms
 from latet.events import make_event
 from latet.floor import TERMS_UNAVAILABLE, TermsUnavailable
-from latet.logline import Paced
+from latet.logline import Paced, since
 from latet.server.egress import RESOLVE_SECONDS
 
 if TYPE_CHECKING:
@@ -213,7 +213,7 @@ class TermSync:
                     log.warning(
                         "the synced terms could not be loaded (%s)%s",
                         type(exc).__name__,
-                        f" ({count} times since the line before)" if count > 1 else "",
+                        since(count),
                     )
                 raise TermsUnavailable(TERMS_UNAVAILABLE) from None
             if self._loaded is None:  # the store moved under every read (a burst of runs): no terms to hand out yet
@@ -371,7 +371,7 @@ class TermSync:
                 log.warning(
                     "the synced terms could not be read again (%s)%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
 
     def _run(self, source: TermSource, lease: Lease, until: float) -> Run | None:

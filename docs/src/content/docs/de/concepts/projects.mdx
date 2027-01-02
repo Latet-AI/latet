@@ -106,10 +106,13 @@ und sein Projekt ist nur behauptet. Ein Ordner, der keines Ihrer Projekte ist, b
 - **An den Besitz gebunden, nicht an einen Prozess.** Jedes Programm, das den Schlüssel besitzt,
   zählt als dieser Start. Es läuft unter demselben Benutzer, und Latet gibt nicht vor, Programme auseinanderhalten
   zu können.
-- **Unbekannt, beendet oder fremd.** Eine Anfrage mit einem Schlüssel, den Latet nicht kennt (sein
-  Daemon wurde zum Beispiel neu gestartet), wird als nur behauptet entschieden, nie deswegen abgelehnt.
-  Ein Schlüssel, dessen Start beendet ist, oder einer, der für ein anderes Projekt oder von einer
-  anderen Person gesendet wird, wird abgelehnt.
+- **Unbekannt, beendet oder fremd.** Ein Schlüssel, der für ein anderes Projekt oder von einer
+  anderen Person gesendet wird, wird abgelehnt, ebenso einer, dessen Start beendet ist. Auf einem
+  Rechner vergisst Latet einen beendeten Start nach höchstens einem Tag und alle Starts, wenn sein
+  Daemon neu startet: Eine Anfrage mit einem Schlüssel, den es nicht kennt, wird als nur behauptet
+  entschieden, nie deswegen abgelehnt. Ein Latet-Server bewahrt seine Starts in der Datenbank auf und
+  lehnt auch einen Schlüssel ab, den er nicht kennt: Dem Agenten wird gesagt, dass er geschlossen und
+  in einem neuen Terminal neu gestartet werden muss.
 - **In der Adresse.** Auf einem Rechner nimmt Latet den Schlüssel auch am Anfang des Pfads der Adresse
   an, eine Form, die kein Startbefehl verwendet; ein Latet-Server lehnt sie ab.
 

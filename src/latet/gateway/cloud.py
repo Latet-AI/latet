@@ -129,16 +129,14 @@ class BedrockUpstream(Upstream):
             if not more or not _KEY.fullmatch(session):
                 return None
             signing, rest = Signing(region, session=session), "/" + more[0]
-        if method == "POST" and (call := _BEDROCK_CALL.fullmatch(rest)):
-            shape: Shape | None = "bedrock-count" if call.group(2) == "count-tokens" else "bedrock"
+        if method == "POST" and _BEDROCK_CALL.fullmatch(rest):
             base = self.runtime
         elif method == "GET" and _BEDROCK_PROFILES.fullmatch(rest):
-            shape, base = None, self.control
+            base = self.control
         else:
             return None
         url = _with(base.format(region=region).rstrip("/") + rest, query)
-        kept = f"{self.prefix}/{region}{rest}" if signing is not None else None  # no key in any record
-        return Resolved(url, urlsplit(url).netloc, shape, region, signing, kept)
+        return Resolved(url, urlsplit(url).netloc, signing)
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +161,7 @@ class VertexUpstream(Upstream):
             if method != "POST" or found is None or not _LOCATION.fullmatch(found.group(1)):
                 return None
             url = _with((self.base or f"https://{vertex_host(found.group(1))}") + rest, query)
-            return Resolved(url, urlsplit(url).netloc, "vertex", found.group(1))
+            return Resolved(url, urlsplit(url).netloc)
         if not _GOOGLE_VERSION.fullmatch(rest):
             return None
         located = _GOOGLE_LOCATED.fullmatch(rest)
@@ -171,7 +169,7 @@ class VertexUpstream(Upstream):
         if location is not None and not _LOCATION.fullmatch(location):
             return None
         url = _with((self.base or f"https://{vertex_host(location or 'global')}") + rest, query)
-        return Resolved(url, urlsplit(url).netloc, None, location)
+        return Resolved(url, urlsplit(url).netloc)
 
 
 # Google's GenAI SDKs in Vertex AI express mode (an API key, no project) take latet run's Gemini base URL and ask

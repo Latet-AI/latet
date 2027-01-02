@@ -9,10 +9,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
-import functools
 import json
-import multiprocessing
-import socket
 import sys
 import threading
 import time
@@ -23,49 +20,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from latet.server.settings import ServerSettings
-from latet.server.workers import Supervisor, worker_main
-
-from .community_worker import community_worker, without_ee
-from .support import DATABASE, VALKEY, master_key_file
-
 pytestmark = pytest.mark.server
 
 ADMIN = "/_latet/server/v1/admin"
 CANARY = "mario.rossi.t10@acme.it"
 STARTED = 120.0  # seconds two workers have to start and say they are ready, on a busy machine
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
-@pytest.fixture
-def running(server, schema, prefix, tmp_path):
-    """Two workers of the test's server under a supervisor running in a thread of its own, on a port of 127.0.0.1:
-    the supervisor, the address, and the test's own instance (``server``, in the same schema and prefix, which runs no
-    beat: it is listed nowhere). Stopped at the end, every worker with it."""
-    port = _free_port()
-    settings = ServerSettings(
-        url=f"http://127.0.0.1:{port}", database_url=DATABASE, valkey_url=VALKEY, master_key_file=master_key_file(),
-        host="127.0.0.1", port=port, workers=2,
-    )  # fmt: skip
-    (tmp_path / "models").mkdir()
-    # Run as the Community Edition alone (--without-ee), the spawned workers hide latet.ee too.
-    main = community_worker if without_ee() else worker_main
-    target = functools.partial(main, schema=schema, prefix=prefix, data=tmp_path / "models")
-    supervisor = Supervisor(settings, 2, target=target)
-    thread = threading.Thread(target=supervisor.run, name="test-supervisor", daemon=True)
-    thread.start()
-    try:
-        yield supervisor, f"http://127.0.0.1:{port}", server
-    finally:
-        supervisor.stop()
-        thread.join(120)
-        assert not thread.is_alive(), "the supervisor did not stop"
-        assert multiprocessing.active_children() == []
 
 
 def _ready(server, count: int, gone: set[str] | frozenset[str] = frozenset()) -> list[dict]:

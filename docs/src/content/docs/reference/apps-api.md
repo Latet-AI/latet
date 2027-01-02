@@ -165,7 +165,7 @@ status.
 
 | Status | When | What to do |
 | --- | --- | --- |
-| 400 | The body is not a JSON object with `texts` a list of 1 to 1,000 strings and, for scan and mask, a `kind` that is `prose` or `data`, and for unmask no `shown` or a list as long as `texts` of strings and nulls, and no `check` or `true` or `false`; for forget, with `values` a list of 1 to 1,000 strings. | Fix the call. |
+| 400 | The body is not a JSON object with `texts` a list of 1 to 1,000 strings and, for scan and mask, a `kind` that is `prose` or `data`, and for unmask no `shown` or a list as long as `texts` of strings and nulls, and no `check` or `true` or `false`; for forget, with `values` a list of 1 to 1,000 strings. `NaN`, `Infinity` and `-Infinity` are not JSON. | Fix the call. |
 | 401 | No token, two `Authorization` headers, another scheme, or a token the server does not know. | Check the token; ask for a new one. |
 | 403 | The token lacks the permission (`this token lacks the mask permission`), it is a person's token, or a web page made the request. | Use a token with the permission. |
 | 404 | Another path under `/_latet/apps/v1/`. | |

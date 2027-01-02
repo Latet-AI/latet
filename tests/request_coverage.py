@@ -48,7 +48,7 @@ from starlette.responses import StreamingResponse
 
 from latet.bridge.api import Bridge
 from latet.config import Config, Destination, IdentityConfig, LiveReview, LlmReview, Profile, RequestResource
-from latet.engine.pipeline import Scope
+from latet.engine.session import Scope
 from latet.gateway import forward
 from latet.gateway.approvals import Decision
 from latet.gateway.capture import Capture

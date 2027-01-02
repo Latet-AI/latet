@@ -11,9 +11,9 @@ import httpx
 import pytest
 
 from latet.engine.rehydrate import Restore
-from latet.gateway import mediate
+from latet.gateway import response_transforms
 from latet.gateway.app import GatewayConfig, create_app
-from latet.gateway.mediate import SSETransform, WSResponseRewriter
+from latet.gateway.response_transforms import SSETransform, WSResponseRewriter
 from latet.gateway.routes import Upstream
 from latet.protocols.rewrite import RestoreContext
 from latet.protocols.sse import ResponseError
@@ -430,7 +430,7 @@ async def test_final_output_keeps_reservation_through_serialization_and_discards
     """A serialization failure must discard the live reconstruction reservation without publishing provenance."""
     send, stream, completed_bytes, remembered = final_output_relay
     held_at_serialization = []
-    original = mediate.dumps_compact
+    original = response_transforms.dumps_compact
 
     def refuse_completion(value):
         if isinstance(value, dict) and value.get("type") == "response.completed":
@@ -438,7 +438,7 @@ async def test_final_output_keeps_reservation_through_serialization_and_discards
             raise ResponseError("synthetic serialization refusal")
         return original(value)
 
-    monkeypatch.setattr(mediate, "dumps_compact", refuse_completion)
+    monkeypatch.setattr(response_transforms, "dumps_compact", refuse_completion)
     events, refused = await send(_final_output(2))
     assert completed_bytes == [2060, 2060], "serialization must follow actual multi-item restoration"
     assert len(held_at_serialization) == 1 and 0 < held_at_serialization[0] <= 32 * 1024

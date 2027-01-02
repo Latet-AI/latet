@@ -1285,7 +1285,11 @@
       "consequence": "Scompare da tutta la cronologia: le richieste passate mostrano al suo posto il valore fittizio, e le risposte che contengono il valore fittizio non vengono più ripristinate. Se il valore ricompare, viene mascherato di nuovo, con lo stesso valore fittizio, a meno che quello non sia già nella conversazione.",
       "consequenceKey": "Nello spazio di una chiave API viene dimenticato come fa `latet server keys forget`: esce dalla cassaforte della chiave, dalle richieste della sua cronologia che lo contengono e dalle risposte ricordate del revisore locale, e il registro amministrativo annota che l'hai dimenticato. Se il valore ricompare, riceve un nuovo valore fittizio.",
       "confirm": "Dimentica",
-      "done": "Valore dimenticato ({{type}})."
+      "done": "Valore dimenticato ({{type}}).",
+      "copies": {
+        "later": "Una copia della cassaforte fatta da `latet upgrade` è in uso e può contenere ancora un valore dimenticato. Quando si libera, Latet lo toglie entro qualche ora, e in ogni caso prima che quella copia venga ripristinata.",
+        "kept": "Una copia della cassaforte fatta da `latet upgrade` può contenere ancora un valore dimenticato: Latet non è riuscito né a ripulirla né a cancellarla. Cancella da `backups`, nella cartella dei dati di Latet, le cartelle `before-...` e `.before-...` che non ti servono, e lascia le altre."
+      }
     },
     "empty": {
       "title": "La cassaforte è vuota",
@@ -1822,12 +1826,14 @@
       "installed": "Installato",
       "version": "Versione",
       "status": "Tramite Latet",
-      "statusHelp": "Tramite Latet: Sì vuol dire che le richieste dell'agente passano da Latet ed escono mascherate; In parte, che solo una parte delle impostazioni di Latet è al suo posto, quindi alcune richieste possono andare al provider senza protezione; No, che ci vanno tutte. Per In parte e No, nelle note dell'agente c'è il comando che lo sistema; Non installato vuol dire che l'agente non è su questo computer. Con latet gemini vuol dire che le sue richieste passano da Latet quando lo si avvia con quel comando, l'unico modo in cui Gemini CLI prende l'indirizzo di Latet.",
+      "statusHelp": "Tramite Latet: Sì vuol dire che le richieste dell'agente passano da Latet ed escono mascherate; In parte, che solo una parte delle impostazioni di Latet è al suo posto, quindi alcune richieste possono andare al provider senza protezione; No, che ci vanno tutte. Per In parte e No, nelle note dell'agente c'è il comando che lo sistema; Non installato vuol dire che l'agente non è su questo computer. Con latet gemini vuol dire che le sue richieste passano da Latet quando lo si avvia con quel comando, l'unico modo in cui Gemini CLI prende l'indirizzo di Latet. Impostazioni illeggibili vuol dire che il file delle impostazioni dell'agente ha un errore che impedisce a Latet di leggerlo, lasciato per esempio da una modifica a mano: correggi il file.",
       "notes": "Note",
       "applied": "Sì",
       "partial": "In parte",
       "wrapper": "Con latet gemini",
       "notApplied": "No",
+      "unreadable": "Impostazioni illeggibili",
+      "unreadableFix": "Il suo file delle impostazioni ha un errore che impedisce a Latet di leggerlo, per esempio una virgola di troppo: correggi il file.",
       "notInstalled": "Non installato",
       "fix": "Per farlo passare da Latet, esegui:",
       "empty": "Nessun agente trovato su questo computer.",
@@ -1903,6 +1909,7 @@
       "portUnusable": "{{port}} è {{reason}}: `latet global-install` sposta Latet su una porta libera",
       "portReserved": "riservata da Windows ({{start}}-{{end}})",
       "portInUse": "in uso da un altro programma",
+      "portAnothersLatet": "in uso dal Latet di un altro account",
       "portNotAllowed": "bloccata dal sistema",
       "checkMasking": "Autotest del mascheramento",
       "engineOk": "valori mascherati e ripristinati: {{count}} (profilo {{profile}})",

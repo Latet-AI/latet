@@ -69,6 +69,7 @@ from latet.ee.settings import (
     siem_bound,
     siem_problem,
 )
+from latet.server import egress
 from latet.server.audit import PAGE as LOG_PAGE  # entries the log gives at once, by id
 
 if TYPE_CHECKING:
@@ -348,12 +349,7 @@ def _changed(outputs: Sequence[SiemOutput]) -> dict[str, Any]:
 def one_line(value: object) -> bool:
     """A secret as it may be kept: one line of visible ASCII (it goes in a header or an address: I8), ``MOST_SECRET``
     characters at most."""
-    return (
-        isinstance(value, str)
-        and bool(value.strip())
-        and len(value) <= MOST_SECRET
-        and all(32 <= ord(c) <= 126 for c in value)
-    )
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= MOST_SECRET and egress.visible_ascii(value)
 
 
 def siem_etag(siem: SiemSettings) -> str:

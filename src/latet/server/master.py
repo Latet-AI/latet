@@ -26,12 +26,28 @@ from latet.server.sealing import DERIVE, VERSIONS, Sealer, derived, version_of
 from latet.server.start_errors import MasterKeyError
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from latet.server.db import Database
     from latet.server.settings import ServerSettings
 
 _OWN = b"master"  # the purpose of what the master key seals itself: no sealer of it is handed out for this one
 _CHECK = b"the master key check"  # what the database's check value says: nothing, but that it opens
 MASTER_FILE_BYTES = 64 * 1024
+_REFUSED = 0.5  # seconds the key's file is tried again on Windows, which refuses it while another process moves it
+
+
+def _key_file(path: Path) -> bytes:
+    """The bytes of the key's file, which another `latet server init` may be putting in its place: refused its
+    opening, it is tried again; one that opens and cannot be read is not."""
+    until = time.monotonic() + (_REFUSED if os.name == "nt" else 0)
+    while True:
+        try:
+            return read_regular_bytes(path, limit=MASTER_FILE_BYTES, follow=True)
+        except FileReadError as failure:
+            if failure.opened or failure.reason != "unavailable" or time.monotonic() >= until:
+                raise
+        time.sleep(0.01)
 
 
 class MasterKey:
@@ -64,7 +80,7 @@ class MasterKey:
         text, problem = variable, ""
         if path is not None:
             try:
-                text = read_regular_bytes(path, limit=MASTER_FILE_BYTES, follow=True).decode("utf-8-sig")
+                text = _key_file(path).decode("utf-8-sig")
             except FileReadError as exc:
                 problem = f"master_key_file names a file that {exc}"
             except UnicodeDecodeError:  # the key's bytes as they are, say

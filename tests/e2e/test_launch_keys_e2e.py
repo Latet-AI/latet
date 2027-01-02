@@ -51,7 +51,7 @@ from ..unit.test_request_launch_confidentiality import _ANSWER
 from ..unit.test_request_leaks import _Answer
 from ..unit.test_request_outcomes import OPENAI
 from ..unit.test_response_sink_failures import _TIMEOUT, _sinks
-from ..unit.test_wrapper_routes import REAL_RUN, launched  # noqa: F401 - fixture
+from ..unit.test_wrapper_routes import REAL_RUN
 
 pytestmark = pytest.mark.e2e
 
@@ -76,7 +76,7 @@ _SUBMISSIONS = 8
 
 
 async def test_launched_copilot_uses_actual_bridge_and_gateway_without_sink_disclosure(
-    launched,  # noqa: F811
+    launched,
     monkeypatch,
     caplog,
 ):

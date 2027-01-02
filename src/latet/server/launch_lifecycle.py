@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -16,10 +17,11 @@ from latet.server.launch_mutations import (
     MutationAdmission,
     OpenOutcome,
     OpenResultCell,
+    ResidentLaunch,
     TerminalIntent,
 )
 from latet.server.launch_open import ProtectedLaunchOpen, _binding
-from latet.server.launch_records import LaunchUnavailable, uint
+from latet.server.launch_records import LaunchUnavailable, log_failure, uint
 from latet.server.launches import Completion, ReservationUncertain, TerminalContended, _TransactionUncertain
 
 if TYPE_CHECKING:
@@ -29,6 +31,10 @@ if TYPE_CHECKING:
 
 _HEX_ID = re.compile(r"[0-9a-f]{32}")
 _REFRESH_SECONDS = 20
+# The longest an exit waits for what its launch is in the middle of: its hold's end here (a launcher closes the hold and
+# sends the exit at once), or another instance's operation. Both take moments, and the launcher, its agent's terminal
+# with it, waits for the answer.
+EXIT_SECONDS = 2.0
 
 
 def _id(value: object) -> bytes:
@@ -98,6 +104,8 @@ def _terminal(authority: LaunchAuthority, intent: TerminalIntent) -> OpenOutcome
     except TerminalContended:
         return OpenOutcome("unavailable", retained=intent)
     except Exception as error:
+        if not isinstance(error, LaunchUnavailable):  # a typed answer, unlogged as in an open
+            log_failure("end", error)
         if (
             isinstance(error, LaunchUnavailable)
             and not isinstance(error, _TransactionUncertain)
@@ -137,14 +145,10 @@ def _control(work: _Control) -> OpenOutcome:
         return OpenOutcome("unavailable", retained=error.publication)
     except LaunchUnavailable:
         return OpenOutcome("unavailable", retained=publication)
-    except Exception:
+    except Exception as exc:
+        log_failure(work.kind, exc)
         return OpenOutcome("unavailable", retained=publication, uncertain=True)
-    if (
-        completion.settled
-        and completion.receipt is not None
-        and completion.wire.remote == RemoteResult.SET
-        and completion.wire.cleanup_pending is None
-    ):
+    if completion.published:
         return OpenOutcome(
             "recovered" if work.kind == "recover" else "held",
             completion.receipt,
@@ -176,11 +180,39 @@ async def _result(ticket: MutationAdmission) -> OpenOutcome:
     return await ticket.wait()
 
 
+async def _exited(hold: ResidentLaunch) -> OpenOutcome:
+    """What the exit that joined ``hold`` came to, once the hold has ended; unavailable past ``EXIT_SECONDS``."""
+    with suppress(TimeoutError):
+        async with asyncio.timeout(EXIT_SECONDS):
+            await hold.wait_closed()
+    return hold.exited or OpenOutcome("unavailable")
+
+
+async def _retired(ticket: MutationAdmission, work: _Control, outcome: OpenOutcome) -> OpenOutcome:
+    """An exit the row keeps but could not act on, another instance's operation being on it (its hold renewed, or
+    ending, which takes moments): tried again until ``EXIT_SECONDS`` or until the instance stops, then left to the sweep
+    as it is."""
+    loop = asyncio.get_running_loop()
+    pause, until = 0.05, loop.time() + EXIT_SECONDS
+    while outcome.status == "ended" and outcome.retained is work.intent and loop.time() + pause < until:
+        with suppress(TimeoutError):
+            async with asyncio.timeout(pause):
+                await ticket.owner.stopping.wait()
+                break
+        pause *= 2
+        ticket.outcome = None
+        _start_control(ticket, work)
+        outcome = await _result(ticket)
+    return outcome
+
+
 class _ProtectedHold:
     __slots__ = (
+        "_address",
         "_authority",
         "_closed",
         "_codec",
+        "_exiting",
         "_held",
         "_issuer",
         "_launch_id",
@@ -189,6 +221,7 @@ class _ProtectedHold:
         "_physical",
         "_stop",
         "_ticket",
+        "exited",
     )
 
     def __init__(
@@ -199,6 +232,7 @@ class _ProtectedHold:
         launch_id: bytes,
         ticket: MutationAdmission,
         physical: LaunchHoldTicket,
+        address: object = None,
     ) -> None:
         self._authority, self._codec, self._issuer, self._launch_id = authority, codec, issuer, launch_id
         self._ticket, self._physical = ticket, physical
@@ -206,6 +240,9 @@ class _ProtectedHold:
         self._held: Completion | None = None
         self._next_refresh = 0.0
         self._left = False  # ended by its instance's stop (``leave``): its launch stays live for another instance
+        self._address = address  # the identity's address it came by: one for each computer's token
+        self._exiting = False  # its agent's exit waits for its end (``exit``)
+        self.exited: OpenOutcome | None = None  # what that exit came to
 
     @property
     def generation(self) -> int:
@@ -233,7 +270,7 @@ class _ProtectedHold:
         self._held = outcome.completion
         self._next_refresh = asyncio.get_running_loop().time() + _REFRESH_SECONDS
         self._ticket.outcome = None
-        self._ticket.claimed = False
+        self._ticket.claimed = self._exiting  # kept to the end for the exit that waits: no other control gets in
         return True
 
     async def wait(self) -> None:
@@ -257,6 +294,16 @@ class _ProtectedHold:
     def stop(self) -> None:
         self._stop.set()
 
+    def exit(self, address: object) -> bool:
+        """Its agent ended, says its launcher, while the launch is claimed here: the hold ends, and its drain then
+        retires the launch on the hold's own slot, whether the exit still waits or not. False for another computer's
+        exit and for a second one."""
+        if self._exiting or address is None or address != self._address:
+            return False
+        self._exiting = True
+        self._stop.set()
+        return True
+
     def leave(self) -> None:
         """Its instance stops while its client stays: the hold ends here, and its drain leaves the launch live in the
         store, as an instance that ends without a word leaves it. Its wrapper asks again, reaches another instance
@@ -277,6 +324,19 @@ class _ProtectedHold:
         return self._ticket.outcome
 
     async def drain(self) -> None:
+        """Its launch ended, or left live (``leave``); then retired when its agent's exit joined it (``exit``)."""
+        await self._end()
+        outcome = self._ticket.outcome
+        if not self._exiting or (outcome is not None and (outcome.uncertain or outcome.retained is not None)):
+            return  # no exit, or an end in doubt: the sweep's
+        self._ticket.outcome = None
+        intent = TerminalIntent(self._issuer, self._launch_id, exit_confirmed=True)
+        _start_control(
+            self._ticket, _Control("terminal", self._authority, self._issuer, self._launch_id, intent=intent)
+        )
+        self.exited = await self._settled()
+
+    async def _end(self) -> None:
         outcome = await self._settled()
         if outcome is not None and self._adopt_result(outcome):
             outcome = None
@@ -332,7 +392,8 @@ class ProtectedLaunchControls(ProtectedLaunchOpen):
         physical = scope.get(LAUNCH_HOLD_TICKET)
         if not isinstance(physical, LaunchHoldTicket):
             raise LaunchRefused("launch-unavailable")
-        lease = _ProtectedHold(self._authority, self._codec, self._issuer, target, ticket, physical)
+        address = scope.get("latet.space")
+        lease = _ProtectedHold(self._authority, self._codec, self._issuer, target, ticket, physical, address)
         if not physical.adopt():
             raise LaunchRefused("launch-unavailable")
         ticket.driver = lease
@@ -383,13 +444,7 @@ class ProtectedLaunchControls(ProtectedLaunchOpen):
         return {
             "launch_id": address.launch_id.hex(),
             "generation": address.generation,
-            "binding": {
-                "folder": binding.folder,
-                "root": binding.root,
-                "flavor": binding.flavor,
-                "source": binding.source,
-                "project": binding.project,
-            },
+            "binding": binding.answer(),
         }
 
     async def end(self, scope: Scope, launch_id: str, *, exit_epoch: str | None = None) -> bool:
@@ -397,11 +452,30 @@ class ProtectedLaunchControls(ProtectedLaunchOpen):
         child_exit = exit_epoch is not None
         if child_exit and not self._authority.accepts_epoch(_id(exit_epoch)):
             raise LaunchRefused("launch-unavailable")
-        ticket = self._admission(scope, target)
-        ticket.owner.stop_drivers(self._issuer, target)
-        intent = TerminalIntent(self._issuer, target, exit_confirmed=child_exit)
-        _start_control(ticket, _Control("terminal", self._authority, self._issuer, target, intent=intent))
-        outcome = await _result(ticket)
+        if child_exit and (hold := self._joined(scope, target)) is not None:
+            outcome = await _exited(hold)
+        else:
+            ticket = self._admission(scope, target)
+            ticket.owner.stop_drivers(self._issuer, target)
+            intent = TerminalIntent(self._issuer, target, exit_confirmed=child_exit)
+            work = _Control("terminal", self._authority, self._issuer, target, intent=intent)
+            _start_control(ticket, work)
+            outcome = await _result(ticket)
+            if child_exit:
+                outcome = await _retired(ticket, work, outcome)
         if outcome.status == "unavailable":
             raise LaunchRefused("launch-unavailable")
         return outcome.status == ("retired" if child_exit else "ended")
+
+    def _joined(self, scope: Scope, target: bytes) -> ResidentLaunch | None:
+        """The hold that has the launch to itself here, told of its agent's exit; None when there is none that takes
+        it, and the exit is admitted or refused as any control. The hold's slot does the work, so the exit gives its own
+        back before it waits."""
+        ticket = scope.get(LAUNCH_MUTATION)
+        if not isinstance(ticket, MutationAdmission) or ticket.issuer != self._issuer:
+            return None
+        hold = ticket.owner.claimant(self._issuer, target)
+        if hold is None or not hold.exit(scope.get("latet.space")):
+            return None
+        ticket.end_ingress()
+        return hold

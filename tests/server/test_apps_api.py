@@ -21,11 +21,12 @@ from latet.bridge import apps as apps_module
 from latet.bridge.apps import APPS_API, MOST_TEXTS
 from latet.config import LiveReview, LlmReview
 from latet.engine.detectors.base import DetectorSkipped
-from latet.engine.pipeline import Session
+from latet.engine.session import Session
 from latet.engine.surrogates.generators import Drbg, shape
 from latet.engine.types import EntityClass
 from latet.engine.vault import Entity
 from latet.server import app as app_module
+from latet.server import machines
 from latet.server.app import ServerGate, create_server_app
 from latet.server.machines import STORE_THREADS, StoresUnavailable, in_store
 from latet.server.operations import server_app
@@ -34,7 +35,8 @@ from latet.server.tokens import route_key
 
 from ..unit.test_reviewer import FakeServer, reviewer
 from ..unit.test_short_secrets import INSIDE, INSIDE_TEXT, OLD, PAIR, TOKEN, ids_holding, inside_unmasked
-from .support import DATABASE, URL, captured_logs, listening, until
+from ..waiting import until_async
+from .support import DATABASE, URL, captured_logs, listening
 
 pytestmark = pytest.mark.server
 
@@ -676,6 +678,8 @@ BAD = [
     pytest.param(b"[]", TEXTS, None, id="not-an-object"),
     pytest.param(json.dumps([CANARY]).encode(), TEXTS, None, id="a-list"),
     pytest.param(b"not json " + CANARY.encode(), TEXTS, None, id="not-json"),
+    pytest.param(b'{"texts": ["a"], "more": NaN}', TEXTS, None, id="nan"),
+    pytest.param(b'{"texts": ["a"], "more": [-Infinity]}', TEXTS, None, id="an-infinity"),
     pytest.param(json.dumps({"texts": CANARY}).encode(), TEXTS, None, id="texts-a-string"),
     pytest.param(json.dumps({"texts": [CANARY, 1]}).encode(), TEXTS, None, id="texts-not-all-strings"),
     pytest.param(json.dumps({"texts": []}).encode(), TEXTS, None, id="texts-empty"),
@@ -849,10 +853,10 @@ async def test_unmasks_waiting_on_the_log_hold_no_other_call(server):
         try:
             await asyncio.to_thread(holder.execute, "SELECT pg_advisory_xact_lock(%s)", (lock,))
             unmasks = [asyncio.create_task(_post(client, secret, "unmask", {"texts": [fake]})) for _ in range(2)]
-            await until(lambda: _waiting(server, lock) >= 1, 10)
+            await until_async(lambda: _waiting(server, lock) >= 1)
             scanned = await asyncio.wait_for(_post(client, secret, "scan", {"texts": [f"to {CANARY}"]}), 10)
             assert scanned.status_code == 200
-            await until(lambda: _waiting(server, lock) == 2, 10)  # both on the chain, neither on the bridge thread
+            await until_async(lambda: _waiting(server, lock) == 2)  # both on the chain, neither on the bridge thread
             assert not any(unmask.done() for unmask in unmasks)
         finally:
             await asyncio.to_thread(holder.close)  # its transaction rolled back: the chain goes on
@@ -864,12 +868,19 @@ async def test_unmasks_waiting_on_the_log_hold_no_other_call(server):
 
 
 @pytest.mark.timing
-async def test_unmasks_waiting_on_the_log_hold_no_store_work(server):
+async def test_unmasks_waiting_on_the_log_hold_no_store_work(server, monkeypatch):
     """Task 8b's review, Important 1: a key's unmasks waiting on the administration log's chain, more of them than the
     server's store threads, queue in threads of their own: an enrolment's, a revocation's or the server's own work in the
     store threads is not queued behind them (here work that needs no chain at all answers at once)."""
     _, secret = server.identities.add_key("Billing CI")
     lock, many = server.audit._lock, STORE_THREADS + 2
+    asked, in_log = [], machines.in_log
+
+    async def noted(work, *args):  # an entry handed to the log's threads
+        asked.append(work)
+        return await in_log(work, *args)
+
+    monkeypatch.setattr(machines, "in_log", noted)
     async with _calling(server) as client:
         fake = (await _post(client, secret, "mask", {"texts": [f"to {CANARY}"]})).json()["results"][0]["text"]
         holder = await asyncio.to_thread(psycopg.connect, DATABASE)
@@ -877,8 +888,8 @@ async def test_unmasks_waiting_on_the_log_hold_no_store_work(server):
         try:
             await asyncio.to_thread(holder.execute, "SELECT pg_advisory_xact_lock(%s)", (lock,))
             unmasks = [asyncio.create_task(_post(client, secret, "unmask", {"texts": [fake]})) for _ in range(many)]
-            await until(lambda: _waiting(server, lock) >= 2, 10)
-            await asyncio.sleep(0.5)  # the others restored and queued for the log meanwhile
+            await until_async(lambda: _waiting(server, lock) >= 2)
+            await until_async(lambda: len(asked) == many)  # the others restored and queued for the log meanwhile
             started = time.monotonic()
             assert await asyncio.wait_for(in_store(lambda: 1), 5) == 1
             took = time.monotonic() - started

@@ -974,7 +974,8 @@ def test_a_secret_no_word_finds_glued_is_loaded_with_the_vaults_newest_by_every_
     every instance holds them in memory for good and masks them glued; a secret its head finds is not loaded."""
     from latet.config import Config
     from latet.engine.build import build_masker
-    from latet.engine.pipeline import Engine, Session
+    from latet.engine.pipeline import Engine
+    from latet.engine.session import Session
     from latet.engine.stored import StoredVault
     from latet.engine.types import SlotKind
 

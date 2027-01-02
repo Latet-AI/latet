@@ -22,7 +22,9 @@ skip ledger must match the initial complete collection, and its deselections mus
 Ordinary cases of each module stay
 together, balanced by case count; `--durations <previous-summary.json>` uses recorded module time instead.
 `--quiet-selector <module-or-function>` can be repeated, and function selectors include all parametrizations.
-The audited manifest keeps native model modules together and places exact timing cases in the quiet phase.
+Every case marked `timing` runs in the quiet phase; the manifest adds what is quiet for another reason (native
+models, processes, and bounds on time that check the platform, left unmarked so that every CI OS runs them), each
+with a line saying why.
 `--quiet-file` is required so the quiet policy cannot be omitted; a synthetic suite can supply an empty file.
 Every ordinary child must exit with zero descendants before the single quiet child starts. The coordinator must
 also prevent unrelated campaigns from overlapping this phase.

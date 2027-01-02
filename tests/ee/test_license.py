@@ -251,7 +251,7 @@ def test_a_paid_license_that_ended_still_serves_what_lets_people_in(signer):
     licensing = _licensing(MemoryLicenses(), signer, clock)
     licensing.install(signer.make())
     clock.now = at("2029-01-01")  # paused: past its end and its grace
-    assert licensing.serving("sso") and licensing.trial_ended_on() is None
+    assert licensing.serving("sso") and licensing.standing().state is not State.TRIAL_ENDED
     require_serving(licensing, "sso")  # people still sign in, approvals keep their route
 
 
@@ -283,7 +283,9 @@ def test_a_trial_that_ended_stops_what_manages_produces_and_decides_never_what_p
     clock.now = at("2026-12-03")
     assert licensing.licensed("locked-rules") and licensing.licensed("sso")  # what protects: exactly as it was
     assert not licensing.producing("reports") and not licensing.manageable() and not licensing.serving("sso")
-    assert licensing.trial_ended_on() == date(2026, 12, 2) and licensing.standing().pauses_on() is None
+    standing = licensing.standing()
+    assert standing.state is State.TRIAL_ENDED and standing.license is not None
+    assert standing.license.expires == date(2026, 12, 2) and standing.pauses_on() is None
     require(licensing, "locked-rules")
     with pytest.raises(TrialEnded, match="trial ended on 2026-12-02") as ended:
         require_serving(licensing, "sso")

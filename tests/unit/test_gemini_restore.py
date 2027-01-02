@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from latet.gateway.mediate import JSONTransform, SSETransform
+from latet.gateway.response_transforms import JSONTransform, SSETransform
 from latet.protocols.rewrite import GeminiStream, restore_gemini_answer
 from latet.protocols.sse import SSEParser, serialize
 

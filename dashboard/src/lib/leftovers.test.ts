@@ -3,7 +3,7 @@ import type { ExchangeSummary } from '../api/types'
 import i18n, { LANGUAGES } from '../i18n'
 import { FILTER_FLAGS, FLAG_HELP, FLAG_LABEL } from './labels'
 import { parseFlag } from './flags'
-import { isToolInput, LEFTOVER_HELP, LEFTOVER_LABEL, LEFTOVER_REASONS, leftoverReason, leftoversOf } from './leftovers'
+import { isToolInput, leftoverCounts, LEFTOVER_HELP, LEFTOVER_LABEL, LEFTOVER_REASONS, leftoverReason } from './leftovers'
 
 // What the dashboard says of the places of an answer where a fake may be left (plan 2's Task 11): the flag `leftover`,
 // each reason of the guard, and the counts an exchange carries with or without a place marked in its answer.
@@ -107,9 +107,9 @@ describe('the new strings', () => {
   })
 })
 
-describe('leftoversOf', () => {
+describe('leftoverCounts', () => {
   it('counts the places by reason in the order of the reasons, an unknown one as other, not checked apart', () => {
-    const of = leftoversOf(summary({ digits: 1, 'name-part': 2, 'not-checked': 1, weird: 1, other: 1 }), 3)
+    const of = leftoverCounts({ digits: 1, 'name-part': 2, 'not-checked': 1, weird: 1, other: 1 }, 3)
     expect(of.byReason).toEqual([
       { reason: 'name-part', count: 2 },
       { reason: 'digits', count: 1 },
@@ -120,17 +120,17 @@ describe('leftoversOf', () => {
 
   it('keeps the counts when no place is marked: never an answer said clean', () => {
     // A place in Gemini's partial arguments, a shell call's, a history that keeps no texts: counted, not placed.
-    const of = leftoversOf(summary({ ambiguous: 2 }), 0)
+    const of = leftoverCounts({ ambiguous: 2 }, 0)
     expect([of.places, of.unmarked]).toEqual([2, 2])
   })
 
   it('has nothing where the summary has no count, or an older record none at all', () => {
-    expect(leftoversOf(summary({}), 0).places).toBe(0)
-    expect(leftoversOf(summary(undefined), 0)).toEqual({ byReason: [], places: 0, notChecked: 0, unmarked: 0 })
+    expect(leftoverCounts({}, 0).places).toBe(0)
+    expect(leftoverCounts(undefined, 0)).toEqual({ byReason: [], places: 0, notChecked: 0, unmarked: 0 })
   })
 
   it('reads only counts that are whole numbers above zero', () => {
-    const of = leftoversOf(summary({ digits: -1, accents: 1.5, translated: 0, number: 1 }), 0)
+    const of = leftoverCounts({ digits: -1, accents: 1.5, translated: 0, number: 1 }, 0)
     expect(of.byReason).toEqual([{ reason: 'number', count: 1 }])
   })
 })

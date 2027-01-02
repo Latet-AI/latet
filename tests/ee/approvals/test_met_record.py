@@ -29,7 +29,6 @@ from .test_new_parts_company import (
     machine,
     waited,
 )
-from .test_routes import company  # noqa: F401 - the fixture: Emily asks, Mark and Daniel are security, Alice audits
 
 pytestmark = SERVER_TESTS
 COMPANY = PartsScope("company", "")
@@ -44,10 +43,10 @@ def met_by(cluster) -> Mapping[str, frozenset[str]]:
     return asyncio.run(record.found([place])).met(place).requesters
 
 
-def test_a_request_held_back_is_in_the_record(company, monkeypatch):  # noqa: F811
+def test_a_request_held_back_is_in_the_record(company_of_four, monkeypatch):
     """Emily's Codex request with a new value waits for the security team: once it is answered, the record holds her
     for that value, nobody behind her (a person)."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     sent = provider(monkeypatch)
     token = machine(cluster, emily)
     asking(cluster, emily)
@@ -56,11 +55,11 @@ def test_a_request_held_back_is_in_the_record(company, monkeypatch):  # noqa: F8
     assert sent == [] and met_by(cluster) == {emily.id: frozenset()}
 
 
-def test_a_key_whose_cards_go_to_its_controllers_is_recorded(company, monkeypatch):  # noqa: F811
+def test_a_key_whose_cards_go_to_its_controllers_is_recorded(company_of_four, monkeypatch):
     """Spec test 14: a key whose cards go to its controllers (each person deciding their own), controlled by Mark, waits
     for him: the record holds the key under the company's scope with Mark behind it. Its controllers' list and decision
     are as before: no requesters' rule there, so Mark, behind the key that met it, approves it for that key alone."""
-    cluster, _, mark, _, _ = company
+    cluster, _, mark, _, _ = company_of_four
     sent = provider(monkeypatch)
     _who_decides(cluster, "self")
     key, secret = a_key(cluster)
@@ -74,12 +73,12 @@ def test_a_key_whose_cards_go_to_its_controllers_is_recorded(company, monkeypatc
     assert codex(cluster, secret).status_code == 200 and len(sent) == 1
 
 
-def test_a_record_closed_through_the_edition_is_in_the_administration_log(company, monkeypatch):  # noqa: F811
+def test_a_record_closed_through_the_edition_is_in_the_administration_log(company_of_four, monkeypatch):
     """Spec test 6, the edition's own record (``make_new_part_met``'s entry), its bounds narrowed to one row: Emily's
     first new part makes a value row, her second, of another field, a field row, and her third, of a third field,
     closes her record, which the administration log says once, by the server, of her, with nothing of the part;
     another part past both bounds writes no other entry."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     record = cluster.server.edition.new_part_met
     assert record is not None
     monkeypatch.setattr(record, "_bound", 1)
@@ -99,11 +98,11 @@ def test_a_record_closed_through_the_edition_is_in_the_administration_log(compan
     assert (entry.actor, entry.action, entry.target, entry.details) == ("server", MET_FULL, emily.id, {})
 
 
-def test_the_edition_s_record_writes_within_its_share_of_the_pool(company):  # noqa: F811
+def test_the_edition_s_record_writes_within_its_share_of_the_pool(company_of_four):
     """The edition's record holds a third of the server's pool past two at once at most for its write transactions
     (``write_connections`` of ``database_pool``), one at least: 2 of the default 10, 1 of the least the setting allows
     (4), beside its two reads."""
-    cluster, _, _, _, _ = company
+    cluster, _, _, _, _ = company_of_four
     record = cluster.server.edition.new_part_met
     assert record is not None
     assert record._connections == write_connections(cluster.server.settings.database_pool)

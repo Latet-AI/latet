@@ -18,7 +18,8 @@ from latet.engine.json_numbers import from_float, plain
 from latet.engine.masker import MaskReport
 from latet.engine.types import EntityClass, SlotKind
 from latet.gateway import mediate
-from latet.gateway.mediate import Mediator, Prepared
+from latet.gateway.mediate import Mediator
+from latet.gateway.prepared import Prepared
 from latet.gateway.routes import Upstream
 from latet.protocols.base import BodyScan, map_json_values, plain_number
 
@@ -409,7 +410,7 @@ def test_a_phones_mark_is_read_in_every_project(protocol):
     mediator = _mediator(profile="balanced")
     phone = _learn(mediator.engine, "PHONE", EntityClass.PII, PHONE, PHONE_FAKE)
     mediator.engine.vault.mark([phone.id])
-    assert not mediator.engine.step_open(mediator.engine.session("calls"))
+    assert not mediator.engine.last_step.step_open(mediator.engine.session("calls"))
     args = {"to": PLACE, "metadata": {"to": float(PHONE_DIGITS)}, "list": [[int(NATIONAL)]], "count": 2}
     turns: list[Turn] = [("user", "Text her."), ("call", ("sms", json.dumps(args))), ("result", "sent")]
     sent = _send(mediator, protocol, turns, f"{PHONE_DIGITS}.0")
@@ -467,7 +468,7 @@ def test_a_kept_reading_of_a_document_without_its_numbers_is_never_reused_for_a_
     engine = mediator.engine
     _shown(mediator, (AMOUNT, AMOUNT_FAKE), ("BKR-4410-2981", "QTP-9921-0047"), sessions=("calls",))
     session = engine.session("calls")
-    assert engine.step_open(session)
+    assert engine.last_step.step_open(session)
     document = '{"amount": 4500.0, "ref": "BKR-4410-2981"}'
     result = mediator.mask_value(document, SlotKind.TOOL_RESULT, session, MaskReport(), json_mode=True).text
     assert json.loads(result) == {"amount": 4500.0, "ref": "QTP-9921-0047"}
@@ -621,12 +622,12 @@ def test_a_calls_reading_kept_with_the_gate_shut_is_read_again_once_it_opens():
     engine = mediator.engine
     _given(mediator, ("1234.50", "8812.40"))
     session = engine.session("gate")
-    assert not engine.step_open(session) and engine.step_reads(session)
+    assert not engine.last_step.step_open(session) and engine.last_step.step_reads(session)
     document = '{"amount": 1234.5, "rows": [{"total": 1.2345e3}]}'
     assert _masked(mediator, document, session="gate") == document
     code = _learn(engine, "DATA", EntityClass.STRUCT, "BKR-4410-2981", "QTP-9921-0047")
     engine.show(session, [code.id])
-    assert engine.step_open(session)
+    assert engine.last_step.step_open(session)
     assert _masked(mediator, document, session="gate") == '{"amount": 8812.40, "rows": [{"total": 8812.40}]}'
 
 
@@ -654,7 +655,7 @@ def test_a_kept_call_read_again_with_the_same_key_is_not_parsed(monkeypatch):
     phone = _learn(mediator.engine, "PHONE", EntityClass.PII, PHONE, PHONE_FAKE)
     mediator.engine.vault.mark([phone.id])
     session = mediator.engine.session("calls")
-    assert mediator.engine.step_reads(session) and not mediator.engine.step_open(session)
+    assert mediator.engine.last_step.step_reads(session) and not mediator.engine.last_step.step_open(session)
     assert _masked(mediator, USUAL) == USUAL  # new
     assert _masked(mediator, USUAL) == USUAL  # kept: read value by value, nothing written
     seen = _parsed(monkeypatch)
@@ -683,7 +684,7 @@ def test_a_kept_call_is_read_again_once_its_key_moves(monkeypatch, change):
         _given(mediator, ("1234.50", "8812.40"))
         entry = _learn(engine, "DATA", EntityClass.STRUCT, "BKR-4410-2981", "QTP-9921-0047")  # a strict value
         document, hidden = '{"amount": 1234.5, "page": 1}', '{"amount": 8812.40, "page": 1}'
-        assert not engine.step_open(session)
+        assert not engine.last_step.step_open(session)
     for _ in range(2):  # new, then kept: read, nothing written
         assert _masked(mediator, document) == document
     seen = _parsed(monkeypatch)
@@ -693,6 +694,6 @@ def test_a_kept_call_is_read_again_once_its_key_moves(monkeypatch, change):
         assert engine.vault.mark([entry.id]) == [entry.id]
     else:  # an integer given back, or a strict value (the gate opens): shown to the conversation
         engine.show(session, [entry.id])
-    assert engine.step_open(session)
+    assert engine.last_step.step_open(session)
     assert _masked(mediator, document) == hidden
     assert seen

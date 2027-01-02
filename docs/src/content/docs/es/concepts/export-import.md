@@ -173,7 +173,10 @@ ajustes reduce la protección en comparación con los tuyos, y te pregunta. Desp
   están bajo la primera carpeta a la segunda. Se enumeran las carpetas que no están aquí.
 - **Ya hay una caja fuerte aquí:** si la caja fuerte de este equipo tiene valores propios, solo se
   sustituye con `--replace`. Antes se guardan en `before-restore-<date>.latet`, junto a la
-  caja fuerte, con la misma frase de contraseña, para que `latet restore` pueda recuperarlos.
+  caja fuerte, con la misma frase de contraseña, para que `latet restore` pueda recuperarlos. Si la
+  clave de la caja fuerte que hay aquí no se puede leer, esa caja fuerte no se puede guardar y no se
+  sustituye nada: el comando dice qué hacer, es decir, volver a intentarlo cuando la clave se pueda
+  leer o, si se ha perdido, mover esa caja fuerte fuera de la carpeta de datos de Latet.
 - **El daemon** se detiene antes y se vuelve a iniciar después, y nada lo inicia mientras hay una
   restauración en curso. Una restauración interrumpida (un fallo, un corte de luz) lo deja detenido
   hasta que `latet restore --abort` deja las cosas como estaban.

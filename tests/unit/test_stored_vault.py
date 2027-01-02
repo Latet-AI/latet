@@ -27,8 +27,9 @@ from latet.engine.build import build, build_masker
 from latet.engine.detectors.pii import DEFAULT_PHONE_REGIONS
 from latet.engine.guard import Place, Unmasked
 from latet.engine.loose import LOOSE_TYPES, NO_CLAIMS, Window, loose_key, may_be_key, national_key, windows
-from latet.engine.pipeline import Engine, Session
+from latet.engine.pipeline import Engine
 from latet.engine.rehydrate import restore_text
+from latet.engine.session import Session
 from latet.engine.stored import EVICT_SHARE, LOOSE_ROLES, WORKING_VALUES, StoredVault, VaultUnread
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import (

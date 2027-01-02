@@ -35,7 +35,8 @@ def reserved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Reserved:
     monkeypatch.setattr(base, "records_preflight", lambda *, write=False: base.load_records())
     monkeypatch.setattr("latet.integrations.agents.ALL", {})  # no agent to revert: this is about the ports
     monkeypatch.setattr(autostart, "uninstall", lambda: "not installed")
-    monkeypatch.setattr(daemon, "stop", lambda timeout=10.0: True)
+    monkeypatch.setattr(daemon, "status", lambda port=None: daemon.Status(True))
+    monkeypatch.setattr(daemon, "stop", lambda timeout=10.0: daemon.Stopped(True))
     monkeypatch.setattr(reserve, "_console", lambda: found.console)
     monkeypatch.setattr(reservation, "recorded", lambda: list(found.record))
     monkeypatch.setattr(reservation, "read_record", lambda: list(found.record), raising=False)
@@ -94,7 +95,7 @@ def test_global_uninstall_says_a_removal_that_failed_as_reserve_port_does(
     result = uninstall("y\n")
     assert result.exit_code == 1
     assert "Nothing taken away: the administrator's confirmation was declined." in result.output
-    assert "daemon: stopped" in result.output  # the uninstall itself was done before the question
+    assert "daemon: Latet stopped." in result.output  # the uninstall itself was done before the question
 
 
 def test_global_uninstall_never_says_to_start_latet_again(reserved: Reserved, monkeypatch: pytest.MonkeyPatch) -> None:

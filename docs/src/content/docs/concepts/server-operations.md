@@ -305,7 +305,11 @@ Latet 0.11 adds three kinds of keys, each bounded, none holding a text, a value 
   let through by the built-in rule for the provider's encrypted fields where it applies, or refused,
   never answered `503`.
 - **Launch keys** of agents started by Latet on connected computers: one sealed record of at most
-  16 KiB per launch open at the moment, at most 64 at once per identity.
+  16 KiB per launch open at the moment, at most 64 at once per identity. When Valkey's answer about a
+  launch is lost, or its instance stops midway, the launch keeps its place among the 64 for about six
+  minutes; then any instance ends it and frees the place. PostgreSQL keeps a small entry of each
+  launch, with ids, times and keyed hashes alone, at most 256 per identity and 4,096 for the whole
+  server: it goes when the agent's exit is confirmed, or a day after the launch ended.
 - **Request exceptions used while the history is off**: one row per instance and identity, holding
   ids and numbers alone, refreshed as the instance checks its spaces and gone 30 seconds after the
   instance stops. Valkey as the Compose profile ships it keeps nothing on disk (`save ""`,
@@ -757,7 +761,8 @@ latet env --key-file program.key --server https://latet.acme.lan
 The printed variables carry the route key: keep them as secret as the key, never in a repository or a shared
 profile. Only the key's first token has these addresses: a token made with `keys add-token` has none,
 whatever its permissions, and calls the applications API alone. `latet env` asks the server which
-kind the token is: for such a token it prints no variable and says so.
+kind the token is: for such a token it says so, fails and prints, in place of the server's
+addresses, this computer's own, so that no request of the program reaches its provider unmasked.
 
 The program must trust the server's certificate: one from an authority it already trusts, or the
 certificate added to its own trust settings.
@@ -849,5 +854,7 @@ groups:
 Back up PostgreSQL, the matching master key and deployment configuration with appropriate
 access controls. Test restoration in an isolated environment before relying on the backup.
 Restoring an old database can restore old authorization state too: reconcile credentials
-and revocations before reopening service. History retention and clearing the dashboard
-history do not delete backups or the vault. Monitor those stores separately.
+and revocations before reopening service. Agents that were running with a launch key are refused
+until they are started again; one set up by hand or started with `latet run` goes on. History
+retention and clearing the dashboard history do not delete backups or the vault. Monitor those
+stores separately.

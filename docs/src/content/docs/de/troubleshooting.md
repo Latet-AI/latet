@@ -33,8 +33,10 @@ latet start
 ```
 
 `latet status` gibt `running: Latet 0.10.3 on 127.0.0.1:5283 (masking), pid 12345` aus, wenn der
-Daemon läuft, sonst `not running`. Wenn Sie Latet stattdessen nicht mehr verwenden möchten, führen
-Sie zuerst `latet global-uninstall` aus: Er stellt den vorherigen Zustand Ihrer Agenten wieder her.
+Daemon läuft, sonst `not running`. Meldet der Befehl, dass Latet `does not answer: it may be busy`,
+dann läuft Latet und ist beschäftigt: Fragen Sie gleich noch einmal. Wenn Sie Latet stattdessen nicht
+mehr verwenden möchten, führen Sie zuerst `latet global-uninstall` aus: Er stellt den vorherigen
+Zustand Ihrer Agenten wieder her.
 Siehe [Deinstallation](../getting-started/uninstall/).
 
 ### Claude Code meldet, dass Latet Inhalte zurückgehalten hat
@@ -590,6 +592,13 @@ auch den neuen Port belegen, nennt der Befehl unter Windows `latet reserve-port`
 seiner Frage zeigt. Um selbst einen Port zu wählen, führen Sie `latet global-install --port 6655`
 aus. `latet serve --port <port>` ändert den Port nur für einen einzelnen Lauf im Vordergrund.
 
+**Das Latet eines anderen Kontos verwendet den Port.** Jedes Konto eines Computers hat sein eigenes
+Latet mit eigenem Tresor und eigenen Regeln, und ein Port nimmt nur eines davon auf. `latet start`
+und `latet status` melden dann, dass der Port `in use by another account's Latet` ist, und
+`latet global-install` verlegt Ihres auf dieselbe Weise auf einen freien Port. Bis dahin erreichen
+Ihre Agenten möglicherweise das Latet des anderen Kontos statt Ihres, und dieses Konto kann dann
+lesen, was sie senden: Verwenden Sie sie erst wieder, wenn der Port gewechselt ist.
+
 ### Latet läuft in Docker, und die Agenten erreichen es nicht
 
 Führen Sie `docker exec latet latet status` aus, und prüfen Sie dann, ob der Port auf `127.0.0.1`
@@ -720,7 +729,7 @@ Schlüssel dieses Rechners, der bleibt, wo er ist.
 `latet upgrade` kopiert den Tresor, den Verlauf und die Einstellungen, bevor es etwas ändert. Lässt
 sich diese Kopie nicht anlegen, oder hat die Festplatte keinen Platz für sie und die Installation (es
 nennt den Platz, den es braucht), nennt es den Grund und bricht ab:
-Nichts wurde installiert, und der Daemon wurde nicht beendet. Schaffen Sie Platz oder löschen Sie
+Nichts wurde installiert, und der Daemon wird, wenn er lief, wieder gestartet. Schaffen Sie Platz oder löschen Sie
 ältere Kopien in `backups` im Datenordner von Latet, und führen Sie es erneut aus.
 
 ### Die neueste Version lässt sich nicht ermitteln

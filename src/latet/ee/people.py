@@ -56,7 +56,7 @@ from psycopg.types.json import Jsonb
 
 from latet.ee.roles import GRANTED, Role
 from latet.ee.server import publish
-from latet.logline import Paced
+from latet.logline import Paced, since
 from latet.server.identities import _COLUMNS as IDENTITY_COLUMNS
 from latet.server.identities import EMAIL_LENGTH, EXTERNAL_ID_LENGTH, IDENTITY_ID, NAME_LENGTH, clean
 from latet.server.identities import _identity as identity_of
@@ -611,9 +611,7 @@ class People:
 
     def _said(self, line: str, exc: BaseException) -> None:
         if count := self._unheard.due():  # by its type: its words can name Valkey's address
-            log.warning(
-                "%s (%s)%s", line, type(exc).__name__, f" ({count} times since the line before)" if count > 1 else ""
-            )
+            log.warning("%s (%s)%s", line, type(exc).__name__, since(count))
 
     def _generations(self, identity_id: str) -> tuple[bytes, bytes] | None:
         """The server's generation and the person's own as Valkey has them, the ones a read now is made under: one
@@ -1593,7 +1591,7 @@ class People:
             log.warning(
                 "the sign-in settings map a group of the ID token to a group SCIM pushed: no sign-in joins it, the "
                 "mapping's other groups apply (rename the group at the provider, or map another)%s",
-                f" ({count} times since the line before)" if count > 1 else "",
+                since(count),
             )
         return found
 
@@ -1710,7 +1708,7 @@ def disable_person(
     keep_admin: bool = False,
 ) -> bool:
     """A person disabled at once: their computers' tokens stop (E0b's Identities.disable, in the transaction) and, once
-    it commits, every instance hears it on `identities` and ends their dashboard sessions (E0b's Server._ended: no part
+    it commits, every instance hears it on `identities` and ends their dashboard sessions (E0b's Server._end: no part
     ends them itself); their place in the count of users is free; their space's data stays. ``by``: who disables them,
     an administrator ("local") or SCIM, kept in their account (L7): an administrator's disable of someone SCIM disabled
     becomes theirs, which SCIM does not lift. With ``keep_admin``, refused (LastAdmin) for the last enabled

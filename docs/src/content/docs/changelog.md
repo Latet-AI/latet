@@ -12,6 +12,389 @@ What comes next is on the [roadmap](../roadmap/): a plain refusal from auto mode
 before Claude Code reads them, a signed installer for Windows, your own name models, more agents,
 and the documentation in more languages.
 
+## 0.20.0 (2027-01-02)
+
+Latet 0.20.0 brings what a full review of its code found. Text no longer leaves in clear when the
+personal data detector fails or a line carries a `gitleaks:allow` comment; Latet never makes a new
+root key over a vault it cannot open, and says what to do instead; settings files are written whole
+or not at all, and an undo or a restore cut short puts your files back; commands run with `sudo` no
+longer leave root's files in your home folder; and a Latet server gives back the place of every
+agent that has ended. When Latet does not start, it now says why.
+
+- **A failure in the personal data detector stops the request.** An error in one of its scans let
+  the text through as if it held no personal data: every email address, phone number, IBAN and card
+  number in it went out in clear, and the final check let them pass. Latet now stops the request, as
+  it already did when any other detector failed.
+- **A `gitleaks:allow` comment no longer lets the keys on its line out in clear.** The comment tells
+  a scan of a repository to pass over a key committed on purpose, and Latet honoured it too: one
+  such comment in a file an agent read, or in a command's output, was enough to send a GitHub, AWS
+  or Stripe key on the same line to the provider in clear. Latet now masks those keys like any
+  other.
+- **Strict data mode masks a text longer than 2,000,000 characters line by line.** A tool's output
+  or a JSON value that long is not read for structures, and strict data mode masked nothing in it:
+  one large export went out with every name, address and salary in clear. Each of its lines is now
+  masked whole, as a file a rule names already was ([production
+  data](../concepts/production-data/#the-structures-latet-reads)).
+- **A text checked or masked while your settings change is checked and masked again under the new
+  ones.** When a change of your settings (a term or a field rule you add, say) took effect while a
+  request was being checked, what that check found clean under the old rules was remembered as clean
+  under the new ones, and the same text was not checked again: in Claude Code, where the final check
+  is what reads each request before it is sent, a value the new rules stop could go out in clear. A
+  text masked under the old rules at that moment could also be given again under the new ones, with
+  what they mask left in clear. What a check or a masking finds is now kept under the rules it ran
+  with. A request prepared again for that reason is no longer refused for what it sends back of the
+  provider's own items (thinking signatures or encrypted reasoning, say): its first preparation kept
+  its share of the room Latet keeps for its record of such items while the second took its own, and
+  with that room nearly full the request was refused and never sent.
+- **OpenCode is left as it is when one of its providers already has an address of its own.** A
+  `baseURL` for Anthropic, OpenAI or OpenRouter in OpenCode's `opencode.json`, such as your company
+  gateway's, was written over with Latet's: OpenCode's requests then went through Latet straight to
+  the provider, around the gateway, with the gateway's key. As with Codex and an address Latet
+  cannot go in front of, `latet agents apply opencode`, `latet global-install` and `latet upgrade`
+  now leave OpenCode as it is and name the address, and OpenCode keeps sending its requests there,
+  not through Latet. To route it through Latet, remove that `baseURL`. When OpenCode's file holds a
+  mistake that keeps Latet from reading it, one a hand edit left, say, OpenCode is left as it is
+  too, and the same commands say to fix the file. Latet also reads OpenCode's file exactly as
+  OpenCode does: a comma followed by `]` or `}` inside a text value (`"a, ]b"`) was dropped, and
+  that reading decides whether the file is safe to give the launch key of `latet opencode` to.
+  Undoing Latet in OpenCode no longer takes away a `baseURL` you set after the apply. If an earlier
+  version wrote over your address, `latet agents revert opencode` gives it back when you have not
+  edited OpenCode's file since; otherwise put it back by hand ([OpenCode](../agents/opencode/)).
+- **An image of the history opens with nothing in it running.** With `history: full`, an image an
+  agent had sent that was recorded as an SVG opened as one of the dashboard's own pages: a script in
+  it could call the dashboard's API with your session. Such images are now served as what their
+  bytes are (PNG, JPEG, WebP or GIF), never as their request declared them, under a policy that lets
+  nothing in them run, as an image waiting in the Live Reviewer already was; anything else is
+  offered as a file to save.
+- **A dashboard request Latet cannot read is refused, never read as empty.** A request whose body
+  was not a JSON object, was cut short or was larger than 8 MB was read as an empty one: approving
+  all the texts waiting in one project, with a body cut short, approved every text waiting in the
+  Live Reviewer, of every project, as an empty request does on purpose. Such a request is now
+  refused, and nothing changes.
+- **A value Latet finds is never written in a log line or a traceback.** A log line, an error's
+  message or a traceback that named one of the values Latet had found or masked could show the value
+  itself. It now shows the value's type and its fake, never the value.
+- **A request larger than Latet reads is refused for its size, also when masking makes it larger.**
+  Over a WebSocket, which Codex signed in with ChatGPT uses, a turn larger than Latet reads (32 MiB
+  by default, a server's `max_request_mb`) was refused as a text frame that is not JSON, and one
+  that its fakes made larger closed the connection. Over HTTP and over a WebSocket alike, a request
+  that the local reviewer's masks or yours in the Live Reviewer made larger ended in a server error,
+  or closed the WebSocket. Each is now refused with the size it may not pass, nothing sent, as a
+  request that came too large over HTTP already was.
+- **A double click on Company approvals no longer decides the next item unread, with Latet
+  Enterprise.** When a change of settings or a text of the Live Reviewer left the list once decided,
+  the next one moved up under the pointer, and the second click of a double click approved it
+  unread; so did a change leaving the list above an opened text, which moved that text's *Approve*
+  under the pointer. A decision on **Company approvals**, on a change, a text or a card of *New in
+  requests*, now counts only once the whole list, and the text opened, have shown as they are for
+  400 ms, as on **Approvals** already.
+- **Latet's settings and your agents' settings are written whole or not at all.** A power loss or a
+  blue screen right after Latet wrote `config.yaml` or `config.reviewed.json` could leave the file
+  empty or filled with zeros: each is now on disk before it takes its name. Codex's `config.toml`,
+  OpenCode's `opencode.json` and Claude Code's `settings.json` were written in place when Latet was
+  applied, undone or disconnected (`latet disconnect`), and a full disk or a crash could leave one
+  cut in half, which neither the agent nor the next undo could read. They are now written whole too,
+  each with its permissions, and a link to one, as dotfiles managers make, stays a link. The root
+  key in `root.key`, the local reviewer's key and the Claude Code plugin's bridge token are now
+  written whole too, and readable by you alone before the key is in them: a crash between creating
+  the file and writing it left an empty bridge token, which turned the plugin's bridge off for good,
+  and the key sat in a file with the permissions any new file gets until Latet made it private a
+  moment later, or for good where the file system refuses that. An empty bridge token is now made
+  anew.
+- **Latets that start for the first time at the same moment use the same keys.** The daemon at
+  login, an agent's wrapper and a plugin can start together, and each made a bridge token and a root
+  key of its own (in `root.key` or in the system's keyring). The daemon could then refuse
+  `latet stop` and the Claude Code plugin until you restarted it, or seal the vault with a key that
+  its next start did not find. Now they all use those of the first, on a network disk that takes no
+  locks too. `latet server init` does the same with the master key's file.
+- **An apply cut short can be undone.** `latet agents apply` recorded how to undo a file only after
+  writing it: stopped by a file it could not write or by a full disk, it left no record, and Latet's
+  address could stay in an agent's settings (Codex's `config.toml`, say) for good, read by the next
+  apply as your own. The undo of each file is now recorded before the file is written, and Claude
+  Code's before its plugin is installed; `latet agents apply` then names the file it could not
+  write, in a sentence rather than a traceback, and says that `latet agents revert` undoes what it
+  changed.
+- **Undoing an agent says what it could not undo, and goes on with the rest.** `latet agents revert`
+  and `latet global-uninstall` stopped at the first settings file they could not read, and said `not
+  applied` of an agent whose settings still led to Latet with no record of it. They now undo every
+  other agent, name the file, say how to finish and exit with 1, and `latet disconnect` gives the
+  reason too. And an agent that an upgrade cannot apply again goes on through Latet: some were left
+  going straight to their provider.
+- **`latet upgrade` waits for the daemon to end before it installs.** It went on as soon as the
+  daemon's port closed, while the daemon was still closing its vault and history: on Windows,
+  replacing the files of a Latet still running could leave the install half gone. It now waits for
+  the daemon's process to end, as `latet restore` already did, and only then copies your vault,
+  history and settings; when it does not end, it copies nothing, installs nothing and says to try
+  again. An upgrade that stops once it has stopped the daemon, interrupted with Ctrl+C or by an
+  error while it copies, starts the daemon again, and says so when it does not come back: the daemon
+  could stay stopped with nothing said, and the agents' requests failed until `latet start`.
+- **A busy Latet is no longer taken for another program, or for one that is not running.** When Latet
+  did not answer for a few seconds, `latet global-install` moved your agents to a second port, where
+  a second Latet started on the same data, and `latet upgrade` and `latet restore` replaced files it
+  had open. Now each says what stands in the way and changes nothing; and two Latets started at once
+  no longer lose track of the one that runs.
+- **Latet no longer makes a new root key over a vault it cannot open.** When the system's keyring
+  did not answer at start (a locked keychain, or a session without one), or had lost the key (it was
+  reset, say), Latet made a new root key over the existing vault, which left the vault and the
+  history split across two keys; and a root key kept damaged (in `LATET_ROOT_KEY`, the file
+  `LATET_ROOT_KEY_FILE` names, the keyring or `root.key`) was used as it was, or stopped the start
+  without saying where it was kept, an empty `root.key` giving an empty key. The daemon now does not
+  start, and says where the key is kept and that it is not 32 bytes in base64, or that the keyring
+  did not answer or shows no key, and what to do then.
+- **What `latet restore` restores with `LATET_KEYRING=off` opens once the keyring is on again.** It is
+  what the command says to set where it cannot reach the system's keyring (over SSH, say). With an
+  older root key still in the keyring, the next Latet that reached it read that one, and the
+  restored values did not open. The key restored in `root.key` is now the one read.
+- **A data folder has one root key, however Latet is started.** Where one start reached the system's
+  keyring and another did not (your desktop and an SSH session, `LATET_KEYRING=off` in one shell, or
+  a keyring that keeps nothing set for another program in `PYTHON_KEYRING_BACKEND`), each could make
+  a root key of its own, and what was sealed with one did not open with the other. The first start
+  now notes in the data folder where the key is kept, in `root.key.first`. A Latet that cannot read
+  it there no longer makes another: it does not start, and says what to do. `latet backup --vault`
+  then saves nothing, where it saved the vault with a key that did not open it.
+- **`latet restore --abort` puts this machine's files back as they were.** On a machine with no
+  `config.yaml`, as after a fresh install, the backup's settings stayed in force after the undo, and
+  nothing said so: with the profile `secrets` in them, personal data reached the provider. And where
+  a restore was cut off while it moved this machine's vault aside, or its undo was, undoing it could
+  delete `latet.db-wal`, the file where SQLite keeps what it has just written, and with it the last
+  values found. The settings, the vault, the history and `root.key` now come back as they were.
+- **A value you forget no longer comes back from an upgrade copy in use.** When *Forget* met a copy
+  `latet upgrade` had taken that another program held, and could not note beside the copies what to
+  do to it later (a full disk, say), the copy kept the value, and putting it back with
+  `latet upgrade --to` brought the value back; the log could even say it would be done the next
+  time. Such a copy is now deleted, or set aside and never offered back where it cannot be deleted,
+  and the log says why ([Security](../security/#how-latet-protects-itself)).
+- **An unexpected error of the local reviewer counts as a server that does not answer.** An error no
+  review expects (a server whose list of models is not a JSON object, or a fault in Latet) ended the
+  request with a server error; in the background (`background`), it left the text unanswered and the
+  reviewer stopped until the next text came, and a local server whose number of slots is not a
+  number stopped the background reviewer at its first text, every later one left unreviewed. Such a
+  review now fails as one whose server does not answer: the request follows `on_failure`, the
+  background reviewer goes on with the next text, and a number of slots it cannot read counts as
+  one.
+- **`latet stop` never ends a program other than Latet's daemon.** When what answered on Latet's
+  port refused this data folder's token (another folder's Latet, or another program) while
+  `daemon.pid` still held an old process number, `latet stop` ended whatever program had that number
+  now, by force; and a stop that failed deleted `daemon.pid`, which the next one needed. It now ends
+  the daemon's process only once that daemon has agreed to stop and has not exited in time, keeps
+  `daemon.pid` while something answers on the port, and, like `latet connect`, says that what
+  answers there refused this folder's token and nothing was stopped, instead of saying Latet is
+  still running and offering `latet stop`. Another program on Latet's port is no longer taken for
+  Latet.
+- **Another account's Latet is no longer taken for yours.** On a computer with more than one account,
+  `latet start` and `latet status` called Latet running when the Latet on the port was another
+  person's, and `latet reload`, `latet stop` and other commands gave it your token. They now say that
+  the port is `in use by another account's Latet` and give your token to no other account's program,
+  `latet global-install` moves yours to a free port, and `latet stop` says `Latet stopped.` only when
+  a Latet stopped ([Troubleshooting](../troubleshooting/#port-5283-is-already-in-use)).
+- **With the local reviewer on, a *Forget* no longer holds up the answers of every agent.** The
+  local reviewer read and wrote the answers it remembers, kept in the vault, in the daemon's main
+  loop: while a *Forget* held the vault, for seconds at times, every answer the daemon was streaming
+  waited. It now does so in a worker thread; on a server, its writes to PostgreSQL no longer hold up
+  the requests of everyone on the instance.
+- **An agent whose settings file has a mistake is shown as such.** When Claude Code's or OpenCode's
+  settings file held a mistake (a trailing comma, or an `env` or a provider that is not an object),
+  `latet agents status` stopped with a traceback, **Protected agents** could not show the agents,
+  and `latet doctor` failed every agent. Such an agent is now *Settings unreadable* in the
+  dashboard, which tells you to correct the file and no longer offers `latet agents apply`, which
+  could not read it either; `latet agents status` shows it as unreadable, and `latet doctor` says to
+  correct its settings file.
+- **A mistake in a settings file is said in one sentence, without quoting the file.** When
+  `config.yaml`, a rules file or a value given to `latet config set`, `latet config add` or `latet
+  server config` was not valid YAML, some commands ended in a traceback, in the bare name of an error
+  or in the YAML reader's own words, which quote the line and may show a secret in it. Every command
+  now says what is wrong and on which line, and nothing of what is written there.
+- **A WebSocket that fails before its provider answers is in the daemon's log.** It was closed as if
+  the provider could not be reached, with no line saying why, so a fault in Latet read as the
+  provider being down. The log now names the error by its type, as it does for an HTTP request.
+- **On a server, one person can no longer take every launch entry.** Each agent a person started
+  through Latet (`latet claude`, say) kept its entry after it ended when its exit was not confirmed,
+  and one person could fill the server's 4,096 entries: everyone else's launches were then refused.
+  Each person now keeps 256 at most.
+- **On a server, an open dashboard no longer holds up everyone's requests.** The number of
+  dashboards open, which the Live Reviewer reads, and the changes to settings waiting were read from
+  Valkey or PostgreSQL in the loop that serves every person's requests, which waited for each round
+  trip; they are now read in a worker thread.
+- **A server's log says when its database or Valkey fails a launch.** An error of the database or of
+  Valkey in a launch's work, or with what a request keeps in Valkey, that Latet did not expect was
+  taken as unavailable or absent, with nothing in the log for an operator to follow. The log now
+  names each by the error's type, at most once a minute for each. A line about the writes of the
+  model's texts that Valkey did not take in time now counts each of the writes dropped together,
+  where it counted them as one and told the rest a minute later or never.
+- **A server's log says what followed when a step of its work did not finish.** When PostgreSQL or
+  Valkey did not answer, the line always ended with "the request was refused", also where no request
+  was: a computer that gave its token back was answered, for example, and the end of its person's
+  sessions was tried again, at once and then every ten seconds. The line now says that a request was
+  refused only where one was.
+- **A fake drawn again when Latet starts follows the rules of a new one.** For a value kept as it is
+  written in escapes (`Mario%20Rossi`, `Niccol&#242;`) whose fake held it, the fake drawn in its
+  place came from the escapes as they are written, not from what they stand for: it was not written
+  in the value's escapes, it could still hold the value as it reads, and an address's domain could
+  get a fake other than the one it has elsewhere. It is now drawn and checked as a new value's fake
+  is.
+- **A request no longer undoes a *Forget* made meanwhile, nor the other way round.** When a *Forget*
+  and a request of the same conversation changed at once the values Latet remembers you typed in
+  clear there, which it leaves in clear from then on, on a computer or on a server, one change could
+  wipe out the other: a forgotten value could stay on that list, or the values the request added
+  could be lost. Both changes now hold.
+- **Start at login works from a folder whose path holds a space, `&`, `<`, `%` or `$`.** On macOS
+  and Linux, a Latet installed under such a path (a home folder with a space in its name, say) got a
+  login entry the system could not read, or one that ran a broken path, while
+  `latet service install` said it was installed: the daemon did not start at login. Run
+  `latet service install` again.
+- **On macOS, `latet service install` says when launchd did not load Latet's login entry.**
+  `latet service install` and `latet global-install` handed the entry to launchd, which starts
+  programs at login on macOS, and ignored its answer: `latet service install` said it was installed
+  even when launchd had refused it. Both now ask launchd whether it holds the entry. When it does
+  not and a desktop session of yours is open, `latet service install` exits with 1 and launchd's
+  reason, and `latet global-install` gives the reason and goes on with the rest. With no desktop
+  session of yours open, as over SSH, both say that Latet starts at your next login. As root (with
+  `sudo`), both refuse before they write anything, as the next change says.
+- **Latet's commands no longer run with `sudo` in your home folder.** On macOS, and on Linux with
+  `sudo -E`, `sudo` keeps your home folder: what `latet config set`, `latet service install` or
+  another command wrote there belonged to root, and your own Latet could no longer change it, or did
+  not start at all. Each command now stops before it does anything, exits with 2 and asks you to run
+  it as yourself, without `sudo`; `latet claude` and the other wrappers start no agent. Only
+  `latet server`, `latet stop`, `latet env`, `latet version` and, for a Latet that root installed
+  for the whole computer, `latet upgrade` still run. `latet server` asks for `sudo -H` where it
+  would need the connection or a certificate kept in your home folder, and `latet upgrade` says
+  first that it takes no copy of your vault, and stops your daemon. Where an earlier `sudo` left a
+  file or a folder of root's, the command without `sudo` that meets it names it, with the
+  `sudo chown` command that gives it back to you.
+- **A daemon that an earlier `sudo` started gives way to your own.** Once its folder is yours again,
+  `latet start`, `latet claude` and the other wrappers, and `latet dashboard` stop root's daemon,
+  start yours in its place and say so. In between, your agents' requests fail at Latet's address and
+  go nowhere else. Where your own could not start, root's goes on protecting your agents, and the
+  command says what to do. Where root's still runs beside yours, as when you changed the port in
+  between, or holds the port and does not answer, the command gives the `sudo kill` that ends it;
+  where Latet cannot tell whether what holds the port is root's, it gives the command that shows
+  you. `latet status` says when the daemon is root's.
+- **A `latet env` that fails no longer leaves a shell's agents without Latet.** When it could not
+  read `config.yaml`, or this computer's connection to a server, it printed no variable, and the
+  agents started from a shell whose profile runs it went straight to their provider. It still fails
+  and says why, and now prints this computer's own addresses, so those agents reach Latet or
+  nothing.
+- **`latet global-uninstall` names an agent that still goes through Latet.** When Latet had no
+  record of changing an agent's settings, because you merged them by hand or they were written with
+  another data folder, it said "not applied" and ended as if all was done. It now names the file
+  that still leads to Latet, leaves it as it is and exits with 1.
+- **A history record the disk has no room for says that the disk is full.** With the disk full,
+  writing an exchange to the history failed with the error "no transaction is active", which hid the
+  cause.
+- **A request is in the history even when Latet cannot get ready to read its answer.** When an
+  unexpected error stopped Latet as it got ready to read an answer (to put your values back in place
+  of their fakes, say), the request had reached the provider but was missing from the history, and
+  the provider's answer stayed open until Latet next freed its memory. The answer is now closed at
+  once, and the request shows in the history with the provider's status, the flag *Error* and no
+  answer, since none reached your agent.
+- **`NaN`, `Infinity` and `-Infinity` in a request to Latet's own API are refused.** They are not
+  JSON, but the dashboard's API, the calls of the agents' plugins, the applications API, the
+  tutorial and a server's administration read them as numbers, and a limit compared with one of them
+  limits nothing. Each of these calls now answers 400, and so does a number too large to hold, such
+  as `1e999`, as Latet Enterprise's calls already did. What an agent sends to its model is read as
+  before.
+- **A notice about a term that cannot be masked never repeats the term.** When a project's
+  `latet.yaml` or its settings held a term without a letter or a digit, the notice on the project's
+  page quoted it, and a term is a value of yours. It now says which entry it is ("entry 2 left
+  out"), as the notices about terms that are too long and about patterns already did. An import says
+  it in the same words. A mistake in the YAML of a `latet.yaml` or of an imported file is now said
+  by its line and column, never by its text: a term written without quotes that starts with `!` was
+  quoted whole.
+- **When an internal error keeps a launch key from being opened, the terminal says so.** The agent
+  started without the key, and the terminal said that Latet had not answered in time, which was not
+  the cause. A line now names the type of the error, never its words, which could hold a folder or a
+  token, and the sentence after it no longer gives a cause it does not know. A step of the tutorial
+  that could not run now shows the type of the error too, in place of its words.
+- **What you search in the Vault stays out of the page's address.** The dashboard wrote the search,
+  often a real value, in the address, and the browser kept it in its history. The address now holds
+  only the type, the class and the page. A link saved earlier that holds a search opens the Vault
+  without it and drops it from the address, but opening it records it once more in your browser's
+  history; the entries already there stay until you delete them. Reloading the page, or opening it
+  in a new tab, starts without the search.
+- **What you search in the Vault is in no address the dashboard asks for either.** The page sent the
+  search to Latet in the address of its request. The address of a request is what a proxy writes in
+  its access log, so a company's proxy in front of a Latet server could keep the real values people
+  searched for. The dashboard now sends the search in the body of the request. The entries already
+  in such a log stay until you delete them; reload a dashboard left open during the upgrade.
+- **On a server, a launch left halfway gives its place back.** When Valkey's reply was lost while
+  Latet opened or renewed an agent's launch, or the instance stopped midway, the launch kept its
+  place for good: one of the person's 64 and one of the server's 1,024. Only the instance that had
+  started the step could free it, and one that had stopped never did. Now any instance ends such a
+  launch about six minutes later and frees its place. A reply that arrives after that changes
+  nothing: a launch that has ended never comes back.
+- **On a server, an ended launch is forgotten after a day, as on a computer.** When an agent's exit
+  was never confirmed (its terminal was closed, for example), its launch left an entry on the server
+  for good, one of the 4,096 it can hold (256 for each person, from this version). Any instance now
+  removes the entry a day after the launch ended, or as soon as the exit is confirmed. The next start
+  of the agent opens a launch of its own, with a new key ([launch
+  keys](../concepts/projects/#launch-keys)).
+- **On a server, an agent that ends by itself leaves no entry behind.** The command that started the
+  agent says that it ended while the server is still closing its launch, and the server refused to
+  take it, so each ordinary end left an entry there for good. The server now waits two seconds at
+  most for the launch to close, then removes its entry.
+- **On a server, a launch key Latet does not know is refused.** A request with a launch key the
+  server did not know (of another server, or of a launch it had forgotten) was decided as claimed:
+  when it named no folder, it left without its project's own terms, even from a project where Latet
+  is off. A server keeps its open launches in its database, so a key it does not know is the key of
+  none of them. The request is now refused, as it is when the launch has just ended, and the agent
+  is told to close and to be started again from a new terminal. A request without a launch key, and
+  a computer's own Latet, work as before ([launch keys](../concepts/projects/#launch-keys)).
+- **One agent that cannot be set up no longer stops `latet global-install`.** The command ended with
+  a traceback, its settings already saved, the other agents not set up and the daemon not started.
+  Now it goes on, finishes its other steps, lists at the end each agent that failed with the reason
+  and the command that tries again, and ends with exit code 1. It also says that, until it is
+  applied, such an agent may go to its provider without Latet. A `settings.json` of Claude Code that
+  is not valid JSON is named, and nothing is changed for it. `latet agents apply` goes on in the
+  same way.
+- **`latet global-install` no longer moves the port because of a daemon of root's.** When a Latet
+  started by an earlier `sudo` held the port and did not answer for a moment, it was taken for
+  another program, and your agents were moved to another port. The command now stops with nothing
+  changed, and names the command that ends that daemon.
+- **What answers on Latet's port in its place no longer breaks a command.** When another program
+  listened there and sent something Latet does not send, a few commands ended with a traceback, or
+  read its answer for as long as it went on. Every answer is now read up to a limit, and one that is
+  not Latet's counts as no answer.
+- **When Latet refuses to start, it says why.** `latet start`, `latet claude` and the other commands
+  that start it said only that it stopped while starting, and `latet doctor` said to run `latet
+  start`. They now give the reason Latet itself gave, such as a root key that cannot be read, with
+  what to do about it, and `latet doctor` says when that was.
+- **`latet doctor` describes what Latet does now.** What it listed under "Stops in 0.11" has titles
+  of its own: projects with Latet off, calls Latet does not support, agents that carry no launch
+  key. It now counts, by destination, the requests in your history that were refused for a call Latet
+  does not support: it looked for paths that the history does not keep, and so found none. An image
+  no one reads is reported once, under *Text in images*. The daemon no longer looks for these at its
+  first start.
+- **A service that still runs `latet serve --passthrough` starts again.** Since 0.11 it ended at
+  once with a message. It now starts as without the option, with every request masked, and says that
+  the option does nothing: take it out.
+- **On macOS, the folder of a server's administration token, and of a key written with `--out`, is
+  checked like every other private folder.** One of yours must be closed to other users (`chmod
+  700`), and no entry of its access list may let another account in. A folder of root's that only
+  root can write is still accepted.
+- **A *Forget* wins over what the local reviewer is reading.** Latet keeps what the local reviewer
+  answered, so as not to read the same text twice, and learns what it finds in the background. An
+  answer that came just as you forgot a value it held could bring the value back into the vault. The
+  value is now left out. On a server, such an answer can still be kept if its text is being read
+  elsewhere at that moment, and the encrypted answers already kept for a person are not searched:
+  each goes once its text has not been sent for 90 days. The time an answer was last used is written
+  once a day at most, no longer at each reading.
+- **Every request Latet refuses once it has read it is in the history**, over HTTP and over a
+  WebSocket. Some refusals left no trace there: a request to an address Latet does not send to, one
+  that arrived while the settings could not be read, one of a conversation that could not be read,
+  and several refusals over a WebSocket. Each now has its row, which says why it was refused and
+  holds nothing of its text. The address a request was refused for is never in it. A request over
+  HTTP whose conversation cannot be read is now refused with Latet's reason and error 503, no longer
+  with a bare error 500.
+- **A *Forget* says when a copy of the vault may still hold the value.** `latet upgrade` keeps copies
+  of the vault, and a *Forget* cleans them too. When a copy was in use, or could be neither cleaned
+  nor deleted, only the log said so. The Vault page now shows a notice, and the
+  [security page](../security/#how-latet-protects-itself) says what you can do.
+- **Approve all waiting approves only the requests its question counted.** In the Live Reviewer, a
+  request that arrived before you confirmed was approved with the others, even with the question
+  already open. The requests approved are now those waiting when you press the button, as many as
+  the question says. One that arrives later stays waiting for you. A program that calls the
+  dashboard's API without naming the requests approves every one waiting, as before.
+
 ## 0.19.7 (2026-12-29)
 
 Latet 0.19.7 fixes a re-apply that undid Claude Code for an address Latet refuses, a change applied

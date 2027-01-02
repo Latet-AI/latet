@@ -102,9 +102,12 @@ carpeta que no es uno de tus proyectos no necesita clave.
   conversación nueva.
 - **Basta con tenerla: no está ligada a un proceso.** Cualquier programa que tenga la clave cuenta como ese
   lanzamiento. Ese programa se ejecuta con el mismo usuario, y Latet no pretende distinguir entre programas.
-- **Desconocida, terminada o de otro.** Una petición con una clave que Latet no conoce (su daemon se
-  reinició, por ejemplo) se decide como declarada, nunca se rechaza por eso. Una clave cuyo lanzamiento
-  terminó, o enviada para otro proyecto o por otra persona, se rechaza.
+- **Desconocida, terminada o de otro.** Una clave enviada para otro proyecto o por otra persona se
+  rechaza, igual que una cuyo lanzamiento terminó. En un equipo, Latet olvida un lanzamiento terminado
+  al cabo de un día como máximo, y todos los lanzamientos cuando su daemon se reinicia: una petición
+  con una clave que no conoce se decide como declarada, nunca se rechaza por eso. Un servidor de Latet
+  guarda sus lanzamientos en la base de datos y rechaza también una clave que no conoce: le dice al
+  agente que hay que cerrarlo y volver a iniciarlo desde una terminal nueva.
 - **En la dirección.** En un equipo, Latet también acepta la clave al principio de la ruta de la
   dirección, una forma que ningún comando de lanzamiento usa; un servidor de Latet la rechaza.
 

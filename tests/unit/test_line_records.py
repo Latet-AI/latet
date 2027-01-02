@@ -18,12 +18,14 @@ from hypothesis import strategies as st
 
 from latet.config import Config, IdentityConfig, Profile
 from latet.engine import pipeline
+from latet.engine.last_step import KNOWN_LINE_CHARS, long_lines
 from latet.engine.masker import MaskReport
-from latet.engine.pipeline import KNOWN_LINE_CHARS, LINES_OF_A_TEXT, Engine, _placed, long_lines, placed_once
+from latet.engine.pipeline import LINES_OF_A_TEXT, Engine, _placed, placed_once
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity
 from latet.gateway.approvals import Decision
-from latet.gateway.mediate import LiveItem, Mediator, Prepared
+from latet.gateway.mediate import LiveItem, Mediator
+from latet.gateway.prepared import Prepared
 
 from ..conftest import ROOT_KEY
 from .test_conversation_loose import PROTOCOLS, _streamed_answer, _whole_answer
@@ -569,7 +571,7 @@ def test_no_line_is_asked_where_the_gate_is_shut():
     engine._key = lambda tag, text: keyed.append(tag) or key(tag, text)  # type: ignore[method-assign]
     turns: list[Turn] = [("user", f"{LINE}\nline {n} of the request, long enough") for n in range(5)]
     shut = _prepare(mediator, "chat", [*turns, ("said", f"{LINE}\nAnything else?")], system=f"Context:\n{LINE}")
-    assert shut.session is not None and not engine.step_open(shut.session)
+    assert shut.session is not None and not engine.last_step.step_open(shut.session)
     assert asked == [] and "L" not in keyed
 
 

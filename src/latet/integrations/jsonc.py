@@ -127,7 +127,10 @@ class _Parser:
 
 def parse(text: str) -> Node:
     p = _Parser(text)
-    root = p.value()
+    try:
+        root = p.value()
+    except IndexError:  # an object or a list left open
+        raise JSONCError("unexpected end") from None
     if root.kind != "object":
         raise JSONCError("the top level is not an object")
     return root
@@ -151,13 +154,16 @@ def loads(text: str) -> Any:
             j = text.find("*/", i + 2)
             i = n if j == -1 else j + 2
         else:
+            if c in "}]":
+                # A string is kept as one piece, so a lone "," here is a trailing comma outside strings.
+                k = len(out) - 1
+                while k >= 0 and out[k].isspace():
+                    k -= 1
+                if k >= 0 and out[k] == ",":
+                    del out[k]
             out.append(c)
             i += 1
-    cleaned = "".join(out)
-    import re
-
-    cleaned = re.sub(r",(\s*[}\]])", r"\1", cleaned)
-    return json.loads(cleaned or "{}")
+    return json.loads("".join(out) or "{}")
 
 
 def _indent_of(text: str, pos: int) -> str:

@@ -1,7 +1,7 @@
 """What a log line may hold, in every part of Latet: a path or a line without its secrets (``redacted``), an error
-by its type (``described``), what anyone can make happen at will once a minute (``Paced``). A module of its own,
-importing nothing of Latet, so that the engine, the settings, vision, storage, the gateway and the server all read it
-and none of them imports another part for it."""
+by its type (``described``) or by where it failed (``fault``), what anyone can make happen at will once a minute
+(``Paced``, ``PacedBy``, ``since``). A module of its own, importing nothing of Latet, so that the engine, the
+settings, vision, storage, the gateway and the server all read it and none of them imports another part for it."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 
 # Where a signing route carries its key, or a session's id (Bedrock's route, and the bridge's own, which holds
 # the session): never in a log line.
@@ -57,6 +57,8 @@ _JSON_CREDENTIAL = re.compile(
 )
 _CONNINFO = re.compile(r"(?i)(\b(?:ssl)?password[ \t]{0,8}=[ \t]{0,8})(?:'(?:[^'\\\r\n]|\\.){0,4096}'?|[^\s'\"&]+)")
 _PASSWORD = re.compile(r"(://[^\s:/@]*:)[^\s/]*@")
+# The databases' drivers, by their package: a server's alone are not imported to know their errors.
+_STORES = frozenset({"sqlite3", "psycopg", "psycopg_pool", "redis"})
 SAY_EVERY = 60.0  # seconds between two lines about what anyone can make happen at will
 
 
@@ -92,6 +94,18 @@ def described(error: BaseException) -> str:
     return f"{name} ({os.strerror(number)})"
 
 
+def fault(error: BaseException) -> BaseException | None:
+    """``error`` for a line's ``exc_info``, so that the log says where it failed (its frames, never its words:
+    ``latet.server.logs``); None for a store that did not answer (the operating system's errors, the databases'
+    drivers', and one of Latet's own raised from either, as a vault's on its store is), which its type says whole and
+    which comes again at each request while the store is down."""
+    for each in (error, error.__cause__):
+        kinds = type(each).__mro__
+        if isinstance(each, OSError) or any(kind.__module__.partition(".")[0] in _STORES for kind in kinds):
+            return None
+    return error
+
+
 class Paced:
     """Something anyone can make happen at will, as a log says it: the first time at once, then at most once every
     ``every`` seconds, with how many times it happened since the line before; and, when asked (``flush``), how many
@@ -103,12 +117,12 @@ class Paced:
         self._said: float | None = None
         self._unsaid = 0
 
-    def due(self) -> int:
-        """It happened once more: how many times to say now (this one and those since the line before), or 0 while the
-        line before was said less than ``every`` seconds ago."""
+    def due(self, times: int = 1) -> int:
+        """It happened ``times`` more (once, unless several went together): how many times to say now (these and those
+        since the line before), or 0 while the line before was said less than ``every`` seconds ago."""
         now = self._clock()
         with self._lock:
-            self._unsaid += 1
+            self._unsaid += times
             if self._said is not None and now - self._said < self._every:
                 return 0
             self._said, count, self._unsaid = now, self._unsaid, 0
@@ -123,6 +137,30 @@ class Paced:
             if count:
                 self._said = now
         return count
+
+
+class PacedBy:
+    """A ``Paced`` for each key (a fixed phrase, a kind, a name), made at its first time: each key said as ``Paced``
+    says one, apart from the others. Safe across threads."""
+
+    def __init__(self, every: float = SAY_EVERY, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._every, self._clock = every, clock
+        self._paced: dict[Hashable, Paced] = {}
+
+    def due(self, key: Hashable) -> int:
+        """``key`` happened once more: how many times to say now, or 0 (``Paced.due``)."""
+        paced = self._paced.get(key) or self._paced.setdefault(key, Paced(self._every, clock=self._clock))
+        return paced.due()
+
+
+def since(count: int, *, times: bool = True, semicolon: bool = False) -> str:
+    """What a paced line adds when ``count`` (what ``Paced.due`` gave) is more than one, in the words the paced lines
+    use: `` (3 times since the line before)``, without ``times`` `` (3 since the line before)``, and with
+    ``semicolon`` the same words after a semicolon rather than in brackets. Nothing for once."""
+    if count <= 1:
+        return ""
+    said = f"{count} times since the line before" if times else f"{count} since the line before"
+    return f"; {said}" if semicolon else f" ({said})"
 
 
 # Fixed reporting categories, never routing or provider authority.

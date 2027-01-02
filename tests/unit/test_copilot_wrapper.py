@@ -9,8 +9,6 @@ from latet import wrappers
 from latet.cli.main import app
 from latet.state.local import UNRECORDED_SETTINGS
 
-from .test_wrapper_routes import launched  # noqa: F401 - the fixture
-
 COPILOT_VARS = (
     "COPILOT_PROVIDER_TYPE",
     "COPILOT_PROVIDER_BASE_URL",
@@ -21,7 +19,7 @@ COPILOT_VARS = (
 
 
 @pytest.fixture
-def copilot(launched, monkeypatch):  # noqa: F811
+def copilot(launched, monkeypatch):
     """The launched agent, with none of this shell's Copilot variables."""
     for name in COPILOT_VARS:
         monkeypatch.delenv(name, raising=False)

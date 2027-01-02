@@ -45,15 +45,7 @@ from latet.gateway.coverage import (
 from latet.gateway.headers import RESPONSE_DROP, forwardable, unread_redacted
 from latet.gateway.launch_authority import ABSENT, REQUEST_LAUNCH, RequestLaunch
 from latet.gateway.lease import ExchangeLease
-from latet.gateway.mediate import (
-    REWRITE,
-    STOPPED_ANSWER,
-    VERIFY,
-    Mediator,
-    Prepared,
-    ResponseTransform,
-    protocol_for,
-)
+from latet.gateway.mediate import REWRITE, VERIFY, Mediator, protocol_for
 from latet.gateway.new_parts import NewPart, waiting
 from latet.gateway.outcome import (
     PARTS_WAITING,
@@ -71,6 +63,7 @@ from latet.gateway.outcome import (
     response_plan,
 )
 from latet.gateway.parts_service import PARTS_MOST, NewParts
+from latet.gateway.prepared import Prepared
 from latet.gateway.profile_ids import YOUR_AGENT, agent_label
 from latet.gateway.recorder import Outcome, Recorder, ResponseCapture, agent_of
 from latet.gateway.request_audit import (
@@ -81,11 +74,15 @@ from latet.gateway.request_audit import (
     reason_code,
     route_code,
 )
+from latet.gateway.request_policy import LocalAuthority
 from latet.gateway.request_transport import SendRefusal
 from latet.gateway.response_finalizer import ResponseFinalizer, close_response
-from latet.gateway.routes import RouteTable, Upstream, readable_path, wire_path
+from latet.gateway.response_transforms import STOPPED_ANSWER, ResponseTransform
+from latet.gateway.routes import Resolved, RouteTable, Upstream, readable_path, wire_path
 from latet.gateway.sigv4 import AwsCredentials
-from latet.protocols.codec import DecodedTooLarge
+from latet.gateway.written import Written
+from latet.logline import fault
+from latet.protocols.codec import DecodedTooLarge, too_large_words
 from latet.protocols.rewrite import LeftoverHeld
 from latet.protocols.sse import ResponseError
 from latet.server.egress import EgressRefused
@@ -136,6 +133,31 @@ def history_coverage(decision: SendDecision) -> int:
     return 28 if type(decision) is Block else 0
 
 
+def record_refusal(
+    recorder: Recorder | None,
+    upstream: Upstream,
+    template: str,
+    block: Block,
+    size: int,
+    *,
+    status: int | None = None,
+    protocol: str | None = None,
+) -> None:
+    """A request (or a WebSocket's handshake or frame) that Latet read and then refused (``block``), in the history:
+    its refusal's code and words, its route's ``template`` and its ``size``. Nothing of it was sent, and nothing it
+    carried is kept: no header, and no text of it, masked or not. ``status``: what it is shown as, where the refusal's
+    own is a WebSocket's close code."""
+    if recorder is None:
+        return
+    transport = "http" if block.transport == "http" else "ws"
+    outcome = Outcome({}, upstream.name, template, transport, time.time(), status=status or block.status)
+    outcome.prepared = Prepared(VERIFY, protocol, b"", block_reason=block.reason)
+    outcome.body_bytes = size
+    outcome.history_code = history_coverage(block)
+    outcome.block_code = block.code
+    recorder.finish(outcome)
+
+
 def decision_passes(decision: SendDecision) -> tuple[str, ...]:
     """What a decision rests on besides a complete proof, by fixed categories (``request_policy.PASSES``): each built-in
     rule a ``Pass`` names, ``exception`` when its evidence names a request exception (an envelope's or a body's: a
@@ -170,8 +192,15 @@ class _Whole:
 _MAY_BE_EXCEPTED = frozenset({"envelope-header-unknown", "envelope-query-unknown"})
 
 
-async def _local_fresh() -> tuple[datetime, bool]:
+async def local_fresh() -> tuple[datetime, bool]:
+    """A decision's clock on a computer: its own, the settings in force never read again for it."""
     return datetime.now(UTC), False
+
+
+def count_removed(mediator: Any, removed: int) -> None:
+    """The payload-free saturating count of declared removable headers, a request's over HTTP or a handshake's."""
+    if removed:
+        mediator.envelope_removed_headers = min((1 << 63) - 1, mediator.envelope_removed_headers + removed)
 
 
 def _used(admission: Any, prepared: Prepared, upstream: Upstream) -> tuple[tuple[tuple[Any, ...], Any], ...]:
@@ -186,12 +215,19 @@ def _used(admission: Any, prepared: Prepared, upstream: Upstream) -> tuple[tuple
 
 
 def _newly_open(admission: Any, prepared: Prepared) -> EnvelopeRefused | None:
-    """D4 (b): a header the open list lets through at a later reading of the request's envelope (``_judged``) that it
-    was not prepared with: one an exception let through at its admission, the exception revoked meanwhile. Its value
-    was not read as the open list reads it (a destination credential's never is), so it is refused as it was refused
-    before the exception, by that refusal. None: each was there at its preparation, which let it through."""
+    """A header the open list lets through at a later reading of the request's envelope (``_judged``) that it was not
+    prepared with: one an exception let through at its admission, the exception revoked meanwhile. Its value was not
+    read as the open list reads it (a destination credential's never is), so it is refused as it was refused before the
+    exception, by that refusal. None: each was there at its preparation, which let it through."""
     kept = set(prepared.envelope_open)
     return next((error for name, error in admission.open if name not in kept), None)
+
+
+def own_destination(upstream: Upstream, personal: Callable[[], set[str]] | None) -> bool:
+    """Whether ``upstream`` is, on a Latet server, a destination of the identity's own: its route says so
+    (``Upstream.own``), or its name is among the names of those destinations (``personal``, read only where its route
+    does not say so; none on a computer)."""
+    return upstream.own or upstream.name in (personal() if personal is not None else ())
 
 
 @dataclass(slots=True)
@@ -203,7 +239,7 @@ class RequestParts:
     company approval applies there).
     ``reviewed``: the parts approved before its reviewers were asked (None until then), the only ones that may leave
     admitted, so that what a reviewer was not shown never leaves (their keys hold what the client sent: never in its
-    repr, R-79); ``admission``: what its decision was made with; ``now``: the time it was last judged by, which its
+    repr); ``admission``: what its decision was made with; ``now``: the time it was last judged by, which its
     send guard vets by (``current``); ``narrowed``: the content epoch moved as its approvals were first read for it
     (on a server, another instance's revoke read then: ``Spaces.exceptions_fresh``), after its body was verified, which
     so proves it no more (``Forwarder._parts_read``)."""
@@ -234,6 +270,17 @@ class RequestParts:
         held = tuple(part for part in waits if part.key() in missing or part.key() not in reviewed)
         through = tuple((part, approval) for part, approval in found.admitted if part.key() in reviewed)
         return PartsAdmission(found.approvals, found.company, held, through)
+
+    async def first_reading(self, prepared: Prepared, now: datetime, mediator: Mediator) -> None:
+        """Its parts that wait under its way looked up at ``now``, before its reviewers are asked: those approved then
+        are the only ones that may leave admitted (``reviewed``, ``Prepared.parts_admitted``), and where each is
+        approved its local reviewer reads it as its preparation makes it (``Mediator.approved_reviews``)."""
+        first = self.admit(prepared, now)
+        missing = {part.key() for part in first.missing}
+        waits = waiting(prepared.unknown_members, prepared.new_parts)
+        self.reviewed = prepared.parts_admitted = frozenset(p.key() for p in waits if p.key() not in missing)
+        if not prepared.waiting():  # each approved: what its local reviewer reads, as its preparation makes it
+            await mediator.run(mediator.approved_reviews, prepared)
 
     async def passed(self) -> None:
         """Its parts an approval of the requester's own let through, given to the company's record of who met each
@@ -311,6 +358,59 @@ async def approvals_ended(
         block = await carded(transport, destination, prepared, parts, missing)
         return block, block.reason
     return refuse(transport, destination, "evidence", _APPROVAL_MOVED, 400), _APPROVAL_MOVED_WORDS
+
+
+async def settle_parts(
+    transport: Transport,
+    destination: str,
+    decision: SendDecision,
+    prepared: Prepared | None,
+    parts: RequestParts | None,
+    *,
+    require_ids: bool,
+) -> tuple[SendDecision, RequestParts | None]:
+    """A request's or a frame's (``transport``) decision as its new parts (``parts``) settle it, and the parts it rests
+    on. A refusal because they wait becomes their card's, opened or joined (``carded``), as does a refusal for a proof
+    no longer complete where they still wait as judged after approvals another instance narrowed. What a card's
+    example is cut from goes with the decision. The parts are kept only for a ``Pass`` that rests on their approvals,
+    given to the company's record first; with ``require_ids`` (over HTTP) only where its decision used any approval
+    (``RequestParts.ids``), as such a ``Pass`` always has. A frame's ``prepared`` may be None (nothing read of it)."""
+    if isinstance(decision, Block) and decision.code == PARTS_WAITING and parts is not None:
+        # Its card opened or joined, said as the card is: waiting (for you, or your security team), one of its parts
+        # refused by a record that lasts, or none opened.
+        assert prepared is not None
+        held = parts.admission.missing or waiting(prepared.unknown_members, prepared.new_parts)
+        decision = await carded(transport, destination, prepared, parts, held)
+    elif (
+        isinstance(decision, Block)
+        and decision.code == "proof-incomplete"
+        and parts is not None
+        and parts.narrowed
+        and parts.admission.missing
+    ):
+        # It was verified (a body) or masked (a frame) before approvals another instance narrowed were read here
+        # (their reading moved the content epoch), and its parts wait as they are judged now: refused as waiting, its
+        # card opened or joined, as one prepared after that reading would be. Nothing of it is sent either way.
+        assert prepared is not None
+        decision = await carded(transport, destination, prepared, parts, parts.admission.missing)
+    if prepared is not None:
+        prepared.part_examples = {}  # what a card's example is cut from goes with its decision
+    if (
+        isinstance(decision, Pass)
+        and parts is not None
+        and prepared is not None
+        and (parts.ids or not require_ids)
+        and (decision.evidence.approvals or decision.evidence.company_approvals)
+    ):
+        # Vetted again as it leaves (``outcome.sendable``), by the approvals as they are held then.
+        prepared.parts_current = parts.current
+        # What an approval of the requester's own let through, in the company's record before it leaves (Latet
+        # Enterprise), with no bound on the wait: its approvals are judged again after it (over HTTP after each wait,
+        # ``Forwarder._judged_again``, then its send guard; a frame's right before it is sent), so that a revoke
+        # meanwhile still stops it.
+        await parts.passed()
+        return decision, parts
+    return decision, None  # it rests on none of them: nothing to vet
 
 
 def _newly_new(admission: Any, prepared: Prepared) -> EnvelopeRefused | None:
@@ -511,11 +611,88 @@ class _Turn:
         return block
 
 
+@dataclass(slots=True, repr=False)
+class _Http:
+    """An HTTP request as ``Forwarder._handle`` reads it up to its preparation: its envelope admitted, its route
+    resolved and its record begun (``outcome``), with the rules it is read under (``authority``, taken again as they
+    move while it is prepared) and the mediator that prepares it. Printed, it shows its type alone: it holds the
+    request's unmasked body and headers."""
+
+    request: Request
+    turn: _Turn
+    wire: str
+    read: str
+    upstream: Upstream
+    authority: request_policy.LocalAuthority
+    launch: RequestLaunch
+    body: bytes
+    envelope: Envelope
+    admission: request_profiles.Admission
+    query: str
+    resolved: Resolved
+    signing: Signing | None
+    url: str
+    path: str
+    lowered: dict[str, str]
+    outcome: Outcome | None
+    mediator: Mediator
+
+
+@dataclass(slots=True, repr=False)
+class _Send:
+    """How a request decided is sent (``Forwarder._attempts``): where (``url``, and ``host_header`` and ``extensions``
+    for a destination of the identity's own, through ``client``), signed by ``signer`` when Latet signs, with the
+    client's ``headers`` and its prepared ``body``, recorded by ``exchange``; and what it is sent under (``used``,
+    ``sent_under``, ``parts``), judged again before a second attempt. ``received``: its size as it came. Printed, it
+    shows its type alone: its headers carry the client's own key where Latet does not sign."""
+
+    url: str
+    host_header: str | None
+    extensions: dict[str, Any] | None
+    client: httpx.AsyncClient
+    signer: tuple[AwsCredentials, str] | None
+    headers: list[tuple[str, str]]
+    exchange: Exchange | None
+    received: int
+    body: bytes
+    used: tuple[tuple[tuple[Any, ...], Any], ...]
+    sent_under: tuple[Any, ...]
+    parts: RequestParts | None
+
+
+def _replied(turn: _Turn, attempt: int, response: httpx.Response) -> None:
+    """Attempt ``attempt`` of ``turn`` answered: counted, with the provider's status (one outside HTTP's range kept
+    as none)."""
+    turn.replies += 1
+    turn.reply_status = response.status_code if 100 <= response.status_code <= 599 else None
+    turn.execution = Attempted(attempt, response.status_code)
+
+
+def _envelope_proof(http: _Http, sent_under: tuple[Any, ...], envelope_count: int) -> EnvelopeProof:
+    """What a request's envelope was admitted as (``http.admission``), for its decision to check it against, with the
+    exceptions of its envelope it is sent under (the first ``envelope_count`` of ``sent_under``)."""
+    envelope, admission, resolved = http.envelope, http.admission, http.resolved
+    return EnvelopeProof(
+        envelope,
+        len(admission.inventory.entries),
+        admission.profile.id,
+        admission.treatments,
+        admission.headers,
+        resolved.url,
+        admission.checked,
+        admission.removed,
+        admission.inventory.limits.header_occurrences,
+        admission.inventory.limits.header_bytes,
+        tuple(dict.fromkeys(row.id for row in sent_under[:envelope_count])),
+        admission.rules,  # "checked only" when the open list let a header or a beta value through
+    )
+
+
 # How often a conversation's hold is renewed while its answer is awaited (``renewing``), well within the vault's
 # ``HOLD_SECONDS`` (600); and for how long at most, should an answer never end (a relay that never starts).
 RENEW_SECONDS = 60.0
-# How many times a request is prepared again because the rules moved while it was prepared (``Forwarder.handle``):
-# settings that keep moving past that still refuse it, as before.
+# How many times a request is prepared again because the rules moved while it was prepared
+# (``Forwarder._prepare_settled``): settings that keep moving past that still refuse it.
 _REDERIVE = 2
 RENEW_CAP = 3600.0
 
@@ -549,7 +726,7 @@ def error_shape(upstream: Upstream, prepared: Prepared | None, *, method: str = 
     if upstream.name == "bedrock" or shape in ("bedrock", "bedrock-count"):
         return "bedrock"
     # A refused envelope has no arena yet. Route syntax chooses its error format only, never send authority.
-    protocol = prepared.protocol if prepared is not None else protocol_for(upstream, method, path) if method else None
+    protocol = prepared.protocol if prepared is not None else protocol_for(method, path) if method else None
     if upstream.name == "gemini" or protocol == "gemini":
         return "google"
     if upstream.name == "vertex" and prepared is not None and protocol != "anthropic":
@@ -557,13 +734,13 @@ def error_shape(upstream: Upstream, prepared: Prepared | None, *, method: str = 
     return "anthropic" if protocol == "anthropic" or upstream.name in ("anthropic", "vertex") else "openai"
 
 
-_RECORDED = ("anthropic", "chat", "responses", "gemini")  # protocols whose responses the dashboard shows
-# How the error of a stopped request ends: where to see it. In the tutorial's sandbox, its own page: `latet
-# dashboard` would open the user's own dashboard, where the sandbox's requests are not.
 # Requests refused before their content is read: what their client is told (each a ``Block``, nothing of it sent).
 _NO_ROUTE = "no upstream for this path"
 _UNREAD = "Latet does not read this kind of request, so it does not send it"
 _NO_SUCH_ROUTE = "there is no such route"
+# A request that could not be prepared: a store did not answer while its conversation was read, or the engine's thread
+# is gone as its space closes.
+_UNREAD_CONVERSATION = "this conversation could not be read now: send it again"
 # A destination of the identity's own the server may not reach: its ``Block`` names no address (its agent is told the
 # address's words, which are never logged nor kept).
 _NOT_REACHED = "the server may not reach this destination for you"
@@ -579,13 +756,10 @@ _APPROVAL_MOVED_WORDS = (
     "Latet stopped this request: an approval it was decided under changed while it was sent, and nothing was sent. "
     "Send it again."
 )
+# How the error of a stopped request ends: where to see it. In the tutorial's sandbox, its own page: `latet
+# dashboard` would open the user's own dashboard, where the sandbox's requests are not.
 _SEE = ". Nothing was sent; run `latet dashboard` to see where it was"
 _SEE_IN_TUTORIAL = ". Nothing was sent; see where it was in Latet's pane"
-
-
-def too_large(error: DecodedTooLarge) -> str:
-    """Why a request whose body would decode past a server's bound is stopped (413): the bound, nothing of the body."""
-    return f"{error}, the most this server takes (max_request_mb)"
 
 
 def stopped(reason: str, tutorial: bool = False) -> str:
@@ -735,11 +909,11 @@ async def _finish_response(
 
 class _OwnedStream(StreamingResponse):
     """A streamed answer that owns, from the moment it is made, its exchange's lease (a restored stream's, handed on by
-    ``Forwarder._handle``) and the provider's answer: its relay releases the one and closes the other as it ends; one
+    ``Forwarder._answer``) and the provider's answer: its relay releases the one and closes the other as it ends; one
     whose body was never iterated (its client gone before the answer's start, so that its relay's ``finally`` never
     runs) releases its lease, ends its renewer and closes the answer in its own ``finally``, before its ASGI call
-    returns, never through a garbage-collection finalizer (RC-REC-11 (a), R-78); one cut short mid-way has its relay
-    closed there too, so that the relay's own ``finally`` runs at once, as the finalizer would have run it later.
+    returns, never through a garbage-collection finalizer; one cut short mid-way has its relay closed there too, so
+    that the relay's own ``finally`` runs at once, as the finalizer would have run it later.
     Nothing is recorded or sent differently."""
 
     def __init__(
@@ -798,6 +972,120 @@ class _OwnedStream(StreamingResponse):
         )
 
 
+@dataclass(slots=True, repr=False)
+class _StreamRelay:
+    """A streamed answer relayed to its client as it comes (``chunks``): each chunk read by what the model writes
+    (``written``) before it goes on, restored (``transform``) or passed on as it came, held within the conversation's
+    echo budget while its opaque items are read (``capture``); as it ends, its record sealed, the provider's answer
+    closed and its lease (a restored stream's, handed on) released. ``started``: whether its client began to read
+    it, which the response that owns it reads (``_OwnedStream``). Printed, it shows its type alone: its preparation
+    holds what was masked."""
+
+    response: httpx.Response
+    seen: ResponseCapture
+    finalizer: ResponseFinalizer
+    outcome: Outcome | None
+    transform: ResponseTransform | None
+    written: Callable[[bytes | None], Awaitable[None]] | None
+    capture: Written | None
+    lease: ExchangeLease | None
+    prepared: Prepared
+    mediator: Mediator
+    method: str
+    path: str
+    started: list[bool] = field(default_factory=lambda: [False])
+
+    async def chunks(self) -> AsyncIterator[bytes]:
+        response, seen, finalizer, outcome = self.response, self.seen, self.finalizer, self.outcome
+        transform, written, capture, lease = self.transform, self.written, self.capture, self.lease
+        prepared, mediator, method, path = self.prepared, self.mediator, self.method, self.path
+        self.started[0] = True
+        error: str | None = None
+        completed = False
+        pending: list[bytes] = []
+        pending_charge = 0
+        echo_owner = mediator.echoes if capture is not None and capture.opaque else None
+        try:
+            # Whole raw JSON stays behind its EOF commit, including trailing chunks. Every owned chunk
+            # is charged under the opaque owner cap; SSE commits in written() before its terminal chunk.
+            async for chunk in response.aiter_raw(chunk_size=64 * 1024 if echo_owner else None):
+                seen.feed(chunk)
+
+                if written is not None:
+                    await written(chunk)  # before it is passed on
+                if transform is None:
+                    if chunk:
+                        prepared.passed_unread()
+                    if (
+                        echo_owner is not None
+                        and capture is not None
+                        and capture.opaque is not None
+                        and capture.holds_answer
+                    ):
+                        charge = len(chunk) + 128  # bytes object plus rounded pending-list capacity
+                        if echo_owner.reserve(charge):
+                            pending.append(chunk)
+                            pending_charge += charge
+                            continue
+                        capture.opaque.close()
+                        for previous in pending:
+                            yield previous
+                        pending = []
+                        previous = b""
+                        echo_owner.release(pending_charge)
+                        pending_charge = 0
+                        echo_owner = None
+                    yield chunk
+                    continue
+                async for out in transform.restored(chunk):
+                    if out:
+                        yield out
+                    await asyncio.sleep(0)
+                if transform.stopped is not None:
+                    break
+            if written is not None:
+                await written(None)
+            if pending:
+                for previous in pending:
+                    yield previous
+                pending = []
+                previous = chunk = b""
+                if echo_owner is not None:
+                    echo_owner.release(pending_charge)
+                pending_charge = 0
+            if transform is not None:
+                tail = await transform.restored_end()
+                if tail:
+                    yield tail
+                if transform.stopped is not None:  # the answer, cut at what Latet reads: said, and not recorded whole
+                    error = transform.stopped
+                    log.warning("stopped the answer to %s %s: %s", method, path, error)
+                    if error == _HELD and outcome is not None:  # a tool call held: the exchange was stopped
+                        outcome.block_code = HELD_CODE
+            completed = error is None
+        except BaseException as exc:  # includes the client going away (cancellation)
+            error = type(exc).__name__
+            raise
+        finally:
+            finalizer.seal(outcome, complete=completed, error=error)
+            if completed:
+                # Every byte of it handed to its client: recorded whole whatever the client does next, its request
+                # cancelled as it goes at once included.
+                finalizer.relayed()
+            pending = []
+            previous = chunk = b""  # no yielded or queued pending reference survives its reservation
+            await _finish_response(
+                response,
+                finalizer,
+                error,
+                partial(echo_owner.release, pending_charge) if echo_owner is not None and pending_charge else None,
+                capture.opaque.close if capture is not None and capture.opaque is not None else None,
+                transform.close if transform is not None else None,
+                lease.release if lease is not None else None,
+                lease.cancel_renewer if lease is not None else None,
+            )
+
+
 class Forwarder:
     def __init__(
         self,
@@ -825,7 +1113,7 @@ class Forwarder:
         self.requester = requester
         # RC-REC-3: the decision's clock (D3: PostgreSQL's on a server) and whether the settings in force were read
         # again because PostgreSQL's counts were ahead of them; a computer's own, never behind.
-        self.exception_fresh = exception_fresh or _local_fresh
+        self.exception_fresh = exception_fresh or local_fresh
         self.routes = routes
         self.capture = capture
         self.client = client
@@ -862,17 +1150,19 @@ class Forwarder:
         of the rules refuses it at its send (its route authority is stale). A project's applies where Latet trusts
         that project alone: the folders its preparation compared, in its worker (``Prepared.excepted``), never here
         on the event loop (I-6). Its exceptions, how many are its envelope's and the time of this reading (what the
-        approvals of its new parts are judged by), or the refusal answered; an envelope refusal goes to the history with
-        ``body``'s size when ``body`` is given (``_envelope_refused``). ``attempted``: an attempt of it reached its
-        provider already, which a refusal's words say (``_after_an_attempt``)."""
+        approvals of its new parts are judged by), or the refusal answered, in the history with ``body``'s size when
+        ``body`` is given (``_refusal_record``). ``attempted``: an attempt of it reached its provider already, which a
+        refusal's words say (``_after_an_attempt``)."""
         try:
             now, refreshed = await self.exception_fresh()
         except Exception as exc:
-            return self._state_unread(turn, upstream, prepared, exc, attempted=attempted)
+            return self._state_unread(turn, upstream, prepared, exc, method, wire, body, attempted=attempted)
         if refreshed:
             matched = self.routes.match(wire)
             if matched is None or matched.name != upstream.name:
-                turn.refused(refuse("http", None, "no-route", _NO_ROUTE, 404))
+                gone = refuse("http", None, "no-route", _NO_ROUTE, 404)
+                turn.refused(gone)
+                self._refusal_record(upstream, gone, method, wire, body)
                 if attempted:  # its first attempt reached its provider: said, in its provider's shape (item 7)
                     text = _after_an_attempt(stopped(_ROUTE_GONE, self.tutorial))
                     return upstream_error(text, 404, shape=error_shape(upstream, prepared))
@@ -967,13 +1257,13 @@ class Forwarder:
     ) -> Response:
         """A request refused for its envelope, nothing (more) sent: D4's name is the agent's alone; the shared decision,
         the log and the history keep its category. ``body``: the request's, whose size its history record keeps
-        (``_envelope_record``); None writes no record (a second attempt, whose first one's record stands).
+        (``_refusal_record``); None writes no record (a second attempt, whose first one's record stands).
         ``attempted``: an attempt of it reached its provider already, which its words say (``_after_an_attempt``)."""
-        reason = f"request envelope refused ({error.code})"
-        turn.refused(refuse("http", upstream.name, error.code, reason, error.status))
+        block = refuse("http", upstream.name, error.code, f"request envelope refused ({error.code})", error.status)
+        turn.refused(block)
         log.warning("blocked HTTP envelope: %s", error.code)
-        if body is not None and method is not None and wire is not None:
-            self._envelope_record(upstream, error, method, wire, body)
+        if method is not None and wire is not None:
+            self._refusal_record(upstream, block, method, wire, body)
         shape = (
             error_shape(upstream, prepared, method=method, path=readable_path(wire))
             if method is not None and wire is not None
@@ -982,25 +1272,15 @@ class Forwarder:
         text = stopped(error.agent_message(), self.tutorial)
         return upstream_error(_after_an_attempt(text) if attempted else text, error.status, shape=shape)
 
-    def _envelope_record(self, upstream: Upstream, error: EnvelopeRefused, method: str, wire: str, body: bytes) -> None:
-        """A request its envelope's admission refused, in the history as any refused request is (D4, R-79; P2-8a): its
-        category's code and the route template its profile names (never the request's own path or query), no header
-        kept (the refused one's value never), its body's size alone. Nothing of it was sent."""
-        reason = f"request envelope refused ({error.code})"
-        self._refusal_record(upstream, error.code, reason, error.status, method, wire, body)
-
-    def _refusal_record(
-        self, upstream: Upstream, code: str, reason: str, status: int, method: str, wire: str, body: bytes
-    ) -> None:
-        """A request refused by ``code`` after its decision (its envelope read again, an approval of its new parts no
-        longer in force), in the history as any refused request is: its code, its route's template, no header, its
-        body's size alone. Nothing of it was sent."""
-        if self.recorder is None:
+    def _refusal_record(self, upstream: Upstream, block: Block, method: str, wire: str, body: bytes | None) -> None:
+        """A request ``block`` refused once it was read, in the history (``record_refusal``; D4, R-79, P2-8a), under
+        the route template its profile names, never the request's own path or query. ``body``: as it came, or as it
+        would have left, its size alone kept; None writes no record (a second attempt, whose first one's stands)."""
+        if self.recorder is None or body is None:
             return
         template = request_profiles.refused_template(upstream, method, wire)
-        outcome = Outcome({}, upstream.name, template, "http", time.time())
-        outcome.history_code = 28  # a refusal, as ``history_coverage`` codes a Block
-        self._refused(outcome, upstream, method, readable_path(wire), body, reason, status, code)
+        protocol = protocol_for(method, readable_path(wire))
+        record_refusal(self.recorder, upstream, template, block, len(body), protocol=protocol)
 
     # --- what it carries that Latet does not know yet -----------------------------------------------------------------
 
@@ -1017,11 +1297,18 @@ class Forwarder:
             where = Destination(upstream.name, destination_origin(url))
         except ValueError:
             return None
-        own = upstream.own or upstream.name in self.personal()
+        own = own_destination(upstream, self.personal)
         return RequestParts(self.new_parts, self.requester, where, profile, own)
 
     async def _parts_read(
-        self, turn: _Turn, upstream: Upstream, prepared: Prepared, parts: RequestParts, *, attempted: bool = False
+        self,
+        turn: _Turn,
+        upstream: Upstream,
+        prepared: Prepared,
+        parts: RequestParts,
+        method: str,
+        wire: str,
+        body: bytes,
     ) -> datetime | Response:
         """The time the approvals are judged by (``exception_fresh``: a server's database clock, its stores' counters
         read with it, and the approvals and cards read again where another instance wrote them since), the approvals
@@ -1033,15 +1320,9 @@ class Forwarder:
             now, _ = await self.exception_fresh()
             await parts.service.ready()
         except Exception as exc:
-            return self._state_unread(turn, upstream, prepared, exc, attempted=attempted)
+            return self._state_unread(turn, upstream, prepared, exc, method, wire, body)
         parts.narrowed = epoch is not None and epoch.token is not before
         return now
-
-    async def _carded(
-        self, upstream: Upstream, prepared: Prepared, parts: RequestParts, missing: tuple[NewPart, ...]
-    ) -> Block:
-        """The refusal of a request whose ``missing`` parts wait, its card opened or joined (``carded``)."""
-        return await carded("http", upstream.name, prepared, parts, missing)
 
     async def _parts_ended(
         self,
@@ -1064,19 +1345,30 @@ class Forwarder:
         block, text = await approvals_ended("http", upstream.name, prepared, parts, now)
         turn.refused(block)
         log.warning("blocked HTTP request: %s", block.code)
-        if body is not None:
-            self._refusal_record(upstream, block.code, block.reason, block.status, method, wire, body)
+        self._refusal_record(upstream, block, method, wire, body)
         shape = error_shape(upstream, prepared, method=method, path=readable_path(wire))
         return upstream_error(_parts_after_an_attempt(text) if attempted else text, block.status, shape=shape)
 
     def _state_unread(
-        self, turn: _Turn, upstream: Upstream, prepared: Prepared | None, exc: Exception, *, attempted: bool = False
+        self,
+        turn: _Turn,
+        upstream: Upstream,
+        prepared: Prepared | None,
+        exc: Exception,
+        method: str,
+        wire: str,
+        body: bytes | None,
+        *,
+        attempted: bool = False,
     ) -> Response:
-        """The state a stored exception is judged by could not be read (RC-REC-3): refused, never sent on its word.
-        ``attempted``: an attempt of it reached its provider already, which its words say (``_after_an_attempt``)."""
+        """The state a stored exception is judged by could not be read (RC-REC-3): refused, never sent on its word, in
+        the history with ``body``'s size when it is given. ``attempted``: an attempt of it reached its provider already,
+        which its words say (``_after_an_attempt``)."""
         log.warning("not sent %s: settings unread (%s)", upstream.name, type(exc).__name__)
         reason = "request exception state unavailable"
-        turn.refused(refuse("http", upstream.name, "envelope-state-unavailable", reason, 503))
+        block = refuse("http", upstream.name, "envelope-state-unavailable", reason, 503)
+        turn.refused(block)
+        self._refusal_record(upstream, block, method, wire, body)
         text = stopped(reason, self.tutorial)
         return upstream_error(
             _after_an_attempt(text) if attempted else text, 503, shape=error_shape(upstream, prepared)
@@ -1099,18 +1391,17 @@ class Forwarder:
         return self.aws.session(signing.session or "")
 
     async def _route(
-        self, upstream: Upstream, url: str, request: Request, path: str, outcome: Outcome | None
+        self, upstream: Upstream, url: str, request: Request, path: str
     ) -> tuple[str, str | None, dict[str, Any] | None] | Response:
         """Where a request to ``upstream`` goes: a destination of the identity's own (on a server) to the address
         checked now, with the Host header and TLS name to keep (``pin``); any other to ``url`` as it is, with neither.
         Or the answer that stops the request, when the address is one the server may not reach for the identity."""
-        if self.pin is None or not (upstream.own or upstream.name in self.personal()):
+        if self.pin is None or not own_destination(upstream, self.personal):
             return url, None, None
         try:
             return await self.pin(url)
         except EgressRefused as error:  # its words name the identity's own destination: said to its agent, never logged
             log.warning("not sent %s %s: egress refused", request.method, path)
-            self._record(outcome, status=400, error="egress-refused")
             return upstream_error(str(error) + ". Nothing was sent", 400, shape=error_shape(upstream, None))
 
     async def _prepared(
@@ -1133,7 +1424,8 @@ class Forwarder:
         envelope_parts: tuple[NewPart, ...] = (),
     ) -> Prepared | Response:
         """The request masked (``Mediator.prepare``); or the answer that stops it, when the vault is at its limit or no
-        fake is free and ``prepare`` lets it through, or when its body would decode past a server's ``max_request_mb``:
+        fake is free and ``prepare`` lets it through, when its body would decode past a server's ``max_request_mb``, or
+        when its preparation failed, a store not answering while its conversation is read (503, as a WebSocket's):
         never sent unmasked, nor decoded further, and refused (``turn.decision``). A request stopped so is recorded as
         one Latet stopped, with its reason (``_refused``). ``envelope_open``: what D4 (b)'s open list let through at its
         envelope (its profile's ``envelope_family``), which its preparation refuses unless Latet only checks it.
@@ -1159,12 +1451,12 @@ class Forwarder:
             )
         except DecodedTooLarge as error:  # a few KiB that would inflate past the limit: stopped (its words, the limit)
             log.warning("stopped %s %s: %s", request.method, path, type(error).__name__)
-            reason = too_large(error)
-            turn.refused(refuse("http", upstream.name, "too-large", reason, 413))
+            reason, status = too_large_words(error), envelope_status("too-large")
+            turn.refused(refuse("http", upstream.name, "too-large", reason, status))
             if outcome is not None:
                 outcome.history_code = 28
-            self._refused(outcome, upstream, request.method, read, body, reason, 413, "too-large")
-            return upstream_error(stopped(reason, self.tutorial), 413, shape=error_shape(upstream, None))
+            self._refused(outcome, upstream, request.method, read, body, reason, status, "too-large")
+            return upstream_error(stopped(reason, self.tutorial), status, shape=error_shape(upstream, None))
         except MaskingError as error:  # VaultFull, or no fake free: stopped, and said so (its words name no value)
             log.warning("stopped %s %s: %s", request.method, path, type(error).__name__)
             reason = f"masking failed: {error}"
@@ -1173,6 +1465,13 @@ class Forwarder:
                 outcome.history_code = 28
             self._refused(outcome, upstream, request.method, read, body, reason, 400, "masking-failed")
             return upstream_error(stopped(reason, self.tutorial), 400, shape=error_shape(upstream, None))
+        except Exception as error:  # whatever failed, nothing is prepared, so nothing is sent
+            kind = type(error).__name__
+            log.warning("stopped %s %s: conversation unread (%s)", request.method, path, kind, exc_info=fault(error))
+            unread = refuse("http", upstream.name, "conversation-unread", _UNREAD_CONVERSATION, 503)
+            turn.refused(unread)
+            self._refusal_record(upstream, unread, request.method, wire_path(request.scope), body)
+            return upstream_error(stopped(_UNREAD_CONVERSATION, self.tutorial), 503, shape=error_shape(upstream, None))
 
     def _refused(
         self,
@@ -1189,7 +1488,7 @@ class Forwarder:
         refusal's, is what the history's summary says of it): it was shown as a request sent unread, with an error. Its
         status alone: an error's code would read as something else (a signed request's as its AWS login)."""
         if outcome is not None:
-            outcome.prepared = Prepared(VERIFY, protocol_for(upstream, method, read), b"", block_reason=reason)
+            outcome.prepared = Prepared(VERIFY, protocol_for(method, read), b"", block_reason=reason)
             outcome.body_bytes = len(body)
             outcome.block_code = code
         self._record(outcome, status=status)
@@ -1244,8 +1543,6 @@ class Forwarder:
         self,
         turn: _Turn,
         refusal: SendRefusal,
-        method: str,
-        path: str,
         upstream: Upstream,
         outcome: Outcome | None,
         exchange: Exchange | None,
@@ -1387,12 +1684,41 @@ class Forwarder:
                     raise interrupted
 
     async def _handle(self, request: Request, turn: _Turn) -> Response:
-        from latet.gateway.request_policy import LocalAuthority
+        """One HTTP request forwarded, step by step: admitted, prepared, read by its reviewers, decided, sent, and its
+        answer handed on. Each step answers its own refusal."""
+        http = await self._admitted(request, turn)
+        if isinstance(http, Response):
+            return http
+        settled = await self._prepare_settled(http)
+        if isinstance(settled, Response):
+            return settled
+        prepared, outlasted = settled
+        reviewed = await self._reviewed(http, prepared, outlasted)
+        if isinstance(reviewed, Response):
+            return reviewed
+        prepared, parts = reviewed
+        decided = await self._decide(http, prepared, parts)
+        if isinstance(decided, Response):
+            return decided
+        sent_under, used, parts = decided
+        send = await self._send_plan(http, prepared, sent_under, used, parts)
+        if isinstance(send, Response):
+            return send
+        answer = await self._attempts(http, prepared, send)
+        if isinstance(answer, Response):
+            return answer
+        return await self._answer(http, prepared, answer, send.exchange)
 
+    async def _admitted(self, request: Request, turn: _Turn) -> _Http | Response:
+        """A request read up to its preparation: its envelope checked before anything else, its route matched, its
+        launch authority and its body (within the mediator's limit) taken, its envelope admitted under settings read
+        again where a stored exception may decide it, its call resolved and its signing allowed, its record begun.
+        Or its refusal."""
         if self.mediator is None:
             reason = "request protection is unavailable"
             turn.refused(refuse("http", None, "proof-incomplete", reason, 400))
             return upstream_error(stopped(reason, self.tutorial), 400, shape="openai")
+        mediator = self.mediator
         try:
             preflight_scope(request.scope)
         except EnvelopeRefused as error:
@@ -1412,36 +1738,31 @@ class Forwarder:
         if upstream is None:
             turn.refused(refuse("http", None, "no-route", _NO_ROUTE, 404))
             return JSONResponse({"error": _NO_ROUTE}, status_code=404)
-        launch = request.scope.pop(REQUEST_LAUNCH, None)  # one launch authority on both machines (Revision 9)
-        if launch is None:  # no launch ingress before it: decided as the relay decides it, a claim (G2 review M-3)
+        launch = request.scope.pop(REQUEST_LAUNCH, None)  # one launch authority on both machines
+        if launch is None:  # no launch ingress before it: decided as the relay decides it, a claim
             launch = ABSENT
         if type(launch) is not RequestLaunch:
             reason = "request launch authority refused"
             turn.refused(refuse("http", upstream.name, "proof-incomplete", reason, 400))
             return upstream_error(stopped(reason, self.tutorial), 400, shape=error_shape(upstream, None))
-        authority = LocalAuthority.capture(self.mediator.engine, upstream, self.routes, wire)
+        authority = LocalAuthority.capture(mediator.engine, upstream, self.routes, wire)
 
-        gathered = bytearray()
-        async for chunk in request.stream():
-            if len(gathered) + len(chunk) > self.mediator.body_limit:
-                reason = too_large(DecodedTooLarge(self.mediator.body_limit))
-                turn.refused(refuse("http", upstream.name, "too-large", reason, 413))
-                return upstream_error(stopped(reason, self.tutorial), 413, shape=error_shape(upstream, None))
-            gathered.extend(chunk)
-        body = bytes(gathered)
+        body = await self._body_read(request, turn, upstream, mediator)
+        if isinstance(body, Response):
+            return body
         envelope = envelope_of(request.scope, "http", upstream.name, body)
-        # RC-REC-3: a request that may be decided by a stored exception (one its envelope's admission consulted, one its
-        # profile's body selectors could, or a component no profile names, which a new exception may now name: the open
-        # list's, D4 (b), as a refused one's, since an exception applies first) reads the settings' counts and the
-        # decision's clock first, in one statement; settings behind what PostgreSQL holds are read again before
-        # deciding, so that an exception revoked or added on another instance or worker counts at once. A computer's
-        # own settings are always the ones in force: its clock alone.
+        # A request that may be decided by a stored exception (one its envelope's admission consulted, one its profile's
+        # body selectors could, or a component no profile names, which a new exception may now name: the open list's,
+        # as a refused one's, since an exception applies first) reads the settings' counts and the decision's clock
+        # first, in one statement; settings behind what PostgreSQL holds are read again before deciding, so that an
+        # exception revoked or added on another instance or worker counts at once. A computer's own settings are always
+        # the ones in force: its clock alone.
         for again in (False, True):
             refused_by: EnvelopeRefused | None = None
             try:
                 # Under the settings' way, its project known only at its preparation (which may only tighten it).
                 admission = request_profiles.admit(
-                    inventory(envelope), upstream, unknown_members=self.mediator.unknown_members
+                    inventory(envelope), upstream, unknown_members=mediator.unknown_members
                 )
             except EnvelopeRefused as error:
                 admission, refused_by = None, error
@@ -1449,7 +1770,7 @@ class Forwarder:
                 may_except = refused_by is not None and refused_by.code in _MAY_BE_EXCEPTED
             else:
                 # A new model in its path, which an approved new part may admit, counts as one a stored record may
-                # decide too (design §5): its stores' counters are read first, as an exception's are.
+                # decide too: its stores' counters are read first, as an exception's are.
                 may_except = (
                     bool(admission.exceptions)
                     or admission.profile.id in dict(upstream.envelope_body_grants)
@@ -1461,16 +1782,18 @@ class Forwarder:
             try:
                 _, refreshed = await self.exception_fresh()
             except Exception as exc:
-                return self._state_unread(turn, upstream, None, exc)
+                return self._state_unread(turn, upstream, None, exc, request.method, wire, body)
             if not refreshed:
                 break
             # Read again: the request is decided by the settings in force now, on its route as they make it.
             matched = self.routes.match(wire)
             if matched is None or matched.name != upstream.name:
-                turn.refused(refuse("http", None, "no-route", _NO_ROUTE, 404))
+                gone = refuse("http", None, "no-route", _NO_ROUTE, 404)
+                turn.refused(gone)
+                self._refusal_record(upstream, gone, request.method, wire, body)
                 return JSONResponse({"error": _NO_ROUTE}, status_code=404)
             upstream = matched
-            authority = LocalAuthority.capture(self.mediator.engine, upstream, self.routes, wire)
+            authority = LocalAuthority.capture(mediator.engine, upstream, self.routes, wire)
         if refused_by is not None or admission is None:
             error = refused_by if refused_by is not None else EnvelopeRefused("envelope-binding")
             return self._envelope_refused(turn, upstream, None, error, request.method, wire, body=body)
@@ -1478,16 +1801,18 @@ class Forwarder:
         query = envelope.query.decode("ascii")
         resolved = upstream.resolve(request.method, wire, query)
         if resolved is None:  # a cloud's call Latet cannot read (Bedrock's Converse API, another publisher)
-            turn.refused(refuse("http", upstream.name, "unread", _UNREAD, 404))
+            unread = refuse("http", upstream.name, "unread", _UNREAD, 404)
+            turn.refused(unread)
+            self._refusal_record(upstream, unread, request.method, wire, body)
             return upstream_error(_UNREAD, 404, shape=error_shape(upstream, None))
         signing: Signing | None = resolved.signing
         if signing is not None and not self._may_sign(signing):
-            turn.refused(refuse("http", upstream.name, "no-signing-route", _NO_SUCH_ROUTE, 404))
+            unsigned = refuse("http", upstream.name, "no-signing-route", _NO_SUCH_ROUTE, 404)
+            turn.refused(unsigned)
+            self._refusal_record(upstream, unsigned, request.method, wire, body)
             return upstream_error(_NO_SUCH_ROUTE, 404, shape="bedrock")
         url = resolved.url
-        path = resolved.path or request.url.path  # what records and logs show: never a signing key
-        if admission is not None:
-            path = admission.profile.template  # no request-supplied resource/route token in safe records or logs
+        path = admission.profile.template  # no request-supplied resource/route token in safe records or logs
         incoming = _raw_headers(request)  # lowering is now after every raw occurrence was admitted
         lowered = {k.lower(): v for k, v in incoming}
         received_at = time.time()
@@ -1498,10 +1823,53 @@ class Forwarder:
                 outcome.signed = f"aws-profile:{signing.profile}" if signing.profile else "aws-session"
 
         read = readable_path(wire)  # what a server would make of it: `complet%69ons` is `completions`
-        if self.mediator.engine.stranded:
+        return _Http(
+            request,
+            turn,
+            wire,
+            read,
+            upstream,
+            authority,
+            launch,
+            body,
+            envelope,
+            admission,
+            query,
+            resolved,
+            signing,
+            url,
+            path,
+            lowered,
+            outcome,
+            mediator,
+        )
+
+    async def _body_read(
+        self, request: Request, turn: _Turn, upstream: Upstream, mediator: Mediator
+    ) -> bytes | Response:
+        """A request's body, read whole within the mediator's limit: one past it is refused as too large, nothing more
+        of it read."""
+        gathered = bytearray()
+        async for chunk in request.stream():
+            if len(gathered) + len(chunk) > mediator.body_limit:
+                reason, status = too_large_words(DecodedTooLarge(mediator.body_limit)), envelope_status("too-large")
+                turn.refused(refuse("http", upstream.name, "too-large", reason, status))
+                return upstream_error(stopped(reason, self.tutorial), status, shape=error_shape(upstream, None))
+            gathered.extend(chunk)
+        return bytes(gathered)
+
+    async def _prepare_settled(self, http: _Http) -> tuple[Prepared, bool] | Response:
+        """A request prepared (``_prepared``) under settings applied whole: refused while settings that raised midway
+        are in force, prepared again when the rules moved while it was prepared (``_REDERIVE`` times at most), after
+        settings being applied are waited for. Its preparation, and whether an apply outlasted that wait (it is then
+        refused as it is); or its refusal."""
+        request, turn, upstream, wire, read = http.request, http.turn, http.upstream, http.wire, http.read
+        lowered, body, path, outcome, admission = http.lowered, http.body, http.path, http.outcome, http.admission
+        query, launch, mediator = http.query, http.launch, http.mediator
+        if mediator.engine.stranded:
             # Settings that raised midway, and those that ran before raising as well as they were put back: what runs
-            # is a mix of both, and nothing is prepared under it, nor sent, until settings are applied whole (minors
-            # after 0.11, item 23's fix round, I1). Refused as settings that changed, its agent told to send it again.
+            # is a mix of both, and nothing is prepared under it, nor sent, until settings are applied whole. Refused
+            # as settings that changed, its agent told to send it again.
             log.warning("blocked %s %s: %s", request.method, path, _SETTINGS_MOVED)
             turn.refused(refuse("http", upstream.name, "settings-changed", _SETTINGS_MOVED, 400))
             if outcome is not None:
@@ -1520,21 +1888,21 @@ class Forwarder:
                 path,
                 outcome,
                 turn,
-                admission.checked if admission is not None else (),
-                len(admission.inventory.entries) if admission is not None else 0,
+                admission.checked,
+                len(admission.inventory.entries),
                 query,
                 launch,
-                dict(upstream.envelope_body_grants).get(admission.profile.id) if admission is not None else None,
-                admission.open if admission is not None else (),
-                admission.profile.family if admission is not None else None,
-                admission.new_parts if admission is not None else (),
+                dict(upstream.envelope_body_grants).get(admission.profile.id),
+                admission.open,
+                admission.profile.family,
+                admission.new_parts,
             )
             if isinstance(masked, Response):
                 return masked
             if masked.open_refusal is not None:
-                # D4 (b): a request Latet rewrites, with what the open list alone let through at its envelope: refused
-                # as its admission refused it before the open list, nothing of it masked or learnt (its preparation
-                # stopped before it read a text), recorded as such a refusal is.
+                # A request Latet rewrites, with what the open list alone let through at its envelope: refused as its
+                # admission refused it before the open list, nothing of it masked or learnt (its preparation stopped
+                # before it read a text), recorded as such a refusal is.
                 turn.prepared = masked
                 return self._envelope_refused(
                     turn, upstream, masked, masked.open_refusal, request.method, wire, body=body
@@ -1544,52 +1912,69 @@ class Forwarder:
             # same route, and it is prepared again by them; stricter rules may refuse it, looser ones still ask what
             # they ask (the reviewers' approvals below). A route changed meanwhile keeps its refusal. Settings still
             # being applied are waited for first (``request_policy.settled``), the preparation in hand kept meanwhile,
-            # so that it is never taken again while they are half applied (item 23 of the minors after 0.11). Past the
-            # wait's bound, or with the mark held for settings that could not be put back, no authority taken now
-            # could pass: it is refused as it is, at once, because its settings changed, neither prepared again nor
-            # read by a reviewer (its fix round, M3).
-            if attempt >= _REDERIVE or authority.valid() or not authority.rederivable():
+            # so that it is never taken again while they are half applied. Past the wait's bound, or with the mark
+            # held for settings that could not be put back, no authority taken now could pass: it is refused as it is,
+            # at once, because its settings changed, neither prepared again nor read by a reviewer.
+            if attempt >= _REDERIVE or http.authority.valid() or not http.authority.rederivable():
                 break
-            await request_policy.settled(self.mediator.engine)
-            if self.mediator.engine.applying:
+            await request_policy.settled(mediator.engine)
+            if mediator.engine.applying:
                 outlasted = True
                 break
             attempt += 1
-            self._answered(masked)  # the first preparation's hold goes; the next one holds its own
-            authority = LocalAuthority.capture(self.mediator.engine, upstream, self.routes, wire)
+            # The first preparation's echo receipt and hold go: the next one reserves and holds its own.
+            masked.close_receipt()
+            self._answered(masked)
+            http.authority = LocalAuthority.capture(mediator.engine, upstream, self.routes, wire)
         prepared = turn.prepared = masked
+        return prepared, outlasted
+
+    async def _reviewed(
+        self, http: _Http, prepared: Prepared, outlasted: bool
+    ) -> tuple[Prepared, RequestParts | None] | Response:
+        """A request prepared, read by its reviewers: its new parts looked up in the approvals first, then its local
+        reviewer, then you when the Live Reviewer is on; none of them once its settings' apply outlasted the wait for
+        it (``outlasted``). The preparation they leave and its parts, or its refusal."""
+        request, turn, upstream, authority = http.request, http.turn, http.upstream, http.authority
+        url, admission, lowered, mediator = http.url, http.admission, http.lowered, http.mediator
         if prepared.protected_unavailable:
             reason = "request launch authority unavailable"
-            turn.refused(refuse("http", upstream.name, "proof-incomplete", reason, 503))
+            unchecked = refuse("http", upstream.name, "proof-incomplete", reason, 503)
+            turn.refused(unchecked)
+            self._refusal_record(upstream, unchecked, request.method, http.wire, http.body)
             return upstream_error(stopped(reason, self.tutorial), 503, shape=error_shape(upstream, prepared))
         prepared.route_authority = authority
         if prepared.lease is not None and turn.renewer is not None:
             prepared.lease.own_renewer(turn.renewer)  # it renews while the lease holds, and ends with it
-        assert admission is not None
         # What it carries that Latet does not know yet, looked up in the approvals before any reviewer is asked: a
         # request every part of which is approved is reviewed as any other, one any part of which waits is shown to
-        # none (design §5). Judged again after the reviews, at its decision, and after every wait before it leaves.
+        # none. Judged again after the reviews, at its decision, and after every wait before it leaves.
         parts = None if outlasted else self._parts_of(prepared, upstream, url, admission.profile.id)
         if parts is not None:
-            read = await self._parts_read(turn, upstream, prepared, parts)
+            read = await self._parts_read(turn, upstream, prepared, parts, request.method, http.wire, http.body)
             if isinstance(read, Response):
                 return read
-            first = parts.admit(prepared, read)
-            missing = {part.key() for part in first.missing}
-            waits = waiting(prepared.unknown_members, prepared.new_parts)
-            parts.reviewed = prepared.parts_admitted = frozenset(p.key() for p in waits if p.key() not in missing)
-            if not prepared.waiting():  # each approved: what its local reviewer reads, as its preparation makes it
-                await self.mediator.run(self.mediator.approved_reviews, prepared)
+            await parts.first_reading(prepared, read, mediator)
         if prepared.reviews and not prepared.block_reason and not outlasted:  # the local reviewer reads it first
-            prepared = await self.mediator.review_prepared(prepared)
+            prepared = await mediator.review_prepared(prepared)
         if not prepared.block_reason and not outlasted:  # then you, when the Live Reviewer is on
             agent = agent_of(lowered, request.url.path)[0]
-            prepared = await self.mediator.live_prepared(prepared, agent, request.is_disconnected)
+            prepared = await mediator.live_prepared(prepared, agent, request.is_disconnected)
+        return prepared, parts
+
+    async def _decide(
+        self, http: _Http, prepared: Prepared, parts: RequestParts | None
+    ) -> tuple[tuple[Any, ...], tuple[tuple[tuple[Any, ...], Any], ...], RequestParts | None] | Response:
+        """A request's decision, once (``finalize``), its reviews done: the exceptions it is sent under judged now its
+        project is known (``_judged``), its new parts' approvals with them; its card opened where its parts wait; its
+        record's fields. What it is sent under (``sent_under``, from ``used``) and the parts its decision rests on,
+        or its refusal."""
+        request, turn, upstream, envelope = http.request, http.turn, http.upstream, http.envelope
+        wire, body, path, admission, outcome = http.wire, http.body, http.path, http.admission, http.outcome
         # Its decision, once: nothing changes its arena from here (a change made later means it sends nothing).
-        assert admission is not None
         # The exceptions it is sent under, its envelope's and its body's (``body_selectors``), judged now its project is
-        # known and nothing will change it: a project's only where Latet trusts that project (RC-REC-7, D7), each
-        # within its lifetime by the decision's clock (D3, PostgreSQL's on a server).
+        # known and nothing will change it: a project's only where Latet trusts that project, each within its lifetime
+        # by the decision's clock (PostgreSQL's on a server).
         used = _used(admission, prepared, upstream)
         envelope_count = len(admission.exceptions)
         sent_under: tuple[Any, ...] = ()
@@ -1610,20 +1995,7 @@ class Forwarder:
             sent_under, envelope_count, now = judged
             if parts is not None:
                 parts.admission = parts.admit(prepared, now)
-        proof = EnvelopeProof(
-            envelope,
-            len(admission.inventory.entries),
-            admission.profile.id,
-            admission.treatments,
-            admission.headers,
-            resolved.url,
-            admission.checked,
-            admission.removed,
-            admission.inventory.limits.header_occurrences,
-            admission.inventory.limits.header_bytes,
-            tuple(dict.fromkeys(row.id for row in sent_under[:envelope_count])),
-            admission.rules,  # D4 (b): "checked only" when the open list let a header or a beta value through
-        )
+        proof = _envelope_proof(http, sent_under, envelope_count)
         decision = turn.decision = finalize(
             prepared,
             envelope,
@@ -1634,38 +2006,10 @@ class Forwarder:
         )
         if isinstance(decision, Block) and decision.code == "proof-incomplete" and _settings_moved(prepared):
             # Its route or rules moved after it was prepared (and reviewed): the settings changed, as its agent, the
-            # log, the history and the audit say, never a fault of coverage (G2 review M-2; minors after 0.11, Q-M1).
+            # log, the history and the audit say, never a fault of coverage.
             decision = turn.decision = refuse("http", upstream.name, "settings-changed", _SETTINGS_MOVED, 400)
-        if isinstance(decision, Block) and decision.code == PARTS_WAITING and parts is not None:
-            # Its card opened or joined, said as the card is: waiting (for you, or your security team), one of its
-            # parts refused by a record that lasts, or none opened (design §3).
-            held = parts.admission.missing or waiting(prepared.unknown_members, prepared.new_parts)
-            decision = turn.decision = await self._carded(upstream, prepared, parts, held)
-        elif (
-            isinstance(decision, Block)
-            and decision.code == "proof-incomplete"
-            and parts is not None
-            and parts.narrowed
-            and parts.admission.missing
-        ):
-            # Its body was verified before approvals another instance narrowed were read here (their reading moved the
-            # content epoch: no body verified before it is sent), and its parts wait as they are judged now: refused
-            # as waiting, its card opened or joined, as a request prepared after that reading would be. Nothing of it
-            # is sent either way.
-            decision = turn.decision = await self._carded(upstream, prepared, parts, parts.admission.missing)
-        prepared.part_examples = {}  # what a card's example is cut from goes with its decision
-        if isinstance(decision, Pass) and parts is not None and parts.ids:
-            if decision.evidence.approvals or decision.evidence.company_approvals:
-                # Vetted again as it leaves (``outcome.sendable``), by the approvals as they are held then.
-                prepared.parts_current = parts.current
-                # What an approval of the requester's own let through, in the company's record before it leaves (Latet
-                # Enterprise, the addendum's A.3), with no bound on the wait: its approvals are judged again after it
-                # (``_judged_again``, then its send guard), so that a revoke meanwhile still stops it.
-                await parts.passed()
-            else:  # it rests on none of them: nothing to vet
-                parts = None
-        elif not isinstance(decision, Block):
-            parts = None
+        decision, parts = await settle_parts("http", upstream.name, decision, prepared, parts, require_ids=True)
+        turn.decision = decision
         if outcome is not None:
             outcome.history_code = history_coverage(decision)
             outcome.passes = decision_passes(decision)
@@ -1684,24 +2028,44 @@ class Forwarder:
             self._record(outcome, status=decision.status)
             text = refusal_words(decision, self.tutorial)
             return upstream_error(text, decision.status, shape=error_shape(upstream, prepared))
+        return sent_under, used, parts
+
+    async def _send_plan(
+        self,
+        http: _Http,
+        prepared: Prepared,
+        sent_under: tuple[Any, ...],
+        used: tuple[tuple[tuple[Any, ...], Any], ...],
+        parts: RequestParts | None,
+    ) -> _Send | Response:
+        """What a request decided is sent with, read before anything of it leaves: what it is sent under kept visible,
+        its destination looked up and pinned, its AWS credentials read where Latet signs, each wait followed by its
+        decision judged again (``_judged_again``); the headers it goes with, and its record and capture begun. Or why
+        nothing of it is sent."""
+        request, turn, upstream, envelope, wire = http.request, http.turn, http.upstream, http.envelope, http.wire
+        url, body, path, signing, admission = http.url, http.body, http.path, http.signing, http.admission
+        lowered, outcome = http.lowered, http.outcome
         approvals = parts.ids if parts is not None else ()
         if not _visible(self.request_audit, turn, sent_under, approvals):
-            # M1: an exception or an approval in use is visible while it is used; unseen, it is not used (503, nothing
+            # An exception or an approval in use is visible while it is used; unseen, it is not used (503, nothing
             # sent).
             reason = "request exception status could not be kept visible"
             log.warning("not sent %s: %s", path, reason)
-            turn.refused(refuse("http", upstream.name, "envelope-state-unavailable", reason, 503))
+            unseen = refuse("http", upstream.name, "envelope-state-unavailable", reason, 503)
+            turn.refused(unseen)
+            self._refusal_record(upstream, unseen, request.method, wire, body)
             return upstream_error(stopped(reason, self.tutorial), 503, shape=error_shape(upstream, prepared))
+        # DNS/pin/connect only after every raw occurrence and checked envelope text was admitted.
+        route = await self._route(upstream, url, request, path)
+        if isinstance(route, Response):
+            unreached = refuse("http", upstream.name, "egress-refused", _NOT_REACHED, 400)
+            turn.refused(unreached)
+            self._refusal_record(upstream, unreached, request.method, wire, body)
+            return route
         received = len(body)  # its size as it came, which a refusal's history row keeps
         body = prepared.body
-
-        # DNS/pin/connect only after every raw occurrence and checked envelope text was admitted.
-        route = await self._route(upstream, url, request, path, None)
-        if isinstance(route, Response):
-            turn.refused(refuse("http", upstream.name, "egress-refused", _NOT_REACHED, 400))
-            return route
         url, host_header, extensions = route
-        # R-1: what it is sent under judged again after each wait before it leaves (its address looked up and pinned,
+        # What it is sent under judged again after each wait before it leaves (its address looked up and pinned,
         # its AWS credentials read, AWS's second attempt), by the same reading: one that ended or was revoked meanwhile
         # sends nothing more.
         again = await self._judged_again(
@@ -1722,8 +2086,7 @@ class Forwarder:
                 if outcome is not None:
                     outcome.history_code = 28
                     outcome.block_code = "credentials"
-                if prepared is not None:  # the dashboard says why, in plain words
-                    prepared.block_reason = str(error)
+                prepared.block_reason = str(error)  # the dashboard says why, in plain words
                 self._record(outcome, status=400, error=error.code)
                 return upstream_error(str(error) + ". Nothing was sent", 400, shape="bedrock")
             again = await self._judged_again(
@@ -1736,7 +2099,7 @@ class Forwarder:
             headers = [
                 (k, v) for k, v in headers if k.lower() != "authorization" and not k.lower().startswith("x-amz-")
             ]
-        # What records keep (the history, a capture): a credential sent unread never in clear, whatever its name (I-3).
+        # What records keep (the history, a capture): a credential sent unread never in clear, whatever its name.
         kept = unread_redacted(headers, admission.unread)
         if outcome is not None:
             outcome.request_headers = kept
@@ -1745,8 +2108,27 @@ class Forwarder:
         if exchange:
             exchange.request(kept, body, lowered.get("content-encoding"))
 
-        # S1, and S2 for AWS's expired token: the decision's own payload, authorized for each attempt, built, then sent
-        # as built (``request_transport``); never the arena's body or the request's.
+        return _Send(
+            url, host_header, extensions, client, signer, headers, exchange, received, body, used, sent_under, parts
+        )
+
+    async def _attempts(self, http: _Http, prepared: Prepared, send: _Send) -> httpx.Response | Response:
+        """A decided request sent (``_sent``): once, and once more where Amazon found the credentials it was signed
+        with stale, its decision judged again before that second attempt; the provider's answer, or why nothing
+        more was sent, or that its provider could not be reached (502)."""
+        request, turn, upstream, envelope, wire = http.request, http.turn, http.upstream, http.envelope, http.wire
+        signing, outcome, mediator = http.signing, http.outcome, http.mediator
+        url, host_header, extensions, client, signer = (
+            send.url,
+            send.host_header,
+            send.extensions,
+            send.client,
+            send.signer,
+        )
+        headers, exchange, received, body = send.headers, send.exchange, send.received, send.body
+        used, sent_under, parts = send.used, send.sent_under, send.parts
+        # The decision's own payload, authorized for each attempt (a second one for AWS's expired token), built, then
+        # sent as built (``request_transport``); never the arena's body or the request's.
         target, to = (request.method, url, headers), (host_header, extensions, client)
         if outcome is not None:
             outcome.forwarded = time.time()
@@ -1754,12 +2136,8 @@ class Forwarder:
         try:
             response = await self._sent(turn, envelope, attempt, target, signer, to)
             if isinstance(response, SendRefusal):
-                return self._not_sent(
-                    turn, response, request.method, path, upstream, outcome, exchange, received=received
-                )
-            turn.replies += 1
-            turn.reply_status = response.status_code if 100 <= response.status_code <= 599 else None
-            turn.execution = Attempted(attempt, response.status_code)
+                return self._not_sent(turn, response, upstream, outcome, exchange, received=received)
+            _replied(turn, attempt, response)
             stale = response.headers.get("x-amzn-errortype", "").lower().startswith("expiredtoken")
             if signer is not None and signing is not None and signing.profile and stale:
                 # Amazon found the credentials stale: read them again, and send once more (nothing streamed yet).
@@ -1781,78 +2159,76 @@ class Forwarder:
                 attempt = 2
                 response = await self._sent(turn, envelope, attempt, target, signer, to)
                 if isinstance(response, SendRefusal):
-                    return self._not_sent(
-                        turn, response, request.method, path, upstream, outcome, exchange, received=received
-                    )
-                turn.replies += 1
-                turn.reply_status = response.status_code if 100 <= response.status_code <= 599 else None
-                turn.execution = Attempted(attempt, response.status_code)
+                    return self._not_sent(turn, response, upstream, outcome, exchange, received=received)
+                _replied(turn, attempt, response)
         except httpx.HTTPError as exc:
-            assert self.mediator is not None
             if outcome is not None:
                 outcome.status = 502
-            failed = ResponseFinalizer(ResponseCapture(None), self.mediator.executor, self.recorder, exchange, 502)
+            failed = ResponseFinalizer(ResponseCapture(None), mediator.executor, self.recorder, exchange, 502)
             failed.seal(outcome, complete=False, error="response-error")
             await failed.complete()
             unreachable = f"upstream {upstream.name} unreachable ({type(exc).__name__})"
             return upstream_error(unreachable, 502, shape=error_shape(upstream, prepared))
-        assert self.mediator is not None
-        content_type = response.headers.get("content-type") or (
-            "text/event-stream" if prepared is not None and prepared.stream else ""
-        )
+        return response
+
+    async def _answer(
+        self, http: _Http, prepared: Prepared, response: httpx.Response, exchange: Exchange | None
+    ) -> Response:
+        """The provider's answer to a request that reached it, handed on to its client: refused when the provider
+        answered 401 or 403 to a request Latet removed SDK or tracing headers from, closed unread when it sends the
+        request elsewhere, restored once whole where it is restored only whole (``_restored_whole``), streamed
+        otherwise (``_StreamRelay``) by a response that owns it (``_OwnedStream``)."""
+        request, turn, upstream, admission = http.request, http.turn, http.upstream, http.admission
+        path, outcome, mediator = http.path, http.outcome, http.mediator
+        content_type = response.headers.get("content-type") or ("text/event-stream" if prepared.stream else "")
         seen = ResponseCapture(
-            prepared.protocol if prepared is not None else None,
+            prepared.protocol,
             content_type,
             response.headers.get("content-encoding"),
             bodyless=request.method == "HEAD",
         )
         seen.metadata(forwardable(response.headers.multi_items(), RESPONSE_DROP))
-        finalizer = ResponseFinalizer(seen, self.mediator.executor, self.recorder, exchange, response.status_code)
+        finalizer = ResponseFinalizer(seen, mediator.executor, self.recorder, exchange, response.status_code)
         if outcome is not None:
             outcome.status = response.status_code
-        if self.mediator is not None and prepared is not None:  # it reached its provider: what it carried left
-            self.mediator.left(prepared)
-            if admission is not None and admission.removed:
-                self.mediator.envelope_removed_headers = min(
-                    (1 << 63) - 1,
-                    self.mediator.envelope_removed_headers + admission.removed,
+        mediator.left(prepared)  # it reached its provider: what it carried left
+        if admission.removed:
+            count_removed(mediator, admission.removed)
+            if response.status_code in {401, 403}:
+                status = response.status_code
+                finalizer.seal(outcome, complete=False, error="headers-removed")
+                await close_response(response, finalizer, None)
+                return upstream_error(
+                    f"the provider answered {status} after Latet removed {admission.removed} SDK/tracing headers",
+                    status,
+                    shape=error_shape(upstream, prepared),
                 )
-                if response.status_code in {401, 403}:
-                    status = response.status_code
-                    finalizer.seal(outcome, complete=False, error="headers-removed")
-                    await close_response(response, finalizer, None)
-                    return upstream_error(
-                        f"the provider answered {status} after Latet removed {admission.removed} SDK/tracing headers",
-                        status,
-                        shape=error_shape(upstream, prepared),
-                    )
         if redirected(response.status_code, response.headers):  # neither followed nor passed on
             return await self._redirected(response, finalizer, request.method, path, upstream, prepared, outcome)
 
+        # What the answer is handed on with, set up before anything of it is: its restoring, what the model writes in
+        # it read as it passes, and a streamed answer's headers as they go out. Any of it that fails (a header outside
+        # latin-1, say) fails here, the provider's answer closed, the hold left to ``handle``'s ``finally``.
         transform = None
-        if prepared is not None and prepared.mode == REWRITE and response.status_code < 400 and self.mediator:
-            transform = self.mediator.response_transform(
-                prepared, content_type, response.headers.get("content-encoding")
-            )
-        # What the model writes in an answer passed on as it came (Claude Code's), read before each chunk goes on.
         written: Callable[[bytes | None], Awaitable[None]] | None = None
         capture = None
-        if prepared is not None and prepared.session is not None and response.status_code < 400 and self.mediator:
-            capture = self.mediator.written(
-                prepared, content_type, response.headers.get("content-encoding"), observe=transform is None
-            )
-            if capture is not None:
-                written = partial(self.mediator.read_written, capture, prepared.session)
-        drop = RESPONSE_DROP | ({"content-encoding"} if transform is not None else frozenset())
-        response_headers = forwardable(response.headers.multi_items(), drop)
-        if transform is not None and not transform.streams:
-            whole = _Whole(response, seen, finalizer, response_headers)
-            return await self._restored_whole(whole, transform, request.method, path, upstream, prepared, outcome)
-
-        # The answer's headers as they go out, before anything is handed on: one that cannot be written so (a header
-        # outside latin-1) fails here, the provider's answer closed, the hold left to ``handle``'s ``finally``.
+        raw_headers: list[tuple[bytes, bytes]] = []
         try:
-            raw_headers = [(k.encode("latin-1"), v.encode("latin-1")) for k, v in response_headers]
+            if prepared.mode == REWRITE and response.status_code < 400:
+                transform = mediator.response_transform(
+                    prepared, content_type, response.headers.get("content-encoding")
+                )
+            # What the model writes in an answer passed on as it came (Claude Code's), read before each chunk goes on.
+            if prepared.session is not None and response.status_code < 400:
+                capture = mediator.written(
+                    prepared, content_type, response.headers.get("content-encoding"), observe=transform is None
+                )
+                if capture is not None:
+                    written = partial(mediator.read_written, capture, prepared.session)
+            drop = RESPONSE_DROP | ({"content-encoding"} if transform is not None else frozenset())
+            response_headers = forwardable(response.headers.multi_items(), drop)
+            if transform is None or transform.streams:
+                raw_headers = [(k.encode("latin-1"), v.encode("latin-1")) for k, v in response_headers]
         except BaseException:
             finalizer.seal(outcome, complete=False, error="response-headers")
             await _finish_response(
@@ -1863,107 +2239,31 @@ class Forwarder:
                 transform.close if transform is not None else None,
             )
             raise
+        if transform is not None and not transform.streams:
+            whole = _Whole(response, seen, finalizer, response_headers)
+            return await self._restored_whole(whole, transform, request.method, path, upstream, prepared, outcome)
         # A restored stream's lease handed on to the response, which releases it as its relay ends, or, unstarted, as
         # its ASGI call does (``_OwnedStream``); the provider's answer is the response's to close in either case.
-        lease = prepared.lease if prepared is not None else None
-        if lease is not None and prepared is not None:
+        lease = prepared.lease
+        if lease is not None:
             lease = prepared.lease = lease.transfer()
-        started = [False]
-
-        async def relay() -> AsyncIterator[bytes]:
-            started[0] = True
-            error: str | None = None
-            completed = False
-            pending: list[bytes] = []
-            pending_charge = 0
-            echo_owner = (
-                self.mediator.echoes if self.mediator is not None and capture is not None and capture.opaque else None
-            )
-            try:
-                # Whole raw JSON stays behind its EOF commit, including trailing chunks. Every owned chunk
-                # is charged under the opaque owner cap; SSE commits in written() before its terminal chunk.
-                async for chunk in response.aiter_raw(chunk_size=64 * 1024 if echo_owner else None):
-                    seen.feed(chunk)
-
-                    if written is not None:
-                        await written(chunk)  # before it is passed on
-                    if transform is None:
-                        if chunk and prepared is not None:
-                            prepared.passed_unread()
-                        if (
-                            echo_owner is not None
-                            and capture is not None
-                            and capture.opaque is not None
-                            and capture.holds_answer
-                        ):
-                            charge = len(chunk) + 128  # bytes object plus rounded pending-list capacity
-                            if echo_owner.reserve(charge):
-                                pending.append(chunk)
-                                pending_charge += charge
-                                continue
-                            capture.opaque.close()
-                            for previous in pending:
-                                yield previous
-                            pending = []
-                            previous = b""
-                            echo_owner.release(pending_charge)
-                            pending_charge = 0
-                            echo_owner = None
-                        yield chunk
-                        continue
-                    async for out in transform.restored(chunk):
-                        if out:
-                            yield out
-                        await asyncio.sleep(0)
-                    if transform.stopped is not None:
-                        break
-                if written is not None:
-                    await written(None)
-                if pending:
-                    for previous in pending:
-                        yield previous
-                    pending = []
-                    previous = chunk = b""
-                    if echo_owner is not None:
-                        echo_owner.release(pending_charge)
-                    pending_charge = 0
-                if transform is not None:
-                    tail = await transform.restored_end()
-                    if tail:
-                        yield tail
-                    if (
-                        transform.stopped is not None
-                    ):  # the answer, cut at what Latet reads: said, and not recorded whole
-                        error = transform.stopped
-                        log.warning("stopped the answer to %s %s: %s", request.method, path, error)
-                        if error == _HELD and outcome is not None:  # a tool call held: the exchange was stopped
-                            outcome.block_code = HELD_CODE
-                completed = error is None
-            except BaseException as exc:  # includes the client going away (cancellation)
-                error = type(exc).__name__
-                raise
-            finally:
-                finalizer.seal(outcome, complete=completed, error=error)
-                if completed:
-                    # Every byte of it handed to its client: recorded whole whatever the client does next, its request
-                    # cancelled as it goes at once included (F2's HTTP counterpart; minors after 0.11, item 3).
-                    finalizer.relayed()
-                pending = []
-                previous = chunk = b""  # no yielded or queued pending reference survives its reservation
-                await _finish_response(
-                    response,
-                    finalizer,
-                    error,
-                    partial(echo_owner.release, pending_charge) if echo_owner is not None and pending_charge else None,
-                    capture.opaque.close if capture is not None and capture.opaque is not None else None,
-                    transform.close if transform is not None else None,
-                    lease.release if lease is not None else None,
-                    lease.cancel_renewer if lease is not None else None,
-                )
-
+        relay = _StreamRelay(
+            response,
+            seen,
+            finalizer,
+            outcome,
+            transform,
+            written,
+            capture,
+            lease,
+            prepared,
+            mediator,
+            request.method,
+            path,
+        )
         streamed = _OwnedStream(
-            relay(),
-            started,
+            relay.chunks(),
+            relay.started,
             lease,
             response,
             transform,
@@ -1991,7 +2291,7 @@ class Forwarder:
         method: str,
         path: str,
         upstream: Upstream,
-        prepared: Prepared | None,
+        prepared: Prepared,
         outcome: Outcome | None,
     ) -> Response:
         """An upstream's answer that sends the request elsewhere (``redirected``), streamed or not: closed unread, and
@@ -2013,7 +2313,7 @@ class Forwarder:
         method: str,
         path: str,
         upstream: Upstream,
-        prepared: Prepared | None,
+        prepared: Prepared,
         outcome: Outcome | None,
     ) -> Response:
         """An answer restored once it is whole: read first, no further than Latet reads it decoded, so that one that

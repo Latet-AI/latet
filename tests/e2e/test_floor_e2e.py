@@ -19,7 +19,7 @@ from latet.runtime import make_runtime
 
 from ..conftest import ROOT_KEY
 from ..floors import CompanyFloor, FloorEdition
-from .test_columns_e2e import _login, _orders_exchange, upstream  # noqa: F401 - upstream: the fixture
+from .test_columns_e2e import _login, _orders_exchange
 
 pytestmark = pytest.mark.e2e
 
@@ -196,7 +196,7 @@ def test_the_playground_tries_a_text_with_the_settings_in_use(daemon):
     assert "emily.carter@acme.com" not in masked["masked"]  # max masks it: the profile in use
 
 
-def test_the_columns_of_an_output_are_weighed_by_the_settings_in_use(tmp_path, monkeypatch, upstream):  # noqa: F811
+def test_the_columns_of_an_output_are_weighed_by_the_settings_in_use(tmp_path, monkeypatch, module_upstream):
     """Yours keep strict data mode off (balanced); the company's max turns it on: an output was masked so, and its
     columns say so."""
     monkeypatch.setenv("LATET_ROOT_KEY", base64.b64encode(ROOT_KEY).decode())
@@ -205,7 +205,7 @@ def test_the_columns_of_an_output_are_weighed_by_the_settings_in_use(tmp_path, m
     rt = make_runtime(
         config, data=tmp_path / "data", config_file=tmp_path / "config.yaml", edition=FloorEdition(CompanyFloor())
     )
-    rt.gateway.upstreams = [Upstream("openai", "/openai", upstream.url)]
+    rt.gateway.upstreams = [Upstream("openai", "/openai", module_upstream.url)]
     try:
         with TestClient(create_app(rt.gateway), base_url="http://127.0.0.1:5283") as client:
             _login(client, rt)

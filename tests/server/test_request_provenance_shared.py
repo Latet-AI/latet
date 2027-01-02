@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 
 import pytest
 from redis.exceptions import OutOfMemoryError
@@ -11,6 +12,8 @@ from redis.exceptions import OutOfMemoryError
 from latet.gateway.provenance import ECHO_RULE, EchoCheck, EchoScope, OpaqueCapture
 from latet.gateway.request_profiles import opaque_scope
 from latet.gateway.routes import Upstream
+from latet.logline import PacedBy
+from latet.server import live
 from latet.server.live import (
     ECHO_STORED_BASE,
     ECHO_STORED_ENTRY,
@@ -82,6 +85,22 @@ def test_wrong_key_type_refuses_atomic_batch_without_record_or_counter_subset(bu
     assert not owner.keep(b"c" * 32, members(2))
     assert not bus.client.exists(owner._keys[0], owner._keys[2], owner._keys[3])
     assert owner.retained_bytes == 0
+    owner.close()
+
+
+def test_counters_valkey_holds_wrong_refuse_every_echo_and_each_refusal_is_said_by_its_type(bus, monkeypatch, caplog):
+    """The echoes' server-wide counters, edited by hand or evicted, make Valkey refuse every read and keep: each is
+    answered as nothing found or kept, and said in the log by the error's type, never what Valkey answered."""
+    monkeypatch.setattr(live, "_FAILED", PacedBy())  # said at once, whatever another test said before
+    owner = ValkeyEchoes(bus, "u_opaque", ROOT_KEY)
+    bus.client.set(owner._keys[3], b"-1")
+    with caplog.at_level(logging.WARNING, logger="latet.server.live"):
+        assert not owner.keep(b"c" * 32, members(1))
+        assert owner.read(members(1))[0] == set()
+    assert [record.getMessage() for record in caplog.records if record.name == "latet.server.live"] == [
+        "keeping the provider's opaque values in Valkey failed (ResponseError)",
+        "reading the provider's opaque values in Valkey failed (ResponseError)",
+    ]
     owner.close()
 
 

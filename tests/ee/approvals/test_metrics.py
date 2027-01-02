@@ -3,11 +3,12 @@ else, read from the record, and how many ended through this instance, by kind an
 
 import time
 
-from latet.ee.approvals import WAITING_EVERY, ApprovalMetrics, CentralApprovals, MemoryRecords, Row
+from latet.ee.approvals import WAITING_EVERY, ApprovalMetrics, CentralApprovals, Row
 from latet.ee.settings import ApprovalsSettings
 from latet.server.metrics import Metrics
 from latet.state import IdentityRef
 
+from ..memory_stores import MemoryRecords
 from .stand_ins import FakeDirectory, Spaces
 
 MARK = IdentityRef("u_markellisa", "Mark Ellis", "person")

@@ -14,9 +14,10 @@ from latet.ee.events.store import gap_event
 from latet.ee.roles import Role
 from latet.events import FIELDS
 
+from ...waiting import until
 from ..people.server_support import API, BY_HAND, SERVER_TESTS, add_person, as_admin, sign_in_as
 from .day import forbidden, strings
-from .receivers import HttpsReceiver, certificate, until
+from .receivers import HttpsReceiver, certificate
 from .servers import APPS, AUTH, EMAIL, NOW_DAY, a_morning, api_key, drained, member, ready
 
 pytestmark = [*SERVER_TESTS, pytest.mark.e2e]
@@ -26,9 +27,9 @@ ALL = ("type", "identity", "kind", "group", "agent", "project", "code", "decider
 REQUESTS = ("exchange", "stopped", "apps")
 
 
-def _today() -> dict[str, str]:  # the gateway's exchanges are timed by the clock of the world
-    day = time.strftime("%Y-%m-%d", time.gmtime())
-    return {"from": day, "to": day}
+def _day() -> str:
+    """The day now as the report reads its days: in the server's time zone, this process's (``Period.bounds``)."""
+    return time.strftime("%Y-%m-%d", time.localtime())
 
 
 @pytest.fixture
@@ -46,6 +47,7 @@ def test_a_morning_and_a_programs_work_add_up_by_group_and_api_key_and_hold_no_v
     emily = member(cluster, "Emily Carter", EMAIL, Role.SECURITY, group="Payments")
     ci = api_key(cluster, "Billing CI")
     client, server = cluster.a, cluster.server
+    first_day = _day()  # before the events: a midnight between them and the report stays within the period asked
     a_morning(client, emily, tmp_path)
     body = {"model": "gpt-4.1-mini", "messages": [{"role": "user", "content": f"build the release for {EMAIL}"}]}
     assert client.post(f"{ci.route}/llm/v1/chat/completions", json=body, headers=AUTH).status_code == 200
@@ -56,10 +58,11 @@ def test_a_morning_and_a_programs_work_add_up_by_group_and_api_key_and_hold_no_v
     runtimes = [drained(client, server, emily), drained(client, server, ci)]
     assert server.edition.events.pipeline.flush()
     sign_in_as(cluster, emily.identity)
-    report = client.get(f"{EE}/reports", params=_today()).json()
-    exports = [client.get(f"{EE}/reports/export", headers=UI, params=_today() | {"format": fmt}).json()["file"]
+    days = {"from": first_day, "to": _day()}
+    report = client.get(f"{EE}/reports", params=days).json()
+    exports = [client.get(f"{EE}/reports/export", headers=UI, params=days | {"format": fmt}).json()["file"]
                for fmt in ("csv", "json")]  # fmt: skip
-    assert until(lambda: sum(e["type"] in REQUESTS for e in receiver.events()) == 7, timeout=30)
+    until(lambda: sum(e["type"] in REQUESTS for e in receiver.events()) == 7, seconds=30)
     rows = server.edition.events.store.query(0, time.time() + 3600, by=ALL)
     summaries = [summary for rt in runtimes for summary in rt.exchanges.summaries_since(0)]
     expected: Counter = Counter({"EMAIL": 1})  # the applications API's mask
@@ -93,7 +96,7 @@ def test_the_administration_log_is_on_the_audit_page_and_reaches_the_siem_with_i
     sign_in_as(cluster, emily)
     pages = cluster.a.get(f"{API}/me").json()["edition"]["pages"]
     page = cluster.a.get(f"{EE}/audit", params=NOW_DAY).json()
-    assert until(lambda: any(e["chain"]["hash"] == found.hash for e in sent()), timeout=30)
+    until(lambda: any(e["chain"]["hash"] == found.hash for e in sent()), seconds=30)
     assert {"reports", "audit", "siem"} <= set(pages) and "person.added" in page["actions"]
     [entry] = [e for e in page["entries"] if e["details"] == {"email": "set"}]
     assert entry["target"]["name"] == "Emily Carter" and entry["actor"]["kind"] == "token"
@@ -123,7 +126,7 @@ def test_under_pseudonymous_an_administrative_event_never_links_a_persons_exchan
     def acted() -> list[dict]:
         return [e for e in receiver.events() if e["type"] == "admin" and e["outcome"] == "person.changed"]
 
-    assert until(lambda: acted() and any(e["type"] == "exchange" for e in receiver.events()), timeout=30)
+    until(lambda: acted() and any(e["type"] == "exchange" for e in receiver.events()), seconds=30)
     exchanged = {e["identity"] for e in receiver.events() if e["type"] in REQUESTS}
     rows = {r["identity"] for r in server.edition.events.store.query(0, time.time() + 3600, by=("identity",))}
     [event] = acted()

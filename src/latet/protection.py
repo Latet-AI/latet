@@ -13,6 +13,7 @@ import json
 import secrets
 import unicodedata
 from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -479,8 +480,8 @@ def _may_share(a: str, b: str) -> bool:
 # 200 characters, and up to 5.5 µs for a part of 100 characters made for ``str.find``'s worst case; weighted so, at most
 # about 200 ns a step.
 _SHARES_UNITS = 4
-# The steps of ``FIELD_SCANS_WEIGHED`` a rule that may lose a field costs (``_crossed``'s ``taken``): its rank weighed,
-# and the rules passed looked at, even where none was passed.
+# The steps of ``FIELD_SCANS_WEIGHED`` a rule that may lose a field costs (``_layer_crosses``' ``taken``): its rank
+# weighed, and the rules passed looked at, even where none was passed.
 _TAKEN_UNITS = 1
 
 
@@ -493,6 +494,301 @@ class _Held(NamedTuple):
     name: _Name
     had: tuple[int, bool]  # its rank before
     kind: tuple[str, bool]  # its type and whether it is a secret, which alone ``_masks_as_much`` weighs it by
+
+
+class _OverBudget(Exception):
+    """Past ``FIELD_SCANS_WEIGHED`` steps in one weighing of ``_crossed`` (``_Budget``): a change to say."""
+
+
+@dataclass(slots=True)
+class _Budget:
+    """The steps one weighing of ``_crossed`` took: one for each rule or end of a name looked at, and
+    ``_SHARES_UNITS`` for each match of two names (``_shares``), times the weight of the one with a star
+    (``_Name.weight``)."""
+
+    scanned: int = 0
+
+    def spend(self, steps: int) -> None:
+        """``steps`` more taken: past ``FIELD_SCANS_WEIGHED``, ``_OverBudget``."""
+        self.scanned += steps
+        if self.scanned > FIELD_SCANS_WEIGHED:
+            raise _OverBudget
+
+
+def _rank(rule: FieldRule, policies: Mapping[str, Policy]) -> tuple[int, bool]:  # ``FieldDetector._rank``
+    return (_POLICIES[policies.get(found_type(rule), Policy.MASK)] if rule.mask else 0), rule.secret
+
+
+def _over(mark: tuple[int, bool], other: tuple[int, bool], layer: int, its_layer: int) -> bool:
+    """Whether the engine applies a rule of ``layer`` ranked ``mark`` over one of ``its_layer`` ranked ``other``."""
+    return mark >= other if layer < its_layer else mark > other
+
+
+@dataclass(slots=True)
+class _HeldIndex:
+    """The secret and EMAIL rules of each layer that may be in use for a field before (``_Held``), by their names:
+    with a star, as named, by their last part where it is not their name; those with a star also by what follows
+    their last star, by the segment of that after its last dot, and with a bracket in it, what a name without a star
+    may share a field with (``_shares``). With the policies in force ``before`` and ``after`` the change, under
+    which they are weighed (``_crossed``)."""
+
+    before: Mapping[str, Policy]
+    after: Mapping[str, Policy]
+    stars: list[_Held]
+    named: dict[str, list[_Held]]
+    lasts: dict[str, list[_Held]]
+    by_end: dict[str, list[_Held]]
+    by_segment: dict[str, list[_Held]]
+    bracketed: list[_Held]
+    kinds: dict[tuple[str, bool], FieldRule]  # one rule of each of their kinds
+    every: list[_Held]
+    stars_weight: int
+
+    @classmethod
+    def build(
+        cls,
+        places: dict[int, dict[str, tuple[int, FieldRule]]],
+        ends: dict[int, int],
+        before: Mapping[str, Policy],
+        after: Mapping[str, Policy],
+    ) -> _HeldIndex:
+        """The index of the rules held in each layer: in ``places`` (its first rule of each name before, and its
+        place), up to its first rule of stars alone (``ends``)."""
+        from latet.engine.detectors.fields import _last as last_part
+
+        def least(rule: FieldRule) -> tuple[int, bool]:
+            etype = found_type(rule)
+            return min(_POLICIES[before.get(etype, Policy.MASK)], _POLICIES[after.get(etype, Policy.MASK)]), rule.secret
+
+        stars: list[_Held] = []
+        named: dict[str, list[_Held]] = {}
+        lasts: dict[str, list[_Held]] = {}
+        by_end: dict[str, list[_Held]] = {}
+        by_segment: dict[str, list[_Held]] = {}
+        bracketed: list[_Held] = []
+        kinds: dict[tuple[str, bool], FieldRule] = {}  # one rule of each of their kinds
+        for layer, firsts in places.items():
+            end = ends.get(layer, len(firsts))
+            for name, (place, rule) in firsts.items():
+                if place <= end and holds_its_kind(rule):
+                    kind = found_type(rule), rule.secret
+                    kinds.setdefault(kind, rule)
+                    entry = _Held(layer, rule, least(rule), _read_name(name, last_part), _rank(rule, before), kind)
+                    if entry.name.parts is not None:
+                        stars.append(entry)
+                        by_end.setdefault(entry.name.end, []).append(entry)
+                        if entry.name.end_segment is not None:
+                            by_segment.setdefault(entry.name.end_segment, []).append(entry)
+                        if entry.name.end_brackets:
+                            bracketed.append(entry)
+                    else:
+                        named.setdefault(name, []).append(entry)
+                        if entry.name.last != name:
+                            lasts.setdefault(entry.name.last, []).append(entry)
+        every = [*stars, *(entry for entries in named.values() for entry in entries)]
+        stars_weight = sum(entry.name.weight for entry in stars)
+        return cls(before, after, stars, named, lasts, by_end, by_segment, bracketed, kinds, every, stars_weight)
+
+    def stars_for(self, me: _Name) -> list[_Held]:
+        """The rules with a star that a name without one may share a field with: those that may match it or its last
+        part whole, which then end it; and, where it holds no dot, those whose end test it meets (``_shares``)."""
+        stars, by_end, by_segment, bracketed = self.stars, self.by_end, self.by_segment, self.bracketed
+        if "." not in me.text and ("[" in me.text or "]" in me.text):
+            return stars
+        found: dict[int, _Held] = {}
+        for text in {me.text, me.last}:
+            for cut in range(len(text) + 1):
+                for entry in by_end.get(text[cut:], ()):
+                    found[id(entry)] = entry
+        if "." not in me.text:
+            for entry in (*by_segment.get(me.text, ()), *bracketed):
+                found[id(entry)] = entry
+        return list(found.values())
+
+
+@dataclass(slots=True)
+class _NamesBefore:
+    """A layer's names before, in order (``order``, each with its place and first rule in ``firsts``), read at the
+    first need, under the policies ``before``: each read (``_Name``), the places of those with a star, those of the
+    others by their last part, and the rank before of the rule at each."""
+
+    order: list[str]
+    firsts: dict[str, tuple[int, FieldRule]]
+    before: Mapping[str, Policy]
+    read_at: list[_Name] = field(default_factory=list)
+    stars_at: list[int] = field(default_factory=list)
+    ends_at: dict[str, list[int]] = field(default_factory=dict)
+    ranks_at: list[tuple[int, bool]] = field(default_factory=list)
+
+    def passed(
+        self, me: _Name, name: str, star: bool, prefix: int, at: int, met: list[bool], budget: _Budget
+    ) -> list[int]:
+        """The places of the rules a rule named ``name`` (read ``me``, ``star`` where its name has one) passed: between
+        the first of its layer not met so far (``prefix``) and its own place before (``at``), not met so far, that may
+        share a field with it (with a star, those with one at once)."""
+        order, firsts, before = self.order, self.firsts, self.before
+        read_at, stars_at, ends_at, ranks_at = self.read_at, self.stars_at, self.ends_at, self.ranks_at
+        if not ranks_at:
+            from latet.engine.detectors.fields import _last as last_part
+
+            budget.spend(len(order))
+            for place, before_it in enumerate(order):
+                read = _read_name(before_it, last_part)
+                read_at.append(read)
+                if read.parts is not None:
+                    stars_at.append(place)
+                else:
+                    ends_at.setdefault(read.last, []).append(place)
+                ranks_at.append(_rank(firsts[before_it][1], before))
+        first_star, last_star = bisect.bisect_left(stars_at, prefix), bisect.bisect_left(stars_at, at)
+        if star:  # any name may share a field with it; one with a star at once
+            near: Sequence[int] = range(prefix, at)
+            plain = len(near) - (last_star - first_star)
+            budget.spend(len(near) + _SHARES_UNITS * plain * me.weight)
+        else:  # one with a star, its last part, or one that ends with it
+            ending, its_last = ends_at.get(name, ()), firsts.get(me.last)
+            near_stars = stars_at[first_star:last_star]
+            near = [
+                *near_stars,
+                *(place for place in ending if prefix <= place < at),
+                *((its_last[0],) if its_last is not None and prefix <= its_last[0] < at else ()),
+            ]
+            budget.spend(
+                len(ending)
+                + _SHARES_UNITS * (sum(read_at[place].weight for place in near_stars) + len(near) - len(near_stars))
+            )
+        return [
+            place
+            for place in near
+            if not met[place] and ((star and read_at[place].parts is not None) or _shares(read_at[place], me))
+        ]
+
+
+def _layer_crosses(
+    layer: int,
+    rules: list[FieldRule],
+    firsts: dict[str, tuple[int, FieldRule]],
+    index: _HeldIndex,
+    raised: set[str],
+    lowered: dict[tuple[str, bool, bool], set[tuple[str, bool]]],
+    budget: _Budget,
+) -> bool:
+    """Whether a rule of ``layer``, its ``rules`` now in their order, may take a field from a secret or an EMAIL rule
+    another layer held in use for it (``_crossed``): each rule that may be in use for a field where it was not (new,
+    changed or of a type whose policy is ``raised``, or moved ahead of rules of its layer before it) is matched with
+    the rules held (``index``) and, where it passed rules of its layer, with those (``_NamesBefore.passed``).
+    ``firsts``: the layer's first rule of each name before, and its place. ``lowered``: the kinds of the rules held
+    each kind of rule masks less than, as found in every layer."""
+    from latet.engine.detectors.fields import _last as last_part
+
+    before, after = index.before, index.after
+    every, stars, named, lasts, stars_weight = index.every, index.stars, index.named, index.lasts, index.stars_weight
+    order = list(firsts)  # the layer's names before, in order
+    met = [False] * len(order)  # met so far, in the order of ``rules``
+    prefix = 0  # how many of the names before, from the first, are all met so far
+    names: set[str] = set()
+    # The names with a star met so far: one that matches a name whole matches all its fields.
+    ahead: list[_Name] = []
+    ahead_weight = 0
+    names_before = _NamesBefore(order, firsts, before)
+    read_at, ranks_at = names_before.read_at, names_before.ranks_at  # filled at the first need
+    for rule in rules:
+        name = rule.name.lower()
+        if name in names:  # one of its name comes before it, which matches every field it does
+            continue
+        names.add(name)
+        held, at = None, -1  # the first rule of its name before, and its place
+        if (was := firsts.get(name)) is not None:
+            at, held = was
+            met[at] = True
+            while prefix < len(met) and met[prefix]:
+                prefix += 1
+        moved = prefix <= at  # a rule before it before is after it now, or gone
+        fresh = (  # new or changed in its layer, or ranked higher
+            held is None
+            or (held is not rule and (held.type, held.mask, held.secret) != (rule.type, rule.mask, rule.secret))
+            or (rule.mask and found_type(rule) in raised)
+        )
+        me = _read_name(name, last_part) if fresh or moved or "*" in name else None
+        # The kinds of the secret and EMAIL rules it masks less than, the only ones it may lower a field from
+        # (``_masks_as_much`` weighs it by its own kind alone).
+        lowering: set[tuple[str, bool]] = set()
+        if fresh or moved:
+            own_kind = found_type(rule), rule.mask, rule.secret
+            if (known := lowered.get(own_kind)) is None:
+                budget.spend(len(index.kinds))
+                known = {
+                    kind for kind, sample in index.kinds.items() if not _masks_as_much(sample, rule, before, after)
+                }
+                lowered[own_kind] = known
+            lowering = known
+        if me is not None and lowering:
+            star = me.parts is not None
+            # Matched here, not in a call for each rule: one made 6,000 rules kept in clear turned around 6 % slower.
+            if star:  # two with a star match at once
+                pairs = every
+                budget.spend(_SHARES_UNITS * (len(stars) + (len(every) - len(stars)) * me.weight))
+            else:
+                looked_up = len(me.text) + len(me.last)  # the ends of its name looked up in the index
+                if _SHARES_UNITS * stars_weight <= looked_up:  # few: matched at once
+                    with_star = stars
+                else:
+                    budget.spend(looked_up)
+                    with_star = index.stars_for(me)
+                    budget.spend(len(with_star))  # each found in the index, once
+                pairs = [
+                    *with_star,
+                    *named.get(name, ()),
+                    *(named.get(me.last, ()) if me.last != name else ()),
+                    *lasts.get(name, ()),
+                ]
+                budget.spend(
+                    _SHARES_UNITS * (sum(entry.name.weight for entry in with_star) + len(pairs) - len(with_star))
+                )
+            mark = _rank(rule, after)
+            taken = [
+                entry
+                for entry in pairs
+                if entry.kind in lowering
+                and entry.layer != layer
+                and (mark >= entry.floor if layer < entry.layer else mark > entry.floor)
+                and _shares(entry.name, me)
+            ]
+            if taken and not star:
+                budget.spend(_SHARES_UNITS * ahead_weight)
+                if any(_globbed(ahead_of_it, name) for ahead_of_it in ahead):  # in use for no field
+                    taken = []
+            if taken and held is None:
+                return True
+            # Each rule it may take a field from is weighed below, the rules it passed apart.
+            budget.spend(_TAKEN_UNITS * len(taken))
+            own = _rank(held, before) if taken and held is not None else (0, False)
+            passed: list[int] | None = None  # the places of the rules it passed that may share a field with it
+            for entry in taken:
+                # Where it took a field from the entry's rule, the rule of its layer in use there before did not
+                # outrank it: its own rule before, or one it passed (before it before, after it now or gone).
+                if not _over(own, entry.had, layer, entry.layer):
+                    return True
+                if not moved:
+                    continue
+                if passed is None:
+                    passed = names_before.passed(me, name, star, prefix, at, met, budget)
+                if not passed:  # none passed: its own rule before was in use there, weighed above
+                    continue
+                budget.spend(len(passed))
+                unranked = [place for place in passed if not _over(ranks_at[place], entry.had, layer, entry.layer)]
+                budget.spend(
+                    _SHARES_UNITS
+                    * (sum(read_at[place].weight for place in unranked) + len(unranked) * (entry.name.weight - 1))
+                )
+                if any(_shares(read_at[place], entry.name) for place in unranked):
+                    return True
+        if me is not None and me.parts is not None:
+            if not name.strip("*"):  # it matches every field: no rule of its layer after it is in use
+                break
+            ahead.append(me)
+            ahead_weight += me.weight
+    return False
 
 
 def _crossed(
@@ -532,8 +828,6 @@ def _crossed(
     with a star before it; each rule it may take a field from (``_TAKEN_UNITS``); and the rules it passed that may
     share a field with it, once more for each rule it may take a field from. A match of two names counts
     ``_SHARES_UNITS`` steps, times the weight of the one with a star (``_Name.weight``): about 40 to 200 ns a step."""
-    from latet.engine.detectors.fields import _last as last_part
-
     if not any(holds_its_kind(rule) for rule, _ in old):
         return False
     places: dict[int, dict[str, tuple[int, FieldRule]]] = {}  # each layer's first rule of each name before, its place
@@ -545,49 +839,7 @@ def _crossed(
             if layer not in ends and not name.strip("*"):
                 ends[layer] = len(firsts)
             firsts[name] = (len(firsts), rule)
-
-    def least(rule: FieldRule) -> tuple[int, bool]:
-        etype = found_type(rule)
-        return min(_POLICIES[before.get(etype, Policy.MASK)], _POLICIES[after.get(etype, Policy.MASK)]), rule.secret
-
-    def rank(rule: FieldRule, policies: Mapping[str, Policy]) -> tuple[int, bool]:  # ``FieldDetector._rank``
-        return (_POLICIES[policies.get(found_type(rule), Policy.MASK)] if rule.mask else 0), rule.secret
-
-    def over(mark: tuple[int, bool], other: tuple[int, bool], layer: int, its_layer: int) -> bool:
-        """Whether the engine applies a rule of ``layer`` ranked ``mark`` over one of ``its_layer`` ranked ``other``."""
-        return mark >= other if layer < its_layer else mark > other
-
-    # The secret and EMAIL rules of each layer that may be in use for a field before, by their names: with a star, as
-    # named, by their last part where it is not their name; those with a star also by what follows their last star, by
-    # the segment of that after its last dot, and with a bracket in it, what a name without a star may share a field
-    # with (``_shares``).
-    stars: list[_Held] = []
-    named: dict[str, list[_Held]] = {}
-    lasts: dict[str, list[_Held]] = {}
-    by_end: dict[str, list[_Held]] = {}
-    by_segment: dict[str, list[_Held]] = {}
-    bracketed: list[_Held] = []
-    kinds: dict[tuple[str, bool], FieldRule] = {}  # one rule of each of their kinds
-    for layer, firsts in places.items():
-        end = ends.get(layer, len(firsts))
-        for name, (place, rule) in firsts.items():
-            if place <= end and holds_its_kind(rule):
-                kind = found_type(rule), rule.secret
-                kinds.setdefault(kind, rule)
-                entry = _Held(layer, rule, least(rule), _read_name(name, last_part), rank(rule, before), kind)
-                if entry.name.parts is not None:
-                    stars.append(entry)
-                    by_end.setdefault(entry.name.end, []).append(entry)
-                    if entry.name.end_segment is not None:
-                        by_segment.setdefault(entry.name.end_segment, []).append(entry)
-                    if entry.name.end_brackets:
-                        bracketed.append(entry)
-                else:
-                    named.setdefault(name, []).append(entry)
-                    if entry.name.last != name:
-                        lasts.setdefault(entry.name.last, []).append(entry)
-    every = [*stars, *(entry for entries in named.values() for entry in entries)]
-    stars_weight = sum(entry.name.weight for entry in stars)
+    index = _HeldIndex.build(places, ends, before, after)
     raised = {
         t for t in {*before, *after} if _POLICIES[after.get(t, Policy.MASK)] > _POLICIES[before.get(t, Policy.MASK)]
     }
@@ -595,181 +847,16 @@ def _crossed(
     for rule, layer in new:
         layers.setdefault(layer, []).append(rule)
 
-    def stars_for(me: _Name) -> list[_Held]:
-        """The rules with a star that a name without one may share a field with: those that may match it or its last
-        part whole, which then end it; and, where it holds no dot, those whose end test it meets (``_shares``)."""
-        if "." not in me.text and ("[" in me.text or "]" in me.text):
-            return stars
-        found: dict[int, _Held] = {}
-        for text in {me.text, me.last}:
-            for cut in range(len(text) + 1):
-                for entry in by_end.get(text[cut:], ()):
-                    found[id(entry)] = entry
-        if "." not in me.text:
-            for entry in (*by_segment.get(me.text, ()), *bracketed):
-                found[id(entry)] = entry
-        return list(found.values())
-
     lowered: dict[tuple[str, bool, bool], set[tuple[str, bool]]] = {}  # by the kind of the rule that may lower them
-    # The steps taken: one for each rule or end of a name looked at, and ``_SHARES_UNITS`` for each match of two
-    # names (``_shares``), times the weight of the one with a star (``_Name.weight``).
-    scanned = 0
-    for layer, rules in layers.items():
-        if all(entry.layer == layer for entry in every):
-            continue
-        firsts = places.get(layer, {})
-        order = list(firsts)  # the layer's names before, in order
-        met = [False] * len(order)  # met so far, in the order of ``rules``
-        prefix = 0  # how many of the names before, from the first, are all met so far
-        names: set[str] = set()
-        # The names with a star met so far: one that matches a name whole matches all its fields.
-        ahead: list[_Name] = []
-        ahead_weight = 0
-        # Made at the first need: the names before read, the places of those with a star, those of the others by their
-        # last part, and the rank before of the rule at each.
-        read_at: list[_Name] = []
-        stars_at: list[int] = []
-        ends_at: dict[str, list[int]] = {}
-        ranks_at: list[tuple[int, bool]] = []
-        for rule in rules:
-            name = rule.name.lower()
-            if name in names:  # one of its name comes before it, which matches every field it does
+    budget = _Budget()
+    try:
+        for layer, rules in layers.items():
+            if all(entry.layer == layer for entry in index.every):
                 continue
-            names.add(name)
-            held, at = None, -1  # the first rule of its name before, and its place
-            if (was := firsts.get(name)) is not None:
-                at, held = was
-                met[at] = True
-                while prefix < len(met) and met[prefix]:
-                    prefix += 1
-            moved = prefix <= at  # a rule before it before is after it now, or gone
-            fresh = (  # new or changed in its layer, or ranked higher
-                held is None
-                or (held is not rule and (held.type, held.mask, held.secret) != (rule.type, rule.mask, rule.secret))
-                or (rule.mask and found_type(rule) in raised)
-            )
-            me = _read_name(name, last_part) if fresh or moved or "*" in name else None
-            # The kinds of the secret and EMAIL rules it masks less than, the only ones it may lower a field from
-            # (``_masks_as_much`` weighs it by its own kind alone).
-            lowering: set[tuple[str, bool]] = set()
-            if fresh or moved:
-                own_kind = found_type(rule), rule.mask, rule.secret
-                if (known := lowered.get(own_kind)) is None:
-                    scanned += len(kinds)
-                    if scanned > FIELD_SCANS_WEIGHED:
-                        return True
-                    known = {kind for kind, sample in kinds.items() if not _masks_as_much(sample, rule, before, after)}
-                    lowered[own_kind] = known
-                lowering = known
-            if me is not None and lowering:
-                star = me.parts is not None
-                if star:  # two with a star match at once
-                    pairs = every
-                    scanned += _SHARES_UNITS * (len(stars) + (len(every) - len(stars)) * me.weight)
-                else:
-                    looked_up = len(me.text) + len(me.last)  # the ends of its name looked up in the index
-                    if _SHARES_UNITS * stars_weight <= looked_up:  # few: matched at once
-                        with_star = stars
-                    else:
-                        scanned += looked_up
-                        if scanned > FIELD_SCANS_WEIGHED:
-                            return True
-                        with_star = stars_for(me)
-                        scanned += len(with_star)  # each found in the index, once
-                    pairs = [
-                        *with_star,
-                        *named.get(name, ()),
-                        *(named.get(me.last, ()) if me.last != name else ()),
-                        *lasts.get(name, ()),
-                    ]
-                    scanned += _SHARES_UNITS * (
-                        sum(entry.name.weight for entry in with_star) + len(pairs) - len(with_star)
-                    )
-                if scanned > FIELD_SCANS_WEIGHED:
-                    return True
-                mark = rank(rule, after)
-                taken = [
-                    entry
-                    for entry in pairs
-                    if entry.kind in lowering
-                    and entry.layer != layer
-                    and (mark >= entry.floor if layer < entry.layer else mark > entry.floor)
-                    and _shares(entry.name, me)
-                ]
-                if taken and not star:
-                    scanned += _SHARES_UNITS * ahead_weight
-                    if scanned > FIELD_SCANS_WEIGHED:
-                        return True
-                    if any(_globbed(ahead_of_it, name) for ahead_of_it in ahead):  # in use for no field
-                        taken = []
-                if taken and held is None:
-                    return True
-                # Each rule it may take a field from is weighed below, the rules it passed apart.
-                scanned += _TAKEN_UNITS * len(taken)
-                if scanned > FIELD_SCANS_WEIGHED:
-                    return True
-                own = rank(held, before) if taken and held is not None else (0, False)
-                passed: list[int] | None = None  # the places of the rules it passed that may share a field with it
-                for entry in taken:
-                    # Where it took a field from the entry's rule, the rule of its layer in use there before did not
-                    # outrank it: its own rule before, or one it passed (before it before, after it now or gone).
-                    if not over(own, entry.had, layer, entry.layer):
-                        return True
-                    if not moved:
-                        continue
-                    if passed is None:
-                        if not ranks_at:
-                            scanned += len(order)
-                            if scanned > FIELD_SCANS_WEIGHED:
-                                return True
-                            for place, before_it in enumerate(order):
-                                read = _read_name(before_it, last_part)
-                                read_at.append(read)
-                                if read.parts is not None:
-                                    stars_at.append(place)
-                                else:
-                                    ends_at.setdefault(read.last, []).append(place)
-                                ranks_at.append(rank(firsts[before_it][1], before))
-                        first_star, last_star = bisect.bisect_left(stars_at, prefix), bisect.bisect_left(stars_at, at)
-                        if star:  # any name may share a field with it; one with a star at once
-                            near: Sequence[int] = range(prefix, at)
-                            plain = len(near) - (last_star - first_star)
-                            scanned += len(near) + _SHARES_UNITS * plain * me.weight
-                        else:  # one with a star, its last part, or one that ends with it
-                            ending, its_last = ends_at.get(name, ()), firsts.get(me.last)
-                            near_stars = stars_at[first_star:last_star]
-                            near = [
-                                *near_stars,
-                                *(place for place in ending if prefix <= place < at),
-                                *((its_last[0],) if its_last is not None and prefix <= its_last[0] < at else ()),
-                            ]
-                            scanned += len(ending) + _SHARES_UNITS * (
-                                sum(read_at[place].weight for place in near_stars) + len(near) - len(near_stars)
-                            )
-                        if scanned > FIELD_SCANS_WEIGHED:
-                            return True
-                        passed = [
-                            place
-                            for place in near
-                            if not met[place]
-                            and ((star and read_at[place].parts is not None) or _shares(read_at[place], me))
-                        ]
-                    if not passed:  # none passed: its own rule before was in use there, weighed above
-                        continue
-                    scanned += len(passed)
-                    unranked = [place for place in passed if not over(ranks_at[place], entry.had, layer, entry.layer)]
-                    scanned += _SHARES_UNITS * (
-                        sum(read_at[place].weight for place in unranked) + len(unranked) * (entry.name.weight - 1)
-                    )
-                    if scanned > FIELD_SCANS_WEIGHED:
-                        return True
-                    if any(_shares(read_at[place], entry.name) for place in unranked):
-                        return True
-            if me is not None and me.parts is not None:
-                if not name.strip("*"):  # it matches every field: no rule of its layer after it is in use
-                    break
-                ahead.append(me)
-                ahead_weight += me.weight
+            if _layer_crosses(layer, rules, places.get(layer, {}), index, raised, lowered, budget):
+                return True
+    except _OverBudget:
+        return True
     return False
 
 

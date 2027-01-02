@@ -31,7 +31,7 @@ from latet.events import (
 from latet.gateway import forward, mediate
 from latet.gateway.approvals import EXPIRED, REJECTED
 from latet.gateway.body_coverage import BodyRefused
-from latet.gateway.forward import _SETTINGS_MOVED, too_large
+from latet.gateway.forward import _SETTINGS_MOVED
 from latet.gateway.mediate import (
     _NOT_AN_OBJECT,
     _NOT_MESSAGES,
@@ -43,7 +43,7 @@ from latet.gateway.mediate import (
 )
 from latet.gateway.outcome import BLOCK_CODES
 from latet.gateway.recorder import Recorder
-from latet.protocols.codec import DecodedTooLarge
+from latet.protocols.codec import DecodedTooLarge, too_large_words
 from latet.server.identities import TOKEN_ID
 from latet.server.tokens import KEY_PREFIX, TOKEN_PREFIX, new_id, new_secret
 
@@ -274,6 +274,9 @@ STOPS = [
     (_blocked(_unread_fields(["image"]), "uninspected:image"), "unread-request"),
     *[({"flags": ["blocked"], "block_code": code}, "unread-request") for code in UNCOVERED_CODES],
     *[({"flags": ["blocked", "leak"], "block_code": code}, "unread-request") for code in UNCOVERED_CODES],
+    # A store that did not answer as the settings a request is sent under were read: nothing of the request is unread.
+    ({"flags": ["blocked"], "block_code": "envelope-state-unavailable"}, "other"),
+    ({"flags": ["blocked"], "block_code": "conversation-unread"}, "other"),
     # The merge review's M3: a value in clear in a header or a query parameter is a leak, never a part unread...
     (_blocked(SENSITIVE_ENVELOPE, block_code="envelope-sensitive"), "leak"),
     ({"flags": ["blocked"], "block_code": "envelope-sensitive"}, "leak"),
@@ -290,8 +293,8 @@ STOPS = [
     (_blocked(_SETTINGS_MOVED, "leak", block_code="settings-changed"), "settings-changed"),
     (_blocked(_SETTINGS_MOVED, "auto-mode-review", block_code="settings-changed"), "settings-changed"),
     (_blocked(_SETTINGS_MOVED, "error", signed="aws-session", block_code="settings-changed"), "settings-changed"),
-    (_blocked(too_large(DecodedTooLarge(1024 * 1024))), "too-large"),
-    (_blocked(too_large(DecodedTooLarge(2000)), "leak"), "too-large"),
+    (_blocked(too_large_words(DecodedTooLarge(1024 * 1024))), "too-large"),
+    (_blocked(too_large_words(DecodedTooLarge(2000)), "leak"), "too-large"),
     (_blocked("requests with images are not sent", "uninspected:image"), "unread"),
     (_blocked("a reason no code knows"), "other"),
     ({"flags": ["blocked"]}, "other"),
@@ -326,13 +329,11 @@ def test_the_gateway_still_writes_the_words_that_stop_code_reads_where_they_are_
 def test_the_gateway_still_writes_the_words_of_the_refusals_these_tests_name():
     assert SENSITIVE_ENVELOPE in inspect.getsource(mediate)
     assert COVERAGE_LIMIT in inspect.getsource(forward) and EVIDENCE_EXPIRED in inspect.getsource(forward)
-    # The error a refusal after an attempt is recorded with (``Forwarder._not_sent``): its own code, which
-    # ``_UNSENT_ERRORS`` reads, but for one whose settings changed (0.12.0), recorded with ``settings-changed``.
-    sent = inspect.getsource(forward.Forwarder._not_sent)
-    assert "said = code if moved else refusal.code" in sent and "error: str | None = said" in sent
-    # The refusal of a request whose settings changed while it was prepared: its code, which the recorder hands an
-    # event's summary as it is one of the gateway's codes, and its words.
-    assert '"settings-changed", _SETTINGS_MOVED' in inspect.getsource(forward) and "settings-changed" in BLOCK_CODES
+    # The code of the refusal of a request whose settings changed while it was prepared, which the recorder hands an
+    # event's summary as it is one of the gateway's codes. That the gateway refuses with it and with its words, and
+    # the error a refusal after an attempt is recorded with, are tested where the gateway refuses so
+    # (tests/unit/test_request_transport.py).
+    assert "settings-changed" in BLOCK_CODES
 
 
 def test_the_event_summary_carries_the_error_an_exchange_was_recorded_with():
@@ -405,7 +406,7 @@ def test_every_stop_code_is_one_a_request_can_get_and_the_first_that_holds_wins(
     settings = STOP_CODES.index("settings-changed")
     assert settings < min(STOP_CODES.index(code) for code in ("auto-mode-review", "aws-signing", "unread-request"))
     # Signed and stopped for its size: its size, never its AWS login (the forwarder records no error code with it).
-    assert stop_code(_blocked(too_large(DecodedTooLarge(2000)), signed="aws-session")) == "too-large"
+    assert stop_code(_blocked(too_large_words(DecodedTooLarge(2000)), signed="aws-session")) == "too-large"
     assert stop_code({"flags": ["leak", "route-bypass"], "block_reason": "masking failed"}) == "route-bypass"
     assert stop_code({"flags": ["leak"], "block_reason": "the local reviewer could not read it"}) == "local-reviewer"
     assert stop_code({"flags": ["error"], "signed": None}) == "other"  # an error with nothing signed is no AWS signing

@@ -13,8 +13,8 @@ import pytest
 
 from latet.engine.types import SlotKind
 from latet.gateway import provenance
-from latet.gateway.mediate import SSETransform, WSResponseRewriter, _StreamWork
 from latet.gateway.provenance import _AcceptedProvenance, _Records
+from latet.gateway.response_transforms import SSETransform, WSResponseRewriter, _StreamWork
 from latet.protocols.sse import ResponseError
 
 from .test_protocol_buffering import FAKE, ORIGINAL, _context, _delta, _events, _finish, _start, _wire

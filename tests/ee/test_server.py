@@ -23,6 +23,7 @@ from latet.ee.server import REFRESH_SECONDS
 from latet.server.app import create_server_app
 
 from ..server.support import listening
+from ..waiting import until
 from .licenses import Clock, at
 from .servers import URL, services
 
@@ -310,22 +311,37 @@ def _all_end(*works, seconds=10.0):
     assert failures == []
 
 
+def _backend(conn) -> int:
+    """The PostgreSQL backend that serves ``conn``."""
+    return conn.execute("SELECT pg_backend_pid()").fetchone()[0]
+
+
+def _waits_for(db, waiter: int, holder: int) -> bool:
+    """Whether the backend ``waiter`` waits for a lock the backend ``holder`` holds (PostgreSQL's
+    ``pg_blocking_pids``), asked on a connection of its own."""
+    with db.connection() as probe:
+        return probe.execute("SELECT %s = ANY(pg_blocking_pids(%s))", (holder, waiter)).fetchone()[0]
+
+
 def test_a_removal_holding_the_license_row_and_an_install_never_wait_for_each_other(server, licensed):
     """I1: the removal holds the license's row (as the administration's does) while an install takes this instance's
     license lock and waits for that row: the removal goes on without that lock."""
-    edition, held = server.edition, threading.Event()
+    edition, held, installer = server.edition, threading.Event(), []
     edition.install_license(licensed.make(**LASTING), actor="admin:t1")
 
     def removing():
         with server.db.transaction() as conn:
             edition.held_license(conn)  # the row held
             held.set()
-            time.sleep(0.5)  # the install meanwhile checks its file and waits for the row
+            mine = _backend(conn)
+            # The install meanwhile checks its file and waits for the row.
+            until(lambda: bool(installer) and _waits_for(server.db, installer[0], mine), seconds=5.0)
             assert edition.remove_license(conn=conn) is True
 
     def installing():
         assert held.wait(5)
         with server.db.transaction() as conn:
+            installer.append(_backend(conn))
             edition.install_license(licensed.make(id="L-2027-0002", **LASTING), conn=conn)
 
     _all_end(removing, installing)
@@ -344,16 +360,19 @@ def test_a_removal_holding_the_license_row_and_a_look_that_keeps_the_users_grace
     with server.db.transaction() as conn:  # as nobody had looked yet: the server's own look (its license job, its
         conn.execute("UPDATE ee_license SET over_since = NULL")  # listener hearing the install) may have kept it
 
+    looked = threading.Event()
+
     def removing():
         with server.db.transaction() as conn:
             edition.held_license(conn)
             held.set()
-            time.sleep(0.5)  # the look meanwhile holds this instance's license lock
+            assert looked.wait(5)  # the look meanwhile, the row held all along: it ends without waiting for it
             assert edition.remove_license(conn=conn) is True
 
     def looking():
         assert held.wait(5)
         edition.refresh()
+        looked.set()
         assert edition.licensing.standing().state is State.GRACE  # over the users: said, kept at a later look
 
     _all_end(removing, looking)
@@ -389,21 +408,28 @@ def test_what_protects_answers_while_an_install_waits_for_the_license_row(server
     edition, held, answered = server.edition, threading.Event(), threading.Event()
     edition.install_license(licensed.make(**LASTING), actor="admin:t1")
     edition.licensing.licensed("locked-rules")
+    backends: dict[str, int] = {}
 
     def holding():
         with server.db.transaction() as conn:
             edition.held_license(conn)
+            backends["holding"] = _backend(conn)
             held.set()
             answered.wait(8)  # held until what protects answered, or for good
 
     def installing():
         assert held.wait(5)
         with server.db.transaction() as conn:
+            backends["installing"] = _backend(conn)
             edition.install_license(licensed.make(id="L-2027-0002", **LASTING), conn=conn)
 
     def asking():
         assert held.wait(5)
-        time.sleep(0.5)  # the install waits for the row by now
+
+        def install_waits() -> bool:
+            return "installing" in backends and _waits_for(server.db, backends["installing"], backends["holding"])
+
+        until(install_waits, seconds=5.0)  # the install waits for the row
         started = time.monotonic()
         assert edition.licensing.licensed("locked-rules")
         assert time.monotonic() - started < 2, "what protects waited behind the install"

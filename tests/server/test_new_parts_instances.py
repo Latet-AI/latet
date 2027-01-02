@@ -27,7 +27,8 @@ from latet.server import spaces as spaces_module
 
 from ..unit.test_request_ws_coverage import socket_case
 from ..unit.test_request_ws_new_parts import ROUTES, _frame
-from .support import listening, until
+from ..waiting import until_async
+from .support import listening
 from .test_new_parts_space import approve, asking, codex_of, provider, waited, waiting_words
 
 pytestmark = pytest.mark.server
@@ -37,7 +38,9 @@ UI = {"x-latet-ui": "1"}
 
 async def _both_asking(here, there) -> None:
     await asking(here)
-    await until(lambda: there.config.unknown_members == "ask")  # the other instance hears her settings
+    await until_async(
+        lambda: there.config.unknown_members == "ask", seconds=5.0
+    )  # the other instance hears her settings
 
 
 async def test_a_revoke_on_one_instance_reaches_the_next_request_on_another(instances, monkeypatch):

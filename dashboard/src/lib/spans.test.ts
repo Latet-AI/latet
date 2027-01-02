@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { codePointMapper, lineCount, offsetAfterLines, sliceRange, splitByRanges } from './spans'
+import { codePointMapper, lineCount, offsetAfterLines, splitByRanges } from './spans'
 
 const texts = (text: string, ranges: { start: number; end: number }[], units?: 'codepoint' | 'utf16') =>
   splitByRanges(text, ranges, units).map((s) => [s.text, s.index])
@@ -83,11 +83,7 @@ describe('codePointMapper', () => {
   })
 })
 
-describe('sliceRange and line helpers', () => {
-  it('slices with code point offsets', () => {
-    expect(sliceRange('😀 secret', { start: 2, end: 8 })).toBe('secret')
-  })
-
+describe('line helpers', () => {
   it('counts lines and finds where a line starts', () => {
     expect(lineCount('')).toBe(0)
     expect(lineCount('a\nb\nc')).toBe(3)

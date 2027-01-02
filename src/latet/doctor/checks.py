@@ -9,8 +9,6 @@ import os
 import re
 import stat
 import sys
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -50,12 +48,17 @@ def _diagnostic_connection() -> _PreparedConnection:
 
 
 def server_refusal(exc: Exception) -> str:
-    """Controlled server words, or an unexpected exception's type alone; never an exception's raw value."""
+    """Controlled server words, Latet's own of its settings and of its daemon's port, or an unexpected exception's type
+    alone; never an exception's raw value."""
+    from latet.config import ConfigError
     from latet.server.client import ServerError, printable
     from latet.server.connection import NotConnected
+    from latet.service.daemon import CallError
 
     if isinstance(exc, NotConnected):
         return printable(exc.message, 2000)
+    if isinstance(exc, ConfigError | CallError):  # they name places, never what is there
+        return printable(str(exc), 2000)
     if isinstance(exc, ServerError):
         detail = "; ".join([printable(exc.message), *(printable(item) for item in exc.details)])
         if exc.retry_after is not None:
@@ -278,34 +281,39 @@ def _claude_settings(agent: ClaudeCode) -> tuple[Check, dict[str, Any] | None]:
 
 
 def _bridge_ping(port: int, token: str) -> bool:
-    from latet.service.daemon import local_urlopen
+    from latet.service import daemon
 
-    request = urllib.request.Request(f"http://127.0.0.1:{port}/_latet/engine/v1/ping", headers={"x-latet-token": token})
+    address = f"http://127.0.0.1:{port}"
     try:
-        with local_urlopen(request, timeout=3) as response:
-            return json.loads(response.read()).get("ok") is True
-    except (urllib.error.URLError, OSError, ValueError):
+        return daemon.call("GET", "/_latet/engine/v1/ping", timeout=3, address=address, token=token).get("ok") is True
+    except daemon.CallError:
         return False
 
 
 def _stopped() -> Check:
     """The daemon not running: a failure once an agent goes through Latet for good or Latet starts at login; before
-    that (right after the installer) a warning, as the wrappers start it themselves."""
+    that (right after the installer) a warning, as the wrappers start it themselves. One that refused to start is a
+    failure either way: no wrapper starts it before what it said is settled."""
     from latet.integrations.agents import ALL
     from latet.integrations.base import RecordsUnavailable, load_records
-    from latet.service import autostart
+    from latet.service import autostart, daemon
 
+    refused, how = daemon.last_refusal(), "`latet start`"
+    if refused is not None:
+        how = f"at its last start, on {refused[0]}, it said: {refused[1]}. Once that is settled, `latet start`"
     try:
         routed = [
             ALL[key].name for key, record in load_records().items() if key in ALL and _record_here(ALL[key], record)
         ]
     except (RecordsUnavailable, OSError):
-        return Check(FAIL, "Daemon", "not running: `latet start`")
+        return Check(FAIL, "Daemon", f"not running: {how}")
     if routed:
         who = f"{', '.join(routed[:-1])} and {routed[-1]} go" if len(routed) > 1 else f"{routed[0]} goes"
-        return Check(FAIL, "Daemon", f"not running, and {who} through it: `latet start`")
+        return Check(FAIL, "Daemon", f"not running, and {who} through it: {how}")
     if autostart.installed():
-        return Check(FAIL, "Daemon", "not running, though it starts at login: `latet start`")
+        return Check(FAIL, "Daemon", f"not running, though it starts at login: {how}")
+    if refused is not None:
+        return Check(FAIL, "Daemon", f"not running: {how}")
     return Check(WARN, "Daemon", "not running: `latet start`, or `latet claude` (and the other wrappers) start it")
 
 
@@ -354,7 +362,11 @@ def _port_reason(reason: str) -> Note | None:
     for a reason this Latet does not know."""
     if (held := _HELD.fullmatch(reason)) is not None:
         return Note("port-reserved", start=held[1], end=held[2])
-    code = {"in use by another program": "port-in-use", "not allowed": "port-not-allowed"}.get(reason)
+    code = {
+        "in use by another program": "port-in-use",
+        "in use by another account's Latet": "port-anothers-latet",
+        "not allowed": "port-not-allowed",
+    }.get(reason)
     return Note(code) if code is not None else None
 
 
@@ -413,7 +425,7 @@ def check_engine() -> list[Check]:
 
 
 def check_agents() -> list[Check]:
-    from latet.integrations.agents import ALL, WRAPPED, ClaudeCode, Codex
+    from latet.integrations.agents import ALL, UNREADABLE, WRAPPED, ClaudeCode, Codex
     from latet.integrations.base import records_preflight
     from latet.server.connection import _prepare_token, _require_selection
 
@@ -434,7 +446,8 @@ def check_agents() -> list[Check]:
         state = agent.status(_settings=own, _prepared=prepared) if isinstance(agent, ClaudeCode) else agent.status()
         status = OK if state == "applied" else WARN
         detail = f"{info.version or ''} - {state}".strip(" -")
-        out.append(Check(status, info.name, detail + ("" if state == "applied" else ": `latet agents apply`")))
+        fix = {"applied": "", UNREADABLE: ": correct its settings file"}.get(state, ": `latet agents apply`")
+        out.append(Check(status, info.name, detail + fix))
         out += [Check(WARN, info.name, note) for note in info.notes if "older" in note or "cannot" in note]
         if isinstance(agent, ClaudeCode) and state == "applied":
             out += user_name_checks(agent)
@@ -615,23 +628,19 @@ def check_exceptions() -> list[Check]:
     return out
 
 
-def check_upgrade() -> list[Check]:
-    """What 0.11 stops that 0.10 sent, seen here (``doctor.upgrade``): projects with Latet off, images no one reads,
-    ``--passthrough`` in a start entry and calls no built-in profile covers, by category and count, and the launchers
-    Latet started without their key, by agent and version. Never a value, a folder or a command line."""
-    from latet.doctor import upgrade
+def check_coverage() -> list[Check]:
+    """What Latet refuses of this computer's requests (``doctor.coverage``): those of projects with Latet off, and those
+    of your history that asked for a call it does not support, by category and count; and the launchers whose requests
+    were decided as claimed, by agent and version. Never a value, a folder or a command line. A request that carries an
+    image no one reads is ``check_ocr``'s."""
+    from latet.doctor import coverage
 
-    found = [*upgrade.findings(load_config()), *upgrade.launches()]
+    found = [*coverage.findings(load_config()), *coverage.launches()]
     if not found:
-        return [Check(OK, "Upgrade to 0.11", "nothing seen here that 0.11 stops")]
+        said = "no project is off, and your history shows no call Latet does not support"
+        return [Check(OK, "Refused requests", said)]
     return [
-        Check(
-            WARN,
-            finding.title[0].upper() + finding.title[1:]
-            if finding.category in ("launched-key-missing", "carrier-unverified")
-            else f"Stops in 0.11: {finding.title}",
-            finding.detail + (f": {'; '.join(finding.lines)}" if finding.lines else ""),
-        )
+        Check(WARN, finding.title, finding.detail + (f": {'; '.join(finding.lines)}" if finding.lines else ""))
         for finding in found
     ]
 
@@ -661,7 +670,7 @@ _NEW_PARTS_SERVER = (
 
 def _cards_waiting(port: int) -> int | None:
     """How many cards wait for your approval, as the running daemon counts them (its health); None when it does not
-    run, or does not say (older than 0.16.0)."""
+    run, or does not say."""
     from latet.service import daemon
 
     current = daemon.status(port)
@@ -1039,7 +1048,7 @@ COMPUTER_GROUPS = (
     "check_recognizers",
     "check_exceptions",
     "check_unknown_members",
-    "check_upgrade",
+    "check_coverage",
     "check_ner",
     "check_ocr",
     "check_reviewer",
@@ -1050,6 +1059,7 @@ COMPUTER_GROUPS = (
 
 
 def run_all() -> list[Check]:
+    from latet.config import ConfigError
     from latet.integrations.base import RecordsUnavailable, records_preflight
     from latet.server.connection import NotConnected, _require_selection
 
@@ -1079,6 +1089,9 @@ def run_all() -> list[Check]:
         try:
             _require_selection(prepared)
             checks += check_server_machine(_selection=machine) if group is check_server_machine else group()
+        except ConfigError as exc:  # config.yaml cannot be read, which most of them do: said once
+            if (unread := Check(FAIL, "Settings", server_refusal(exc))) not in checks:
+                checks.append(unread)
         except Exception as exc:  # a broken check must not hide the others
             checks.append(Check(FAIL, group.__name__.removeprefix("check_").title(), type(exc).__name__))
     return checks

@@ -83,6 +83,7 @@ const CHECKS: Record<string, string> = {
   'port-unusable': tk('integrations.checkWords.portUnusable'),
   'port-reserved': tk('integrations.checkWords.portReserved'),
   'port-in-use': tk('integrations.checkWords.portInUse'),
+  'port-anothers-latet': tk('integrations.checkWords.portAnothersLatet'),
   'port-not-allowed': tk('integrations.checkWords.portNotAllowed'),
   'check-masking': tk('integrations.checkWords.checkMasking'),
   'engine-ok': tk('integrations.checkWords.engineOk'),

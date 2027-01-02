@@ -5,7 +5,8 @@ list kept that is heavier than a limit (it is made again at each use, whole)."""
 from latet.config import Config
 from latet.engine import pipeline
 from latet.engine.build import build
-from latet.engine.pipeline import SPACE_BLOCK_BYTES, SPACE_CACHE_BYTES, Session
+from latet.engine.pipeline import SPACE_BLOCK_BYTES, SPACE_CACHE_BYTES
+from latet.engine.session import Session
 from latet.engine.types import EntityClass
 from latet.engine.vault import Vault
 

@@ -37,20 +37,6 @@ SIGN_IN_SET = "latet server sign-in set --company-changes sso"  # the command th
 PROMPT = "Send the overdue notice to laura.bennett@whitfield.co.uk about Project Falcon"
 
 
-@pytest.fixture
-def company(cluster):
-    """Emily asks; Mark and Daniel decide for the security team; Alice is an auditor. Who decides: the security team."""
-    emily = add_person(cluster, "Emily Carter", "emily.carter@acme.com")
-    mark = add_person(cluster, "Mark Ellis", "mark.ellis@acme.com", Role.SECURITY)
-    daniel = add_person(cluster, "Daniel Hayes", "daniel.hayes@acme.com", Role.SECURITY)
-    alice = add_person(cluster, "Alice Wong", "alice.wong@acme.com", Role.AUDITOR)
-    both = {"changes": "security", "live_review": "security"}
-    cluster.server.edition.settings_store.set_section("approvals", both, actor=BY_HAND)
-    for server in cluster.servers:
-        server.edition.refresh()
-    return cluster, emily, mark, daniel, alice
-
-
 def _pruned_once(server) -> bool:
     """Whether the instance's jobs' thread ran E5's prune once (its next turn set), its lock let go before."""
     jobs = server.edition.events.jobs
@@ -81,8 +67,8 @@ def test_every_route_of_e5_is_under_its_rule_and_mapped_in_the_log():
     assert "key.approval.decided" not in PERMISSIONS  # a controller's own work, kept as reports.people keeps one
 
 
-def test_the_security_team_approves_a_change_for_the_person_who_asked(company):
-    cluster, emily, mark, _, _ = company
+def test_the_security_team_approves_a_change_for_the_person_who_asked(company_of_four):
+    cluster, emily, mark, _, _ = company_of_four
     company_session(cluster, emily, "code")
     saved = _lowering(cluster.a)
     assert saved.status_code == 409 and saved.json()["pending"]["deciders"] == ["Daniel Hayes", "Mark Ellis"]
@@ -107,8 +93,8 @@ def test_the_security_team_approves_a_change_for_the_person_who_asked(company):
     assert cluster.a.get(f"{API}/config").json()["allow_values"] == ["ACME"]
 
 
-def test_nobody_approves_their_own_request(company):
-    cluster, _, mark, daniel, _ = company
+def test_nobody_approves_their_own_request(company_of_four):
+    cluster, _, mark, daniel, _ = company_of_four
     company_session(cluster, mark, "code")
     assert _lowering(cluster.a).status_code == 409
     [change] = cluster.a.get(QUEUE).json()["changes"]
@@ -122,8 +108,8 @@ def test_nobody_approves_their_own_request(company):
     assert approved.status_code == 200
 
 
-def test_a_text_is_seen_by_its_deciders_alone_from_the_company_sign_in_and_only_when_opened(company):
-    cluster, emily, mark, _, alice = company
+def test_a_text_is_seen_by_its_deciders_alone_from_the_company_sign_in_and_only_when_opened(company_of_four):
+    cluster, emily, mark, _, alice = company_of_four
     member = cluster.server.identities.enrol(cluster.server.identities.code(emily.id), "laptop")
     assert member is not None
     _, token, _ = member
@@ -155,11 +141,11 @@ def test_a_text_is_seen_by_its_deciders_alone_from_the_company_sign_in_and_only_
 
 
 @pytest.mark.parametrize("who", ["a person with no role", "another API key's controller"])
-def test_a_text_and_its_image_are_refused_to_a_signed_in_person_who_does_not_decide_on_it(company, who):
+def test_a_text_and_its_image_are_refused_to_a_signed_in_person_who_does_not_decide_on_it(company_of_four, who):
     """The whole-branch review's m5 (Review Focus 7): signed in with the company account, so that the company's sign-in
     is not what refuses them, a person with no role and a person who controls another API key open neither Emily's
     text nor its image: neither decides on it."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     member = cluster.server.identities.enrol(cluster.server.identities.code(emily.id), "laptop")
     assert member is not None
     _, token, _ = member
@@ -181,10 +167,10 @@ def test_a_text_and_its_image_are_refused_to_a_signed_in_person_who_does_not_dec
         assert refused.status_code == 403 and refused.json()["code"] == "not-yours" and PROMPT not in refused.text
 
 
-def test_an_approval_of_a_text_names_the_version_its_decider_read(company):
+def test_an_approval_of_a_text_names_the_version_its_decider_read(company_of_four):
     """The review of Task 10, I1: a text opened says its version (how it would leave, never a value of it); an approval
     names the version its decider read, and one that names none is refused, nothing recorded; stopping it names none."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     member = cluster.server.identities.enrol(cluster.server.identities.code(emily.id), "laptop")
     assert member is not None
     _, token, _ = member
@@ -226,14 +212,14 @@ def _text_waiting(cluster, person, text: str = PROMPT) -> str:
     return sent["pending"]
 
 
-def test_a_decider_s_opening_of_another_person_s_text_is_in_the_administration_log_once(company, monkeypatch):
+def test_a_decider_s_opening_of_another_person_s_text_is_in_the_administration_log_once(company_of_four, monkeypatch):
     """The final security review's N2 (the owner's decision): a decider who opens another person's waiting text, its
     words or its images, reads its values, and that wrote no entry in the administration log (only a decision did).
     Each decider's first opening of a text is now an entry (`approval.opened`) naming the decider and the person, with
     no text and no image in it: one for each decider and each text, however many of its images they open and however
     often, through any instance. Whoever opens their own text writes none, in their own dashboard or on Company
     approvals."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     batch_id = _text_waiting(cluster, emily)
     assert [b["id"] for b in cluster.a.get(f"{API}/approvals").json()["batches"]] == [batch_id]  # her own reading
 
@@ -296,12 +282,12 @@ async def _painted_again(spaces, identity, batch_id: str, picture: bytes) -> boo
     return await approvals.update(batch_id, batch.items, {0: (_b64(picture), "image/png")})
 
 
-def test_a_decider_sees_an_image_as_it_leaves_now_once_its_text_is_masked_again(company):
+def test_a_decider_sees_an_image_as_it_leaves_now_once_its_text_is_masked_again(company_of_four):
     """The final security review, approvals L4 (the decider's side): the view of an image as it leaves now was the
     picture painted when its text first waited. Once its text is masked again while it waits (here a value let
     through, so that the image would leave with it visible), Mark, on the other instance, sees the image painted again,
     never the old bars, and the image as it came is as it was."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     first = cluster.servers[0]
     hers = first.identities.get(emily.id)
     came, leaves, now = PNG + b"came", PNG + b"covered", PNG + b"let through"
@@ -314,13 +300,13 @@ def test_a_decider_sees_an_image_as_it_leaves_now_once_its_text_is_masked_again(
     assert cluster.b.get(f"{QUEUE}/batches/{batch_id}/images/0").content == came
 
 
-def test_a_text_opens_only_from_the_server_s_own_pages(company, monkeypatch):
+def test_a_text_opens_only_from_the_server_s_own_pages(company_of_four, monkeypatch):
     """The re-review of the fix rounds, R2: an opening writes an entry from a GET that no header guards (an image is an
     `<img>`), and the session's cookie, SameSite=Strict, still goes with a request from a sibling host of the same
     domain: Emily's page there could make Mark's browser write that he opened her text. A text and its images open
     only for a request of the server's own pages (`Sec-Fetch-Site: same-origin`), or one that says nothing of where it
     comes from (a client with no fetch metadata); any other is refused with nothing read and nothing written."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     batch_id = _text_waiting(cluster, emily)
 
     async def pictured(row, item, sent, run):
@@ -342,10 +328,10 @@ def test_a_text_opens_only_from_the_server_s_own_pages(company, monkeypatch):
     assert (entry.actor, entry.target) == (mark.id, emily.id)
 
 
-def test_a_text_whose_opening_cannot_be_written_in_the_log_is_not_shown(company, monkeypatch):
+def test_a_text_whose_opening_cannot_be_written_in_the_log_is_not_shown(company_of_four, monkeypatch):
     """N2's other side: an opening the administration log cannot keep shows nothing of the text (503, in fixed words
     and a code of its own), as a decision whose entry cannot be written is not carried out."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     batch_id = _text_waiting(cluster, emily)
 
     def unwritten(*args, **kwargs):
@@ -360,12 +346,14 @@ def test_a_text_whose_opening_cannot_be_written_in_the_log_is_not_shown(company,
     assert cluster.a.get(f"{QUEUE}/batches/{batch_id}").status_code == 200  # written now: shown
 
 
-def test_a_text_masked_again_between_the_two_checks_answers_changed_with_its_entry_written(company, monkeypatch):
+def test_a_text_masked_again_between_the_two_checks_answers_changed_with_its_entry_written(
+    company_of_four, monkeypatch
+):
     """The review of Task 10 (fix round 2, n3): the text passes the check before the record, then is masked again
     before the decision is carried out (another instance's space made its previews anew). It answers 409 `changed`:
     nothing decided and the text still waits, while the administration log's entry, written before the decision is
     carried out (R43, R50), stands as the decision taken."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     member = cluster.server.identities.enrol(cluster.server.identities.code(emily.id), "laptop")
     assert member is not None
     _, token, _ = member
@@ -395,8 +383,8 @@ def test_a_text_masked_again_between_the_two_checks_answers_changed_with_its_ent
     assert [b["id"] for b in cluster.a.get(QUEUE).json()["batches"]] == [sent["pending"]]  # it still waits
 
 
-def test_decisions_stop_when_a_trial_ends_and_what_waits_stays_readable(company):
-    cluster, emily, mark, _, _ = company
+def test_decisions_stop_when_a_trial_ends_and_what_waits_stays_readable(company_of_four):
+    cluster, emily, mark, _, _ = company_of_four
     on_trial(cluster)
     company_session(cluster, emily, "code")
     pending = _lowering(cluster.a).json()["pending"]
@@ -410,10 +398,10 @@ def test_decisions_stop_when_a_trial_ends_and_what_waits_stays_readable(company)
     assert undone.json() == {"ok": True, "state": "rejected"}
 
 
-def test_no_text_opens_once_a_trial_ended(company):
+def test_no_text_opens_once_a_trial_ended(company_of_four):
     """R61 (the re-review's RR-L2): a text is read to decide on it; once a trial ended nobody decides, and no text or
     image opens, from any session; the queue still lists it."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     on_trial(cluster)
     member = cluster.server.identities.enrol(cluster.server.identities.code(emily.id), "laptop")
     assert member is not None
@@ -433,8 +421,8 @@ def test_no_text_opens_once_a_trial_ended(company):
         assert refused.status_code == 403 and refused.json()["code"] == "trial-ended"
 
 
-def test_a_session_of_a_one_time_code_decides_nothing_while_company_changes_say_sso(company):
-    cluster, emily, mark, _, _ = company
+def test_a_session_of_a_one_time_code_decides_nothing_while_company_changes_say_sso(company_of_four):
+    cluster, emily, mark, _, _ = company_of_four
     cluster.server.edition.settings_store.set_section("sso", SSO, actor=BY_HAND)  # company_changes: sso, by default
     for server in cluster.servers:
         server.edition.refresh()
@@ -447,8 +435,8 @@ def test_a_session_of_a_one_time_code_decides_nothing_while_company_changes_say_
     assert cluster.a.post(f"{QUEUE}/changes/{pending['id']}", json={"action": "approve"}, headers=UI).status_code == 200
 
 
-def test_a_decision_whose_entry_cannot_be_written_is_not_carried_out(company, monkeypatch):
-    cluster, emily, mark, _, _ = company
+def test_a_decision_whose_entry_cannot_be_written_is_not_carried_out(company_of_four, monkeypatch):
+    cluster, emily, mark, _, _ = company_of_four
     company_session(cluster, emily, "code")
     pending = _lowering(cluster.a).json()["pending"]
 
@@ -467,10 +455,10 @@ def test_a_decision_whose_entry_cannot_be_written_is_not_carried_out(company, mo
     assert [c["id"] for c in cluster.a.get(f"{API}/changes").json()["changes"]] == [pending["id"]]
 
 
-def test_a_decision_leaves_the_people_s_copies_alone_and_a_withdrawal_says_so(company):
+def test_a_decision_leaves_the_people_s_copies_alone_and_a_withdrawal_says_so(company_of_four):
     """R38 (the plan review's M4): a decision names the asking person and changes no person: People's generation in
     Valkey stays, no key's space stream is woken. R43 (L2): a withdrawal on Company approvals is marked so."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     from latet.ee.people import GENERATION
 
     company_session(cluster, mark, "code")
@@ -497,9 +485,9 @@ def test_a_decision_leaves_the_people_s_copies_alone_and_a_withdrawal_says_so(co
     assert entries[emily.id] == {"kind": "change", "decision": "approve", "route": "security"}
 
 
-def test_an_admin_deciding_a_key_nobody_else_controls_is_named_as_an_admin(company):
+def test_an_admin_deciding_a_key_nobody_else_controls_is_named_as_an_admin(company_of_four):
     """R47 (the plan review's L7, D5): an admin decides a key's change as an admin, an act E4 names in the SIEM."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     paul = add_person(cluster, "Paul Ferris", "paul.ferris@acme.com", Role.ADMIN)
     cluster.server.edition.settings_store.set_section("approvals", {"changes": "self"}, actor=BY_HAND)
     key, _secret = cluster.server.identities.add_key("Billing CI")
@@ -516,8 +504,8 @@ def test_an_admin_deciding_a_key_nobody_else_controls_is_named_as_an_admin(compa
     assert PERMISSIONS["key.approval.admin-decided"] == "keys.manage" and "key.approval.admin-decided" in ADMINISTERING
 
 
-def test_no_route_of_e5_is_reached_from_an_api_key_s_space(company):
-    cluster, emily, _, _, _ = company
+def test_no_route_of_e5_is_reached_from_an_api_key_s_space(company_of_four):
+    cluster, emily, _, _, _ = company_of_four
     key, _secret = cluster.server.identities.add_key("Billing CI")
     cluster.people.add_controller(key.id, emily.id, actor=BY_HAND)
     company_session(cluster, emily, "code")
@@ -525,8 +513,8 @@ def test_no_route_of_e5_is_reached_from_an_api_key_s_space(company):
     assert refused.status_code == 403 and refused.json()["error"] == IN_A_KEYS_SPACE
 
 
-def test_who_decides_is_set_by_the_administration_and_kept_in_its_log(company):
-    cluster, _, mark, _, _ = company
+def test_who_decides_is_set_by_the_administration_and_kept_in_its_log(company_of_four):
+    cluster, _, mark, _, _ = company_of_four
     headers = {"x-latet-admin": cluster.admin_token}
     # The fixture's own change, by hand (E1's set_section names it `approvals.changed` too): only what follows counts.
     by_hand = {entry.id for entry in cluster.server.audit.query(action="approvals.changed")}
@@ -564,14 +552,14 @@ def test_who_decides_is_set_by_the_administration_and_kept_in_its_log(company):
     assert cluster.a.get(f"{API}/ee/approvals/settings").status_code in (404, 405)
 
 
-def test_who_decides_set_while_instances_of_another_release_are_alive_says_so(company):
+def test_who_decides_set_while_instances_of_another_release_are_alive_says_so(company_of_four):
     """The whole-branch security review's L5, as `latet server policy set` says it: an instance of a release before
     central approvals, left running across the migration, routes nothing to whoever decides and lets a person approve
     what waits for the security team there; one without the Enterprise Edition routes nothing either. Who decides is
     set all the same, and the answer says how many such instances are alive."""
     from latet import __version__
 
-    cluster = company[0]
+    cluster = company_of_four[0]
     headers = {"x-latet-admin": cluster.admin_token}
     bus = cluster.server.bus
     # Instances by their ids, as each draws one (12 hex digits): 0.11 lists no other key as an instance.
@@ -614,14 +602,14 @@ def _behind_a_held_change(cluster, change, body):
         return answer.result(timeout=30)
 
 
-def test_who_decides_waits_for_any_other_change_of_the_settings_and_is_weighed_after_it(company):
+def test_who_decides_waits_for_any_other_change_of_the_settings_and_is_weighed_after_it(company_of_four):
     """The review of Task 8, I1: a change of who decides takes the settings' lock first, as every change of the
     Enterprise settings does, and reads them after it: another administrator's change made meanwhile is never lost (nor
     misreported in the log), and a sign-in set meanwhile to let any session change what applies to everyone cannot
     race past [D6]'s refusal."""
     from latet.ee.server import settings_in
 
-    cluster, *_ = company
+    cluster, *_ = company_of_four
     store = cluster.server.edition.settings_store
     store.set_section("sso", SSO, actor=BY_HAND)  # company_changes: sso: texts may go to the security team
 
@@ -651,10 +639,10 @@ def test_who_decides_waits_for_any_other_change_of_the_settings_and_is_weighed_a
     assert now().approvals.live_review == "self" and now().sso.company_changes == "any-session"
 
 
-def test_who_decides_is_refused_what_is_not_its_and_read_not_changed_once_a_trial_ended(company):
+def test_who_decides_is_refused_what_is_not_its_and_read_not_changed_once_a_trial_ended(company_of_four):
     """E1's ``manage`` kind: a read in every standing of a license that lists approvals, a change while the license can
     manage; 400 for anything but the two keys and their values, nothing changed."""
-    cluster, *_ = company
+    cluster, *_ = company_of_four
     headers = {"x-latet-admin": cluster.admin_token}
     path = f"{ADMIN_EE}/approvals/settings"
     for wrong in ({}, {"changes": "boss"}, {"live_review": "controllers"}, {"changes": ["security"]}):
@@ -670,9 +658,9 @@ def test_who_decides_is_refused_what_is_not_its_and_read_not_changed_once_a_tria
     assert cluster.a.get(path, headers=headers).json()["approvals"]["changes"] == "security"
 
 
-def test_the_checks_warn_while_texts_go_to_the_security_team_and_no_sign_in_opens_them(company):
+def test_the_checks_warn_while_texts_go_to_the_security_team_and_no_sign_in_opens_them(company_of_four):
     """[D6]: the fixture sets `live_review: security` by hand, with no single sign-on: nobody can open a text."""
-    cluster, *_ = company
+    cluster, *_ = company_of_four
     edition = cluster.server.edition
 
     def lines():
@@ -685,11 +673,11 @@ def test_the_checks_warn_while_texts_go_to_the_security_team_and_no_sign_in_open
     assert lines() == []
 
 
-def test_a_sign_in_that_lets_any_session_change_what_applies_to_everyone_opens_no_text_for_the_team(company):
+def test_a_sign_in_that_lets_any_session_change_what_applies_to_everyone_opens_no_text_for_the_team(company_of_four):
     """[D6]: single sign-on set up with ``company_changes: any-session`` (a session `latet dashboard`'s code opens may
     change what applies to everyone) is not the company's sign-in asked for it: texts are not sent to the security
     team, and the checks warn while they go there."""
-    cluster, *_ = company
+    cluster, *_ = company_of_four
     edition = cluster.server.edition
     edition.settings_store.set_section("sso", {**SSO, "company_changes": "any-session"}, actor=BY_HAND)
     [line] = [check for check in edition.checks() if check.title == "Company approvals"]
@@ -704,10 +692,10 @@ def test_a_sign_in_that_lets_any_session_change_what_applies_to_everyone_opens_n
     assert refused.status_code == 409 and SIGN_IN_SET in refused.json()["error"]
 
 
-def test_the_checks_say_nothing_of_texts_while_the_license_does_not_route_them(company):
+def test_the_checks_say_nothing_of_texts_while_the_license_does_not_route_them(company_of_four):
     """Without a license that lists approvals, texts go to whoever sends them (``live_review_goes_to``): no text waits
     for the security team, so the line of [D6] would tell of nothing."""
-    cluster, *_ = company
+    cluster, *_ = company_of_four
 
     def lines():
         return [check for check in cluster.server.edition.checks() if check.title == "Company approvals"]
@@ -717,11 +705,11 @@ def test_the_checks_say_nothing_of_texts_while_the_license_does_not_route_them(c
     assert lines() == []
 
 
-def test_a_license_without_approvals_on_the_license_page_asks_first_while_the_security_team_decides(company):
+def test_a_license_without_approvals_on_the_license_page_asks_first_while_the_security_team_decides(company_of_four):
     """The final security review's L1: the License page's change that sends what the security team decides on back to
     whoever asks answers 409 ``approvals: "stop"``, nothing changed, as one that ends the policy does; the same
     confirmation makes it, and its entry says central approvals stop. Nothing is asked once nothing goes there."""
-    cluster, *_ = company
+    cluster, *_ = company_of_four
     admin_person = add_person(cluster, "Ada Lin", "ada.lin@acme.com", Role.ADMIN)
     company_session(cluster, admin_person, "sso")
     features = [feature for feature in PAYLOAD["features"] if feature != "approvals"]
@@ -741,11 +729,13 @@ def test_a_license_without_approvals_on_the_license_page_asks_first_while_the_se
     assert cluster.a.put(f"{API}/ee/license", json={"license": without}, headers=UI).status_code == 200
 
 
-def test_a_license_that_keeps_roles_and_drops_approvals_on_the_license_page_asks_of_an_api_keys_controllers(company):
+def test_a_license_that_keeps_roles_and_drops_approvals_on_the_license_page_asks_of_an_api_keys_controllers(
+    company_of_four,
+):
     """L1' (the final security review's re-review): with `changes: self` and an API key on the server, a license that
     keeps `roles` and drops approvals lets whoever works in the key's space approve their own change: the License page
     answers 409 `approvals: "stop"`, nothing changed, and the same confirmation makes it."""
-    cluster, *_ = company
+    cluster, *_ = company_of_four
     cluster.server.edition.settings_store.set_section("approvals", {}, actor=BY_HAND)  # whoever's settings they are
     admin_person = add_person(cluster, "Ada Lin", "ada.lin@acme.com", Role.ADMIN)
     company_session(cluster, admin_person, "sso")
@@ -760,10 +750,10 @@ def test_a_license_that_keeps_roles_and_drops_approvals_on_the_license_page_asks
     assert entry.details["approvals"] == "stop"
 
 
-def test_the_record_is_pruned_by_a_job_of_its_own(company):
+def test_the_record_is_pruned_by_a_job_of_its_own(company_of_four):
     """R73: what ended past the retention goes in E4's jobs' thread, whether or not anything scrapes the metrics or
     opens the history."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     central = cluster.server.edition.approvals
     # Each instance's own prune at its start (E5's job, last in E4's thread) ran and let its lock go: none holds it
     # while this one is asked (the review of Task 8, M4).

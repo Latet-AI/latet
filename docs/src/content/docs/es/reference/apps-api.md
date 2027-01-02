@@ -174,7 +174,7 @@ Decide según el código de estado.
 
 | Estado | Cuándo | Qué hacer |
 | --- | --- | --- |
-| 400 | El cuerpo no es un objeto JSON con `texts` una lista de 1 a 1000 cadenas y, para análisis y enmascaramiento, un `kind` que sea `prose` o `data`, y para la restauración ningún `shown` o una lista tan larga como `texts` de cadenas y null, y ningún `check` o `true` o `false`; para el olvido, con `values` una lista de 1 a 1000 cadenas. | Corregir la llamada. |
+| 400 | El cuerpo no es un objeto JSON con `texts` una lista de 1 a 1000 cadenas y, para análisis y enmascaramiento, un `kind` que sea `prose` o `data`, y para la restauración ningún `shown` o una lista tan larga como `texts` de cadenas y null, y ningún `check` o `true` o `false`; para el olvido, con `values` una lista de 1 a 1000 cadenas. `NaN`, `Infinity` y `-Infinity` no son JSON. | Corregir la llamada. |
 | 401 | Ningún token, dos cabeceras `Authorization`, otro esquema, o un token que el servidor no conoce. | Comprobar el token; pedir uno nuevo. |
 | 403 | Al token le falta el permiso (`this token lacks the mask permission`), es el token de una persona, o una página web hizo la petición. | Usar un token con el permiso. |
 | 404 | Otra ruta bajo `/_latet/apps/v1/`. | |

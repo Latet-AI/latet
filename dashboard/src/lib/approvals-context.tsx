@@ -21,6 +21,7 @@ import {
 import { AGENT_LABEL } from './labels'
 import { useMe } from './me'
 import { useCardsWaiting } from './newParts'
+import { notifyInBackground } from './notify'
 import { savedChangePending, whenStale } from './refused'
 import { DEFAULT_LIVE } from './reviewer'
 
@@ -70,16 +71,8 @@ export function ApprovalsProvider({ live, children }: { live: LiveReviewSettings
     [override, live],
   )
 
-  /** A browser notification, when this tab is in the background and you allowed them; a click opens `to`. */
-  const notify = (title: string, body: string, tag: string, to: string) => {
-    if (!document.hidden || typeof Notification === 'undefined' || Notification.permission !== 'granted') return
-    const notice = new Notification(title, { body, tag })
-    notice.onclick = () => {
-      window.focus()
-      navigate(to)
-      notice.close()
-    }
-  }
+  // A browser notification of what arrived for you; a click opens its tab of Approvals.
+  const notify = (title: string, body: string, tag: string, to: string) => notifyInBackground(title, body, tag, () => navigate(to))
   const notifyBatch = (batch: Batch) => {
     if (othersDecide(batch)) return // someone else decides on it, not you
     const agent = AGENT_LABEL[batch.agent] ? t(AGENT_LABEL[batch.agent]) : batch.agent

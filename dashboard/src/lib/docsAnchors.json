@@ -91,6 +91,9 @@
       "approving-what-is-new": "approvare-ciò-che-è-nuovo",
       "new-members-and-values": "nuovi-membri-e-nuovi-valori"
     },
+    "security/": {
+      "how-latet-protects-itself": "come-latet-protegge-se-stesso"
+    },
     "troubleshooting/": {
       "a-request-was-blocked": "una-richiesta-è-stata-bloccata",
       "a-tool-output-was-withheld": "loutput-di-uno-strumento-è-stato-trattenuto",
@@ -194,6 +197,9 @@
       "approving-an-exact-exception": "eine-genaue-ausnahme-genehmigen",
       "approving-what-is-new": "freigeben-was-neu-ist",
       "new-members-and-values": "neue-elemente-und-werte"
+    },
+    "security/": {
+      "how-latet-protects-itself": "wie-latet-sich-selbst-schützt"
     },
     "troubleshooting/": {
       "a-request-was-blocked": "eine-anfrage-wurde-blockiert",
@@ -299,6 +305,9 @@
       "approving-what-is-new": "approuver-ce-qui-est-nouveau",
       "new-members-and-values": "nouveaux-membres-et-nouvelles-valeurs"
     },
+    "security/": {
+      "how-latet-protects-itself": "comment-latet-se-protège-lui-même"
+    },
     "troubleshooting/": {
       "a-request-was-blocked": "une-requête-a-été-bloquée",
       "a-tool-output-was-withheld": "une-sortie-doutil-a-été-retenue",
@@ -402,6 +411,9 @@
       "approving-an-exact-exception": "aprobar-una-excepción-exacta",
       "approving-what-is-new": "aprobar-lo-nuevo",
       "new-members-and-values": "nuevos-miembros-y-valores"
+    },
+    "security/": {
+      "how-latet-protects-itself": "cómo-se-protege-latet"
     },
     "troubleshooting/": {
       "a-request-was-blocked": "se-ha-bloqueado-una-petición",

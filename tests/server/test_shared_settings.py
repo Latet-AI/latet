@@ -9,7 +9,6 @@ import asyncio
 import json
 import logging
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
@@ -21,6 +20,7 @@ from latet.server import shared as shared_module
 from latet.server.master import MasterKey
 from latet.server.shared import SharedSettings, SharedTooLarge, StaleSettings, UnreadableShared
 
+from ..waiting import until
 from .conftest import DATABASE, deliver, dump
 
 pytestmark = pytest.mark.server
@@ -65,16 +65,6 @@ def _counter(db) -> int | None:
 def _fresh(db) -> Config:
     """The shared settings as an instance that kept nothing reads them."""
     return SharedSettings(db, Recorder(), MASTER).get()
-
-
-def _until(check, seconds=20.0):
-    """Whether ``check()`` came true within ``seconds``: asked again until it does (an effect on another connection)."""
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if check():
-            return True
-        time.sleep(0.02)
-    return False
 
 
 def _waiting(db, holder: int) -> int:
@@ -155,7 +145,7 @@ def test_two_changes_made_at_once_from_one_reading_are_never_both_kept(db, befor
             first.set(MERCURY, actor=ADMIN, etag=read, conn=conn)  # its locks are held until this transaction ends
             holder = conn.execute("SELECT pg_backend_pid()").fetchone()[0]
             racing = pool.submit(second.set, ORION, actor=OTHER_ADMIN, etag=read)
-            assert _until(lambda: _waiting(db, holder) >= 1)  # the other change waits for them, whatever it read
+            until(lambda: _waiting(db, holder) >= 1, seconds=20.0)  # the other change waits for them, whatever it read
             assert not racing.done()
         with pytest.raises(StaleSettings):
             racing.result(30)  # then reads what the first one kept, and is refused

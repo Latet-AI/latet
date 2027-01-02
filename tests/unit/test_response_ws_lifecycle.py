@@ -15,10 +15,11 @@ from websockets.http11 import Response as HandshakeResponse
 from latet.gateway import request_transport, response_finalizer, ws
 from latet.gateway.capture import Capture, Exchange
 from latet.gateway.lease import ExchangeLease
-from latet.gateway.mediate import Prepared, WSResponseRewriter
 from latet.gateway.outcome import Forward, Pass
+from latet.gateway.prepared import Prepared
 from latet.gateway.recorder import ResponseCapture
 from latet.gateway.response_finalizer import ResponseFinalizer
+from latet.gateway.response_transforms import WSResponseRewriter
 from latet.gateway.routes import RouteTable, Upstream
 
 from .test_request_outcomes import _Client
@@ -38,13 +39,14 @@ class _Profile:
     asgi_sends: int
     owners: int
     engine_jobs: int
+    refusals: int = 0  # the handshakes and the frames refused, each a row of its own in the history
 
 
 _CANCEL = _Profile(2, 3, 5, 1, 10)
 _ORDER = _Profile(2, 7, 9, 2, 17)
-_REFUSAL = _Profile(3, 6, 9, 3, 19)
-_RULES = _Profile(2, 3, 5, 1, 10)
-_TARGET = _Profile(2, 3, 6, 1, 10)
+_REFUSAL = _Profile(3, 6, 9, 3, 19, refusals=1)
+_RULES = _Profile(2, 3, 5, 1, 10, refusals=1)
+_TARGET = _Profile(2, 3, 6, 1, 10, refusals=1)
 _GONE = _Profile(1, 3, 5, 1, 10)
 
 
@@ -193,7 +195,8 @@ class _Fixture:
         self.targets: list[Any] = []
         self.cancel_arena: Prepared | None = None
         self.target_at_decision: bool | None = None
-        self.refusals: list[tuple[int, str]] = []
+        self.refusals: list[tuple[int, str]] = []  # what the transport would not send: that turn has no row of its own
+        self.refused = 0  # the rows of refused handshakes and frames asked of the Recorder
         self.stale_second = False
         self.prepared_leases: dict[int, int] = {}
         self.pending_releases: list[int] = []
@@ -283,7 +286,7 @@ class _Fixture:
         self.executor = mediator.executor
         engine_submit = mediator.executor.submit
         assert recorder._executor is not None
-        history_submit = recorder._executor.submit
+        history_submit, finish = recorder._executor.submit, recorder.finish
 
         def engine_submit_probe(function, *args, **kwargs):
             self.engine_jobs += 1
@@ -295,8 +298,13 @@ class _Fixture:
 
         def history_submit_probe(function, *args, **kwargs):
             self.history_jobs += 1
-            _require(self.history_jobs <= self.profile.owners, "fixture Recorder submission bound")
+            _require(self.history_jobs <= self._rows(), "fixture Recorder submission bound")
             return history_submit(function, *args, **kwargs)
+
+        def finish_probe(outcome):  # every row but a turn's, which its finalizer hands over (``submit_safe``)
+            self.refused += 1
+            _require(self.refused <= self.profile.refusals, "fixture refusal bound")
+            return finish(outcome)
 
         def legacy_probe(arena, *args, **kwargs):
             decision = legacy(arena, *args, **kwargs)
@@ -402,6 +410,12 @@ class _Fixture:
         monkeypatch.setattr(ExchangeLease, "transfer", transfer_probe)
         monkeypatch.setattr(mediator.executor, "submit", engine_submit_probe)
         monkeypatch.setattr(recorder._executor, "submit", history_submit_probe)
+        monkeypatch.setattr(recorder, "finish", finish_probe)
+
+    def _rows(self) -> int:
+        """The history's rows so far: a turn's each, but for one the transport would not send, and one for each refused
+        handshake or frame."""
+        return self.owners - len(self.refusals) + self.refused
 
     def _published(self) -> None:
         self.published += 1
@@ -412,7 +426,9 @@ class _Fixture:
             self.client.close_codes() == [code]
             and self.wire.opens == self.wire.closes == 1
             and not self.wire.aborts
-            and self.owners == self.seals == self.published == self.history_jobs
+            and self.owners == self.seals == self.published
+            and self.history_jobs == self._rows()
+            and self.refused == self.profile.refusals
             # A screening and a raw publication each, but the screening of an omitted answer, done where it is.
             and self.finalizer_jobs + self.screened_here == 2 * self.owners
             and not self.prepared_leases
@@ -449,12 +465,18 @@ async def _relay(tmp_path, monkeypatch, profile: _Profile):
                 fixture.cancel_arena = None
 
 
-def _history(recorder, store) -> dict[str, dict[str, Any]]:
+def _history(recorder, store, *refused: tuple[str, int]) -> dict[str, dict[str, Any]]:
+    """The answer kept of each turn, by its marker; and the rows of the frames ``refused``, newest first, are theirs
+    alone: each its code and its status, with no text of it and no answer."""
     assert recorder.drain(_TIMEOUT), "WebSocket history drain"
-    result = {}
+    result, rows = {}, []
     for summary in store.list()[0]:
         detail = store.detail(summary["id"])
         assert detail is not None
+        if summary["block_reason"] is not None:
+            rows.append((summary["block_reason"], summary["status"]))
+            assert detail["request"]["slots"] == [] and detail["response"] is None, "a refused frame keeps no text"
+            continue
         matches = [
             tag
             for tag, marker in _MARKERS.items()
@@ -463,6 +485,7 @@ def _history(recorder, store) -> dict[str, dict[str, Any]]:
         assert len(matches) == 1, "one request marker in each turn"
         assert matches[0] not in result, "one history row per turn"
         result[matches[0]] = detail.get("response") or {}
+    assert rows == list(refused), "one row for each refused frame"
     return result
 
 
@@ -590,7 +613,7 @@ async def test_ws_stale_provisional_refusal_releases_only_its_pending_lease(tmp_
         fixture.wire.emit(*_answer("c"))
         await fixture.marks.wait("published-3")
         await fixture.join()
-        history = _history(recorder, store)
+        history = _history(recorder, store, ("refused", 500))
         down, omissions, ends = _raw(directory)
         checks = {
             "actual stale refusal after B provisional creation": refused and fixture.allowed == [True, True, True],
@@ -600,11 +623,9 @@ async def test_ws_stale_provisional_refusal_releases_only_its_pending_lease(tmp_
                 and fixture.wire.sent_types == ["response.create", "response.create"]
             ),
             "B released exactly its own pending lease once": fixture.pending_releases.count(2) == 1,
-            "safe A and C remained associated and B had no response payload": (
-                set(history) == {"a", "b", "c"}
+            "safe A and C remained associated and B had its refusal's row alone": (
+                set(history) == {"a", "c"}
                 and history["a"].get("text") == "ordinary answer a"
-                and not history["b"].get("text")
-                and bool(history["b"].get("omitted"))
                 and history["c"].get("text") == "ordinary answer c"
                 and down == _answer("a") + _answer("c")
                 and len(omissions) == ends == 1
@@ -631,7 +652,7 @@ async def test_ws_rules_revocation_while_waiting_for_actual_screen_blocks_valida
         mediator.engine.rules_changed()
         fixture.screen_gate.release.set()
         await fixture.join(disconnect=False)
-        history = _history(recorder, store)
+        history = _history(recorder, store, ("settings-changed", 400))
         checks = {
             "B reached initial decision before actual A screen gate": (
                 fixture.allowed == [True, True] and waited and reached
@@ -719,7 +740,7 @@ async def test_ws_cancel_target_expires_across_terminal_barrier(tmp_path, monkey
         )
         fixture.cancel_arena = None
         await fixture.join()
-        history = _history(recorder, store)
+        history = _history(recorder, store, ("evidence", 500))
         checks = {
             "initial actual cancel target was live during closing barrier": (
                 fixture.allowed == [True, True] and fixture.target_at_decision is True and before and waited

@@ -13,9 +13,10 @@ import pytest
 from pydantic import ValidationError
 
 from latet.ee.events.schema import NotAnEvent, checked
-from latet.ee.events.store import MemoryEvents
 from latet.ee.settings import EnterpriseSettings
 from latet.events import FIELDS, apps_event, exchange_event, make_event
+
+from ..memory_stores import MemoryEvents
 
 T0 = 1_790_000_000.0  # 2026-09-21T14:13:20Z, hour 497222
 HOUR = 3600.0

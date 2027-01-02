@@ -17,7 +17,7 @@ marked *fail-closed* stops the request if it fails, rather than letting text thr
 | `private-key` | The whole body of a PEM/OpenSSH/PGP private key block (header and footer stay visible). | secret | all | fail-closed |
 | `credentials` | Passwords in ``scheme://user:pass@host``, JWTs and bearer/basic credentials. | secret | all | fail-closed |
 | `fields` | Values by the field they sit in: secret names, your field rules and strict data mode. | secret; your fields; data values | all | fail-closed |
-| `pii` | Structured personal data, each match validated (checksums, number plans, the IANA TLD list). | personal data | `balanced`, `max` | skipped, request flagged |
+| `pii` | Structured personal data, each match validated (checksums, number plans, the IANA TLD list). | personal data | `balanced`, `max` | fail-closed |
 | `terms` | The user's deny-list (client names, project code names, internal domains...). | your terms | all (when you add terms) | fail-closed |
 | `identity` | This machine's identity: the OS user inside home paths, the host name, the git author and its company's domain. | identity | `balanced`, `max` | fail-closed |
 | `known-values` | Every original already in the vault, matched exactly wherever it appears again. | any | all | fail-closed |

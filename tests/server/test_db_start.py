@@ -291,20 +291,23 @@ def test_a_complete_address_is_used_whatever_the_environment_holds(
     migration_master,
 ):
     """Every variable libpq reads for an option is set wrong (the two that are refused apart), and the server connects
-    as its address says."""
-    for variable, value in hostile(tmp_path).items():
-        if variable not in ("PGSERVICE", "PGREQUIREAUTH"):
-            monkeypatch.setenv(variable, value)
-    db = Database(settings.database_url, schema=schema)
-    try:
-        assert migrate(db, master=migration_master)[0] == "latet.server.migrations:001_core"
-        with db.connection() as conn:
-            assert (conn.info.host, str(conn.info.port), conn.info.user, conn.info.dbname) == (HOST, PORT, USER, DBNAME)
-            assert conn.execute("SHOW search_path").fetchone() == (schema,)  # not PGOPTIONS'
-            assert conn.execute("SHOW application_name").fetchone() != ("env-app",)
-            assert conn.info.encoding != "latin1"  # nor PGCLIENTENCODING's
-    finally:
-        db.close()
+    as its address says. The environment is put back before the schema's teardown connects, whatever order the
+    fixtures' teardowns run in."""
+    with monkeypatch.context() as environment:
+        for variable, value in hostile(tmp_path).items():
+            if variable not in ("PGSERVICE", "PGREQUIREAUTH"):
+                environment.setenv(variable, value)
+        db = Database(settings.database_url, schema=schema)
+        try:
+            assert migrate(db, master=migration_master)[0] == "latet.server.migrations:001_core"
+            with db.connection() as conn:
+                found = (conn.info.host, str(conn.info.port), conn.info.user, conn.info.dbname)
+                assert found == (HOST, PORT, USER, DBNAME)
+                assert conn.execute("SHOW search_path").fetchone() == (schema,)  # not PGOPTIONS'
+                assert conn.execute("SHOW application_name").fetchone() != ("env-app",)
+                assert conn.info.encoding != "latin1"  # nor PGCLIENTENCODING's
+        finally:
+            db.close()
 
 
 def _lost_search_path(monkeypatch, instead: str) -> None:

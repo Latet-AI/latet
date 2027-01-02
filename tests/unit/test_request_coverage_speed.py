@@ -416,20 +416,30 @@ def test_the_final_check_walks_the_declaration_once_not_twice(mediator: Any, mon
     assert prepared.block_reason is None and not walks
 
 
+def _final_check_without(monkeypatch: pytest.MonkeyPatch, owner: Any, screen: str) -> None:
+    """The final check (``Mediator._check``) run with the helper its screen is made of (``screen``, an attribute of
+    ``owner``) answering everything safe: that screen mutated away by its name, wherever the check's text puts it, the
+    rest of the check as it is."""
+    from latet.gateway import mediate
+
+    check = mediate.Mediator._check
+
+    def unscreened(self: Any, prepared: Any) -> None:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(owner, screen, lambda *args, **kwargs: True)
+            check(self, prepared)
+
+    monkeypatch.setattr(mediate.Mediator, "_check", unscreened)
+
+
 def test_the_proof_fails_once_the_final_checks_text_screen_is_mutated(
     mediator: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import inspect
-    import textwrap
-
+    """The mutation check of the walk's twin above: with the final check's screen of what it read of the body gone
+    (``Mediator._body_checked_safe``), a launch key the walk finds leaves unrefused, and that twin fails."""
     from latet.gateway import mediate
 
-    source = textwrap.dedent(inspect.getsource(mediate.Mediator._check))
-    screen = "if any(not safe_text(text) for text in prepared.body_checked):"
-    assert source.count(screen) == 1
-    namespace = dict(vars(mediate))
-    exec(source.replace(screen, "if False:"), namespace)
-    monkeypatch.setattr(mediate.Mediator, "_check", namespace["_check"])
+    _final_check_without(monkeypatch, mediate.Mediator, "_body_checked_safe")
     with pytest.raises(AssertionError):
         _assert_final_check_screens_what_the_walk_screened(mediator)
 
@@ -479,17 +489,9 @@ def test_the_final_check_refuses_a_launch_key_in_each_kind_of_slot(mediator: Any
 
 
 def test_the_slot_screen_mutated_away_fails_that_test(mediator: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    import inspect
-    import textwrap
-
-    from latet.gateway import mediate
-
-    source = textwrap.dedent(inspect.getsource(mediate.Mediator._check))
-    screen = "if not ledger.declared_scan_safe(scan):"
-    assert source.count(screen) == 1
-    namespace = dict(vars(mediate))
-    exec(source.replace(screen, "if False:"), namespace)
-    monkeypatch.setattr(mediate.Mediator, "_check", namespace["_check"])
+    """The mutation check of the test above: with the final check's screen of the slots gone (``declared_scan_safe``),
+    a launch key in a text slot or a JSON text leaves unrefused, and that test fails."""
+    _final_check_without(monkeypatch, body_coverage.Ledger, "declared_scan_safe")
     for place in ("text", "json text"):  # a JSON document's strings are read by the inspection too
         with pytest.raises(AssertionError):
             _assert_final_check_refuses_a_key_in_each_slot(mediator, (place,))
@@ -802,16 +804,16 @@ def test_the_quote_scan_is_linear_before_a_trailing_run() -> None:
 
 
 def _counted_refreshes(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
-    from latet.gateway import mediate
+    from latet.gateway import prepared
 
     calls: list[bool] = []
-    refresh = mediate.Prepared._refresh_recording
+    refresh = prepared.Prepared._refresh_recording
 
     def counted(self: Any, *args: Any, **kwargs: Any) -> None:
         calls.append(True)
         refresh(self, *args, **kwargs)
 
-    monkeypatch.setattr(mediate.Prepared, "_refresh_recording", counted)
+    monkeypatch.setattr(prepared.Prepared, "_refresh_recording", counted)
     return calls
 
 

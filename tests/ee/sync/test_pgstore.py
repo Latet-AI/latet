@@ -5,12 +5,12 @@ import base64
 
 import pytest
 
-from latet.ee.events.locks import MemoryLocks
 from latet.ee.sync.pgstore import SEALER_PURPOSE, PgTermStore
 from latet.ee.sync.store import NewerKey, Run, SealedElsewhere
 from latet.server.master import MasterKey
 from latet.server.sealing import version_of
 
+from ..memory_stores import MemoryLocks
 from ..servers import MASTER_KEY, services
 from .fakes import Clock, id_of, make_sync
 

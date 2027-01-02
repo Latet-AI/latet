@@ -92,12 +92,12 @@ lock. A new value costs seven round trips to PostgreSQL (its transaction, the en
 the count), eight with its loose keys (a value of a kind people regroup, a person), the last a commit that waits for
 PostgreSQL's disk, and its announcement; the space's other new values wait for it. In an applications call, its
 savepoint, the entry, its strings, its words and its loose keys (one round trip each), and the call's one commit. A
-rule is kept at once, in a transaction of its own. ``load_review`` and ``save_review`` are called on the event loop
-too, and there each waits for PostgreSQL: accepted on a server for now; they write no row of the vault, which a call's
-transaction holds. ``forget_entity`` runs in the dashboard's work threads, and waits for a row
-another transaction holds ``FORGET_LOCK_SECONDS`` at most (review 10b's M2). The pool bounds the wait for a connection
-(ten seconds) and for a new one (``connect_timeout``); a PostgreSQL that stops answering on a connection already open
-holds the loop until the network gives up."""
+rule is kept at once, in a transaction of its own. ``load_review`` and ``save_review`` are called by the local reviewer
+in worker threads, off the event loop; they write no row of the vault, which a call's transaction holds.
+``forget_entity`` runs in the dashboard's work threads, and waits for a row another transaction holds
+``FORGET_LOCK_SECONDS`` at most. The pool bounds the wait for a connection (ten seconds) and for a new one
+(``connect_timeout``); a PostgreSQL that stops answering on a connection already open holds the thread that waits on it
+until the network gives up."""
 
 from __future__ import annotations
 
@@ -142,6 +142,7 @@ from latet.engine.vault import (
 from latet.server.index import BUILD_TURNS, IndexTooLarge, PrintCache, PrintIndex, _reading, gone_owner
 from latet.server.prints import LOOSE_SLOT, SLOT, loose_prints, part_print, print_key, prints
 from latet.server.sealing import DERIVE, Sealer, derived
+from latet.storage.forgets import Forgets
 
 if TYPE_CHECKING:
     from psycopg import Connection
@@ -151,6 +152,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 _REVIEW_DAYS = 90  # a text not sent again for this long is reviewed again if it ever comes back
+_REVIEW_SEEN = 86400  # its time is written anew only once it is this old, in seconds: up to a day short
 # Values one identity's vault may hold (ServerSettings.vault_limit; an API key may have a limit of its own,
 # ``Identity.vault_limit``): at 2.4 to 2.8 KiB a value of a few dozen characters (measured, the parts that match it
 # compiled), a full vault is about 550 MiB, a quarter of the default memory budget; a hundred new values a working day
@@ -548,6 +550,11 @@ _ENTRIES_GONE: Final = "DELETE FROM vault_entities WHERE identity_id = %s AND id
 # The local reviewer's remembered answers that found one of the values, by the keyed hashes each answer is kept with
 # (``save_review``), through their index (review 11b's I2): none is opened.
 _ANSWERS_GONE: Final = "DELETE FROM reviews WHERE identity_id = %s AND value_keys && %s::bytea[]"
+# An answer read, its time written anew once it is a day old (``_REVIEW_SEEN``).
+_ANSWER_READ: Final = (
+    "WITH seen AS (UPDATE reviews SET ts = %s WHERE identity_id = %s AND key = %s AND ts < %s)"
+    " SELECT data FROM reviews WHERE identity_id = %s AND key = %s"
+)
 # An answer, kept with the keyed hashes of the values it found, so that a forget finds it by them; and those kept
 # before (migration 010: NULL), each given its hashes once (``index_answers``), a part at a time, in the order of their
 # keys from where the part before ended (what an index scan from the start would walk again: the rows it just gave
@@ -972,6 +979,7 @@ class PgVaultStore:
         self._closed = threading.Event()
         self._counter_seen = 0
         self._observed: tuple[int, int] = (0, 0)
+        self.forgets = Forgets()  # what it forgets while the local reviewer's answers are on their way here
         # What changed, by name, each time ``freshness`` moves (``_telling``, ``named_after``): the entries each
         # catch-up of the published index named, told with the move of its cache, under the log's lock; None where
         # nothing says what changed (a forget, a barrier, a counter read with no index, a fresh index). Each telling
@@ -1470,24 +1478,31 @@ class PgVaultStore:
         (``_retire_loose``), before the entry goes, which is held first (``_HOLDING``), as ``forget_values`` holds its
         entries: rows another transaction writes for it meanwhile (a backfill's, a fake given anew) are waited for and
         retired, never deleted unretired by the entry's foreign key. A row another transaction holds (a call keeping its
-        values together, whose new value is this one's fake) is waited for ``FORGET_LOCK_SECONDS`` at most (review
-        10b's M2): past them nothing is forgotten, and it raises (OperationalError), to be tried again."""
+        values together, whose new value is this one's fake) is waited for ``FORGET_LOCK_SECONDS`` at most: past them
+        nothing is forgotten, and it raises (OperationalError), to be tried again."""
         with self.db.transaction() as conn:
-            conn.execute("SELECT set_config('lock_timeout', %s, true)", (f"{FORGET_LOCK_SECONDS * 1000:.0f}",))
+            _forget_lock(conn)
             held = conn.execute(_HOLDING, (self.identity, entity_id)).fetchone() is not None
-            conn.execute(_RETIRED, (self.identity, [entity_id]))
-            retired = self._retire_loose(conn, [entity_id]) if held else []
-            conn.execute(_NO_LONGER_ALSO, (self.identity, [entity_id]))
-            conn.execute(_STRINGS_GONE, (self.identity, [entity_id]))
-            done = conn.execute(
-                "DELETE FROM vault_entities WHERE identity_id = %s AND id = %s", (self.identity, entity_id)
-            ).rowcount
-            if done:  # its rows went with it: they name nothing to a catch-up, this count does
-                conn.execute(_GONE, (gone_owner(self.identity),))
+            done, retired = self._delete_entries(conn, [entity_id], held=held)
             # Its rows gone with it: none stamped, but the retired keys its fake left.
             counter = self._count(conn, [entity_id], retired=retired)
         self._moved_by(-done)
         self._changed("forgotten", entity_id, counter)
+
+    def _delete_entries(self, conn: Connection[Any], ids: list[str], *, held: bool = True) -> tuple[int, list[bytes]]:
+        """The entries ``ids`` deleted in ``conn``'s transaction, in the order that keeps a freed fake from unmasking to
+        another value: the strings of their fakes retired (``_RETIRED``) and, when the caller holds the entries
+        (``held``), their fakes' loose keys (``_retire_loose``); a string that is the value of one of them as well no
+        longer naming it; then their other strings and the entries themselves, and the count of forgets moved when one
+        went (their rows go with them and name nothing to a catch-up). How many went, and the loose keys retired."""
+        conn.execute(_RETIRED, (self.identity, ids))
+        retired = self._retire_loose(conn, ids) if held else []
+        conn.execute(_NO_LONGER_ALSO, (self.identity, ids))
+        conn.execute(_STRINGS_GONE, (self.identity, ids))
+        done = conn.execute(_ENTRIES_GONE, (self.identity, ids)).rowcount
+        if done:
+            conn.execute(_GONE, (gone_owner(self.identity),))
+        return done, retired
 
     def forget_entities(self, entity_ids: Iterable[str]) -> None:
         """Each forgotten as ``forget_entity`` forgets it, and told: a server's vault has no upgrade copies to open."""
@@ -1502,45 +1517,40 @@ class PgVaultStore:
         gone: Callable[[Connection[Any], list[str]], object] | None = None,
         last: Callable[[Connection[Any], int, int], None] | None = None,
     ) -> Forgotten:
-        """Forget values of an API key's vault by the values themselves (Task 11b: its administrator's, or an
-        application's with ``forget``): each found exactly as it is given, by its keyed hash as ``by_original`` finds
-        it (another case, another written form is another value, which the vault keeps as an entry of its own), and
-        deleted with everything that names it, as ``forget_entity`` deletes it (its strings, its fake's retired, never
-        another value's, and its fake's loose keys; its words, edges and loose keys, by the foreign key), and with the
-        local reviewer's remembered answers that found one of the values asked, whether the vault held it or not: found
-        by the keyed hashes each answer is kept with, through their index, none of them opened (review 11b's I2), the
-        answers kept before those hashes were given theirs first (``index_answers``, outside the transaction). The ids
-        forgotten, oldest first, how many of the values asked (each counted once) the vault does not hold, and the
-        generation new fakes are drawn in from then on (``Forgotten``).
+        """Forget values of an API key's vault by the values themselves (its administrator's, or an application's with
+        ``forget``): each found exactly as it is given, by its keyed hash as ``by_original`` finds it (another case,
+        another written form is another value, which the vault keeps as an entry of its own), and deleted with
+        everything that names it, as ``forget_entity`` deletes it (its strings, its fake's retired, never another
+        value's, and its fake's loose keys; its words, edges and loose keys, by the foreign key), and with the local
+        reviewer's remembered answers that found one of the values asked, whether the vault held it or not: found by the
+        keyed hashes each answer is kept with, through their index, none of them opened, the answers kept before those
+        hashes were given theirs first (``index_answers``, outside the transaction). The ids forgotten, oldest first,
+        how many of the values asked (each counted once) the vault does not hold, and the generation new fakes are drawn
+        in from then on (``Forgotten``).
 
         All of it in one transaction, ``first`` (given its connection) before any row of the vault is touched, ``gone``
         (given its connection and the ids forgotten, when there are) after them, and ``last`` (given its connection, how
         many forgotten, how many not held) after everything: the administration's token's row held; the rows of the
-        key's history that name the entries forgotten (``PgHistoryStore.forget_entities``: Ruling 11b-R1), which a
-        forget tried again could no longer find, their values' entries gone; and the entry of the administration log
-        that records it, written last. One that raises rolls the whole back, nothing forgotten and nothing told. A row
-        another transaction holds is waited for ``FORGET_LOCK_SECONDS`` at most, then it raises (OperationalError), as
+        key's history that name the entries forgotten (``PgHistoryStore.forget_entities``), which a forget tried again
+        could no longer find, their values' entries gone; and the entry of the administration log that records it,
+        written last. One that raises rolls the whole back, nothing forgotten and nothing told. A row another
+        transaction holds is waited for ``FORGET_LOCK_SECONDS`` at most, then it raises (OperationalError), as
         ``forget_entity`` does, with nothing forgotten. Once committed the count of the identity's changes has moved by
         as many, last in the transaction, and each is told with a count of its own (``changed``), as a call's values
-        kept together are."""
+        kept together are. The remembered answers are then looked for once more (``_answers_gone``)."""
         asked = list(dict.fromkeys(values))
         hashed = [self._sealer.keyed(f"original\x00{value}") for value in asked]
         found = [self._found_key(value) for value in asked if value]
         changes, generation = 0, None
         self.index_answers()
-        with self.db.transaction() as conn:
+        with self.forgets.forgetting(asked), self.db.transaction() as conn:
             if first is not None:
                 first(conn)
-            conn.execute("SELECT set_config('lock_timeout', %s, true)", (f"{FORGET_LOCK_SECONDS * 1000:.0f}",))
+            _forget_lock(conn)
             ids = [str(row[0]) for row in conn.execute(_HOLDING_VALUES, (self.identity, hashed))] if hashed else []
             retired: list[bytes] = []
             if ids:
-                conn.execute(_RETIRED, (self.identity, ids))
-                retired = self._retire_loose(conn, ids)
-                conn.execute(_NO_LONGER_ALSO, (self.identity, ids))
-                conn.execute(_STRINGS_GONE, (self.identity, ids))
-                conn.execute(_ENTRIES_GONE, (self.identity, ids))
-                conn.execute(_GONE, (gone_owner(self.identity),))  # their rows name nothing to a catch-up
+                _, retired = self._delete_entries(conn, ids)
             if found:
                 conn.execute(_ANSWERS_GONE, (self.identity, found))
             if ids and gone is not None:
@@ -1559,7 +1569,21 @@ class PgVaultStore:
         self._moved_by(-len(ids))
         for n, entity_id in enumerate(ids):
             self._changed("forgotten", entity_id, changes - len(ids) + 1 + n)
+        if found:
+            self._answers_gone(found)
         return Forgotten(ids, len(asked) - len(ids), generation)
+
+    def _answers_gone(self, found: list[bytes]) -> None:
+        """The remembered answers that found a value just forgotten (``found``: their keyed hashes) deleted once more,
+        every instance told: one that had not heard of the forget, or another store of this one, may have saved such an
+        answer while the forget was under way. The forget is made: this failing fails nothing of it, and is logged by
+        its type."""
+        try:
+            with self.db.transaction() as conn:
+                _forget_lock(conn)
+                conn.execute(_ANSWERS_GONE, (self.identity, found))
+        except Exception as exc:
+            log.warning("the reviewer's answers were not looked for again after a forget (%s)", type(exc).__name__)
 
     def _found_key(self, value: str) -> bytes:
         """The keyed hash a remembered answer of the local reviewer is kept with for a value it found (``reviews``'
@@ -2830,11 +2854,9 @@ class PgVaultStore:
     # --- the local reviewer's answers ---------------------------------------------------------------
 
     def load_review(self, key: bytes) -> dict[str, Any] | None:
+        now, mine = time.time(), (self.identity, key)
         with self.db.connection() as conn:
-            row = conn.execute(
-                "UPDATE reviews SET ts = %s WHERE identity_id = %s AND key = %s RETURNING data",
-                (time.time(), self.identity, key),
-            ).fetchone()
+            row = conn.execute(_ANSWER_READ, (now, *mine, now - _REVIEW_SEEN, *mine)).fetchone()
         if row is None:
             return None
         data = None
@@ -2906,6 +2928,12 @@ class PgVaultStore:
         """An explicit forget notification also revokes older fetches of this id, and names it to the vaults' resync."""
         with self._telling([entity_id]):
             self._cache.drop([entity_id], [])
+
+
+def _forget_lock(conn: Connection[Any]) -> None:
+    """A forget's transaction waits ``FORGET_LOCK_SECONDS`` at most for a row another one holds, then raises
+    (OperationalError), nothing forgotten."""
+    conn.execute("SELECT set_config('lock_timeout', %s, true)", (f"{FORGET_LOCK_SECONDS * 1000:.0f}",))
 
 
 def _too_many(most: int | None = None) -> TooManyCandidates:

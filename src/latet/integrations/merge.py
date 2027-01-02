@@ -53,7 +53,8 @@ def claude_unmerge(
 
 
 def _node(doc: Any, key: str, create: bool = False) -> tuple[Any, str] | None:
-    """The table holding a dotted key (``model_providers.azure.base_url``), and the key's last part."""
+    """The table holding a dotted key (``model_providers.azure.base_url``), and the key's last part. None where there
+    is none (``create`` makes it), or where a value that is no table is in its place."""
     *tables, leaf = key.split(".")
     node = doc
     for name in tables:
@@ -62,6 +63,8 @@ def _node(doc: Any, key: str, create: bool = False) -> tuple[Any, str] | None:
                 return None
             node[name] = tomlkit.table()
         node = node[name]
+        if not isinstance(node, dict):
+            return None
     return node, leaf
 
 
@@ -117,7 +120,33 @@ def opencode_merge(text: str, urls: dict[str, str]) -> str:
     return text
 
 
-def opencode_unmerge(text: str) -> str:
-    for provider in OPENCODE_PROVIDERS:
-        text = jsonc.remove_path(text, ["provider", provider, "options", "baseURL"])
+def opencode_previous(text: str, providers: Iterable[str] = OPENCODE_PROVIDERS) -> dict[str, Any]:
+    """The ``baseURL`` each of ``providers`` has in OpenCode's opencode.json(c) (None: not set)."""
+    data = jsonc.loads(text) if text.strip() else {}
+    found = data.get("provider") if isinstance(data, dict) else None
+    out: dict[str, Any] = {}
+    for provider in providers:
+        entry = found.get(provider) if isinstance(found, dict) else None
+        options = entry.get("options") if isinstance(entry, dict) else None
+        out[provider] = options.get("baseURL") if isinstance(options, dict) else None
+    return out
+
+
+def opencode_unmerge(
+    text: str, previous: Mapping[str, Any] | None = None, written: Mapping[str, str] | None = None
+) -> str:
+    """Latet's addresses out of OpenCode's opencode.json(c), and yours back where it had replaced them. A ``baseURL``
+    you changed since keeps your value. Without ``previous`` (an older install): every provider's ``baseURL`` goes."""
+    if previous is None:
+        for provider in OPENCODE_PROVIDERS:
+            text = jsonc.remove_path(text, ["provider", provider, "options", "baseURL"])
+        return text
+    found = opencode_previous(text, previous)  # the providers it recorded alone: one it did not write keeps its own
+    for provider, before in previous.items():
+        if found[provider] is None:
+            continue
+        if written is not None and provider in written and found[provider] != written[provider]:
+            continue  # yours since
+        path = ["provider", provider, "options", "baseURL"]
+        text = jsonc.remove_path(text, path) if before is None else jsonc.set_path(text, path, before)
     return text

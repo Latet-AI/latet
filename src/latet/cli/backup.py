@@ -159,7 +159,7 @@ def restore(
             fg="red",
         )
         raise typer.Exit(2)
-    if in_container() and daemon.status().running:
+    if in_container() and daemon.there(daemon.status()):
         typer.secho(
             "Stop the container first, `docker compose stop`, then restore with "
             "`docker compose run --rm -it latet latet restore FILE`.",
@@ -187,7 +187,11 @@ def restore(
             typer.echo("Nothing was restored.")
             raise typer.Exit(1)
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        before = _save_before(data, passphrase, stamp) if replacing else None
+        try:
+            before = _save_before(data, passphrase, stamp) if replacing else None
+        except (BackupError, OSError) as exc:
+            typer.secho(f"Nothing was restored, as this machine's own vault cannot be saved first: {exc}.", fg="red")
+            raise typer.Exit(1) from None
         if opened.contents.vault:
             _restore_vault(opened, restored, data, stamp, before)
         else:
@@ -203,25 +207,42 @@ def restore(
 def _restored_config(raw: bytes | None, remaps: list[str]) -> Any:
     """The backup's settings for this machine: its port, its identity added, no paths of the other one; those of a
     release before 0.16.0 moved to `ask` as its start moves them (``config.read_as_0_16``)."""
-    import yaml
     from pydantic import ValidationError
 
-    from latet.config import Config, config_path, detect_identity, in_container, load_yaml, read_as_0_16, yaml_error_at
+    from latet.config import (
+        NOT_YAML,
+        Config,
+        config_path,
+        detect_identity,
+        in_container,
+        load_yaml,
+        read_as_0_16,
+        yaml_mistake,
+    )
     from latet.projects import norm_path
 
     text = ""
     try:
         text = raw.decode("utf-8") if raw else ""
         config = Config.model_validate(read_as_0_16(load_yaml(text)))
-    except yaml.YAMLError as exc:  # where, never what: PyYAML's words quote the line
-        typer.secho(f"Nothing was restored: its settings are not valid YAML{yaml_error_at(exc, text)}.", fg="red")
+    except NOT_YAML as exc:  # where, never what: PyYAML's words quote the line
+        typer.secho(f"Nothing was restored: its settings are not valid YAML{yaml_mistake(exc, text)}.", fg="red")
         raise typer.Exit(1) from None
     except (ValueError, ValidationError) as exc:
         typer.secho(f"Nothing was restored: its settings cannot be read ({exc}).", fg="red")
         raise typer.Exit(1) from None
     here_port = 5283
     if config_path().exists():
-        with_port = load_yaml(config_path().read_text("utf-8")) or {}
+        try:
+            text = config_path().read_text("utf-8")
+            with_port = load_yaml(text) or {}
+        except NOT_YAML as exc:
+            typer.secho(
+                f"Nothing was restored: {config_path()}, whose port is kept, is not valid YAML"
+                f"{yaml_mistake(exc, text)}: correct it, or move it away.",
+                fg="red",
+            )
+            raise typer.Exit(1) from None
         if isinstance(with_port, dict) and isinstance(with_port.get("port"), int):
             here_port = with_port["port"]
     config.port = here_port
@@ -337,13 +358,28 @@ def _journal(data: Path, **fields: Any) -> None:
     write_atomic(path, json.dumps({**current, **fields}, indent=1))
 
 
+def _copied_aside(own: Path, kept: Path) -> None:
+    """``kept``, a copy of ``own``, whole or not there at all: an undo puts it back."""
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    half = kept.with_name(f".{kept.name}.half")
+    shutil.copy2(own, half)
+    os.replace(half, kept)
+
+
+def _settings(data: Path) -> dict[str, Path]:
+    """This machine's settings and the ones approved last, by their names in the folder of what it had."""
+    from latet.config import config_path
+    from latet.runtime import REVIEWED_FILE
+
+    return {"config.yaml": config_path(), REVIEWED_FILE: data / REVIEWED_FILE}
+
+
 def _write_settings(opened: Any, restored: Any, data: Path, aside: Path) -> None:
     from latet.config import config_path, load_config, save_config, write_private_where_allowed
     from latet.runtime import REVIEWED_FILE
 
     if config_path().exists():
-        aside.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(config_path(), aside / "config.yaml")
+        _copied_aside(config_path(), aside / "config.yaml")
     save_config(restored)
     if opened.certificates:
         from latet.storage.folders import make_private_folder
@@ -371,17 +407,22 @@ def _restore_settings(opened: Any, restored: Any, data: Path, stamp: str) -> Non
 
 
 def _restore_vault(opened: Any, restored: Any, data: Path, stamp: str, before: Path | None) -> None:
+    from latet.config import kept_text
+    from latet.runtime import REVIEWED_FILE
     from latet.service import daemon
     from latet.storage.keys import save_root_key
 
     aside = data / f"before-restore-{stamp}"
-    _journal(data, stamp=stamp, aside=str(aside), before=str(before) if before else None, key=False)
+    first = kept_text(data / "root.key.first")
+    own = {name: data / name for name in (*_DATABASES, "root.key")} | _settings(data)
+    had = [name for name, path in own.items() if path.exists()]
+    _journal(
+        data, stamp=stamp, aside=str(aside), before=str(before) if before else None, key=False, key_place=first, had=had
+    )
     was = daemon.status()
-    if was.running:
+    if ran := daemon.there(was):
         typer.echo("Stopping the daemon...")
-        pid = was.pid
-        daemon.stop()
-        if pid and not daemon.wait_exit(pid):
+        if not daemon.stop_and_wait(was):
             typer.secho(
                 "The daemon did not stop: nothing was changed. `latet restore --abort`, then try again.", fg="red"
             )
@@ -394,19 +435,24 @@ def _restore_vault(opened: Any, restored: Any, data: Path, stamp: str, before: P
     for name, staged in list(opened.staged.items()):
         os.replace(staged, data / name)
         del opened.staged[name]
+    if (data / REVIEWED_FILE).exists():
+        _copied_aside(data / REVIEWED_FILE, aside / REVIEWED_FILE)
     _write_settings(opened, restored, data, aside)
     assert opened.root_key is not None
+    _journal(data, key=True)  # before it is: cut off in between, `--abort` says how to have this machine's own back
     where = save_root_key(data, opened.root_key, aside)
-    _journal(data, key=True)
     from latet.storage.backup import RESTORE_JOURNAL
 
     (data / RESTORE_JOURNAL).unlink()
+    if where == "file":  # kept for `--abort` alone: the vault moved aside is not left with a key that opens it
+        (aside / "root.key").unlink(missing_ok=True)
     typer.echo(f"Restored: the vault and its key ({'in the keyring' if where == 'keyring' else 'in root.key'}).")
     typer.echo(f"What this machine had is in {aside}.")
-    if was.running:
+    if ran:
         started = daemon.start()
         if not started.running:
-            typer.secho("The daemon did not start again: `latet start`.", fg="yellow")
+            settled = f"{started.said}. Once that is settled, " if started.said else ""
+            typer.secho(f"The daemon did not start again: {settled}run `latet start`.", fg="yellow")
             return
         if started.unreadable:
             typer.secho(
@@ -418,7 +464,7 @@ def _restore_vault(opened: Any, restored: Any, data: Path, stamp: str, before: P
 
 
 def _abort(data: Path) -> None:
-    from latet.config import config_path
+    from latet.config import write_atomic
     from latet.storage.backup import RESTORE_JOURNAL
 
     journal = data / RESTORE_JOURNAL
@@ -427,22 +473,54 @@ def _abort(data: Path) -> None:
         return
     info = json.loads(journal.read_text("utf-8"))
     aside = Path(info.get("aside") or "")
+    # What was there; an earlier Latet's restore does not say.
+    had = info.get("had", [*_DATABASES, "root.key", *_settings(data)])
     if aside.is_dir():
         for name in _DATABASES:
+            # The backup's, where this machine's own is still aside or there was none. It goes last, after what SQLite
+            # keeps beside it: with no database there, those are this machine's own, not moved yet by the restore or
+            # put back already by an undo cut off.
+            if (data / name).exists() and ((aside / name).exists() or name not in had):
+                for side in reversed(_SIDE):
+                    (data / f"{name}{side}").unlink(missing_ok=True)
             for side in _SIDE:
                 if (aside / f"{name}{side}").exists():
                     os.replace(aside / f"{name}{side}", data / f"{name}{side}")
-                elif side and (data / f"{name}{side}").exists():
-                    (data / f"{name}{side}").unlink()
-        if (aside / "config.yaml").exists():
-            shutil.copy2(aside / "config.yaml", config_path())
+        if (aside / "root.key").exists():
+            os.replace(aside / "root.key", data / "root.key")
+        elif "root.key" not in had:
+            (data / "root.key").unlink(missing_ok=True)
+        # The backup's may protect less than this machine's, which are the defaults where it has none.
+        for name, own in _settings(data).items():
+            if (aside / name).exists():
+                shutil.copy2(aside / name, own)
+            elif name in had or not own.exists():
+                continue
+            elif name == "config.yaml":  # kept: it may have been written since, or be another LATET_CONFIG's
+                os.replace(own, own.with_name(f"{own.name}.undone"))
+                typer.echo(f"There was no {own} before the restore: the one found now is {own}.undone, not in use.")
+            else:
+                own.unlink()
     for name in _DATABASES:
         (data / f".{name}.restoring").unlink(missing_ok=True)
+    if info.get("key_place"):  # where the key of the vault put back is
+        write_atomic(data / "root.key.first", f"{info['key_place']}\n", private=True)
+    elif "key_place" in info:
+        (data / "root.key.first").unlink(missing_ok=True)
     journal.unlink()
     typer.echo("The restore is undone: `latet start` starts the daemon again.")
-    if info.get("key") and info.get("before"):
+    if info.get("before") and (info.get("key") or "had" not in info):  # an earlier Latet wrote it after the key
+        from latet.storage.keys import VAULT_MOVED_OUT, find_root_key, keyring_state
+
+        try:
+            # A keyring that does not answer may hold it: nothing is moved for that, and the command says so.
+            gone = (data / "latet.db").exists() and keyring_state() != "unreachable" and find_root_key(data) is None
+        except Exception:  # kept damaged, or its file cannot be read: the command says what to do
+            gone = False
+        if gone:  # `--replace` saves the vault here first, and has no key for it
+            own = f"{VAULT_MOVED_OUT}, then `latet restore {info['before']}`"
+        else:
+            own = f"`latet restore {info['before']} --replace`"
         typer.secho(
-            f"The root key had been replaced already: to have this machine's own back, "
-            f"`latet restore {info['before']} --replace`.",
-            fg="yellow",
+            f"The root key may have been replaced already: to have this machine's own back, {own}.", fg="yellow"
         )

@@ -5,10 +5,12 @@ prefix of each test's own, so tests can run side by side."""
 import asyncio
 import contextlib
 import functools
+import multiprocessing
 import os
 import re
 import secrets
 import socket
+import threading
 from urllib.parse import urlsplit
 
 import psycopg
@@ -25,7 +27,7 @@ from latet.server.settings import ServerSettings
 
 from ..owned import owned
 from ..unit.state.contracts import Clock
-from .support import DATABASE, URL, VALKEY, close_test_server, open_test_server, role_catalog
+from .support import DATABASE, URL, VALKEY, close_test_server, master_key_file, open_test_server, role_catalog
 
 # On Windows psycopg waits for ever for a port nothing listens on, unless libpq is given a time limit: this one bounds
 # every connection of this process, the pools' of the later tasks too.
@@ -272,6 +274,56 @@ def instances(schema, prefix):
             close_test_server(second)
     finally:
         close_test_server(first)
+
+
+@pytest.fixture
+def default_upstream(monkeypatch):
+    """The stub model every space of a test reaches."""
+    from latet.gateway.routes import Upstream
+
+    from ..e2e.fake_upstream import FakeUpstream
+
+    fake = FakeUpstream().start()
+    # OpenAI's route of every space built in the test leads to the stub model on 127.0.0.1, which says back what it got.
+    monkeypatch.setattr("latet.gateway.app.DEFAULT_UPSTREAMS", (Upstream("openai", "/openai", fake.url),))
+    yield fake
+    fake.stop()
+
+
+@pytest.fixture
+def running(server, schema, prefix, tmp_path):
+    """Two workers of the test's server under a supervisor running in a thread of its own, on a port of 127.0.0.1:
+    the supervisor, the address, and the test's own instance (``server``, in the same schema and prefix, which runs no
+    beat: it is listed nowhere). Stopped at the end, every worker with it."""
+    from latet.server.workers import Supervisor, worker_main
+
+    from .community_worker import community_worker, without_ee
+
+    port = _free_port()
+    settings = ServerSettings(
+        url=f"http://127.0.0.1:{port}", database_url=DATABASE, valkey_url=VALKEY, master_key_file=master_key_file(),
+        host="127.0.0.1", port=port, workers=2,
+    )  # fmt: skip
+    (tmp_path / "models").mkdir()
+    # Run as the Community Edition alone (--without-ee), the spawned workers hide latet.ee too.
+    main = community_worker if without_ee() else worker_main
+    target = functools.partial(main, schema=schema, prefix=prefix, data=tmp_path / "models")
+    supervisor = Supervisor(settings, 2, target=target)
+    thread = threading.Thread(target=supervisor.run, name="test-supervisor", daemon=True)
+    thread.start()
+    try:
+        yield supervisor, f"http://127.0.0.1:{port}", server
+    finally:
+        supervisor.stop()
+        thread.join(120)
+        assert not thread.is_alive(), "the supervisor did not stop"
+        assert multiprocessing.active_children() == []
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 @pytest.fixture

@@ -37,7 +37,6 @@ from .test_new_parts_company import (
     provider,
     waited,
 )
-from .test_routes import company  # noqa: F401 - the fixture: Emily asks, Mark and Daniel are security, Alice audits
 
 pytestmark = SERVER_TESTS
 OPENED = "approval.opened"
@@ -79,11 +78,11 @@ def _effort_card(cluster, emily, mark) -> dict[str, Any]:
     return card
 
 
-def test_values_open_only_in_a_company_sign_in_session(company, monkeypatch):  # noqa: F811
+def test_values_open_only_in_a_company_sign_in_session(company_of_four, monkeypatch):
     """Mark's list never shows the value; opening the card's values from a session `latet dashboard`'s code opened is
     refused (403 company-sign-in, nothing written), and so is one from another site's page; from the company's sign-in
     the card shows the value, the opening kept first, naming the card and no value."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     card = _effort_card(cluster, emily, mark)
     assert "ultra" not in json.dumps(card) and "shown" not in card["parts"][0]
@@ -109,10 +108,10 @@ def test_values_open_only_in_a_company_sign_in_session(company, monkeypatch):  #
     assert entry.details == {"kind": "new-parts", "item": card["id"], "route": "security"}
 
 
-def test_approval_opened_is_written_before_any_value(company, monkeypatch):  # noqa: F811
+def test_approval_opened_is_written_before_any_value(company_of_four, monkeypatch):
     """An opening the administration log cannot keep shows nothing of the card (503 opening-unrecorded, in fixed words,
     no value in the body), as a text's does; once it is kept, the values show."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     card = _effort_card(cluster, emily, mark)
 
@@ -131,10 +130,10 @@ def test_approval_opened_is_written_before_any_value(company, monkeypatch):  # n
     assert len(_opened(cluster)) == 1
 
 
-def test_opened_once_per_decider_per_card(company, monkeypatch):  # noqa: F811
+def test_opened_once_per_decider_per_card(company_of_four, monkeypatch):
     """One entry for each decider and card in an hour, however often and through whichever instance they open it;
     another decider writes their own; an hour later the same decider's opening is written again."""
-    cluster, emily, mark, daniel, _ = company
+    cluster, emily, mark, daniel, _ = company_of_four
     provider(monkeypatch)
     card = _effort_card(cluster, emily, mark)
     company_session(cluster, mark, "sso")
@@ -152,11 +151,11 @@ def test_opened_once_per_decider_per_card(company, monkeypatch):  # noqa: F811
     assert len(_opened(cluster)) == 3
 
 
-def test_outside_sso_a_new_field_shows_no_name(company, monkeypatch):  # noqa: F811
+def test_outside_sso_a_new_field_shows_no_name(company_of_four, monkeypatch):
     """Outside a company sign-in session, a new field is "a new field": no place (a new member's leaf sits below the
     member, so even its parent's place can be a name the client chose, ``/quill_hint``), no value, nowhere in the list;
     opened from the company's sign-in, each field shows its place and value."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     token = machine(cluster, emily)
     asking(cluster, emily)
@@ -178,11 +177,11 @@ def test_outside_sso_a_new_field_shows_no_name(company, monkeypatch):  # noqa: F
     assert found == {"/reasoning/zephyr_mode": "lattice", "/quill_hint/marigold": "copper-dawn"}
 
 
-def test_an_administrator_without_the_role_sees_kinds_only(company, monkeypatch):  # noqa: F811
+def test_an_administrator_without_the_role_sees_kinds_only(company_of_four, monkeypatch):
     """Paula, an administrator who controls an API key, sees its card by kinds and counts, in a session of the company's
     sign-in too, and opens no values of it nor of the company's card: the values are the security role's alone. Alice,
     an auditor, opens none either. Nothing is written for them."""
-    cluster, emily, mark, _, alice = company
+    cluster, emily, mark, _, alice = company_of_four
     provider(monkeypatch)
     paula = add_person(cluster, "Paula Grant", "paula.grant@acme.com", Role.ADMIN)
     _who_decides(cluster, "self")
@@ -204,11 +203,11 @@ def test_an_administrator_without_the_role_sees_kinds_only(company, monkeypatch)
     assert _opened(cluster) == []
 
 
-def test_the_role_is_read_again_in_the_opening_s_transaction(company, monkeypatch):  # noqa: F811
+def test_the_role_is_read_again_in_the_opening_s_transaction(company_of_four, monkeypatch):
     """Mark's security role taken away in PostgreSQL behind this instance's copies between the list and the opening, as
     on another instance a moment before it is heard here: this instance's copies still take him for the security team
     (his list answers), the opening's own transaction does not. 403 not-yours, no value, nothing written."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     card = _effort_card(cluster, emily, mark)
     company_session(cluster, mark, "sso")
@@ -220,10 +219,10 @@ def test_the_role_is_read_again_in_the_opening_s_transaction(company, monkeypatc
     assert "ultra" not in refused.text and _opened(cluster) == []
 
 
-def test_no_values_once_the_cards_no_longer_go_to_the_security_team(company, monkeypatch):  # noqa: F811
+def test_no_values_once_the_cards_no_longer_go_to_the_security_team(company_of_four, monkeypatch):
     """Who decides changed by hand (so that no change of the route dropped the card that waits): the card's values are
     refused (403 not-routed), as a decision on it is, with no value and nothing written."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     card = _effort_card(cluster, emily, mark)
     cluster.server.edition.settings_store.set_section("approvals", {"changes": "self"}, actor=BY_HAND)
@@ -235,10 +234,10 @@ def test_no_values_once_the_cards_no_longer_go_to_the_security_team(company, mon
     assert "ultra" not in refused.text and _opened(cluster) == []
 
 
-def test_no_values_once_a_trial_ended(company, monkeypatch):  # noqa: F811
+def test_no_values_once_a_trial_ended(company_of_four, monkeypatch):
     """A card's values are read to decide on it: once a trial ended they are refused (403 trial-ended), as a decision
     and a text's opening are (R61), with no value and nothing written."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     on_trial(cluster)
     card = _effort_card(cluster, emily, mark)
@@ -249,10 +248,10 @@ def test_no_values_once_a_trial_ended(company, monkeypatch):  # noqa: F811
     assert "ultra" not in refused.text and _opened(cluster) == []
 
 
-def test_each_person_is_told(company, monkeypatch):  # noqa: F811
+def test_each_person_is_told(company_of_four, monkeypatch):
     """/me tells each person whether what their agents send goes to the security team: while central approvals route
     their cards there, and not once each person decides their own again."""
-    cluster, emily, _, _, _ = company
+    cluster, emily, _, _, _ = company_of_four
     company_session(cluster, emily, "code")
     assert cluster.a.get(f"{API}/me").json()["edition"]["new_parts_to_security"] is True
     _who_decides(cluster, "self")
@@ -260,10 +259,10 @@ def test_each_person_is_told(company, monkeypatch):  # noqa: F811
     assert cluster.a.get(f"{API}/me").json()["edition"]["new_parts_to_security"] is False
 
 
-def test_no_value_in_the_audit(company, monkeypatch, caplog):  # noqa: F811
+def test_no_value_in_the_audit(company_of_four, monkeypatch, caplog):
     """Mark opens a card of new fields and approves it: the administration log (its openings, decisions and every
     other entry) and the log lines name no value and no field's name."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     caplog.set_level(logging.DEBUG)
     token = machine(cluster, emily)
@@ -290,10 +289,10 @@ def test_no_value_in_the_audit(company, monkeypatch, caplog):  # noqa: F811
 # --- what a person and an API key's agent are told on a server -------------------------------------------------------
 
 
-def test_a_key_s_agent_and_the_status_name_its_controllers(company, monkeypatch):  # noqa: F811
+def test_a_key_s_agent_and_the_status_name_its_controllers(company_of_four, monkeypatch):
     """Without central approvals, an API key with controllers is told the people who control it review what it sent,
     and refused by them, that they refused it; the status counts its card apart from the administration's."""
-    cluster, _, _, _, _ = company
+    cluster, _, _, _, _ = company_of_four
     provider(monkeypatch)
     paula = add_person(cluster, "Paula Grant", "paula.grant@acme.com")
     _who_decides(cluster, "self")
@@ -312,10 +311,10 @@ def test_a_key_s_agent_and_the_status_name_its_controllers(company, monkeypatch)
     assert "The people who control this API key refused it" in refused
 
 
-def test_a_refusal_of_the_security_team_says_so(company, monkeypatch):  # noqa: F811
+def test_a_refusal_of_the_security_team_says_so(company_of_four, monkeypatch):
     """Mark refuses Emily's card: her agent is told her security team refused it, and her refused parts say whose
     refusal it is."""
-    cluster, emily, mark, _, _ = company
+    cluster, emily, mark, _, _ = company_of_four
     provider(monkeypatch)
     card = _effort_card(cluster, emily, mark)
     assert decide(cluster, mark, card["id"], "refuse").status_code == 200

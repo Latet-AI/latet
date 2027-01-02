@@ -96,9 +96,11 @@ not one of your projects needs no key.
   that say to rewind or start a new conversation.
 - **Held, not bound to a process.** Any program that holds the key counts as that launch. It runs as
   the same user, and Latet does not claim to tell programs apart.
-- **Unknown, ended or someone else's.** A request with a key Latet does not know (its daemon
-  restarted, say) is decided as claimed, never refused for that. A key whose launch ended, or one
-  sent for another project or by another person, is refused.
+- **Unknown, ended or someone else's.** A key sent for another project or by another person is
+  refused, and so is one whose launch ended. On a computer, Latet forgets an ended launch after a day
+  at most, and every launch when its daemon restarts: a request with a key it does not know is decided
+  as claimed, never refused for that. A Latet server keeps its launches in its database and refuses a
+  key it does not know too: the agent is told to close and to be started again from a new terminal.
 - **In the address.** On a computer, Latet also accepts the key at the start of the address's path, a
   form no launcher uses; a Latet server refuses it.
 

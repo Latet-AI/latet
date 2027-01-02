@@ -404,13 +404,13 @@ def test_the_memory_of_texts_found_clean_is_weighed():
     that memory with the space (``Mediator.checked_bytes``), its entries all of one size, not less than they take."""
     mediator = _mediator()
     _prepared(mediator, "chat completions", VALUES)
-    memory = mediator.verifier._clean._data
+    memory = mediator.verifier._rules[1]._data
     found, one = len(memory), mediator.verifier.cached_bytes
     assert found > 0 and one % found == 0
     stepped = mediator._stepped.weight + mediator._stepped_values.weight
     assert mediator.checked_bytes == len(mediator._as_it_left) * _CHECK_BYTES + stepped + one
     for n in range(20_000):  # as full as a busy space's: keys of 32 bytes, vault versions past the small numbers
-        mediator.verifier._clean.put(("", True, n.to_bytes(32, "big")), 1_000_000 + n)
+        mediator.verifier._rules[1].put(("", True, n.to_bytes(32, "big")), 1_000_000 + n)
     taken = sys.getsizeof(memory) + sum(
         sys.getsizeof(key) + sys.getsizeof(key[2]) + sys.getsizeof(value) for key, value in memory.items()
     )
@@ -423,8 +423,8 @@ def test_what_the_last_step_read_is_weighed(json_result):
     """What the last step of masking read of each text and of each document (``Mediator._stepped``,
     ``Mediator._stepped_values``, and of those it wrote nothing in, by their key without the conversation's name:
     ``Mediator._read_before``, 0.19.1's Task 6) is weighed with the checks' memory, and what it read of each
-    conversation and person's text (``Engine._step_reads``, ``Engine._typed_reads``, and the count of each
-    conversation's marked entries that names its readings, ``Engine._step_conversations``: a tool's result asks it once
+    conversation and person's text (``LastStep._step_reads``, ``LastStep._typed_reads``, and the count of each
+    conversation's marked entries that names its readings, ``LastStep._step_conversations``: a tool's result asks it once
     the one test of both sides reads its numbers) with the engine's, beside its conversations' number scopes
     (``Engine._number_scopes``, 0.19.1's Task 5): a server counts both in the space."""
     engine, verifier = _strict_given()
@@ -434,9 +434,13 @@ def test_what_the_last_step_read_is_weighed(json_result):
     stepped = mediator._stepped.weight + mediator._stepped_values.weight + mediator._read_before.weight
     assert stepped > 0
     assert mediator.checked_bytes == len(mediator._as_it_left) * _CHECK_BYTES + stepped + verifier.cached_bytes
-    assert engine._typed_reads.weight > 0 and (json_result or engine._step_reads.weight > 0)
+    assert engine.last_step._typed_reads.weight > 0 and (json_result or engine.last_step._step_reads.weight > 0)
     held = engine._frozen.weight + engine._restores.weight + engine._loose_of.weight + engine._guard_scopes.weight
-    reads = engine._step_reads.weight + engine._typed_reads.weight + engine._step_conversations.weight
+    reads = (
+        engine.last_step._step_reads.weight
+        + engine.last_step._typed_reads.weight
+        + engine.last_step._step_conversations.weight
+    )
     assert engine._number_scopes.weight > 0  # the conversation's `DATA` value, kept where its request was prepared
     assert engine.cached_bytes == held + engine._tries.weight + engine._number_scopes.weight + reads
 

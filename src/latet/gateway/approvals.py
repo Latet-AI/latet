@@ -28,8 +28,9 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from latet import observe
@@ -37,7 +38,7 @@ from latet.engine.detectors.terms import has_letter_or_digit
 from latet.engine.reviewer.reviewer import CATEGORY_TYPES
 from latet.engine.vault import MaskingError
 from latet.gateway.recorder import Broadcaster
-from latet.logline import Paced
+from latet.logline import Paced, since
 
 if TYPE_CHECKING:
     from latet.state.protocols import ApprovalsBackend, Feed, IdentityRef, Timing
@@ -83,6 +84,7 @@ WAITS: dict[str, str] = {  # what waits for the person is said by the Community'
     ),
 }
 _UNTOLD = Paced()  # a hook that failed to keep how an item ended: said once a minute
+_UNCOUNTED = Paced()  # a dashboard that stopped watching and could not be counted out: said once a minute
 
 
 class MaskError(ValueError):
@@ -305,7 +307,18 @@ def _untold(exc: Exception) -> None:
         log.warning(
             "how an item that waited ended was not kept (%s)%s",
             type(exc).__name__,
-            f" ({count} times since the line before)" if count > 1 else "",
+            since(count),
+        )
+
+
+def _uncounted(exc: BaseException) -> None:
+    """A dashboard that stopped watching and could not be counted out (a server's Valkey did not answer): said by the
+    error's type alone, whose words can name the store, once a minute."""
+    if count := _UNCOUNTED.due():
+        log.warning(
+            "a dashboard that stopped watching the Live Reviewer was not counted out (%s)%s",
+            type(exc).__name__,
+            since(count),
         )
 
 
@@ -352,6 +365,10 @@ class Approvals:
         self.on_batch_withheld: Callable[[str, Decides], None] = lambda *_args: None
         self._reaper: asyncio.Task[None] | None = None
         self._unreaped = Paced()  # rounds of the reaper that failed, said once a minute
+        # How the dashboards' count and the changes waiting are read off the event loop: the runtime's (on a server its
+        # work threads, never its default executor, which its spaces' builds hold); None, in a worker thread.
+        self.work: Callable[[Callable[[], Any]], Awaitable[Any]] | None = None
+        self._counting: set[asyncio.Future[Any]] = set()  # counts in and out still running
 
     @property
     def batches(self) -> dict[str, Batch]:
@@ -509,13 +526,21 @@ class Approvals:
         decision = Decision(True, masked, self.checked_images(batch, images or []), by=by, version=version)
         return self._settle(batch.id, decision, batch.decides, batch.agent)
 
-    async def approve_all(self, project: str | None = None, *, every: bool = True) -> int:
+    async def approve_all(
+        self, project: str | None = None, *, every: bool = True, ids: Collection[str] | None = None
+    ) -> int:
         """Approve every batch waiting, as Latet and the local reviewer masked it; with ``every``
-        false, only those of ``project`` (None: those of no project). Settled where it costs the event loop nothing
+        false, only those of ``project`` (None: those of no project); with ``ids``, only those of them still waiting
+        (what a page showed: one that came since goes on waiting). Settled where it costs the event loop nothing
         (``ApprovalsBackend.settle_all``: a server's queue in its own thread, fifty batches' round trips), and the
         dashboards told from there (a server's feed sends to Valkey, as ``open`` tells them). Only those you decide on
         (never those someone else decides on)."""
-        batches = [b for b in await self.backend.listed() if b.decides == "self" and (every or b.project == project)]
+        named = None if ids is None else set(ids)
+        batches = [
+            b
+            for b in await self.backend.listed()
+            if b.decides == "self" and (every or b.project == project) and (named is None or b.id in named)
+        ]
         agents = {batch.id: batch.agent for batch in batches}
         return await self.backend.settle_all(
             [(batch.id, Decision(True)) for batch in batches],
@@ -578,27 +603,70 @@ class Approvals:
         return [c.summary(full=True) for c in self.waiting_changes()]  # a copy: a worker thread may change them
 
     async def watch(self) -> asyncio.Queue[Any]:
-        """A dashboard's feed of the queue: what waits now, then what changes. The batches are read where it costs the
-        event loop nothing (``pending``); what is told meanwhile comes after them, as it would have come after them had
-        it been told a moment later, and the dashboard lists each batch once."""
+        """A dashboard's feed of the queue: what waits now, then what changes. The batches, the changes waiting and the
+        dashboard's count are read where it costs the event loop nothing (``pending``, then ``work``: on a server
+        PostgreSQL's and Valkey's, in its work threads); what is told meanwhile comes after them, as it would have come
+        after them had it been told a moment later, and the dashboard lists each batch once."""
         queue = self.broadcaster.subscribe()
         try:
             batches = await self.pending()
+            counting = self._off_loop(self._watched)
+            try:
+                changes, viewers = await asyncio.shield(counting)
+            except BaseException:
+                counting.add_done_callback(self._never_watched)  # a count made for a feed that never began
+                raise
         except BaseException:
             self.broadcaster.unsubscribe(queue)
             raise
         told = [queue.get_nowait() for _ in range(queue.qsize())]
-        viewers = self.backend.viewers(1)
-        queue.put_nowait(("snapshot", {"batches": batches, "changes": self.pending_changes(), "viewers": viewers}))
+        queue.put_nowait(("snapshot", {"batches": batches, "changes": changes, "viewers": viewers}))
         for event in told:
             with contextlib.suppress(asyncio.QueueFull):  # a feed that filled meanwhile misses events, as a slow one
                 queue.put_nowait(event)
         self.broadcaster.publish({"viewers": viewers}, "viewers")
         return queue
 
-    def unwatch(self, queue: asyncio.Queue[Any]) -> None:
+    def _watched(self) -> tuple[list[dict[str, Any]], int]:
+        return self.pending_changes(), self.backend.viewers(1)
+
+    def _off_loop[T](self, job: Callable[[], T]) -> asyncio.Future[T]:
+        """``job`` started off the event loop: by ``work`` (on a server its work threads), else in a worker thread."""
+        work = self.work
+        task = asyncio.ensure_future(work(job) if work is not None else asyncio.to_thread(job))
+        self._counting.add(task)
+        task.add_done_callback(self._counting.discard)
+        return task
+
+    def _never_watched(self, counting: asyncio.Future[tuple[list[dict[str, Any]], int]]) -> None:
+        if not counting.cancelled() and counting.exception() is None:
+            self._counted_out()
+
+    def unwatch(self, queue: asyncio.Queue[Any]) -> asyncio.Future[int | None]:
+        """A dashboard stops watching: it hears nothing more at once, and is counted out off the event loop (``work``:
+        on a server a round trip to Valkey, in its work threads), the dashboards told the new count from there. The
+        future given back holds that count once they are told (None if it could not be taken); a caller that stops
+        waiting on it leaves the count-out running."""
         self.broadcaster.unsubscribe(queue)
-        self.broadcaster.publish({"viewers": self.backend.viewers(-1)}, "viewers")
+        return self._counted_out()
+
+    def _counted_out(self) -> asyncio.Future[int | None]:
+        loop = asyncio.get_running_loop()
+        told: asyncio.Future[int | None] = loop.create_future()
+        left = self._off_loop(partial(self.backend.viewers, -1))
+        left.add_done_callback(partial(self._tell_viewers, told))
+        return told
+
+    def _tell_viewers(self, told: asyncio.Future[int | None], left: asyncio.Future[int]) -> None:
+        count = None
+        if not left.cancelled():
+            if (exc := left.exception()) is not None:
+                _uncounted(exc)
+            else:
+                count = left.result()
+                self.broadcaster.publish({"viewers": count}, "viewers")
+        if not told.done():  # its awaiter may have stopped waiting
+            told.set_result(count)
 
     # --- inside ----------------------------------------------------------------------------------
 
@@ -716,7 +784,7 @@ class Approvals:
                     log.warning(
                         "the Live Reviewer's reaper could not give up what waits too long (%s); it tries again%s",
                         type(exc).__name__,
-                        f" ({count} times since the line before)" if count > 1 else "",
+                        since(count),
                     )
 
     def _reaped(self, timings: list[Timing]) -> bool:

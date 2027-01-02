@@ -14,6 +14,7 @@ import pytest
 from latet.ee.roles import Role
 from latet.ee.settings import SiemOutput, siem_bound
 
+from ...waiting import until
 from ..people.fake_provider import SSO
 from ..people.server_support import (
     ADMIN_EE,
@@ -28,7 +29,7 @@ from ..people.server_support import (
     settle,
     sign_in_as,
 )
-from .receivers import HttpsReceiver, certificate, until
+from .receivers import HttpsReceiver, certificate
 from .servers import company_session, ready
 
 pytestmark = SERVER_TESTS
@@ -107,7 +108,7 @@ def test_a_local_outputs_secret_is_the_commands_and_its_test_arrives_each_record
     again = cluster.a.post(f"{ADMIN_EE}/siem/test", headers=admin, json={"name": "collector"})
     assert again.status_code == 429  # one test an output every 10 seconds (I2)
     # E4's delivery, running behind the routes, sends the administration log there with the same secret.
-    assert until(lambda: any(e["type"] == "admin" for e in receiver.events()), timeout=30)
+    until(lambda: any(e["type"] == "admin" for e in receiver.events()), seconds=30)
     assert {headers["authorization"] for headers, _ in receiver.received} == {"Bearer c0ll-ector"}
     actions = [(e.actor, e.action) for e in reversed(_entries(cluster, "siem.*")) if e.actor == security.id]
     assert actions == [(security.id, "siem.changed")]  # her save of it unchanged; the refused secret noted nothing

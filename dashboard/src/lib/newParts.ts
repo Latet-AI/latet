@@ -95,6 +95,22 @@ export function partShown(part: Pick<PartView, 'kind' | 'leaf' | 'shown' | 'leng
   return { kind: 'none' }
 }
 
+/** What a card's decision is, yours or your company's: the card whole, or the parts of those indices alone; of the
+ * parts approved, those approved for any text at their place (`any_text`). */
+export interface CardDecision {
+  action: 'approve' | 'refuse'
+  parts?: number[]
+  any_text?: number[]
+}
+
+/** The card refused whole. */
+export const REFUSE_ALL: CardDecision = { action: 'refuse' }
+
+/** One part approved alone: the card ends, its other parts wait again at their next request. */
+export function approvingPart(index: number): CardDecision {
+  return { action: 'approve', parts: [index] }
+}
+
 /** Approve all: the parts the card shows, by their indices, so that a part it did not show (one a detector took off,
  * another person's) is never approved unseen; the daemon approves those alone. */
 export function approveAllOf(card: Pick<CardView, 'parts'>): { action: 'approve'; parts: number[] } {

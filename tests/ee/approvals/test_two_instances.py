@@ -16,21 +16,15 @@ from latet.gateway.mediate import Mediator
 from latet.server.tokens import route_key
 
 from ...e2e.fake_upstream import FakeUpstream
+from ...waiting import until
 from ..events.servers import company_session
 from ..people.server_support import API, BY_HAND, SERVER_TESTS, UI, add_person
+
+UNHEARD = "the other instance never heard it"
 
 pytestmark = SERVER_TESTS
 QUEUE = f"{API}/ee/approvals"
 PROMPT = "Send the overdue notice to laura.bennett@whitfield.co.uk about Project Falcon"
-
-
-def _eventually(check, seconds: float = 15.0) -> None:
-    """What another instance hears through Valkey arrives soon, not at once (E1 reads its settings again within ten
-    seconds even without the message): asked until it holds."""
-    deadline = time.monotonic() + seconds
-    while not check():
-        assert time.monotonic() < deadline, "the other instance never heard it"
-        time.sleep(0.05)
 
 
 @pytest.fixture
@@ -60,7 +54,7 @@ def company(cluster):
         me = answer.json()["edition"]
         return "company-approvals" in me["pages"] and me.get("approvals", {}).get("changes") == "security"
 
-    _eventually(heard)
+    until(heard, seconds=15.0, what=UNHEARD)
     return cluster, emily, mark, member[1]
 
 
@@ -110,10 +104,10 @@ def test_a_change_asked_through_one_instance_is_decided_through_the_other(compan
         heard.extend(cluster.a.portal.call(_drain, feed))
         return ("change_settled", {"id": change_id, "state": "approved", "by": "Mark Ellis"}) in heard
 
-    _eventually(told)
+    until(told, seconds=15.0, what=UNHEARD)
     company_session(cluster, emily, "code")
-    _eventually(lambda: cluster.a.get(f"{API}/changes").json()["changes"] == [])
-    _eventually(lambda: cluster.a.get(f"{API}/config").json()["allow_values"] == ["ACME"])
+    until(lambda: cluster.a.get(f"{API}/changes").json()["changes"] == [], seconds=15.0, what=UNHEARD)
+    until(lambda: cluster.a.get(f"{API}/config").json()["allow_values"] == ["ACME"], seconds=15.0, what=UNHEARD)
     company_session(cluster, mark, "code")
     [history] = cluster.b.get(f"{QUEUE}/history").json()["items"]
     assert history["by"]["name"] == "Mark Ellis" and history["identity"]["id"] == emily.id
@@ -185,7 +179,11 @@ def test_a_change_made_in_an_api_key_s_space_waits_for_its_other_controller(comp
         cluster.people.add_controller(key.id, person.id, actor=BY_HAND)
     space = f"{API}/ee/keys/{key.id}/space"  # E3: Emily's dashboard working in the key's space, on the first instance
     company_session(cluster, emily, "code")
-    _eventually(lambda: cluster.a.get(f"{API}/me").json()["edition"]["approvals"]["changes"] == "self")
+    until(
+        lambda: cluster.a.get(f"{API}/me").json()["edition"]["approvals"]["changes"] == "self",
+        seconds=15.0,
+        what=UNHEARD,
+    )
     etag = cluster.a.get(f"{space}/config").json()["etag"]
     saved = cluster.a.put(f"{space}/config", json={"allow_values": ["ACME"], "etag": etag}, headers=UI)
     assert saved.status_code == 409, saved.text
@@ -201,7 +199,7 @@ def test_a_change_made_in_an_api_key_s_space_waits_for_its_other_controller(comp
     [entry] = first.audit.query(action="key.approval.decided")
     assert (entry.actor, entry.target) == (daniel.id, key.id)
     company_session(cluster, emily, "code")
-    _eventually(lambda: cluster.a.get(f"{space}/config").json()["allow_values"] == ["ACME"])
+    until(lambda: cluster.a.get(f"{space}/config").json()["allow_values"] == ["ACME"], seconds=15.0, what=UNHEARD)
 
 
 def test_her_dashboard_on_one_instance_hears_who_decided_on_her_text_through_the_other(company):
@@ -230,7 +228,7 @@ def test_her_dashboard_on_one_instance_hears_who_decided_on_her_text_through_the
         heard.extend(cluster.a.portal.call(_drain, feed))
         return ("settled", {"id": batch["id"], "state": "approved", "by": "Mark Ellis"}) in heard
 
-    _eventually(told)
+    until(told, seconds=15.0, what=UNHEARD)
 
 
 def test_a_text_masked_again_after_the_decider_read_it_is_not_approved_as_he_read_it(company):
@@ -294,7 +292,9 @@ def test_a_text_masked_otherwise_when_it_is_sent_than_the_decider_approved_it_is
     change = lowered.json()["pending"]["id"]
     assert cluster.b.post(f"{QUEUE}/changes/{change}", json={"action": "approve"}, headers=UI).status_code == 200
     company_session(cluster, emily, "code")
-    _eventually(lambda: cluster.a.get(f"{API}/config").json()["allow_values"] == [address])  # in force where it waits
+    until(
+        lambda: cluster.a.get(f"{API}/config").json()["allow_values"] == [address], seconds=15.0, what=UNHEARD
+    )  # in force where it waits
     company_session(cluster, mark, "sso")
     with ThreadPoolExecutor(1) as pool:
         wait = {"id": sent["pending"]}
@@ -309,7 +309,7 @@ def test_a_text_masked_otherwise_when_it_is_sent_than_the_decider_approved_it_is
         history = cluster.b.get(f"{QUEUE}/history").json()["items"]
         return any(item["id"] == sent["pending"] and item["state"] == "approved-changed" for item in history)
 
-    _eventually(recorded)
+    until(recorded, seconds=15.0, what=UNHEARD)
     again = cluster.a.post(f"{route}/_latet/engine/v1/mask", json=items, headers=plugin).json()
     assert again.get("pending") and again["pending"] != sent["pending"] and again["decides"] == "security", again
 
@@ -326,13 +326,21 @@ def test_a_save_over_a_composition_supersedes_her_request_waiting_for_the_securi
     shared = Config(upstreams=[Destination(name="acme-llm", url="https://llm.acme.example/v1")])
     first.shared.set(shared, actor=BY_HAND)
     company_session(cluster, emily, "code")
-    _eventually(lambda: [d["name"] for d in cluster.a.get(f"{API}/config").json()["upstreams"]] == ["acme-llm"])
+    until(
+        lambda: [d["name"] for d in cluster.a.get(f"{API}/config").json()["upstreams"]] == ["acme-llm"],
+        seconds=15.0,
+        what=UNHEARD,
+    )
     first.shared.set(Config(), actor=BY_HAND)  # removed for everyone: what she approved had it
 
     def waiting(client):
         return client.get(f"{API}/changes").json()["changes"]
 
-    _eventually(lambda: [(c["source"], c["decides"]) for c in waiting(cluster.a)] == [("file", "self")])
+    until(
+        lambda: [(c["source"], c["decides"]) for c in waiting(cluster.a)] == [("file", "self")],
+        seconds=15.0,
+        what=UNHEARD,
+    )
     etag = cluster.a.get(f"{API}/config").json()["etag"]
     saved = cluster.a.put(f"{API}/config", json={"allow_values": ["ACME"], "etag": etag}, headers=UI)
     assert saved.status_code == 409 and saved.json()["pending"]["decides"] == "security"
@@ -342,10 +350,14 @@ def test_a_save_over_a_composition_supersedes_her_request_waiting_for_the_securi
     term = {"terms": [{"value": "Orion", "type": "PROJECT"}], "etag": etag}
     assert cluster.a.put(f"{API}/config", json=term, headers=UI).status_code == 200  # adds protection: applied
     for client in (cluster.a, cluster.b):
-        _eventually(lambda client=client: [(c["source"], c["decides"]) for c in waiting(client)] == [("file", "self")])
+        until(
+            lambda client=client: [(c["source"], c["decides"]) for c in waiting(client)] == [("file", "self")],
+            seconds=15.0,
+            what=UNHEARD,
+        )
         assert "ACME" not in str(client.get(f"{API}/config").json()["allow_values"])
     company_session(cluster, mark, "code")
-    _eventually(lambda: cluster.b.get(QUEUE).json()["changes"] == [])
+    until(lambda: cluster.b.get(QUEUE).json()["changes"] == [], seconds=15.0, what=UNHEARD)
     [ended] = [item for item in cluster.b.get(f"{QUEUE}/history").json()["items"] if item["id"] == asked]
     assert ended["state"] == "superseded" and ended["identity"]["id"] == emily.id
 
@@ -385,7 +397,11 @@ def model(company, monkeypatch):
     assert on.status_code == 200, on.text
     for client, each in zip(cluster.clients, cluster.servers, strict=True):
         found = each.identities.get(emily.id)
-        _eventually(lambda client=client, each=each, found=found: client.portal.call(_routed, each.spaces, found))
+        until(
+            lambda client=client, each=each, found=found: client.portal.call(_routed, each.spaces, found),
+            seconds=15.0,
+            what=UNHEARD,
+        )
     try:
         yield fake
     finally:
@@ -398,7 +414,9 @@ def _send(client, route: str, text: str):
 
 
 def _waits(cluster, mark, but: frozenset[str] = frozenset(), seconds: float = 15.0) -> dict:
-    """The batch that waits for the security team, read through the second instance as Mark: one not in ``but``."""
+    """The batch that waits for the security team, read through the second instance as Mark: one not in ``but``. The
+    servers' clock goes on meanwhile: a read that comes between a text's row in the record and its batch in the queue
+    hides it for RECONCILE_EVERY seconds, for good under a clock that stands still."""
     company_session(cluster, mark, "sso")
     deadline = time.monotonic() + seconds
     while True:
@@ -408,6 +426,7 @@ def _waits(cluster, mark, but: frozenset[str] = frozenset(), seconds: float = 15
             return cluster.b.get(f"{QUEUE}/batches/{fresh[0]}").json() | {"id": fresh[0]}
         assert time.monotonic() < deadline, "nothing waits for the security team"
         time.sleep(0.05)
+        cluster.clock.advance(0.05)
 
 
 def _decide(cluster, batch: dict, approve: bool) -> None:
@@ -444,6 +463,7 @@ def _ended(cluster, mark, pool: ThreadPoolExecutor, seconds: float = 30.0) -> No
         for batch in cluster.b.get(QUEUE).json()["batches"]:
             cluster.b.post(f"{QUEUE}/batches/{batch['id']}", json={"action": "reject"}, headers=UI)
         time.sleep(0.05)
+        cluster.clock.advance(0.05)
 
 
 def _waits_again(cluster, mark, pool, client, route: str, text: str, seen: set[str]) -> None:
@@ -513,7 +533,7 @@ def test_a_decider_s_approval_of_a_request_refused_because_its_settings_changed_
     with _requests(cluster, mark) as pool:
         answer, batch = _approved_after_review(cluster, emily, mark, route, pool, text, _moved)
         assert answer.status_code == 400 and "the settings changed" in answer.text, answer.text
-        _eventually(lambda: _recorded_withheld(cluster, batch["id"]))
+        until(lambda: _recorded_withheld(cluster, batch["id"]), seconds=15.0, what=UNHEARD)
         seen = {batch["id"]}
         _waits_again(cluster, mark, pool, cluster.a, route, text, seen)  # on the instance that refused it
         _waits_again(cluster, mark, pool, cluster.b, route, text, seen)  # and on the other one
@@ -530,7 +550,9 @@ def test_a_decider_s_approval_of_a_request_refused_otherwise_before_it_leaves_le
     with _requests(cluster, mark) as pool:
         answer, batch = _approved_after_review(cluster, emily, mark, route, pool, text, _refused_otherwise)
         assert answer.status_code >= 400 and "stopped after its reviews" in answer.text, answer.text
-        _eventually(lambda: _recorded_withheld(cluster, batch["id"]))  # fix round 3: never kept approved
+        until(
+            lambda: _recorded_withheld(cluster, batch["id"]), seconds=15.0, what=UNHEARD
+        )  # fix round 3: never kept approved
         seen = {batch["id"]}
         _waits_again(cluster, mark, pool, cluster.a, route, text, seen)
         _waits_again(cluster, mark, pool, cluster.b, route, text, seen)
@@ -582,7 +604,7 @@ def test_a_decider_s_approval_of_a_request_refused_before_it_leaves_is_recorded_
     with _requests(cluster, mark) as pool:
         answer, batch = _approved_after_review(cluster, emily, mark, route, pool, text, lambda prepared, runtime: None)
         assert answer.status_code == 503 and "could not be kept visible" in answer.text, answer.text
-        _eventually(lambda: _recorded_withheld(cluster, batch["id"]))
+        until(lambda: _recorded_withheld(cluster, batch["id"]), seconds=15.0, what=UNHEARD)
         _waits_again(cluster, mark, pool, cluster.b, route, text, {batch["id"]})
     assert "emily.carter@acme.com" not in model.all_received()
 

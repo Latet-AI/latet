@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any, LiteralString, TextIO, cast
 from urllib.parse import urlsplit
 
 from latet import __version__
-from latet.config import write_atomic
+from latet.config import write_private_once
 from latet.logline import described
 from latet.server.start_errors import CannotListen, CertificateUnusable, ValkeyUnavailable
 from latet.storage import folders
@@ -136,8 +136,8 @@ def asyncio_debug() -> bool:
 
 def ensure_master_key(settings: ServerSettings, database: Database | None = None) -> Path | str | None:
     """The master key for `latet server init`: None when there is one (LATET_MASTER_KEY, or the file master_key_file
-    names); the file, written now, when master_key_file names one that is not there; a new key to keep when nothing
-    names one (nothing is written then). A key is 32 random bytes in base64 (E0b's ``MasterKey.generate``).
+    names); the file, written now, when master_key_file names one that is not there, or is empty; a new key to keep when
+    nothing names one (nothing is written then). A key is 32 random bytes in base64 (E0b's ``MasterKey.generate``).
 
     No key is made for a database an instance started on (``database``, else the settings'): it holds the check value
     the key it was started with sealed, which a new key opens nothing of. MasterKeyError then, in words that say how to
@@ -152,7 +152,7 @@ def ensure_master_key(settings: ServerSettings, database: Database | None = None
     given = bool(os.environ.get("LATET_MASTER_KEY", "").strip())
     if given and path is not None:  # which of the two is the key is not guessed, as MasterKey.load does not
         raise MasterKeyError(_TWICE)
-    if given or (path is not None and path.exists()):
+    if given or (path is not None and path.exists() and not _empty(path)):
         return None
     db, mine = _database(settings, database)
     try:
@@ -166,8 +166,13 @@ def ensure_master_key(settings: ServerSettings, database: Database | None = None
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if (problem := folders.private_folder_problem(path.parent)) is not None:
         raise PermissionError(f"the master key is not written: {problem}")
-    write_atomic(path, MasterKey.generate() + "\n", private=True)
-    return path
+    key = MasterKey.generate()
+    kept = write_private_once(path, key + "\n", tolerate_chmod=False)
+    return path if kept == key else None  # another init's, run at the same moment
+
+
+def _empty(path: Path) -> bool:
+    return path.is_file() and path.stat().st_size == 0
 
 
 def _database(settings: ServerSettings, database: Database | None) -> tuple[Database, bool]:

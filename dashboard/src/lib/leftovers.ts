@@ -55,11 +55,6 @@ export interface Leftovers {
   unmarked: number
 }
 
-/** What an exchange's summary counts of the places of its answer, `marked` of them marked in the answer shown. */
-export function leftoversOf(summary: Pick<ExchangeSummary, 'leftovers'>, marked: number): Leftovers {
-  return leftoverCounts(summary.leftovers, marked)
-}
-
 /** The counts of the places by reason (`leftovers` of a summary), `marked` of them marked in the answer shown. */
 export function leftoverCounts(leftovers: Record<string, number> | undefined, marked: number): Leftovers {
   const counts = new Map<LeftoverReason, number>()

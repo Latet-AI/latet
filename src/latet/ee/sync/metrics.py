@@ -6,12 +6,11 @@ up). Kinds, states and outcomes only: never a source's name, a term's type or a 
 
 from __future__ import annotations
 
-import threading
-import weakref
-from typing import TYPE_CHECKING, ClassVar, Final
+from typing import TYPE_CHECKING, Final
 
 from latet.ee.sync.records import CODES
 from latet.ee.sync.store import uncounted
+from latet.server.metrics import PerRegistry
 
 if TYPE_CHECKING:
     from latet.ee.sync.service import TermSync
@@ -25,18 +24,7 @@ OUTCOMES: Final = ("ok", *CODES)
 EVERY: Final = 30.0  # seconds between two reads of PostgreSQL, in the metrics' own threads
 
 
-class TermMetrics:
-    _made: ClassVar[weakref.WeakKeyDictionary[Metrics, TermMetrics]] = weakref.WeakKeyDictionary()
-    _making: ClassVar[threading.Lock] = threading.Lock()
-
-    @classmethod
-    def of(cls, registry: Metrics) -> TermMetrics:
-        with cls._making:
-            found = cls._made.get(registry)
-            if found is None:
-                found = cls._made[registry] = cls(registry)
-            return found
-
+class TermMetrics(PerRegistry):
     def __init__(self, registry: Metrics) -> None:
         self._bound: TermSync | None = None
         registry.gauge("latet_terms_masked", "Synced terms this instance masks now.", self._masked)

@@ -24,8 +24,9 @@ from latet.vision.masking import CLEAN, MASKED, WITHHELD
 from ..conftest import ROOT_KEY
 from ..fake_ocr import FakeOcr
 from ..thread_pools import frame_locals
+from ..waiting import until_async
 from .test_request_observations import _bare_recorder
-from .test_request_outcomes import OPENAI, _chat, _mediator, _strict, _until
+from .test_request_outcomes import OPENAI, _chat, _mediator, _strict
 
 
 def _request(form: str, png: str) -> tuple[bytes, str]:
@@ -87,7 +88,7 @@ async def test_pending_live_review_image_cache_uses_an_already_charged_payload(f
     mediator.live_review = LiveReview(enabled=True, auto_approve_clean=False)
     task = asyncio.create_task(mediator.live_prepared(arena, "image-ownership"))
     try:
-        await _until(lambda: bool(mediator.approvals.batches) and bool(mediator._held_live))
+        await until_async(lambda: bool(mediator.approvals.batches) and bool(mediator._held_live))
         batch = next(iter(mediator.approvals.batches.values()))
         work = arena.images[0]
         assert not task.done() and frame_locals(task.get_stack()[0])["prepared"] is arena
@@ -218,7 +219,7 @@ async def test_paint_then_original_restore_and_withhold_keep_image_ownership_coh
 
 
 async def test_record_only_carrier_wrapper_failure_drops_record_but_keeps_masked_send(monkeypatch):
-    from latet.gateway import mediate, outcome
+    from latet.gateway import outcome, prepared
     from latet.gateway.coverage import envelope_of
 
     reader = FakeOcr()
@@ -229,7 +230,7 @@ async def test_record_only_carrier_wrapper_failure_drops_record_but_keeps_masked
     def unavailable(*args: Any) -> Any:
         raise MemoryError("synthetic wrapper allocation")
 
-    monkeypatch.setattr(mediate, "EncodedImage", unavailable)
+    monkeypatch.setattr(prepared, "EncodedImage", unavailable)
     arena = None
     try:
         allocation_error = None

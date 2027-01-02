@@ -172,7 +172,7 @@ jamais un texte envoyé, et les refus de l'entrée du serveur (authentification,
 
 | Statut | Quand | Que faire |
 | --- | --- | --- |
-| 400 | Le corps n'est pas un objet JSON avec `texts` une liste de 1 à 1 000 chaînes et, pour l'analyse et le masquage, un `kind` qui vaut `prose` ou `data`, et pour la restauration aucun `shown` ou une liste aussi longue que `texts` de chaînes et de null, et aucun `check` ou `true` ou `false` ; pour l'oubli, avec `values` une liste de 1 à 1 000 chaînes. | Corriger l'appel. |
+| 400 | Le corps n'est pas un objet JSON avec `texts` une liste de 1 à 1 000 chaînes et, pour l'analyse et le masquage, un `kind` qui vaut `prose` ou `data`, et pour la restauration aucun `shown` ou une liste aussi longue que `texts` de chaînes et de null, et aucun `check` ou `true` ou `false` ; pour l'oubli, avec `values` une liste de 1 à 1 000 chaînes. `NaN`, `Infinity` et `-Infinity` ne sont pas du JSON. | Corriger l'appel. |
 | 401 | Pas de jeton, deux en-têtes `Authorization`, un autre schéma, ou un jeton que le serveur ne connaît pas. | Vérifier le jeton ; en demander un nouveau. |
 | 403 | Il manque la permission au jeton (`this token lacks the mask permission`), c'est le jeton d'une personne, ou une page web a fait la requête. | Utiliser un jeton qui a la permission. |
 | 404 | Un autre chemin sous `/_latet/apps/v1/`. | |

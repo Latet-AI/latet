@@ -886,11 +886,14 @@ def test_a_start_that_cannot_build_its_runtime_says_why_in_fixed_words_and_exits
     from latet.cli.main import run_server
     from latet.config import ConfigError
     from latet.service import ports
+    from latet.storage.keys import RootKeyError
 
     monkeypatch.setattr(ports, "probe", lambda port: SimpleNamespace(usable=True, reason=None))
+    damaged = "root.key in Latet's data folder holds no usable root key: 32 bytes in base64 are expected"
     for failure, said in (
         (ConfigError("config.yaml: terms.0: not valid"), "config.yaml: terms.0: not valid"),
         (PermissionError(13, "denied", "C:/private/latet.db"), "PermissionError"),
+        (RootKeyError(damaged), damaged),
     ):
 
         def refusing(*args, failure=failure, **kwargs):

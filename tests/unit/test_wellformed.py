@@ -15,8 +15,10 @@ from latet.config import Config
 from latet.engine import wellformed
 from latet.engine.build import build
 from latet.engine.vault import Vault
-from latet.gateway.mediate import REWRITE, VERIFY, Mediator, Prepared, WSResponseRewriter
+from latet.gateway.mediate import REWRITE, VERIFY, Mediator
+from latet.gateway.prepared import Prepared
 from latet.gateway.recorder import ResponseCapture
+from latet.gateway.response_transforms import WSResponseRewriter
 from latet.gateway.routes import Upstream
 
 from ..conftest import ROOT_KEY

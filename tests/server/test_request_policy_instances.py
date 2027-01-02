@@ -14,7 +14,6 @@ from latet.config import Config, Destination, RequestException
 from latet.gateway.app import create_app
 
 from .support import listening
-from .test_workers import running  # noqa: F401  (the --workers 2 harness)
 
 pytestmark = pytest.mark.server
 
@@ -183,7 +182,7 @@ async def test_an_instance_without_the_profile_revision_refuses(instances, monke
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="several workers run on Linux alone (ruling I2)")
-def test_two_workers_decide_alike_after_an_exception_is_revoked(running):  # noqa: F811
+def test_two_workers_decide_alike_after_an_exception_is_revoked(running):
     """One `--workers 2` smoke (P2-6): an API key's exception approved by the administration's save lets its header
     through on either worker, and once revoked is refused by either, the counts read as each request is decided."""
     from datetime import UTC, datetime, timedelta

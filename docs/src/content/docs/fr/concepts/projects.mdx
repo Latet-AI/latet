@@ -101,9 +101,12 @@ déclaré. Un dossier qui n'est pas l'un de vos projets ne demande pas de clé.
   nouvelle conversation.
 - **Détenue, pas liée à un processus.** Tout programme qui détient la clé compte comme ce lancement.
   Il tourne sous le même utilisateur, et Latet ne prétend pas distinguer les programmes.
-- **Inconnue, terminée ou celle d'un autre.** Une requête avec une clé que Latet ne connaît pas (son
-  daemon a redémarré, par exemple) est jugée déclarée, jamais refusée pour cela. Une clé dont le
-  lancement a pris fin, ou envoyée pour un autre projet ou par une autre personne, est refusée.
+- **Inconnue, terminée ou celle d'un autre.** Une clé envoyée pour un autre projet ou par une autre
+  personne est refusée, tout comme celle dont le lancement a pris fin. Sur une machine, Latet oublie
+  un lancement terminé au bout d'un jour au plus, et tous les lancements quand son daemon redémarre :
+  une requête avec une clé qu'il ne connaît pas est jugée déclarée, jamais refusée pour cela. Un
+  serveur Latet garde ses lancements dans sa base de données et refuse aussi une clé qu'il ne connaît
+  pas : il dit à l'agent qu'il faut le fermer et le relancer depuis un nouveau terminal.
 - **Dans l'adresse.** Sur une machine, Latet accepte aussi la clé au début du chemin de l'adresse,
   une forme qu'aucun lanceur n'utilise ; un serveur Latet la refuse.
 

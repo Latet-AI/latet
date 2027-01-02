@@ -8,7 +8,6 @@ import asyncio
 import base64
 import json
 import threading
-import time
 
 import httpx
 import pytest
@@ -28,6 +27,7 @@ from latet.vision.masking import ImageMasking
 
 from ..conftest import ROOT_KEY
 from ..fake_ocr import FakeOcr
+from ..waiting import until_async
 
 WITHHELD = "[image withheld by Latet: "
 
@@ -109,17 +109,6 @@ def _mediator(way: str, on_server: bool, reader: FakeOcr) -> Mediator:
     return mediator
 
 
-async def _until(predicate, seconds: float = 10) -> None:
-    # By the clock, not by a count of naps: on Windows with Python 3.12 the event loop's clock moves in steps of
-    # 15.6 ms, and a nap of 10 ms ends at once while the loop is busy (a thousand of them took 25 ms on 0.19.1's
-    # public CI).
-    deadline = time.monotonic() + seconds
-    while not predicate():
-        if time.monotonic() > deadline:
-            raise AssertionError("not in time")
-        await asyncio.sleep(0.01)
-
-
 @pytest.mark.parametrize("on_server", [False, True], ids=["a computer", "a server"])
 @pytest.mark.parametrize("way", ["withheld by you", "covered by you", "the local reviewer"])
 async def test_an_image_withheld_or_covered_over_a_websocket_leaves_as_it_was_decided(way, on_server):
@@ -140,7 +129,7 @@ async def test_an_image_withheld_or_covered_over_a_websocket_leaves_as_it_was_de
                 {"item": 0, "withhold": True} if way == "withheld by you" else {"item": 0, "rects": [[0, 0, 12, 12]]}
             )
             assert await mediator.approvals.decide(told[1]["id"], True, images=[decided])
-        await _until(lambda: client.texts())
+        await until_async(lambda: client.texts())
         client.incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
         await asyncio.wait_for(relaying, 10)
     finally:

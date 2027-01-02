@@ -3,7 +3,9 @@ traceback, which an error raised while a text or an image is read can fill with 
 a project (nor its id, a hash of it), nor what a recognizer is made of. (The plugin's answer, the same way:
 test_bridge.py; every logging call of Latet's is read for it: tests/unit/test_logging_calls.py.)"""
 
+import asyncio
 import errno
+import gc
 import io
 import logging
 import logging.handlers
@@ -31,11 +33,13 @@ from latet.projects import PROJECT_FILE, Projects, project_id
 from latet.protocols.base import ImageRef
 from latet.runtime import make_runtime
 from latet.storage.exchanges import ExchangeStore
+from latet.storage.forgets import Forgets, Reading
 from latet.vision.masking import WITHHELD, ImageMasking
 
 from ...conftest import ROOT_KEY
 from ...fake_ocr import FakeOcr
-from .conftest import EMAIL, PROMPT, _until
+from ...waiting import until_async
+from .conftest import EMAIL, PROMPT
 
 
 class Misreading:
@@ -66,7 +70,10 @@ class AnswersAtOnce:
     def __init__(self, answer):
         self.answer = answer
 
-    def submit(self, view, original, done, guidance, picture):
+    def reading(self):
+        return Reading()
+
+    def submit(self, view, original, done, guidance, picture, reading):
         done(self.answer)
 
 
@@ -82,7 +89,7 @@ async def test_a_background_review_that_cannot_be_applied_is_logged_by_the_type_
         view = mediator.review_view(PROMPT, built.masker)
         item = ReviewItem(0, PROMPT, SlotKind.USER_TEXT, None, None, False, view, False, PROMPT)
         mediator.submit_background(built.engine.session("conv-1"), LlmReview(enabled=True), [item])
-        await _until(lambda: [r for r in caplog.records if r.name == "latet.gateway.mediate"])
+        await until_async(lambda: [r for r in caplog.records if r.name == "latet.gateway.mediate"], seconds=5)
     finally:
         mediator.close()
     failure = "a background review could not be applied: OperationalError"
@@ -398,13 +405,43 @@ def test_a_background_reviews_result_that_cannot_be_applied_is_logged_by_the_typ
     def refuse(answer):  # what applies it fails, and its error quotes what the reviewer found
         raise ValueError(f"cannot learn {answer.findings[0].value}")
 
-    _Batch(1, refuse, lambda answer: None).deliver(Answer([Finding(EMAIL, "email")]))
+    batch = _Batch(1, refuse, lambda answer: None)
+    assert batch.add(Answer([Finding(EMAIL, "email")]))
+    batch.tell()
     failure = "a background review's result could not be applied: ValueError"
+    assert _logged(caplog, "latet.engine.reviewer.reviewer") == (logging.ERROR, failure)
+
+
+def test_a_background_review_that_cannot_be_remembered_is_logged_by_the_type_of_its_error_and_still_told(caplog):
+    """Remembering a background review's answer fails in its worker thread before the store is asked, its error quoting
+    what the reviewer found: said by its type alone (not by asyncio, with the error's words, once the task is gone),
+    and the answer is still told."""
+    told = []
+
+    def forget(answer):
+        raise RuntimeError(f"cannot remember {answer.findings[0].value}")
+
+    async def delivered():
+        reviewer = Reviewer(LlmReview(enabled=True), b"\x01" * 32, client=object(), memory=Unreliable())
+        reviewer._given(_Batch(1, told.append, forget), Answer([Finding(EMAIL, "email")]))
+        for _ in range(500):
+            if told:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0)
+        gc.collect()
+
+    asyncio.run(delivered())
+    assert [answer.findings[0].value for answer in told] == [EMAIL]
+    failure = "a review could not be remembered: RuntimeError"
     assert _logged(caplog, "latet.engine.reviewer.reviewer") == (logging.ERROR, failure)
 
 
 class Unreliable:
     """A store of reviews that fails, its errors quoting what it holds or was given."""
+
+    def __init__(self):
+        self.forgets = Forgets()
 
     def load_review(self, key):
         raise sqlite3.OperationalError(f"cannot read the review that found {EMAIL}")

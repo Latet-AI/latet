@@ -11,12 +11,12 @@ from starlette.testclient import TestClient
 
 from latet.ee.events.pipeline import EventPipeline, Pseudonyms
 from latet.ee.events.reports import Filters, Names, Period, Viewer, build_report, export_file
-from latet.ee.events.store import MemoryEvents
 from latet.ee.settings import EnterpriseSettings, ReportSettings
 from latet.events import FIELDS
 from latet.gateway.app import create_app
 from latet.storage.exchanges import _history_types
 
+from ..memory_stores import MemoryEvents
 from .day import a_day, forbidden, runtime, strings
 from .fakes import Features
 

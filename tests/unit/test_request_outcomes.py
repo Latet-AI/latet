@@ -12,7 +12,6 @@ import gzip
 import inspect
 import json
 import threading
-import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -45,14 +44,16 @@ from latet.gateway.coverage import (
     occurrences,
 )
 from latet.gateway.lease import ExchangeLease
-from latet.gateway.mediate import REWRITE, Mediator, Prepared
+from latet.gateway.mediate import REWRITE, Mediator
 from latet.gateway.outcome import Block, Forward, NotSendable, Observation, Pass, ResponsePlan
+from latet.gateway.prepared import Prepared
 from latet.gateway.routes import RouteTable, Upstream
 from latet.project_file import REPO_KEYS, repo_settings
 from latet.vision.masking import WITHHELD, ImageMasking
 
 from ..conftest import ROOT_KEY
 from ..fake_ocr import FakeOcr
+from ..waiting import until_async
 from .test_stored_vault import _engine, _people
 
 EMAIL = "emily.carter@acme.com"
@@ -869,17 +870,6 @@ class _Client:
         return [m["text"] for m in self.sent if m["type"] == "websocket.send" and "text" in m]
 
 
-async def _until(predicate: Callable[[], bool], seconds: float = 10) -> None:
-    # By the clock, not by a count of naps: on Windows with Python 3.12 the event loop's clock moves in steps of
-    # 15.6 ms, and a nap of 10 ms ends at once while the loop is busy (a thousand of them took 25 ms on 0.19.1's
-    # public CI).
-    deadline = time.monotonic() + seconds
-    while not predicate():
-        if time.monotonic() > deadline:
-            raise AssertionError("not in time")
-        await asyncio.sleep(0.01)
-
-
 @pytest.mark.parametrize("on_server", [False, True], ids=["a computer", "a server"])
 async def test_a_websocket_frame_is_finalized_once_after_it_is_written_anew(on_server, monkeypatch):
     """Each frame's decision, once, as the frame leaves: a masked turn the Live Reviewer amended, finalized after it
@@ -930,11 +920,11 @@ async def test_a_websocket_frame_is_finalized_once_after_it_is_written_anew(on_s
     try:
         relaying = asyncio.create_task(ws.relay(client.socket, routes, Capture(None), mediator))
         client.incoming.put_nowait({"type": "websocket.receive", "text": came})
-        await _until(lambda: len(client.texts()) == 1)
+        await until_async(lambda: len(client.texts()) == 1)
         client.incoming.put_nowait({"type": "websocket.receive", "bytes": b"\x00binary"})
-        await _until(lambda: len(client.texts()) == 2)
+        await until_async(lambda: len(client.texts()) == 2)
         client.incoming.put_nowait({"type": "websocket.receive", "text": cancel})
-        await _until(lambda: len(client.texts()) == 3)
+        await until_async(lambda: len(client.texts()) == 3)
         client.incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
         await asyncio.wait_for(relaying, 10)
     finally:
@@ -1055,7 +1045,7 @@ async def test_a_websocket_turn_a_decider_approved_and_refused_before_it_leaves_
     try:
         relaying = asyncio.create_task(ws.relay(client.socket, routes, Capture(None), mediator))
         client.incoming.put_nowait({"type": "websocket.receive", "text": json.dumps(turn)})
-        await _until(lambda: len(client.texts()) == 1)  # the turn refused, its error told
+        await until_async(lambda: len(client.texts()) == 1)  # the turn refused, its error told
         client.incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
         await asyncio.wait_for(relaying, 10)
     finally:

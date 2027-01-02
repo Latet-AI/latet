@@ -22,6 +22,7 @@ from latet.ee.policy_server import PgPolicyStore, PolicyUnavailable, StoredPolic
 from latet.server.app import create_server_app
 
 from ..server.support import listening
+from ..waiting import until_async
 from .licenses import TRIAL, Clock, at
 from .servers import URL, services
 
@@ -57,20 +58,6 @@ def _admin(server):
     return client
 
 
-async def _eventually(check, seconds=10.0):
-    """Until ``check()`` (or the coroutine it answers) is true: what one instance does, the other hears soon."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + seconds
-    while True:
-        result = check()
-        if asyncio.iscoroutine(result):
-            result = await result
-        if result:
-            return
-        assert loop.time() < deadline, "not in time"
-        await asyncio.sleep(0.05)
-
-
 def _rows(server):
     with server.db.connection() as conn:
         return conn.execute("SELECT count(*) FROM ee_policy").fetchone()[0]
@@ -93,7 +80,7 @@ async def test_a_policy_set_through_one_instance_raises_every_space_on_the_other
                 space = await second.spaces.runtime(identity)
                 return space.in_use().profile == Profile.MAX and space.config.profile == Profile.BALANCED
 
-            await _eventually(raised)  # heard on ee:policy: the check is a minute away; their own settings stay theirs
+            await until_async(raised)  # heard on ee:policy: the check is a minute away; their own settings stay theirs
         person = await second.spaces.runtime(emily)
         assert "Project Falcon" not in person.built.masker.mask(TEXT).text
     [entry] = first.audit.query(action="policy.changed")
@@ -260,7 +247,7 @@ async def test_a_license_installed_on_one_instance_brings_the_policy_on_the_othe
     def in_force():
         return second.edition.floor(None) is not None
 
-    await _eventually(in_force)
+    await until_async(in_force)
 
 
 async def test_once_a_trial_ended_the_policy_is_frozen_shown_and_in_force(instances, licensed, clock):
@@ -296,7 +283,7 @@ async def test_an_instance_that_missed_the_message_catches_up_at_its_next_check(
         async def raised():
             return (await second.spaces.runtime(emily)).in_use().profile == Profile.MAX
 
-        await _eventually(raised)
+        await until_async(raised)
 
 
 async def test_two_administrators_setting_it_through_two_instances_leave_the_last_on_both(opened):
@@ -308,7 +295,7 @@ async def test_two_administrators_setting_it_through_two_instances_leave_the_las
     def both_hold_the_last():
         return all(server.edition.floor(None).etag == last for server in (first, second))
 
-    await _eventually(both_hold_the_last)
+    await until_async(both_hold_the_last)
 
 
 async def test_a_change_waiting_for_approval_stays_waiting_across_a_policy_set(opened):
@@ -326,7 +313,7 @@ async def test_a_change_waiting_for_approval_stays_waiting_across_a_policy_set(o
         waiting = list(runtime.mediator.approvals.changes)
         assert waiting and {"atlas", "falcon"} <= {d.name for d in runtime.config.upstreams}
         assert _admin(first).put(ADMIN_POLICY, json={"policy": POLICY}).status_code == 200
-        await _eventually(lambda: runtime.in_use().profile == Profile.MAX)
+        await until_async(lambda: runtime.in_use().profile == Profile.MAX)
         assert {"atlas", "falcon"} <= {d.name for d in runtime.config.upstreams}  # still waiting, not applied
         assert list(runtime.mediator.approvals.changes) == waiting
 
@@ -452,10 +439,10 @@ async def test_shared_settings_below_the_policy_are_raised_in_every_space_never_
     billing, _ = first.identities.add_key("Billing CI")
     assert _admin(first).put(ADMIN_POLICY, json={"policy": POLICY + "ocr: auto\n"}).status_code == 200
     async with listening(second):
-        await _eventually(lambda: second.edition.floor(None) is not None)
+        await until_async(lambda: second.edition.floor(None) is not None)
         space = await second.spaces.runtime(billing)
         first.shared.set(Config(ocr="off"), actor="admin:a_first00000")  # below the policy
-        await _eventually(lambda: space.config.ocr == "off")  # heard on latet:shared, applied as set
+        await until_async(lambda: space.config.ocr == "off")  # heard on latet:shared, applied as set
         assert space.in_use().ocr == "auto" and space.in_use().profile == Profile.MAX  # raised
         assert await second.spaces.runtime(billing) is space and second.spaces.count() == 1  # open, never closed
 

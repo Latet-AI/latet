@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { RecognizerEntry, Term } from '../api/types'
 import {
-  allowRows,
+  allowItemRows,
+  allowItems,
   filtersKept,
   PER_PAGE,
-  policyRows,
+  policyItemRows,
   queried,
   recognizerRows,
   selectionAfter,
   termRows,
-  withoutKeys,
   type Column,
   type RuleRow,
   type TableQuery,
@@ -98,7 +98,7 @@ describe('the rows of each list', () => {
   it('have a key unique across sources and kinds, even for an item twice in one source', () => {
     const twice = termRows({ global: [term('Orion', 'CLIENT'), term('Orion', 'PROJECT')] })
     expect(new Set(twice.map((row) => row.key)).size).toBe(2)
-    const allowed = allowRows({ global: { values: ['dev'], patterns: ['dev'] }, personal: { values: ['dev'], patterns: [] } })
+    const allowed = allowItemRows({ global: allowItems(['dev'], ['dev']), personal: allowItems(['dev'], []) })
     expect(allowed.map((row) => [row.source, row.item.kind, row.item.value])).toEqual([
       ['global', 'value', 'dev'],
       ['global', 'pattern', 'dev'],
@@ -113,7 +113,13 @@ describe('the rows of each list', () => {
     expect(rows.map((row) => row.item)).toEqual(recognizers)
     expect(rows[0]?.key).toContain('employee-id')
     expect(new Set(rows.map((row) => row.key)).size).toBe(2)
-    const policies = policyRows({ global: { EMAIL: 'redact', IBAN: 'allow' }, personal: { EMAIL: 'mask' } })
+    const policies = policyItemRows({
+      global: [
+        { type: 'EMAIL', policy: 'redact' },
+        { type: 'IBAN', policy: 'allow' },
+      ],
+      personal: [{ type: 'EMAIL', policy: 'mask' }],
+    })
     expect(policies.map((row) => [row.source, row.item.type, row.item.policy])).toEqual([
       ['global', 'EMAIL', 'redact'],
       ['global', 'IBAN', 'allow'],
@@ -135,17 +141,6 @@ describe('the selection', () => {
     expect(selectionAfter(before, { ...before, page: 2 }, selected)).toBe(selected)
     expect(selectionAfter(before, { ...before, sort: { column: 'value', dir: 'asc' } }, selected)).toBe(selected)
     expect(selectionAfter(before, { ...before, filters: { type: 'CLIENT' } }, selected)).toBe(selected)
-  })
-
-  it('bulk delete removes exactly the selected keys', () => {
-    const global = [term('a'), term('b'), term('c'), term('d')]
-    const personal = [term('b'), term('e')]
-    const rows = termRows({ global, personal })
-    const keys = new Set([rows[1]!.key, rows[3]!.key, rows[4]!.key]) // global b and d, personal b
-    expect(values(termRows({ global: withoutKeys(global, rows, keys, 'global') }))).toEqual(['a', 'c'])
-    expect(withoutKeys(personal, rows, keys, 'personal')).toEqual([term('e')])
-    // Another source's keys leave a list alone.
-    expect(withoutKeys(global, rows, new Set([rows[4]!.key]), 'global')).toEqual(global)
   })
 })
 

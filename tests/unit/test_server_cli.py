@@ -182,6 +182,16 @@ def test_a_master_key_file_is_written_once_and_a_missing_one_is_printed_to_keep(
     assert instance.ensure_master_key(_settings(tmp_path), Kept()) is None
 
 
+def test_a_master_key_another_init_wrote_meanwhile_stays(tmp_path, monkeypatch):
+    """Two at once, each of which found no file: the database may be sealed with the first's already."""
+    named = _settings(tmp_path, master_key_file=tmp_path / "master.key")
+    assert instance.ensure_master_key(named, Kept()) == named.master_key_file
+    first = named.master_key_file.read_text()
+    monkeypatch.setattr(type(tmp_path), "exists", lambda path, **kwargs: False)
+    assert instance.ensure_master_key(named, Kept()) is None
+    assert named.master_key_file.read_text() == first
+
+
 @pytest.mark.parametrize("named", [True, False], ids=["a file named", "nothing named"])
 def test_no_master_key_is_made_for_a_database_an_instance_started_on(tmp_path, named):
     """A key made for a database started with another opens nothing it seals: none is written, none is printed."""

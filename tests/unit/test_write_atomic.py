@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from latet import config
-from latet.config import write_atomic, write_private_where_allowed
+from latet.config import write_atomic, write_private_once, write_private_where_allowed
 
 TEXT = "terms: [Mercury Labs]\n"
 POSIX_ONLY = pytest.mark.skipif(
@@ -56,12 +56,51 @@ def test_a_write_that_fails_leaves_the_file_as_it_was_and_no_temporary_file(tmp_
     assert target.read_text("utf-8") == "old" and list(tmp_path.iterdir()) == [target]
 
 
+@pytest.mark.parametrize("private", [False, True])
+def test_the_whole_text_is_on_disk_before_the_file_takes_its_name(tmp_path, monkeypatch, private):
+    """A power loss or a blue screen right after the rename finds the whole text under the name, never an empty or
+    zero-filled config.yaml: the text is synced to disk before it replaces the file, and on POSIX the rename is synced
+    with its folder."""
+    target = tmp_path / "config.yaml"
+    target.write_text("old", "utf-8")
+    seen, fsync, replace = [], os.fsync, os.replace
+
+    def syncing(fd):
+        found = os.fstat(fd)
+        seen.append(("synced", "folder" if stat.S_ISDIR(found.st_mode) else found.st_size))
+        fsync(fd)
+
+    def replacing(source, destination):
+        seen.append(("replaced", Path(destination).name))
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "fsync", syncing)
+    monkeypatch.setattr(os, "replace", replacing)
+    write_atomic(target, TEXT, private=private)
+    expected = [("synced", len(TEXT.encode())), ("replaced", "config.yaml")]
+    if os.name == "posix":
+        expected.append(("synced", "folder"))
+    assert seen == expected and target.read_text("utf-8") == TEXT
+
+
 def test_a_private_write_still_fails_where_chmod_is_refused_and_leaves_nothing(tmp_path, chmod_refused):
     """``private=True`` is for what others must not read (a key, a settings file with a token in it): where the system
     cannot make it so the write fails, as every caller of it relies on."""
     with pytest.raises(PermissionError):
         write_atomic(tmp_path / "root.key", TEXT, private=True)
+    with pytest.raises(PermissionError):
+        write_private_once(tmp_path / "master.key", TEXT, tolerate_chmod=False)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_secret_made_once_is_written_where_chmod_is_refused_and_it_is_said_by_its_file(
+    tmp_path, chmod_refused, caplog
+):
+    target = tmp_path / "bridge.token"
+    assert write_private_once(target, TEXT) == TEXT.strip()
+    assert target.read_text("utf-8") == TEXT and list(tmp_path.iterdir()) == [target]
+    [record] = _warnings(caplog)
+    assert str(target) in record.getMessage() and "Mercury" not in caplog.text
 
 
 def test_a_file_better_kept_than_kept_private_is_written_where_chmod_is_refused_and_it_is_said_once(

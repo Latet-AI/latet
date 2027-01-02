@@ -27,7 +27,7 @@ from latet.ee.settings import EnterpriseSettingsError
 from latet.events import code_of
 from latet.floor import AccountUnavailable, BelowFloor, FloorUnavailable, unavailable
 from latet.gateway.approvals import Changed, MaskError, batch_version
-from latet.logline import Paced
+from latet.logline import Paced, since
 from latet.server.identities import IDENTITY_ID
 from latet.server.spaces import SpaceUnavailable
 
@@ -195,7 +195,7 @@ async def write_opening(who: Who, opening: Callable[[Changing], None], what: str
                 "opening %s on Company approvals was not recorded (%s): nothing of it was shown%s",
                 what,
                 type(exc).__name__,
-                f" ({count} times since the line before)" if count > 1 else "",
+                since(count),
             )
         raise Refused(503, UNLOGGED, code="opening-unrecorded") from None
 
@@ -454,7 +454,7 @@ class ApprovalsApi:
                 log.warning(
                     "a decision on approvals was not recorded (%s): nothing was decided%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             raise Refused(503, UNRECORDED, code="unrecorded") from None
 

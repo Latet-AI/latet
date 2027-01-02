@@ -27,7 +27,8 @@ from latet.engine.reviewer.reviewer import Finding
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity
 from latet.gateway.approvals import Decision, HumanMask
-from latet.gateway.mediate import Mediator, Prepared
+from latet.gateway.mediate import Mediator
+from latet.gateway.prepared import Prepared
 
 from .test_call_numbers_answer import _answer, _client_args, _reported
 from .test_conversation_loose import BEARER, GPT, OPENAI, PROTOCOLS, _whole_answer
@@ -37,12 +38,6 @@ from .test_unmask_checked import _learn
 
 AMOUNT, AMOUNT_FAKE = "4500.00", "9974.76"
 PHONE, CARD = "+39 338 914 0233", "4539 1488 0343 6467"
-
-
-@pytest.fixture(autouse=True)
-def put_back(monkeypatch):
-    """``NUMBERS_PUT_BACK`` on, as Task 12's last commit sets it: every test here is of the switch's side."""
-    monkeypatch.setattr(json_numbers, "NUMBERS_PUT_BACK", True)
 
 
 def _entity(mediator: Mediator, original: str) -> Entity:
@@ -794,15 +789,15 @@ def test_where_the_gate_is_shut_a_tools_numbers_of_fewer_than_ten_digits_are_not
     phone = _learn(engine, "PHONE", EntityClass.PII, PHONE, "+39 313 697 6854")
     engine.vault.mark([phone.id])
     session = engine.session("cells")
-    assert not engine.step_open(session)
+    assert not engine.last_step.step_open(session)
     asked: list[str] = []
-    real = engine.marked_in
+    real = engine.last_step.marked_in
 
     def spied(texts: Any, kinds: Any) -> set[int]:
         asked.extend(texts)
         return real(texts, kinds)
 
-    engine.marked_in = spied  # type: ignore[method-assign]
+    engine.last_step.marked_in = spied  # type: ignore[method-assign]
     doc = '{"id": 123456789, "price": 1234.5, "qty": 12, "tax": 1e+16, "to": 393389140233, "home": 3389140233}'
     out = mediator.mask_value(doc, SlotKind.TOOL_RESULT, session, MaskReport(), numbers_back=True).text
     assert json.loads(out) == {
@@ -811,12 +806,9 @@ def test_where_the_gate_is_shut_a_tools_numbers_of_fewer_than_ten_digits_are_not
     assert sorted(asked) == ["10000000000000000.0", "3389140233", "393389140233"]  # `1e+16`: its 17 digits
 
 
-@pytest.mark.parametrize("switch", [True, False], ids=["switch on", "switch off"])
-def test_with_the_switch_off_the_step_reads_no_number_as_in_0_18(monkeypatch, switch):
-    """The step's side of the switch (``NUMBERS_PUT_BACK``): off, a tool's prose amount given back before and a phone
-    given back as a JSON number leave as the tool wrote them, as in 0.18.0, in a project that masks no structure; on,
-    each is hidden as its fake (Task 12's review, Minor 1)."""
-    monkeypatch.setattr(json_numbers, "NUMBERS_PUT_BACK", switch)
+def test_the_step_hides_numbers_given_back_in_a_project_that_masks_no_structure():
+    """A tool's prose amount given back before and a phone given back as a JSON number are each hidden as its fake, in
+    a project that masks no structure (Task 12's review, Minor 1)."""
     mediator = _mediator("balanced", projects=[ProjectEntry(path="/site", data="normal")])
     engine = mediator.engine
     [amount] = _given(mediator, (AMOUNT, AMOUNT_FAKE))
@@ -829,8 +821,8 @@ def test_with_the_switch_off_the_step_reads_no_number_as_in_0_18(monkeypatch, sw
     doc = '{"to": 393389140233, "status": "sent"}'
     for text, real, fake in ((prose, AMOUNT, AMOUNT_FAKE), (doc, "393389140233", "393136976854")):
         out = mediator.mask_value(text, SlotKind.TOOL_RESULT, session, MaskReport(), numbers_back=True).text
-        assert (out == text) is not switch, out
-        assert (real in out) is not switch and (fake in out) is switch, out
+        assert out != text, out
+        assert real not in out and fake in out, out
 
 
 def test_the_allow_list_is_honoured():

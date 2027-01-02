@@ -98,7 +98,8 @@ def gen_vat_code(original: str, rng: Rng) -> str:
     odd = sum(int(body[i]) for i in range(0, 10, 2))
     even = sum((2 * int(body[i])) - 9 if 2 * int(body[i]) > 9 else 2 * int(body[i]) for i in range(1, 10, 2))
     new = body + str((10 - (odd + even) % 10) % 10)
-    assert len(digits) == 11
+    if len(digits) != 11:
+        raise ValueError("a partita IVA has 11 digits")
     out, j = [], 0
     for c in original:
         if c.isdigit():

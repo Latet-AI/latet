@@ -265,6 +265,11 @@ class _DiscoveryAuthority:
         self.calls[name] += 1
         raise AssertionError(f"unexpected authority call: {name}")
 
+    def overdue(self, cursor: bytes | None, limit: int) -> tuple[tuple[bytes, str], ...]:
+        self.calls["overdue"] += 1
+        self.bad_arguments += (cursor, limit) != (None, 16)
+        return ()
+
     def expired_locators(self, cursor: bytes | None, limit: int) -> tuple[bytes, ...]:
         self.calls["expired_locators"] += 1
         self.bad_arguments += (cursor, limit) != (None, 16)
@@ -363,7 +368,10 @@ async def test_sweep_discovery_loses_foreground_canonical_claim(monkeypatch: pyt
                 assert ledger.issuer_bytes(_ISSUER) == MUTATION_BYTES
                 assert spaces._retained_total() == DIRECTORY_BYTES + MUTATION_BYTES
                 assert claims == [(candidate, _ISSUER, _TARGET, False)] and checks == 0
-                assert authority.calls == {"expired_locators": 1, "snapshot": 1} and authority.bad_arguments == 0
+                assert (
+                    authority.calls == {"overdue": 1, "expired_locators": 1, "snapshot": 1}
+                    and authority.bad_arguments == 0
+                )
                 assert submit_attempts == len(work) == 1
         finally:
             if foreground is not None:

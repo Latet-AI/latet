@@ -2,7 +2,7 @@
 which of them it reads, decided once for each kind of value (whether it is a number's place, whether a record gave its
 bytes back) rather than value by value, and the key of what it read, fed to one keyed hash place by place. Two lists of
 places never share a key, and the step reads the same values and writes the same as 0.19.0's filter and key read value
-by value (``pipeline.READ_WHOLE``)."""
+by value (``read_whole``)."""
 
 from __future__ import annotations
 
@@ -13,12 +13,14 @@ import pytest
 from hypothesis import HealthCheck, assume, example, given, settings
 from hypothesis import strategies as st
 
-from latet.engine import pipeline
+from latet.engine.cache import WeighedLRU
+from latet.engine.last_step import LastStep
 from latet.engine.masker import MaskReport
-from latet.engine.pipeline import Engine, SlotResult, WeighedLRU
+from latet.engine.session import SlotResult
 from latet.engine.types import EntityClass, Policy, Replacement, SlotKind
 from latet.gateway.mediate import Mediator
 
+from .. import engine_oracles
 from .test_given_back import CODE, CODE_FAKE, _given, _mediator
 from .test_given_back_speed import (
     _PIECES,
@@ -147,7 +149,7 @@ def test_two_lists_of_places_never_share_a_key():
     mediator = _mediator()
     _given(mediator, (CODE, CODE_FAKE))
     mediator._stepped_values = _Asked()
-    assert mediator.engine.step_open(mediator.engine.session("keys"))
+    assert mediator.engine.last_step.step_open(mediator.engine.session("keys"))
 
     @settings(max_examples=300, deadline=None, derandomize=True, database=None,
               suppress_health_check=[HealthCheck.too_slow])  # fmt: skip
@@ -172,17 +174,17 @@ def test_two_lists_of_places_never_share_a_key():
 
 
 def _reading(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """Each reading of the step's values (``Engine.given_back_many``): each value as read (its text, replacements and
+    """Each reading of the step's values (``LastStep.given_back_many``): each value as read (its text, replacements and
     whether a record gave it back, its field, whether it is a number's place), and what it was read with before."""
     reads: list[Any] = []
-    real = Engine.given_back_many
+    real = LastStep.given_back_many
 
-    def noted(self: Engine, texts: Any, *args: Any, **kwargs: Any) -> Any:
+    def noted(self: LastStep, texts: Any, *args: Any, **kwargs: Any) -> Any:
         values = [(result.text, result.replacements, result.recalled, field, number) for result, field, number in texts]
         reads.append((values, kwargs.get("chosen"), kwargs.get("read")))
         return real(self, texts, *args, **kwargs)
 
-    monkeypatch.setattr(Engine, "given_back_many", noted)
+    monkeypatch.setattr(LastStep, "given_back_many", noted)
     return reads
 
 
@@ -190,7 +192,7 @@ def test_the_step_reads_the_same_values_bucketed(monkeypatch):
     """The step on the 1.1 MB result of ``test_the_step_on_a_megabyte_stays_under_its_ceiling`` (20,000 values, most of
     them numbers a rule wrote whole), cold and then with what it kept: the values it reads, in their order, what it
     writes in each, and what it keeps and by which key are those 0.19.0's filter and key value by value give
-    (``READ_WHOLE``)."""
+    (``read_whole``)."""
     mediator, result = _megabyte()
     asked: list[tuple[Any, ...]] = []  # each reading of the result's values: what the step was given
     real = Mediator._step_values
@@ -211,8 +213,7 @@ def test_the_step_reads_the_same_values_bucketed(monkeypatch):
             # The same values given to the step again, cold and then with what it kept.
             mediator._stepped_values.discard_if()
             reads.clear()
-            with pytest.MonkeyPatch.context() as patch:
-                patch.setattr(pipeline, "READ_WHOLE", whole)
+            with engine_oracles.read_whole(whole):
                 done = [real(mediator, values, *args, **kwargs) for values, args, kwargs in asked for _ in range(2)]
             kept = mediator._stepped_values.values()
             return done, list(reads), list(zip(mediator._stepped_values.drop_if(), kept, strict=True))
@@ -238,7 +239,7 @@ def _marked(gate: str) -> Mediator:
         _learn(engine, "CREDIT_CARD", EntityClass.PII, CARD, CARD_FAKE),
     ]
     engine.vault.mark([entity.id for entity in learnt])
-    assert engine.step_open(engine.session("open"))
+    assert engine.last_step.step_open(engine.session("open"))
     return mediator
 
 
@@ -248,7 +249,7 @@ def test_a_documents_values_are_read_the_same_bucketed(monkeypatch, gate):
     written as integers or with an exponent: a model's call and a client's tool results whose numbers the one test of
     both sides reads, new and then kept, the step's gate shut (a phone's or a card's digits alone read, where a value
     may hold them) and open (a rule's numbers written whole, which it never reads). The texts that leave and the values
-    the step reads are those 0.19.0's filter and key value by value give (``READ_WHOLE``)."""
+    the step reads are those 0.19.0's filter and key value by value give (``read_whole``)."""
     reads = _reading(monkeypatch)
     numbers_read: list[bool] = []  # of each example, whether the step read a number's place
 
@@ -267,8 +268,7 @@ def test_a_documents_values_are_read_the_same_bucketed(monkeypatch, gate):
         def masked(name: str, whole: bool) -> tuple[list[str], list[Any]]:
             reads.clear()
             session = mediator.engine.session(name)
-            with pytest.MonkeyPatch.context() as patch:
-                patch.setattr(pipeline, "READ_WHOLE", whole)
+            with engine_oracles.read_whole(whole):
                 texts = [
                     mediator.mask_value(value, kind, session, MaskReport(), **options).text
                     for _ in range(2)  # new, then kept

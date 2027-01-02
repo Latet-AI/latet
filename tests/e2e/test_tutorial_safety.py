@@ -151,8 +151,9 @@ async def test_the_agent_s_commands_cannot_change_what_the_sandbox_keeps_for_its
     keeps for itself: its port and only route, no folder outside it, nobody's identity, no reviewer. Turning the
     local reviewer on lowers nothing, so it would apply at once, and its server is outside the sandbox; a capture
     folder would be written outside it. Refused before config.yaml is written: nothing waits, nothing is left to
-    apply."""
+    apply. A value that is not YAML is refused too, by its place, as the CLI says it."""
     commands = [*OWN_SETTINGS.values(), "latet config set llm_review.url http://127.0.0.1:9/v1"]
+    commands.append("latet config set profile '[max'")
     turns = [{"id": f"run-{i}", "tool": {"name": "Bash", "input": {"command": c}}} for i, c in enumerate(commands)]
     chapter = {
         "id": "settings",
@@ -179,7 +180,8 @@ async def test_the_agent_s_commands_cannot_change_what_the_sandbox_keeps_for_its
         last = await play(box, "settings", checked=False)
         refused = [*OWN_SETTINGS, "llm_review"]
         assert [line["output"] for line in last["lines"] if line["type"] == "tool"] == [
-            f"Error: {SANDBOXED}: `{key}` is the sandbox's own" for key in refused
+            *(f"Error: {SANDBOXED}: `{key}` is the sandbox's own" for key in refused),
+            "Error: not valid YAML (line 1, column 5)",
         ]
         assert not rt.config.llm_review.enabled and rt.mediator.reviewer is None and rt.config.upstreams == []
         assert rt.config_file.read_bytes() == saved and rt.mediator.approvals.changes == {}

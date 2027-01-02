@@ -22,7 +22,7 @@ from redis.connection import (
 )
 
 from latet.gateway.launch_keys import _CONTENT_KEY, BINDING_BYTES, FOLDER_BYTES
-from latet.server.launch_records import ISSUER, LaunchUnavailable, exact_bytes, packed, uint
+from latet.server.launch_records import ISSUER, LaunchUnavailable, exact_bytes, log_failure, packed, uint
 from latet.server.sealing import DERIVE, Sealer, derived
 
 if TYPE_CHECKING:
@@ -162,6 +162,16 @@ class Binding:
     @property
     def root(self) -> str:
         return self._root.decode("utf-8")
+
+    def answer(self) -> dict[str, str]:
+        """The binding as an open's and a recovery's answers show it."""
+        return {
+            "folder": self.folder,
+            "root": self.root,
+            "flavor": self.flavor,
+            "source": self.source,
+            "project": self.project,
+        }
 
     def fields(self) -> tuple[bytes, ...]:
         return (
@@ -361,9 +371,9 @@ def binding_once(bus: Bus, epoch: bytes, locator: bytes, sealed: bytes | None) -
                 remote = RemoteResult.DELETE
         else:
             remote = RemoteResult.UNKNOWN
-    except Exception:  # noqa: S110
+    except Exception as exc:
         # The phase, not the exception type or its words, determines whether settlement is known.
-        pass
+        log_failure("binding SET or DEL in Valkey", exc)
     finally:
         if connection is not None:
             try:
@@ -371,6 +381,7 @@ def binding_once(bus: Bus, epoch: bytes, locator: bytes, sealed: bytes | None) -
                     connection.disconnect()
                 # The exact blocking pool releases both return shapes from its own get_connection.
                 cast(Callable[[_BorrowedConnection], None], pool.release)(connection)
-            except Exception:
+            except Exception as exc:
+                log_failure("Valkey connection release", exc)
                 pending = connection
     return WireResult(remote, pending)

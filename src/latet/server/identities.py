@@ -53,7 +53,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal, LiteralString, cast
 
-from latet.logline import Paced, described
+from latet.logline import Paced, described, since
 from latet.server.bus import Bus
 from latet.server.db import Database
 from latet.server.grants import DEFAULT, Grant, Permission, loaded, normalized, stored
@@ -302,7 +302,7 @@ class _Tampering:
         log.warning(
             "%s whose tag does not hold was refused: its row was made or changed without this server's key%s",
             what.capitalize(),
-            f" ({count} since the line before)" if count > 1 else "",
+            since(count, times=False),
         )
 
 
@@ -360,7 +360,7 @@ class Notes:
                 log.warning(
                     "a use could not be noted (%s): it is noted at a later one%s",
                     described(exc),
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
         finally:
             self._left()
@@ -936,9 +936,6 @@ class Identities:
         """The identity as PostgreSQL has it now, read past this instance's memory (which may be a few seconds late, and
         keeps nothing of this read): what a space is built for. None when there is no such identity."""
         return self._one(f"{_SELECT} WHERE i.id = %s", identity_id)
-
-    def by_external(self, external_id: str) -> Identity | None:
-        return self._one(f"{_SELECT} WHERE i.external_id = %s", external_id)
 
     def all(self, kind: str | None = None) -> list[Identity]:
         where: LiteralString = "WHERE i.kind = %s" if kind else ""

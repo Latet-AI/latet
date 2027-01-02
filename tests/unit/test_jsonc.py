@@ -19,6 +19,12 @@ def test_loads_ignores_comments_and_trailing_commas():
     assert data["provider"]["openai"]["options"]["apiKey"] == "{env:OPENAI_API_KEY}"
 
 
+def test_loads_keeps_a_comma_inside_a_string_value():
+    """OpenCode reads the value as written: the check of its config must read the same."""
+    text = '{"prompt": "a, ]b", "list": ["x, }", "y", /* last */ ], "z": "\\", ]", "u": "http://x/*y*/"}'
+    assert jsonc.loads(text) == {"prompt": "a, ]b", "list": ["x, }", "y"], "z": '", ]', "u": "http://x/*y*/"}
+
+
 def test_set_existing_nested_path_keeps_everything_else():
     out = jsonc.set_path(DOC, ["provider", "openai", "options", "baseURL"], "http://127.0.0.1:5283/openai/v1")
     assert "// global OpenCode config" in out

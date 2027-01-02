@@ -20,13 +20,14 @@ from starlette.testclient import TestClient
 from latet.config import Config, Profile, TermConfig
 from latet.engine.detectors.terms import TERM_LONGEST
 from latet.gateway.sigv4 import AwsCredentials
+from latet.log_paging import LOG_MOST
 from latet.logline import Paced
 from latet.runtime import digest
 from latet.server import admin as admin_module
 from latet.server import egress, machines
 from latet.server import shared as shared_module
 from latet.server import space_settings as space_settings_module
-from latet.server.admin import ADMIN_THREADS, LOG_MOST, _Call, _Turns
+from latet.server.admin import ADMIN_THREADS, _Call, _Turns
 from latet.server.app import create_server_app
 from latet.server.live import ValkeyAwsSessions
 from latet.server.logs import REFUSED
@@ -98,6 +99,42 @@ def test_only_an_administration_token_over_https_and_never_from_a_web_page(serve
     assert sorted(e.details["status"] for e in calls) == [200, 401, 401, 403, 403]
     assert {e.actor for e in calls if e.details["status"] != 200} == {"unknown"}
     assert [e.actor for e in calls if e.details["status"] == 200] == [_actor(server, admin)]
+
+
+def test_the_administration_paths_and_methods_in_order_and_the_names_their_calls_are_recorded_under(server, client):
+    """The administration's paths and methods, in the order the server serves them, and the name each one's calls are
+    recorded under, which the log is read by: a call with no token, refused before any handler runs, says it. Which
+    handler answers a route is not seen here: each handler's own tests say what it does. The edition's routes come after
+    these, under /ee (none in the Community Edition)."""
+    served = [
+        (route.path, method)
+        for route in client.app.routes
+        if route.path.startswith(f"{ADMIN}/")
+        for method in sorted(route.methods - {"HEAD"})
+    ]
+    served, editions = served[:25], served[25:]
+    assert all(path.startswith(f"{ADMIN}/ee/") for path, _ in editions)
+    for path, method in served:
+        assert client.request(method, path.replace("{", "").replace("}", "")).status_code == 401
+    recorded = [
+        e.action for e in reversed(server.audit.query(actor="unknown")) if e.details.get("reason") == "no token"
+    ]
+    assert [(path.removeprefix(ADMIN), method) for path, method in served] == [
+        ("/identities", "GET"), ("/identities", "POST"), ("/identities/{id}", "GET"), ("/identities/{id}", "PATCH"),
+        ("/identities/{id}", "DELETE"), ("/identities/{id}/tokens", "GET"), ("/identities/{id}/tokens", "POST"),
+        ("/identities/{id}/tokens", "DELETE"), ("/identities/{id}/code", "POST"), ("/identities/{id}/rotate", "POST"),
+        ("/identities/{id}/forget", "POST"), ("/identities/{id}/settings", "GET"), ("/identities/{id}/settings", "PUT"),
+        ("/shared", "GET"), ("/shared", "PUT"), ("/log", "GET"), ("/log/verify", "GET"), ("/status", "GET"),
+        ("/new-parts", "GET"), ("/new-parts/{card}", "POST"), ("/approved-parts", "GET"),
+        ("/approved-parts/{approval}", "DELETE"), ("/admin-tokens", "GET"), ("/admin-tokens", "POST"),
+        ("/admin-tokens/{token}", "DELETE"),
+    ]  # fmt: skip
+    assert recorded == [
+        "identities.list", "identity.add", "identity.read", "identity.change", "identity.remove", "tokens.list",
+        "token.add", "tokens.revoke", "code.issue", "key.rotate", "key.forget", "settings.read", "settings.change",
+        "shared.read", "shared.change", "log.read", "log.verify", "status.read", "new-parts.list", "new-parts.decide",
+        "approved-parts.list", "approved-parts.revoke", "admin-tokens.list", "admin-token.issue", "admin-token.revoke",
+    ]  # fmt: skip
 
 
 def test_a_page_that_says_it_is_one_is_refused_and_answers_are_never_kept(server, client, admin):
@@ -318,6 +355,7 @@ def test_an_api_keys_settings_not_kept_are_not_run_either(server, client, admin,
     assert client.get(path, headers=admin).json()["settings"]["profile"] == "balanced"  # made again from PostgreSQL
 
 
+@pytest.mark.timing
 def test_a_destination_whose_name_does_not_answer_is_waited_for_a_bounded_time(server, client, admin, monkeypatch):
     never = threading.Event()
     monkeypatch.setattr(egress, "RESOLVE_SECONDS", 0.5)
@@ -1298,6 +1336,7 @@ def test_an_administrator_known_here_is_never_locked_out_by_strangers_at_their_a
     assert client.get(f"{ADMIN}/status", headers=admin).status_code == 429  # and limited as any other from now on
 
 
+@pytest.mark.timing
 async def test_a_save_waiting_on_its_identitys_lock_holds_no_other_call(server, admin):
     server.listening.set()  # spaces are built here
     try:
@@ -1336,14 +1375,15 @@ async def test_a_save_waiting_on_its_identitys_lock_holds_no_other_call(server, 
 async def test_an_end_of_sessions_that_waits_holds_no_lookup_thread(server, admin, monkeypatch):
     person, _ = server.identities.add_person("Emily Carter")
     entered, release = threading.Event(), threading.Event()
-    ended = server._ended
+    end = server._end
 
-    def slow(identity_id):
-        entered.set()
-        release.wait(15)
-        return ended(identity_id)
+    def slow(identity_id, removed):
+        if threading.current_thread().name.startswith("latet-admin"):  # the call's own, not the broadcast's clean-up
+            entered.set()
+            release.wait(15)
+        return end(identity_id, removed)
 
-    monkeypatch.setattr(server, "_ended", slow)
+    monkeypatch.setattr(server, "_end", slow)
     async with _from(server, "203.0.113.9") as mine:
         revoking = asyncio.ensure_future(mine.delete(f"{ADMIN}/identities/{person.id}/tokens", headers=admin))
         try:

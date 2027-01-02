@@ -28,8 +28,9 @@ from latet.gateway.body_selectors import (
     carries_over,
     exception_rule,
 )
-from latet.gateway.mediate import Mediator, Prepared
+from latet.gateway.mediate import Mediator
 from latet.gateway.outcome import Block
+from latet.gateway.prepared import Prepared
 from latet.protection import loosened
 
 from .test_request_body_coverage import CASES, EMAIL, prepare

@@ -1,8 +1,8 @@
 """The conversation's log (0.19.1's Task 1, the survey's R2): a conversation's ids in the order it was shown them
 (``Session.entity_log``), rebuilt where entries leave it (``Session.drop``), and what the last step of masking reads of
-it (``Engine._conversation_reads``, ``step.Fakes``) appended to as it grows, each reading a view of it below a length,
+it (``LastStep._conversation_reads``, ``step.Fakes``) appended to as it grows, each reading a view of it below a length,
 in place of a copy of the whole conversation at each call. The bytes that leave are those of a whole read
-(``pipeline.READ_WHOLE``, 0.19.0's): over random histories, after a Forget, for a conversation loaded in another order,
+(``read_whole``, 0.19.0's): over random histories, after a Forget, for a conversation loaded in another order,
 and with two requests of one conversation at once."""
 
 from __future__ import annotations
@@ -10,8 +10,6 @@ from __future__ import annotations
 import json
 import sys
 import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -19,14 +17,17 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from latet.config import Config, IdentityConfig, Profile
-from latet.engine import pipeline, step
+from latet.engine import step
 from latet.engine.build import build
+from latet.engine.last_step import LastStep
 from latet.engine.masker import MaskReport
-from latet.engine.pipeline import Engine, Session, SlotResult
+from latet.engine.pipeline import Engine
+from latet.engine.session import Session, SlotResult
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, Vault, as_read, fake_reading
 from latet.gateway.mediate import Mediator
 
+from .. import engine_oracles
 from ..conftest import ROOT_KEY
 from . import test_request_coverage
 from .test_given_back import AMOUNT, AMOUNT_FAKE, CODE, CODE_FAKE, _body
@@ -140,13 +141,6 @@ def _mediator(strict: bool) -> Mediator:
     return mediator
 
 
-@contextmanager
-def _whole(whole: bool) -> Iterator[None]:
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(pipeline, "READ_WHOLE", whole)
-        yield
-
-
 def _turns(units: list[Any]) -> list[tuple[str, Any]]:
     out: list[tuple[str, Any]] = []
     for unit in units:
@@ -163,7 +157,7 @@ def _sent(units: list[Any], strict: bool, whole: bool) -> list[tuple[int, bytes]
     headers = {"session-id": SESSION, "authorization": "Bearer sk-test", "content-type": "application/json"}
     out: list[tuple[int, bytes]] = []
     with (
-        _whole(whole),
+        engine_oracles.read_whole(whole),
         pytest.MonkeyPatch.context() as patch,
     ):
         patch.setattr(test_request_coverage, "_mediator", lambda: _mediator(strict))
@@ -182,17 +176,17 @@ def test_the_same_bytes_leave_with_the_log_as_with_whole_reads(monkeypatch, stri
     """Over random histories (a person's texts, the model's, its calls and their results, holding the values given back,
     their fakes, a fake that holds another value), each request of a conversation that grows through the gateway gets
     the answer and sends the provider the bytes it does where the step reads the conversation whole each time
-    (``READ_WHOLE``), strict data mode on and off; the conversation's log was read past a length read before."""
-    real = Engine._conversation_reads
+    (``read_whole``), strict data mode on and off; the conversation's log was read past a length read before."""
+    real = LastStep._conversation_reads
     partial: list[int] = []
 
-    def counted(self: Engine, session: Session, *args: Any) -> Any:
+    def counted(self: LastStep, session: Session, *args: Any) -> Any:
         kept = self._step_reads.get(session.key)
-        if not pipeline.READ_WHOLE and kept is not None and 0 < kept.size < len(session.entity_log):
+        if not engine_oracles.reading_whole() and kept is not None and 0 < kept.size < len(session.entity_log):
             partial.append(kept.size)
         return real(self, session, *args)
 
-    monkeypatch.setattr(Engine, "_conversation_reads", counted)
+    monkeypatch.setattr(LastStep, "_conversation_reads", counted)
     sent: list[int] = []
 
     @settings(max_examples=60, deadline=None, derandomize=True, database=None,
@@ -213,8 +207,8 @@ def test_the_same_bytes_leave_with_the_log_as_with_whole_reads(monkeypatch, stri
 def _step(engine: Engine, session: Session, text: str) -> str:
     """``text``, a tool's result as masked with nothing in it, through the last step of masking alone."""
     result = SlotResult(text, [], False)
-    return engine.given_back(
-        result, SlotKind.TOOL_RESULT, session, from_model=False, tool=None, path=None, field=None, number=False,
+    return engine.last_step.given_back(
+        result, SlotKind.TOOL_RESULT, session, from_model=False, field=None, number=False,
         typed=frozenset(), numbers_back=False,
     ).text  # fmt: skip
 
@@ -233,11 +227,11 @@ def _dropped(whole: bool) -> tuple[str, str]:
     mediator = _mediator(strict=True)
     engine = mediator.engine
     try:
-        with _whole(whole):
+        with engine_oracles.read_whole(whole):
             session, shown = _shown(engine)
             text = f"ref {_INSIDE[0][0]}, {_INSIDE[1][0]}"
             before = _step(engine, session, text)  # both inside a fake of the conversation: read past
-            view = engine._step_reads.get(session.key)
+            view = engine.last_step._step_reads.get(session.key)
             assert view is not None and view.epoch == session.ids_epoch
             epoch, fakes = view.epoch, view.fakes
             asked: list[frozenset[str]] = []
@@ -253,7 +247,7 @@ def _dropped(whole: bool) -> tuple[str, str]:
             session.drop([shown[0].id])
             left = frozenset(session.entity_ids)
             after = _step(engine, session, f"{text}.")
-            read = engine._step_reads.get(session.key)
+            read = engine.last_step._step_reads.get(session.key)
             assert read is not None and read.epoch == session.ids_epoch != epoch
             assert asked[0] == left and shown[1].id in left  # every entry left, read whole
             assert shown[0].surrogate not in {fake[0] for fake in read.fakes._fakes}
@@ -272,6 +266,36 @@ def test_a_drop_reads_the_conversation_whole():
     assert before == f"ref {_INSIDE[0][0]}, {_INSIDE[1][0]}"
     assert after == f"ref {_INSIDE[0][1]}, {_INSIDE[1][0]}."
     assert (before, after) == _dropped(whole=True)
+
+
+def _one_out_one_in(whole: bool) -> tuple[str, str]:
+    """A conversation shown the first value of ``_SHOWN`` and read with a text that holds the code its fake is; then
+    that value taken out of it and the second shown, with no reading between the two, and a text that holds both codes."""
+    mediator = _mediator(strict=True)
+    engine = mediator.engine
+    try:
+        with engine_oracles.read_whole(whole):
+            first, second = [engine.vault.entity_id("DATA", value) for value, _ in _SHOWN]
+            session = engine.session("one out, one in")
+            engine.show(session, [first])
+            before = _step(engine, session, f"ref {_INSIDE[0][0]}")
+            kept = engine.last_step._step_reads.get(session.key)
+            session.drop([first])
+            engine.show(session, [second])
+            assert kept is not None and kept.size == len(session.entity_log)  # its length says nothing of the change
+            return before, _step(engine, session, f"ref {_INSIDE[0][0]}, {_INSIDE[1][0]}")
+    finally:
+        mediator.close()
+
+
+def test_a_drop_then_a_value_shown_before_the_next_reading_reads_the_conversation_whole():
+    """A Forget takes one entry out of a conversation and a request shows it another before it is read again: it is as
+    long as its last reading, which still holds the forgotten fake. Read whole, the value written as that fake is
+    hidden, and the one written as the new value's fake is read past. The bytes are a whole read's."""
+    before, after = _one_out_one_in(whole=False)
+    assert before == f"ref {_INSIDE[0][0]}"
+    assert after == f"ref {_INSIDE[0][1]}, {_INSIDE[1][0]}"
+    assert (before, after) == _one_out_one_in(whole=True)
 
 
 # --- a conversation loaded in another order --------------------------------------------------------------------------
@@ -355,7 +379,7 @@ def _first_behind(engine: Engine, made: list[Entity]) -> tuple[Any, Any, list[st
     vault = engine.vault
     session = _Recorded("behind")
     session.add(entity.id for entity in made[:6])
-    engine._conversation_reads(session, vault.marks, vault.marks_count)
+    engine.last_step._conversation_reads(session, vault.marks, vault.marks_count)
     asked, second = threading.Event(), threading.Event()
     get_many = vault.get_many
     out: dict[str, Any] = {}
@@ -369,12 +393,18 @@ def _first_behind(engine: Engine, made: list[Entity]) -> tuple[Any, Any, list[st
 
     def first() -> None:
         session.add([made[6].id])
-        out["first"] = (engine._conversation_reads(session, vault.marks, vault.marks_count), _Recorded.taken.size)
+        out["first"] = (
+            engine.last_step._conversation_reads(session, vault.marks, vault.marks_count),
+            _Recorded.taken.size,
+        )
 
     def then() -> None:
         assert asked.wait(30)
         session.add(entity.id for entity in made[7:9])
-        out["second"] = (engine._conversation_reads(session, vault.marks, vault.marks_count), _Recorded.taken.size)
+        out["second"] = (
+            engine.last_step._conversation_reads(session, vault.marks, vault.marks_count),
+            _Recorded.taken.size,
+        )
         second.set()
 
     vault.get_many = held  # type: ignore[method-assign]
@@ -426,7 +456,9 @@ def test_two_requests_appending_at_once_read_below_their_length():
             start.wait()
             for at in range(0, len(mine), 3):
                 session.add(entity.id for entity in mine[at : at + 3])
-                ids, others, numbers, fakes = engine._conversation_reads(session, vault.marks, vault.marks_count)
+                ids, others, numbers, fakes = engine.last_step._conversation_reads(
+                    session, vault.marks, vault.marks_count
+                )
                 size = _Recorded.taken.size
                 below = session.entity_log[:size]
                 held, figures, marked = _read_as(entities, below, rest)

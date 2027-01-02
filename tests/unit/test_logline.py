@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import latet
+from latet.logline import Paced, PacedBy, since
 
 # The parts below the gateway that log, each imported in turn in a fresh interpreter.
 _BELOW_THE_GATEWAY = (
@@ -51,3 +52,31 @@ def test_what_a_log_line_may_hold_imports_nothing_of_latet():
     imported += [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and not node.level]
     assert imported and not [name for name in imported if name.split(".")[0] == "latet"]
     assert not [node for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.level]  # none relative
+
+
+def test_a_paced_line_says_how_many_times_since_the_line_before():
+    assert since(0) == since(1) == ""
+    assert since(3) == " (3 times since the line before)"
+    assert since(3, times=False) == " (3 since the line before)"
+    assert since(3, semicolon=True) == "; 3 times since the line before"
+    assert since(3, times=False, semicolon=True) == "; 3 since the line before"
+
+
+def test_each_key_is_paced_apart_from_the_others():
+    now = [0.0]
+    paced = PacedBy(60.0, clock=lambda: now[0])
+    assert paced.due("refused") == 1 and paced.due("unread") == 1  # each key's first at once
+    assert paced.due("refused") == 0 and paced.due("refused") == 0
+    now[0] = 59.0
+    assert paced.due("unread") == 0
+    now[0] = 60.0
+    assert paced.due("refused") == 3 and paced.due("unread") == 2  # each with its own count since its line before
+
+
+def test_what_happened_several_times_at_once_is_counted_as_many_times():
+    now = [0.0]
+    paced = Paced(60.0, clock=lambda: now[0])
+    assert paced.due(5) == 5  # five at once, said at once with their number
+    assert paced.due(3) == 0
+    now[0] = 60.0
+    assert paced.due(2) == 5  # the three before and these two

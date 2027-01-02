@@ -48,8 +48,10 @@ et le service Windows en démarre un
 Ou utilisez `--admin-token-file FILE` : un fichier UTF-8 privé contenant le jeton seul, ou
 un enregistrement `{"url": "https://latet.acme.lan", "token": "<administration token>"}`.
 Un enregistrement n'est accepté que pour son serveur. Sous POSIX, utilisez `chmod 600 FILE`
-(ou `0400` pour le compte qui exécute un conteneur), dans un dossier que les autres utilisateurs
-ne peuvent pas modifier. Sous Windows, le fichier et son dossier doivent autoriser uniquement
+(ou `0400` pour le compte qui exécute un conteneur), dans un dossier à vous ou à root que les
+autres utilisateurs ne peuvent pas modifier ; sous macOS, un dossier à vous doit aussi leur être
+fermé (`chmod 700`), et aucune entrée de sa liste d'accès ne doit laisser entrer un autre compte.
+Sous Windows, le fichier et son dossier doivent autoriser uniquement
 votre compte, SYSTEM et Administrators ; suivez la correction `icacls` affichée par la commande.
 `--admin-token-file -` lit une ligne sur l'entrée standard.
 

@@ -19,8 +19,9 @@ import pytest
 
 import latet.gateway.request_profiles as request_profiles
 from latet.engine.types import SlotKind
-from latet.gateway.mediate import REWRITE, VERIFY, Prepared
+from latet.gateway.mediate import REWRITE, VERIFY
 from latet.gateway.outcome import BLOCK_CODES
+from latet.gateway.prepared import Prepared
 from latet.gateway.recorder import Outcome, Recorder
 from latet.protocols.base import SlotRef
 from latet.storage.exchanges import ExchangeRecord, ExchangeStore, safe_summary

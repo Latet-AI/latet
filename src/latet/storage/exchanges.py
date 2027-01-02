@@ -29,7 +29,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from latet.engine.modules import kept, module_of
-from latet.storage.db import settle
+from latet.storage.db import settle, transaction
 from latet.storage.folders import make_private_folder
 
 if TYPE_CHECKING:
@@ -330,12 +330,6 @@ _HISTORY_ROUTES = frozenset(
         "/plugin/final-check",
         "/plugin/tool-input",
     }
-)
-# Where a request went (routes.Resolved.host: a configured destination's host, a cloud's by its enumerated region or
-# location): a host name or an address, with its port; userinfo, a path or anything else is no host.
-_HISTORY_HOST = re.compile(
-    r"(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    r"|\[[0-9A-Fa-f:.]{2,45}\])(?::[0-9]{1,5})?"
 )
 _HISTORY_TYPES = frozenset(
     {
@@ -643,6 +637,9 @@ def safe_summary(summary: dict[str, Any]) -> dict[str, Any]:
 
 
 _HISTORY_COVERAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# The four coverage codes, each with the capsule (version, source, outcome, coverage) it is written as.
+_COVERAGE = {21: b"\x01\x01\x01\x01", 25: b"\x01\x01\x02\x01", 26: b"\x01\x01\x02\x02", 28: b"\x01\x01\x03\x00"}
+_COVERAGE_CODE = {payload: code for code, payload in _COVERAGE.items()}
 
 
 def valid_history_coverage_id(value: Any) -> bool:
@@ -653,28 +650,14 @@ def history_coverage_payload(code: Any, exchange_id: Any) -> bytes | None:
     """Closed writer input from the private producer handoff, never a summary field."""
     if type(code) is not int or not valid_history_coverage_id(exchange_id):
         return None
-    if code == 21:
-        return b"\x01\x01\x01\x01"
-    if code == 25:
-        return b"\x01\x01\x02\x01"
-    if code == 26:
-        return b"\x01\x01\x02\x02"
-    if code == 28:
-        return b"\x01\x01\x03\x00"
-    return None
+    return _COVERAGE.get(code)
 
 
 def history_coverage_opened(payload: bytes) -> int:
     """Only the four authenticated version/source/outcome/coverage capsules have meaning."""
-    if type(payload) is not bytes or len(payload) != 4:
+    if type(payload) is not bytes:
         return 0
-    if payload == b"\x01\x01\x01\x01":
-        return 21
-    if payload == b"\x01\x01\x02\x01":
-        return 25
-    if payload == b"\x01\x01\x02\x02":
-        return 26
-    return 28 if payload == b"\x01\x01\x03\x00" else 0
+    return _COVERAGE_CODE.get(payload, 0)
 
 
 def history_coverage_summary(summary: dict[str, Any], code: Any, exchange_id: Any) -> dict[str, Any]:
@@ -1033,50 +1016,44 @@ class ExchangeStore:
         stored["upstream"] = destination_index(self._destination_key, rec.destination_name, summary.get("upstream"))
         images = [{"id": i.id, "path": i.path, "state": i.state, "block": i.block} for i in rec.images]
         flags = " " + " ".join(safe_flags(summary.get("flags"))) + " "
-        with self._lock:
-            self._db.execute("BEGIN")
-            try:
-                for b in rec.blocks:
-                    if b.masked is not None:
-                        self._db.execute(
-                            "INSERT OR IGNORE INTO blocks VALUES (?, ?, ?, ?)",
-                            (b.id, b.kind, self._seal([b.masked, b.replacements], b.id), now),
-                        )
-                for image in rec.images:
-                    if image.id is None:
-                        continue
-                    if image.data is not None:
-                        sealed = self._seal({"media_type": image.media_type, "data": image.data}, image.id)
-                        self._db.execute("INSERT OR IGNORE INTO images VALUES (?, ?, ?)", (image.id, sealed, now))
-                    self._db.execute("UPDATE images SET last_seen = ? WHERE id = ?", (now, image.id))
-                ids = list(dict.fromkeys(b.id for b in rec.blocks))
-                for i in range(0, len(ids), _CHUNK):
-                    part = ids[i : i + _CHUNK]
-                    marks = ",".join("?" * len(part))
-                    self._db.execute(f"UPDATE blocks SET last_seen = ? WHERE id IN ({marks})", [now, *part])  # noqa: S608
-                self._db.execute(
-                    "INSERT OR REPLACE INTO exchanges (id, ts, session, agent, flags, summary, refs, request_headers,"
-                    " response, leaks, body_bytes, project, images) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        exchange_id,
-                        summary["ts"],
-                        stored["session"],
-                        stored["agent"],
-                        flags,
-                        json.dumps(stored),
-                        self._seal(refs, f"{exchange_id}:refs") if refs else None,
-                        self._seal(rec.request_headers, f"{exchange_id}:headers") if rec.request_headers else None,
-                        self._seal(rec.response, f"{exchange_id}:response") if rec.response is not None else None,
-                        json.dumps(safe_leaks(rec.leaks)),
-                        rec.body_bytes,
-                        (stored["project"] or {}).get("id"),
-                        self._seal(images, f"{exchange_id}:images") if images else None,
-                    ),
-                )
-                self._db.execute("COMMIT")
-            except BaseException:
-                self._db.execute("ROLLBACK")
-                raise
+        with self._lock, transaction(self._db, immediate=False):
+            for b in rec.blocks:
+                if b.masked is not None:
+                    self._db.execute(
+                        "INSERT OR IGNORE INTO blocks VALUES (?, ?, ?, ?)",
+                        (b.id, b.kind, self._seal([b.masked, b.replacements], b.id), now),
+                    )
+            for image in rec.images:
+                if image.id is None:
+                    continue
+                if image.data is not None:
+                    sealed = self._seal({"media_type": image.media_type, "data": image.data}, image.id)
+                    self._db.execute("INSERT OR IGNORE INTO images VALUES (?, ?, ?)", (image.id, sealed, now))
+                self._db.execute("UPDATE images SET last_seen = ? WHERE id = ?", (now, image.id))
+            ids = list(dict.fromkeys(b.id for b in rec.blocks))
+            for i in range(0, len(ids), _CHUNK):
+                part = ids[i : i + _CHUNK]
+                marks = ",".join("?" * len(part))
+                self._db.execute(f"UPDATE blocks SET last_seen = ? WHERE id IN ({marks})", [now, *part])  # noqa: S608
+            self._db.execute(
+                "INSERT OR REPLACE INTO exchanges (id, ts, session, agent, flags, summary, refs, request_headers,"
+                " response, leaks, body_bytes, project, images) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    exchange_id,
+                    summary["ts"],
+                    stored["session"],
+                    stored["agent"],
+                    flags,
+                    json.dumps(stored),
+                    self._seal(refs, f"{exchange_id}:refs") if refs else None,
+                    self._seal(rec.request_headers, f"{exchange_id}:headers") if rec.request_headers else None,
+                    self._seal(rec.response, f"{exchange_id}:response") if rec.response is not None else None,
+                    json.dumps(safe_leaks(rec.leaks)),
+                    rec.body_bytes,
+                    (stored["project"] or {}).get("id"),
+                    self._seal(images, f"{exchange_id}:images") if images else None,
+                ),
+            )
         return exchange_id
 
     def record_review(

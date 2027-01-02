@@ -12,8 +12,9 @@ import json
 import pytest
 
 from latet.bridge.api import Bridge
-from latet.engine.pipeline import Engine, Session
+from latet.engine.pipeline import Engine
 from latet.engine.rehydrate import restore_text
+from latet.engine.session import Session
 from latet.engine.stored import StoredVault
 from latet.engine.types import SlotKind
 from latet.engine.vault import Entity

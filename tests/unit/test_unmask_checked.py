@@ -12,8 +12,9 @@ from latet.engine import pipeline
 from latet.engine.build import build_masker
 from latet.engine.guard import Place, Reason, Unmasked
 from latet.engine.loose import NO_CLAIMS, LooseClaims, drawn, loose_key, national_key
-from latet.engine.pipeline import Engine, Session
+from latet.engine.pipeline import Engine
 from latet.engine.rehydrate import Annotator, Restore, merged
+from latet.engine.session import Session
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, Vault
 

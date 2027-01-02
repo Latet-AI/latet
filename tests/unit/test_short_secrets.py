@@ -20,8 +20,9 @@ from latet.engine.build import build, build_masker
 from latet.engine.detectors.base import DetectContext
 from latet.engine.detectors.terms import KnownValuesDetector
 from latet.engine.masker import MaskReport
-from latet.engine.pipeline import Engine, Session
+from latet.engine.pipeline import Engine
 from latet.engine.rehydrate import restore_text, restores_for
+from latet.engine.session import Session
 from latet.engine.surrogates.generators import Drbg, shape
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, Vault, derive_keys, fake_reading

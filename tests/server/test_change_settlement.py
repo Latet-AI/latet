@@ -14,8 +14,9 @@ from latet.server.app import create_server_app
 from latet.server.queue import PgChanges, PgSettled
 
 from ..conftest import ROOT_KEY
+from ..waiting import until_async
 from .conftest import identity_in
-from .support import listening, until
+from .support import listening
 from .test_app import API, _asgi
 
 pytestmark = pytest.mark.server
@@ -80,7 +81,7 @@ async def test_a_lost_approval_never_applies_settings(pair, monkeypatch, other):
     request = asyncio.create_task(_decision(a, person, change.id))
     replacement = None
     try:
-        await until(entered.is_set)
+        await until_async(entered.is_set, seconds=5.0)
         if other == "reject":
             assert await asyncio.to_thread(there.decide_change, change.id, False) == "rejected"
         else:
@@ -121,7 +122,7 @@ async def test_a_lost_rejection_does_not_save_settings_over_a_new_proposal(pair,
     request = asyncio.create_task(_decision(a, person, change.id, approve=False))
     newer = None
     try:
-        await until(entered.is_set)
+        await until_async(entered.is_set, seconds=5.0)
         if other == "supersede":
             newer = await asyncio.to_thread(there.mediator.approvals.open_change, _change(Config(), "another base"))
         else:
@@ -163,7 +164,7 @@ async def test_only_the_winning_atomic_settlement_is_announced(pair, monkeypatch
     request = asyncio.create_task(asyncio.to_thread(first.settle_change, change.id, "approved"))
     try:
         try:
-            await until(entered.is_set)
+            await until_async(entered.is_set, seconds=5.0)
             assert await asyncio.to_thread(second.settle_change, change.id, "rejected") is not None
         finally:
             release.set()

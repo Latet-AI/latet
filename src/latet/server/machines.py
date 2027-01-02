@@ -72,7 +72,6 @@ import functools
 import hashlib
 import hmac
 import ipaddress
-import json
 import logging
 import secrets
 import threading
@@ -91,8 +90,9 @@ from latet import __version__
 from latet.api.rest import UI, _below_floor, _floor_unavailable, _saved_change_pending
 from latet.config import Config, IdentityConfig
 from latet.floor import BelowFloor, FloorUnavailable
-from latet.http_inputs import bounded_body
-from latet.logline import Paced, described
+from latet.http_inputs import bounded_body, json_object
+from latet.http_inputs import error as _error
+from latet.logline import Paced, PacedBy, described, since
 from latet.server.logs import REFUSED
 from latet.server.settings import SERVER_API
 from latet.server.shared import SettingsSavedChangePending, SharedItemsError
@@ -199,7 +199,8 @@ _APPS_LOG = ThreadPoolExecutor(APPS_LOG_THREADS, thread_name_prefix="latet-apps-
 # alone, two at a time for the server.
 FORGET_THREADS = 2
 _FORGET = ThreadPoolExecutor(FORGET_THREADS, thread_name_prefix="latet-forget")
-UNANSWERED = Paced()  # work that did not finish for the gate or a machine's call: said once a minute
+UNANSWERED = PacedBy()  # work that did not finish: said once a minute for each thing that follows from it
+REQUEST_REFUSED = "the request was refused"  # what follows where a request waits for the work
 UNBUILT = Paced()  # a person's space that could not be built for a machine's call: said once a minute
 SHED = Paced()  # credentials refused because the credentials' threads were busy (``CREDENTIALS_BUSY``): once a minute
 KNOWN_UNANSWERED = Paced()  # Valkey's failures to keep or read what was found valid: once a minute for the instance
@@ -378,7 +379,7 @@ class Known:
                 doing,
                 type(exc).__name__,
                 "this instance's memory answers alone" if self.memory else "the code is counted as unknown",
-                f" ({count} times since the line before)" if count > 1 else "",
+                since(count),
             )
 
     def holds_here(self, secret: str) -> bool:
@@ -548,10 +549,6 @@ async def admitted(known: Known, limits: Limits, credential: str, key: str) -> b
     return False
 
 
-def _error(message: str, status: int) -> JSONResponse:
-    return JSONResponse({"error": message}, status_code=status)
-
-
 def _refused(
     request: Request, message: str, status: int, *, retry_after: str | None = None, reason: str | None = None
 ) -> JSONResponse:
@@ -634,11 +631,7 @@ def routes_of(url: str, secret: str) -> dict[str, str]:
 
 def _object_of(raw: bytes) -> dict[str, Any] | None:
     """``raw`` when it is a JSON object; None for anything else."""
-    try:
-        found = json.loads(raw)
-    except (ValueError, RecursionError):
-        return None
-    return found if isinstance(found, dict) else None
+    return json_object(raw)
 
 
 async def _within(request: Request, limit: int) -> bytes | None:
@@ -695,7 +688,7 @@ def shed(what: str) -> CredentialsBusy:
             "the credentials' threads are busy (%d calls waiting): %s this instance does not hold was refused (503)%s",
             CREDENTIALS_BUSY,
             what,
-            f" ({count} times since the line before)" if count > 1 else "",
+            since(count),
         )
     return CredentialsBusy(CredentialsBusy.__name__)
 
@@ -709,7 +702,7 @@ async def off_loop[T](work: Callable[..., T], *args: Any) -> T:
             log.warning(
                 "%d calls wait for the credentials' threads: one more was refused (503)%s",
                 CREDENTIALS_WAITING,
-                f" ({count} times since the line before)" if count > 1 else "",
+                since(count),
             )
         raise CredentialsBusy(CredentialsBusy.__name__)
     try:
@@ -718,9 +711,11 @@ async def off_loop[T](work: Callable[..., T], *args: Any) -> T:
         _WAITING.leave()
 
 
-async def _answered[T](call: Awaitable[T]) -> T:
+async def _answered[T](call: Awaitable[T], then: str = REQUEST_REFUSED) -> T:
     """What ``call`` answers. Raises StoresUnavailable, by the error's type alone, for whatever it raised (said in the
-    log once a minute): the request is refused closed. CredentialsBusy goes on as it is (said by ``off_loop``)."""
+    log once a minute): the request is refused closed. ``then``: what the log says follows, a fixed phrase, for work
+    whose failure refuses no request; nothing when it is empty, for a caller that says it itself. CredentialsBusy goes
+    on as it is (said by ``off_loop``)."""
     kind = ""
     try:
         return await call
@@ -728,12 +723,8 @@ async def _answered[T](call: Awaitable[T]) -> T:
         raise
     except Exception as exc:  # its words can name an address or quote a value: its type alone goes on
         kind = described(exc)
-    if count := UNANSWERED.due():
-        log.warning(
-            "server work did not finish (%s): the request was refused%s",
-            kind,
-            f" ({count} times since the line before)" if count > 1 else "",
-        )
+    if count := UNANSWERED.due(then):
+        log.warning("server work did not finish (%s)%s%s", kind, then and f": {then}", since(count))
     raise StoresUnavailable(kind)
 
 
@@ -742,10 +733,11 @@ async def pre_auth[T](work: Callable[..., T], *args: Any) -> T:
     return await _answered(off_loop(work, *args))
 
 
-async def in_work[T](work: Callable[..., T], *args: Any) -> T:
-    """``work(*args)`` in the threads of what may wait on a person (``WORK_THREADS``). Raises StoresUnavailable."""
+async def in_work[T](work: Callable[..., T], *args: Any, then: str = REQUEST_REFUSED) -> T:
+    """``work(*args)`` in the threads of what may wait on a person (``WORK_THREADS``). Raises StoresUnavailable
+    (``then``: ``_answered``)."""
     loop = asyncio.get_running_loop()
-    return await _answered(loop.run_in_executor(_WORK, functools.partial(work, *args)))
+    return await _answered(loop.run_in_executor(_WORK, functools.partial(work, *args)), then)
 
 
 def submit_store[A, T](work: Callable[[A], T], argument: A) -> Future[T]:
@@ -753,11 +745,11 @@ def submit_store[A, T](work: Callable[[A], T], argument: A) -> Future[T]:
     return _STORE.submit(work, argument)
 
 
-async def in_store[T](work: Callable[..., T], *args: Any) -> T:
+async def in_store[T](work: Callable[..., T], *args: Any, then: str = REQUEST_REFUSED) -> T:
     """``work(*args)`` in the threads of what may wait on the administration log's chain or a row, never on a person
-    (``STORE_THREADS``). Raises StoresUnavailable."""
+    (``STORE_THREADS``). Raises StoresUnavailable (``then``: ``_answered``)."""
     loop = asyncio.get_running_loop()
-    return await _answered(loop.run_in_executor(_STORE, functools.partial(work, *args)))
+    return await _answered(loop.run_in_executor(_STORE, functools.partial(work, *args)), then)
 
 
 async def in_log[T](work: Callable[..., T], *args: Any) -> T:
@@ -942,7 +934,9 @@ def machine_routes(server: Server) -> list[Route]:
         raw = await _within(request, ENROL_BYTES)
         if raw is None:
             return _error(f"a code and a label take {ENROL_BYTES} bytes at most", 413)
-        given = _object_of(raw) or {}
+        given = _object_of(raw) if raw else {}
+        if given is None:
+            return _error("a JSON object: code, and a label if any", 400)
         code, label = given.get("code"), given.get("label")
         unknown = "this code is unknown, used or late: ask your administrator for a new one"
         if not isinstance(code, str) or not code or len(code) > CODE_CHARS:
@@ -1078,7 +1072,7 @@ def machine_routes(server: Server) -> list[Route]:
                 log.warning(
                     "a space could not be built on this instance (%s): its computer's call was refused%s",
                     kind,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             raise StoresUnavailable(kind) from None
         full: list[bool] = []
@@ -1144,11 +1138,8 @@ def machine_routes(server: Server) -> list[Route]:
         await in_store(forgotten)
         # What the token opened ends here at once, whatever becomes of the revocation's message (Ruling 22, Task 12's
         # hand-off): its person's space on this instance, then their sign-ins and AWS sessions.
-        await server.spaces.drop(identity.id, wait=False)
-        try:
-            await in_store(server._ended, identity.id)
-        except StoresUnavailable:  # the beat's check tries again
-            server._clean(identity.id, removed=False)
+        later = "what the identity kept in Valkey could not all be ended at once, the beat tries again"
+        await server.end_identity(identity.id, functools.partial(in_store, then=later), wait=False)
         return JSONResponse({"ok": True})
 
     def machine(handler: Callable[[Request], Awaitable[Response]]) -> Callable[[Request], Awaitable[Response]]:

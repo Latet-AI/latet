@@ -7,6 +7,7 @@ hold none of the lookups another identity needs."""
 import asyncio
 import collections
 import concurrent.futures
+import contextlib
 import ipaddress
 import threading
 import time
@@ -50,7 +51,10 @@ from latet.server.shared import (
     with_kept_rules,
 )
 
+from ...waiting import until_async
 from .conftest import SHARED, URL, MemorySettings
+
+LATE = "it did not come true in time"
 
 # Addresses on the internet. (The documentation ranges, 203.0.113.0/24 among them, are refused: a network may use them
 # inside.)
@@ -62,14 +66,6 @@ REVIEWED = SHARED.model_copy(update={"llm_review": SHARED.llm_review.model_copy(
 def _resolving(*addresses):
     """A resolver that answers these addresses for any name."""
     return lambda host, port: [ipaddress.ip_address(a) for a in addresses]
-
-
-async def _until(check, seconds=5.0):
-    """Wait, without holding the event loop, until ``check()`` is true; fail when it is not within ``seconds``."""
-    deadline = time.monotonic() + seconds
-    while not check():
-        assert time.monotonic() < deadline, "it did not come true in time"
-        await asyncio.sleep(0.01)
 
 
 def test_an_identity_adds_to_the_shared_lists_and_cannot_remove_from_them():
@@ -218,7 +214,9 @@ async def test_a_name_that_does_not_resolve_in_time_is_refused_and_holds_none_of
         waiting = [
             asyncio.create_task(egress.pin(f"https://gw{n}.acme.com/v1", holder=f"u_holder{n:05d}")) for n in range(40)
         ]
-        await _until(lambda: len(threads) == 40)  # a thread of this module's own for each lookup
+        await until_async(
+            lambda: len(threads) == 40, seconds=5.0, what=LATE
+        )  # a thread of this module's own for each lookup
         assert await asyncio.wait_for(asyncio.to_thread(lambda: "free"), 5) == "free"  # the loop's threads are free
         for refused in await asyncio.gather(*waiting, return_exceptions=True):
             assert isinstance(refused, EgressRefused) and "in time" in str(refused)
@@ -227,11 +225,10 @@ async def test_a_name_that_does_not_resolve_in_time_is_refused_and_holds_none_of
         stuck.set()
 
 
-async def test_identities_whose_names_do_not_answer_delay_no_other_identity(monkeypatch):
-    """Task 16 measured four identities, each with its share of lookups held by names that do not answer, take every
-    thread of a pool of sixteen, and every other identity's destination named by host refused. Each lookup has a
-    thread of its own, an identity ``LOOKUPS_PER_HOLDER`` at most: twice as many identities as filled that pool delay
-    no other identity's name."""
+@contextlib.asynccontextmanager
+async def _eight_identities_whose_names_do_not_answer(monkeypatch):
+    """Eight identities, each with its share of lookups (``LOOKUPS_PER_HOLDER``) held by names that do not answer: twice
+    as many identities as fill a pool of sixteen threads. Yields their holders."""
     stuck = threading.Event()
 
     def resolver(host, port):
@@ -248,20 +245,36 @@ async def test_identities_whose_names_do_not_answer_delay_no_other_identity(monk
             for who in slow
             for n in range(egress.LOOKUPS_PER_HOLDER)
         ]
-        await _until(lambda: sum(egress._LOOKUPS.held(who) for who in slow) == len(held))
-        started = time.monotonic()
-        assert (await egress.pin("https://gw.acme.com/v1", holder="u_danielokaf"))[0] == f"https://{PUBLIC}/v1"
-        assert time.monotonic() - started < 1.0  # at once, never after the bound
-        with pytest.raises(EgressRefused, match="at once"):  # each of the slow ones past its share: at once too
-            await egress.pin("https://silent.more.example/v1", holder=slow[0])
+        await until_async(lambda: sum(egress._LOOKUPS.held(who) for who in slow) == len(held), seconds=5.0, what=LATE)
+        yield slow
     finally:
         stuck.set()
-    await asyncio.gather(*held, return_exceptions=True)
+        await asyncio.gather(*held, return_exceptions=True)
 
 
-async def test_the_lookups_of_every_identity_together_have_a_ceiling(monkeypatch):
-    """What the threads of every identity's lookups take together is bounded too (``RESOLVER_THREADS``): past it a
-    name is refused at once, never queued behind names that do not answer."""
+async def test_identities_whose_names_do_not_answer_keep_no_other_identity_from_its_name(monkeypatch):
+    """Four identities, each with its share of lookups held by names that do not answer, would take every thread of a
+    pool of sixteen, and every other identity's destination named by host would be refused. Each lookup has a thread of
+    its own, an identity ``LOOKUPS_PER_HOLDER`` at most: twice as many identities as fill that pool keep no other
+    identity from its name."""
+    async with _eight_identities_whose_names_do_not_answer(monkeypatch) as slow:
+        assert (await egress.pin("https://gw.acme.com/v1", holder="u_danielokaf"))[0] == f"https://{PUBLIC}/v1"
+        with pytest.raises(EgressRefused, match="at once"):  # each of the slow ones past its share: at once too
+            await egress.pin("https://silent.more.example/v1", holder=slow[0])
+
+
+@pytest.mark.timing
+async def test_identities_whose_names_do_not_answer_delay_no_other_identity(monkeypatch):
+    async with _eight_identities_whose_names_do_not_answer(monkeypatch):
+        started = time.monotonic()
+        await egress.pin("https://gw.acme.com/v1", holder="u_danielokaf")
+        assert time.monotonic() - started < 1.0  # at once, never after the bound
+
+
+@contextlib.asynccontextmanager
+async def _every_resolver_thread_held(monkeypatch):
+    """Six lookups of two identities held by names that do not answer, the server's ceiling (``RESOLVER_THREADS``) set
+    to six."""
     stuck = threading.Event()
 
     def silent(host, port):
@@ -276,14 +289,28 @@ async def test_the_lookups_of_every_identity_together_have_a_ceiling(monkeypatch
         held = [
             asyncio.create_task(egress.pin(f"https://silent{n}.acme.com/v1", holder=holders[n % 2])) for n in range(6)
         ]
-        await _until(lambda: sum(egress._LOOKUPS.held(who) for who in holders) == 6)
+        await until_async(lambda: sum(egress._LOOKUPS.held(who) for who in holders) == 6, seconds=5.0, what=LATE)
+        yield
+    finally:
+        stuck.set()
+        await asyncio.gather(*held, return_exceptions=True)
+
+
+async def test_the_lookups_of_every_identity_together_have_a_ceiling(monkeypatch):
+    """What the threads of every identity's lookups take together is bounded too (``RESOLVER_THREADS``): past it a
+    name is refused, never queued behind names that do not answer."""
+    async with _every_resolver_thread_held(monkeypatch):
+        with pytest.raises(EgressRefused, match="the server resolves 6 names at once at most"):
+            await egress.pin("https://gw.acme.com/v1", holder="u_danielokaf")
+
+
+@pytest.mark.timing
+async def test_a_name_past_the_ceiling_of_every_identitys_lookups_is_refused_at_once(monkeypatch):
+    async with _every_resolver_thread_held(monkeypatch):
         started = time.monotonic()
         with pytest.raises(EgressRefused, match="the server resolves 6 names at once at most"):
             await egress.pin("https://gw.acme.com/v1", holder="u_danielokaf")
         assert time.monotonic() - started < 0.2  # at once
-    finally:
-        stuck.set()
-    await asyncio.gather(*held, return_exceptions=True)
 
 
 async def test_a_request_joins_a_lookup_begun_within_the_bound_and_never_an_older_one(monkeypatch):
@@ -351,7 +378,7 @@ async def test_one_identitys_names_that_do_not_answer_hold_none_of_the_lookups_a
             asyncio.create_task(egress.pin(f"https://silent{n}.acme.com/v1", holder="u_emilycarte"))
             for n in range(share)
         ]
-        await _until(lambda: sum(asked.values()) == share)
+        await until_async(lambda: sum(asked.values()) == share, seconds=5.0, what=LATE)
         with pytest.raises(EgressRefused, match="at once"):  # beyond her share: refused at once, nothing asked
             await egress.pin("https://gw.acme.com/v1", holder="u_emilycarte")
         assert "gw.acme.com" not in asked
@@ -363,7 +390,7 @@ async def test_one_identitys_names_that_do_not_answer_hold_none_of_the_lookups_a
             await egress.pin("https://gw.acme.com/v1", holder="u_emilycarte")
     finally:
         stuck.set()
-    await _until(lambda: egress._LOOKUPS.held("u_emilycarte") == 0)
+    await until_async(lambda: egress._LOOKUPS.held("u_emilycarte") == 0, seconds=5.0, what=LATE)
     assert (await egress.pin("https://gw.acme.com/v1", holder="u_emilycarte"))[0] == f"https://{PUBLIC}/v1"
 
 
@@ -378,7 +405,7 @@ async def test_a_name_asked_for_by_several_at_once_is_resolved_once(monkeypatch)
     monkeypatch.setattr(egress, "resolve", resolver)
     try:
         together = [asyncio.create_task(egress.pin("https://gw.acme.com/v1")) for _ in range(3)]
-        await _until(lambda: asked["gw.acme.com"] > 0)
+        await until_async(lambda: asked["gw.acme.com"] > 0, seconds=5.0, what=LATE)
         await asyncio.sleep(0.05)  # time for a second lookup to begin, if one were made
         answer.set()
         assert [found[0] for found in await asyncio.gather(*together)] == [f"https://{PUBLIC}/v1"] * 3
@@ -465,30 +492,51 @@ async def test_no_nat64_prefix_is_known_when_none_is_found_and_the_discovery_is_
     assert asked["ipv4only.arpa"] == 1 and egress._NAT64.prefixes == ()
 
 
-async def test_the_nat64_discovery_is_waited_for_a_few_seconds_at_most_and_an_ipv6_address_waits_for_its_answer(
-    monkeypatch,
-):
+async def _asked_before_the_nat64_discovery_answers(
+    monkeypatch, stuck: threading.Event, bound: float
+) -> tuple[float, float]:
+    """An IPv6 address asked while the network's name server does not answer the discovery (until ``stuck`` is set,
+    then with no DNS64), which is waited for ``bound`` seconds: refused, and asked again once that time has passed,
+    refused too. The seconds each took."""
     monkeypatch.setattr(egress, "_NAT64", egress._Nat64())
-    stuck = threading.Event()
 
     def silent(host, port):
         stuck.wait(30)  # the network's name server does not answer, then does: no DNS64
         return [ipaddress.ip_address("192.0.0.170" if host == "ipv4only.arpa" else PUBLIC_V6)]
 
     monkeypatch.setattr(egress, "resolve", silent)
-    monkeypatch.setattr(egress, "RESOLVE_SECONDS", 1.0)
+    monkeypatch.setattr(egress, "RESOLVE_SECONDS", bound)
+    started = time.monotonic()
+    with pytest.raises(EgressRefused, match="NAT64"):  # nothing known yet: the address is not reached
+        await egress.pin(f"https://[{PUBLIC_V6}]/v1")
+    first = time.monotonic() - started
+    started = time.monotonic()
+    with pytest.raises(EgressRefused, match="NAT64"):
+        await egress.pin(f"https://[{PUBLIC_V6}]:8443/v1")
+    return first, time.monotonic() - started
+
+
+@pytest.mark.timing
+async def test_the_nat64_discovery_is_waited_for_a_few_seconds_at_most(monkeypatch):
+    stuck = threading.Event()
     try:
-        started = time.monotonic()
-        with pytest.raises(EgressRefused, match="NAT64"):  # nothing known yet: the address is not reached
-            await egress.pin(f"https://[{PUBLIC_V6}]/v1")
-        assert 0.9 <= time.monotonic() - started < 5  # it waited for the discovery, the bound and no longer
-        started = time.monotonic()
-        with pytest.raises(EgressRefused, match="NAT64"):
-            await egress.pin(f"https://[{PUBLIC_V6}]:8443/v1")
-        assert time.monotonic() - started < 0.5  # once its time has passed, nobody waits for it again
+        first, again = await _asked_before_the_nat64_discovery_answers(monkeypatch, stuck, bound=1.0)
+        assert 0.9 <= first < 5  # it waited for the discovery, the bound and no longer
+        assert again < 0.5  # once its time has passed, nobody waits for it again
     finally:
         stuck.set()
-    await _until(lambda: egress._NAT64.answered)  # it answered at last: no prefix, and an IPv6 address is reached
+    await until_async(lambda: egress._NAT64.answered, seconds=5.0, what=LATE)
+
+
+async def test_an_ipv6_address_is_refused_until_the_nat64_discovery_answers_and_reached_once_it_finds_none(monkeypatch):
+    stuck = threading.Event()
+    try:
+        await _asked_before_the_nat64_discovery_answers(monkeypatch, stuck, bound=0.2)
+    finally:
+        stuck.set()
+    await until_async(
+        lambda: egress._NAT64.answered, seconds=5.0, what=LATE
+    )  # it answered at last: no prefix, and an IPv6 address is reached
     assert (await egress.pin(f"https://[{PUBLIC_V6}]/v1"))[0] == f"https://[{PUBLIC_V6}]/v1"
     assert egress._NAT64.prefixes == ()
 
@@ -538,12 +586,12 @@ async def test_a_nat64_discovery_that_does_not_answer_is_made_again_after_a_whil
     assert asked["ipv4only.arpa"] == 2
 
 
-async def test_the_nat64_prefixes_are_discovered_again_from_time_to_time(monkeypatch):
-    """A network's NAT64 can change while a server runs: what was found is discovered again ``NAT64_REFRESH`` seconds
-    later, nobody waiting for it, the prefixes known before in force until it answers."""
+async def _a_nat64_that_appears_later(monkeypatch, slow: threading.Event, asked: collections.Counter) -> float:
+    """A network with no DNS64 at first, then one whose discovery answers only once ``slow`` is set, asked of a name
+    before and after its ``NAT64_REFRESH``: the seconds the later ask took. ``asked`` counts the names looked up."""
     monkeypatch.setattr(egress, "_NAT64", egress._Nat64())
     monkeypatch.setattr(egress, "NAT64_REFRESH", 0.2)
-    network, asked, slow = {"dns64": False}, collections.Counter(), threading.Event()
+    network = {"dns64": False}
 
     def resolver(host, port):
         asked[host] += 1
@@ -556,16 +604,34 @@ async def test_the_nat64_prefixes_are_discovered_again_from_time_to_time(monkeyp
 
     monkeypatch.setattr(egress, "resolve", resolver)
     inside = f"https://[{_synthesized(96, '10.0.0.5')}]/v1"
+    assert (await egress.pin("https://inside.acme.com/v1"))[0] == inside  # no NAT64 known: a global address
+    network["dns64"] = True
+    await asyncio.sleep(0.25)
+    started = time.monotonic()
+    assert (await egress.pin("https://inside.acme.com/v1"))[0] == inside  # the next begins, and is not waited for
+    return time.monotonic() - started
+
+
+@pytest.mark.timing
+async def test_the_nat64_discovery_made_again_is_waited_for_by_nobody(monkeypatch):
+    slow = threading.Event()
     try:
-        assert (await egress.pin("https://inside.acme.com/v1"))[0] == inside  # no NAT64 known: a global address
-        network["dns64"] = True
-        await asyncio.sleep(0.25)
-        started = time.monotonic()
-        assert (await egress.pin("https://inside.acme.com/v1"))[0] == inside  # the next begins, and is not waited for
-        assert time.monotonic() - started < 0.5 and asked["ipv4only.arpa"] == 2
+        took = await _a_nat64_that_appears_later(monkeypatch, slow, collections.Counter())
+        assert took < 0.5
     finally:
         slow.set()
-    await _until(lambda: egress._NAT64.prefixes != ())
+
+
+async def test_the_nat64_prefixes_are_discovered_again_from_time_to_time(monkeypatch):
+    """A network's NAT64 can change while a server runs: what was found is discovered again ``NAT64_REFRESH`` seconds
+    later, the prefixes known before in force until it answers."""
+    asked, slow = collections.Counter(), threading.Event()
+    try:
+        await _a_nat64_that_appears_later(monkeypatch, slow, asked)
+        assert asked["ipv4only.arpa"] == 2
+    finally:
+        slow.set()
+    await until_async(lambda: egress._NAT64.prefixes != (), seconds=5.0, what=LATE)
     with pytest.raises(EgressRefused, match="own network"):
         await egress.pin("https://inside.acme.com/v1")
     assert asked["ipv4only.arpa"] == 2
@@ -600,7 +666,8 @@ def test_one_check_judges_the_destinations_of_ones_own_and_never_a_shared_one():
     assert own_destinations_refused(SHARED, moved, server=URL) == [(0, NOT_PUBLIC)]
 
 
-def test_a_save_resolves_names_in_the_egress_threads_counted_for_its_holder_and_waits_a_bounded_time(monkeypatch):
+def _names_that_do_not_answer(monkeypatch) -> tuple[threading.Event, list[str]]:
+    """Names that answer only once the event returned is set, each lookup's thread named in the list returned."""
     release, threads = threading.Event(), []
 
     def stuck(host, port):
@@ -609,12 +676,28 @@ def test_a_save_resolves_names_in_the_egress_threads_counted_for_its_holder_and_
         return [ipaddress.ip_address("10.0.3.9")]
 
     monkeypatch.setattr(egress, "resolve", stuck)
+    return release, threads
+
+
+@pytest.mark.timing
+def test_a_save_waits_for_its_names_one_bounded_time_in_all(monkeypatch):
+    release, _ = _names_that_do_not_answer(monkeypatch)
     try:
         resolve = egress.bounded("u_emilycarte", seconds=0.2)
         started = time.monotonic()
+        resolve("gw.acme.com", 443)
+        resolve("api.acme.com", 443)
+        assert time.monotonic() - started < 1.5  # one bound for the whole save, not one per name
+    finally:
+        release.set()
+
+
+def test_a_save_resolves_names_in_the_egress_threads_counted_for_its_holder_and_waits_a_bounded_time(monkeypatch):
+    release, threads = _names_that_do_not_answer(monkeypatch)
+    try:
+        resolve = egress.bounded("u_emilycarte", seconds=0.2)
         assert resolve("gw.acme.com", 443) == []  # not answered in time: judged when the server connects
         assert resolve("api.acme.com", 443) == []  # asked once the time is up: not looked up at all
-        assert time.monotonic() - started < 1.5  # one bound for the whole save, not one per name
         assert egress._LOOKUPS.held("u_emilycarte") == 1 and len(threads) == 1
         assert threads[0].startswith("latet-egress")
     finally:
@@ -1070,18 +1153,30 @@ def _recognizers(count: int, start: int = 0) -> list[dict]:
     return [{"name": f"r{i}", "pattern": f"ZQ{i:05d}-[0-9]{{6}}"} for i in range(start, start + count)]
 
 
+def _settings_sharing_ninety_thousand_recognizers() -> MemorySettings:
+    return MemorySettings(SHARED.model_copy(update={"recognizers": _recognizers(OWN_RULES["recognizers"], 90_000)}))
+
+
+@pytest.mark.timing
+def test_seventy_thousand_recognizers_of_an_identitys_own_are_refused_in_a_few_seconds():
+    store = _settings_sharing_ninety_thousand_recognizers()
+    mine = store.load()
+    started = time.perf_counter()
+    with pytest.raises(SettingsRefused):
+        store.prepare(mine.model_copy(update={"recognizers": [*mine.recognizers, *_recognizers(70_000)]}), strict=True)
+    assert time.perf_counter() - started < 5.0
+
+
 def test_more_rules_than_a_server_keeps_for_one_identity_are_refused_where_settings_are_saved():
     """Seventy thousand recognizers saved once would make one identity's space weigh past every space's budget, and
     its every re-application compile them for minutes: an identity's own recognizers, field rules and patterns are
     counted where its settings are saved, its projects' with its own, and refused past what a server keeps for one
     (the shared ones are not its own), in words that name the kind, the count and the limit, never an item. Counted
     alone: none is compiled."""
-    store = MemorySettings(SHARED.model_copy(update={"recognizers": _recognizers(OWN_RULES["recognizers"], 90_000)}))
+    store = _settings_sharing_ninety_thousand_recognizers()
     mine = store.load()
-    started = time.perf_counter()
     with pytest.raises(SettingsRefused) as raised:
         store.prepare(mine.model_copy(update={"recognizers": [*mine.recognizers, *_recognizers(70_000)]}), strict=True)
-    assert time.perf_counter() - started < 5.0
     said = str(raised.value)
     assert isinstance(raised.value, SharedItemsError) and "70000 recognizers" in said and "500" in said
     assert "ZQ" not in said and "r1" not in said

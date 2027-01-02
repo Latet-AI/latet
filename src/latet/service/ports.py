@@ -200,9 +200,10 @@ def probe(port: int) -> PortState:
     if error is None or error in _IN_USE:
         from latet.service import daemon
 
-        if daemon.status(port).running:
+        current = daemon.status(port)
+        if current.running:
             return PortState(port, True, "latet")
-        return PortState(port, False, "in use by another program")
+        return PortState(port, False, current.reason or "in use by another program")
     return PortState(port, False, "not allowed")
 
 

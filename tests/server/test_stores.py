@@ -36,6 +36,7 @@ from latet.storage.exchanges import BlockRecord, ExchangeRecord, ImageRecord
 
 from ..conftest import ROOT_KEY
 from ..unit.state.contracts import HistoryStoreContract, VaultStoreContract
+from ..waiting import until
 from .conftest import dump, identity_in
 
 pytestmark = pytest.mark.server
@@ -73,15 +74,6 @@ def _counter(db, owner: str) -> int | None:
     """An identity's count of announced changes, as PostgreSQL has it."""
     found = _read(db, "SELECT counter FROM change_counters WHERE owner = %s", owner)
     return found[0][0] if found else None
-
-
-def _until(check, seconds: float = 20.0) -> bool:
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if check():
-            return True
-        time.sleep(0.02)
-    return False
 
 
 def _waiting_for_a_count(db) -> int:
@@ -325,7 +317,7 @@ def test_a_change_to_a_vault_and_its_count_are_kept_together(db):
         with db.transaction() as conn:
             conn.execute("SELECT counter FROM change_counters WHERE owner = %s FOR UPDATE", (identity,))
             racing = pool.submit(vault.intern, "EMAIL", EntityClass.PII, "c.d@gmail.com")
-            assert _until(lambda: _waiting_for_a_count(db) >= 1)
+            until(lambda: _waiting_for_a_count(db) >= 1, seconds=20.0)
             assert len(PgVaultStore(db, identity, ROOT_KEY).load_entities()) == 1  # not kept yet
         racing.result(30)
     assert len(PgVaultStore(db, identity, ROOT_KEY).load_entities()) == 2 and told == [1, 2]
@@ -776,7 +768,7 @@ def test_a_count_made_again_waits_for_a_change_of_the_history_under_way(db, cloc
         pid = conn.execute("SELECT pg_backend_pid()").fetchone()[0]
         recounting = pool.submit(history._make_room, time.time())
         waiting = "SELECT query FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid)) AND query LIKE '%%history_bytes%%'"
-        assert _until(lambda: _read(db, waiting, pid))
+        until(lambda: _read(db, waiting, pid), seconds=20.0)
         [(query,)] = _read(db, waiting, pid)
         assert query.startswith("SELECT bytes FROM history_bytes")  # held at the read of the count, before the sum
     recounting.result(30)

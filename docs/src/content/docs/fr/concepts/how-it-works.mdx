@@ -76,9 +76,10 @@ jours plus tard :
 - **Ce qui change une valeur factice :**
   - **une autre clé racine**, sur une nouvelle machine ou après la perte du magasin d'identifiants :
     de nouvelles valeurs factices, et les anciennes, dans une conversation reprise, ne sont plus
-    remplacées par les originaux. Déplacez le coffre-fort avec sa clé :
-    [`latet backup latet.backup --vault`](../export-import/#votre-installation-pour-une-autre-machine),
-    puis `latet restore latet.backup` sur l'autre machine ;
+    remplacées par les originaux. Déplacez le coffre-fort avec sa clé : [`latet backup latet.backup
+    --vault`](../export-import/#votre-installation-pour-une-autre-machine), puis `latet restore
+    latet.backup` sur l'autre machine. S'il ne trouve aucune clé racine pour ce coffre-fort, Latet
+    ne démarre pas, et dit quoi faire ;
   - **une valeur que vous laissez passer** part en clair à partir de là, tandis que l'historique
     conserve sa valeur factice.
 - **Ce qui ne la change pas :** *Oublier* dans le coffre-fort. La même valeur reçoit à nouveau la

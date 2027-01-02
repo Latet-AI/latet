@@ -36,5 +36,3 @@ export function useFormat() {
     [locale],
   )
 }
-
-export type Formatters = ReturnType<typeof useFormat>

@@ -385,7 +385,7 @@ function LiveFeed({
   )
 }
 
-export function ExchangeTable({ rows, fresh, showSession = false }: { rows: ExchangeSummary[]; fresh?: Set<string>; showSession?: boolean }) {
+function ExchangeTable({ rows, fresh }: { rows: ExchangeSummary[]; fresh?: Set<string> }) {
   const { t } = useTranslation()
   const fmt = useFormat()
   const navigate = useNavigate()
@@ -428,7 +428,6 @@ export function ExchangeTable({ rows, fresh, showSession = false }: { rows: Exch
                 <Link to={href} className="tabular-nums text-ink hover:underline" title={fmt.dateTime(x.ts)}>
                   {fmt.time(x.ts)}
                 </Link>
-                {showSession && <div className="mono mt-0.5 max-w-[180px] truncate text-micro text-ink-3">{x.session}</div>}
               </td>
               <td className="max-w-[210px]">
                 <span title={x.agent_version ?? undefined}>

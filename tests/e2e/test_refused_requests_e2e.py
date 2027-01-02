@@ -12,9 +12,8 @@ from latet.config import Config, IdentityConfig
 from latet.engine.masker import Masker
 from latet.engine.vault import MaskingError
 from latet.gateway.app import create_app
-from latet.gateway.forward import too_large
 from latet.gateway.routes import Upstream
-from latet.protocols.codec import DecodedTooLarge
+from latet.protocols.codec import DecodedTooLarge, too_large_words
 from latet.runtime import make_runtime
 
 from .fake_upstream import FakeUpstream
@@ -91,7 +90,7 @@ def test_a_body_that_would_decode_past_the_bound_is_shown_stopped_with_the_bound
     assert len(upstream.requests) == before
     row = _row(runtime)
     assert row["status"] == 413 and row["block_reason"] == "too-large"
-    words = too_large(DecodedTooLarge(2000))
+    words = too_large_words(DecodedTooLarge(2000))
     assert _words(runtime, row) == (words if runtime.config.history == "full" else None)
     assert "blocked" in row["flags"] and "error" not in row["flags"]
     assert (row["mode"], row["protocol"], row["verified"]) == ("verify", "anthropic", False)

@@ -173,7 +173,10 @@ impostazioni riduce la protezione rispetto alle tue, e ti chiede se procedere. P
   elencate.
 - **Una cassaforte già presente qui:** se la cassaforte di questo computer ha valori propri, viene
   sostituita solo con `--replace`. Prima vengono salvati in `before-restore-<date>.latet` accanto
-  alla cassaforte, con la stessa passphrase, così `latet restore` può riportarli indietro.
+  alla cassaforte, con la stessa passphrase, così `latet restore` può riportarli indietro. Se la
+  chiave della cassaforte presente qui non si può leggere, quella cassaforte non si può salvare e
+  niente viene sostituito: il comando dice cosa fare, cioè riprovare quando la chiave si può leggere
+  o, se è persa, spostare quella cassaforte fuori dalla cartella dati di Latet.
 - **Il daemon** viene fermato prima e riavviato dopo, e niente lo avvia mentre è in corso un
   ripristino. Un ripristino interrotto (un crash, un'interruzione di corrente) lo lascia fermo
   finché `latet restore

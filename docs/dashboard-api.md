@@ -12,6 +12,8 @@ unknown sub-paths fall back to `index.html`). The API lives at `/_latet/api/v1/`
   themselves on a server, `GET /ee/reports/export` and `GET /ee/audit/export`: without it they answer
   `403 {"error":"missing X-Latet-UI header"}` before anything is taken or written. The dashboard sends the header on
   every request.
+- A body is JSON, for every route of Latet's own, on a computer and on a server: `NaN`, `Infinity`, `-Infinity` and a
+  number no float holds (`1e999`) are refused (400) as anything else that is not JSON.
 - Without a valid session every API call answers `401 {"error":"unauthorized"}`: the UI then shows
   a screen telling the user to run `latet dashboard`.
 - **On a server with Latet Enterprise's single sign-on** (E3): `GET /_latet/sso` answers `{login}` (404 when single
@@ -91,8 +93,11 @@ type ExchangeSummary = {
   verified: boolean          // the egress check ran and found nothing in clear (false for an older Latet's row)
   block_reason: string | null // why a blocked request was stopped, by its category code ("refused",
                              // "masking-failed", "too-large", "credentials", "proof-incomplete", "evidence",
-                             // "coverage-limit", "envelope-..."), every refusal flagged "blocked"; the words told
-                             // to the agent are in ExchangeDetail.sensitive (full history only)
+                             // "coverage-limit", "settings-changed", "no-route", "egress-refused",
+                             // "conversation-unread", "envelope-..."), every refusal flagged "blocked"; the words told
+                             // to the agent are in ExchangeDetail.sensitive (full history only). Every request Latet
+                             // read and refused has a row, over HTTP or on a WebSocket; one refused for where it goes
+                             // or for what Latet could not read then keeps its route's template and its size alone
   launch: "launched" | "launched-key-missing" | "trusted" | "claimed" | null
                              // what its launch was decided as (P2-6a): its launch key verified; a session Latet
                              // launched without a key it can verify (decided as claimed); the plugin's binding of a
@@ -200,7 +205,7 @@ type VaultEntity = { id: string; type: string; class: EntityClass; surrogate: st
 | GET | `/sessions?limit=50` | | `{items: Session[]}` |
 | GET | `/vault?q=&type=&class=&page=1&per_page=50` | | `{items: VaultEntity[], total, page, pages, per_page, types: {TYPE: count}}` (no originals; newest first, then by id; `per_page` 10-200; a page past the last is the last; `types` counts the whole vault). In an API key's space (E3), whose vault PostgreSQL holds and memory a working set of: the page, `total` and `types` are PostgreSQL's, and `q` finds a value by its id, its type, its value or its fake whole, or a word of `q` the vault finds them by (an address's local part, a value's longest word) where they hold `q`: never by reading the whole vault, so a part of such a word finds nothing; `q` is 200 characters at most there, and 400 when it is longer or its words name more than 1,000 values (`stored.SEARCHED_AT_MOST`), 503 when PostgreSQL does not answer; a page view counts and sorts the key's rows in PostgreSQL (none opened but the page's) |
 | POST | `/vault/{id}/reveal` | | `{original}` (in an API key's space, as PostgreSQL holds it now: a value forgotten on any instance is 404) |
-| DELETE | `/vault/{id}` | | `{ok: true}`. In an API key's space (E3): the entry read by its id from PostgreSQL (404 for none), then its value forgotten as `latet server keys forget` forgets it (the key's history rows and the local reviewer's answers that name it, a new generation of fakes, every instance told) with the administration log's `key.forgotten {values: 1, forgotten, unknown, source: "space"}`, by the person working there, in the same transaction (a log that does not take it forgets nothing: 503; so does a request that names no person working there (or the key itself), or a space whose server handed it no forget: 503 in fixed words, nothing forgotten, never forgotten as a person's own value is) |
+| DELETE | `/vault/{id}` | | `{ok: true, copies?: "later" \| "kept"}`: `copies` only on a computer, while a copy of the vault `latet upgrade` made may still hold the value (never said itself): `later`, one in use, cleaned at the next pass and before it is put back; `kept`, one Latet could neither clean nor delete, or reach. In an API key's space (E3): the entry read by its id from PostgreSQL (404 for none), then its value forgotten as `latet server keys forget` forgets it (the key's history rows and the local reviewer's answers that name it, a new generation of fakes, every instance told) with the administration log's `key.forgotten {values: 1, forgotten, unknown, source: "space"}`, by the person working there, in the same transaction (a log that does not take it forgets nothing: 503; so does a request that names no person working there (or the key itself), or a space whose server handed it no forget: 503 in fixed words, nothing forgotten, never forgotten as a person's own value is) |
 | GET | `/config` | | `ConfigView` (below), with `etag` |
 | PUT | `/config` | `ConfigView` (partial ok), and the `etag` GET answered | `{ok: true, rules_version}`; 409 `{error, reason: "settings_stale"}` when the settings in use changed since that `etag` was read (another tab saved, a change applied since): nothing is saved, the page reads them again. Without `etag`, as before on a computer, and 409 `settings_stale` on a Latet server (below); an `etag` that is not a text: 400 |
 | POST | `/allow` | `{value}` | `{ok: true}` (adds to allow_values) |
@@ -725,9 +730,11 @@ type Batch = {                 // what one request (gateway) or one plugin call 
 //   value masked already, a fake in use, spaces around it, fewer than two characters); 403 {error}
 //   to approve a batch someone else decides on (`decides` not 'self'; stopping it answers 200). No
 //   field of the body names who decided.
-// POST /approvals/approve-all {project?: string | null} → {approved: number}
+// POST /approvals/approve-all {project?: string | null, ids?: string[]} → {approved: number}
 //   every batch waiting for you, as Latet masked it, never one someone else decides on; with
-//   `project`, only that project's (null: no project)
+//   `project`, only that project's (null: no project); with `ids`, only those of them that still wait (the
+//   dashboard sends the ones its question counted, so that a text that came since waits on). An id that is not waiting for
+//   you is ignored and not said; 400 for `ids` that is not a list of texts (null too: never read as no ids)
 // The bridge's first answer to a text that waits (`mask`) is {pending, viewers, decides, deciders}.
 // A value you mask is masked with a fake from the vault (module `live`, rule `human:<category>`,
 // class CUSTOM; SECRET for `secret`): from then on wherever it appears, and the final check stops
@@ -1143,8 +1150,9 @@ type State = {
   waiting: { step: number; kind: WaitKind; satisfied: boolean } | null  // pin: satisfied stays false
   end: { learned: string[]; where: { label: string; to: string }[]; next: string | null } | null
                                       // to: a dashboard path (/live, /exchanges/<id>, /rules#terms)
-  error: string | null                // the sandbox's own trouble (a step that could not run, a record late,
-                                      // a request meant to be stopped that reached the model)
+  error: string | null                // the sandbox's own trouble (a step that could not run, said by the type of its
+                                      // error; a record late; a request meant to be stopped that
+                                      // reached the model)
   error_step: number | null           // the step the error is about: the one `next` ran last (null with no
                                       // error). The error stays until the next `next`, so a step that ran
                                       // with it is followed by one that has none: show it at that step only
@@ -1307,7 +1315,7 @@ made before computer keys answers 403 `{error, reason: "computer_key_missing"}`,
 | --- | --- | --- |
 | `GET /_latet/health` | none | The instance is alive; answered under any host name, for a load balancer. |
 | `GET /_latet/ready` | none | The instance reaches PostgreSQL and Valkey; any host name. |
-| `POST {SERVER_API}/enrol` | none: the one-time code is the credential | Body `{code, label}`, 16 KiB at most (a code of 128 characters at most; of the label, 1,000 characters are read and 100 kept, cleaned). 429 past 10 codes in 10 minutes from one address. Answers once `{token, computer_key, identity: {id, name, kind}, url, base, openai, anthropic}`: the computer's personal token, its computer key and its space's routes. 401 for a code unknown, used or late; 413 past the body's bound. |
+| `POST {SERVER_API}/enrol` | none: the one-time code is the credential | Body `{code, label}`, 16 KiB at most (a code of 128 characters at most; of the label, 1,000 characters are read and 100 kept, cleaned). 429 past 10 codes in 10 minutes from one address. Answers once `{token, computer_key, identity: {id, name, kind}, url, base, openai, anthropic}`: the computer's personal token, its computer key and its space's routes. 400 for a body that is not a JSON object; 401 for a code unknown, used or late, or none; 413 past the body's bound. |
 | `POST {SERVER_API}/login-code` | personal token and its computer key (`x-latet-computer-key`) | Answers `{code, url}`: a one-time sign-in link for the dashboard (`{url}/_latet/ui/login?code=…`), valid two minutes, opening a session only while the token that asked holds; 10 a minute for each person (429). |
 | `GET {SERVER_API}/whoami` | personal token or API key's token | Answers `{id, name, kind, url, version, base, openai, anthropic}`: who the token is and its space's routes. |
 | `PUT {SERVER_API}/identity` | personal token and its computer key (`x-latet-computer-key`) | The identity facts Latet found on the person's computer, one call at a time for each person. Answers `{ok: true}`. |

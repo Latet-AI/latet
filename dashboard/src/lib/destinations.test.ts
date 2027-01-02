@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hostOf, signedBy, unused } from './destinations'
+import { signedBy, unused } from './destinations'
 
 const destinations = [
   { name: 'llm-acme-com', url: 'https://llm.acme.com', agent: 'claude' as const, last_used: 1700000000, in_use: true },
@@ -17,10 +17,5 @@ describe('destinations', () => {
     expect(signedBy(true)).toEqual({ by: 'latet' }) // the summary says so, never with which profile
     expect(signedBy(false)).toBeNull()
     expect(signedBy(null)).toBeNull()
-  })
-
-  it('shows an address by its host', () => {
-    expect(hostOf('https://acme.openai.azure.com/openai/v1')).toBe('acme.openai.azure.com')
-    expect(hostOf('not an address')).toBe('not an address')
   })
 })

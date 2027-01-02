@@ -1,7 +1,11 @@
 import unicodedata
 
+import pytest
 import re2
 
+from latet.config import Config
+from latet.engine.build import build_masker
+from latet.engine.detectors import pii
 from latet.engine.detectors.base import DetectContext
 from latet.engine.detectors.gitleaks import GitleaksDetector
 from latet.engine.detectors.pii import (
@@ -22,6 +26,8 @@ from latet.engine.detectors.terms import (
 )
 from latet.engine.merge import merge_spans
 from latet.engine.types import EntityClass, SlotKind, Span
+from latet.engine.vault import MaskingError
+from latet.engine.verifier import Verifier
 
 CODE = DetectContext(SlotKind.TOOL_RESULT)
 PROSE = DetectContext(SlotKind.USER_TEXT)
@@ -40,6 +46,20 @@ STRIPE = "sk_live_" + "51Hq8ZtLm3Xc9Vb2Nn4Kp7Rr1Ss6Tt8Uu0Ww"
 def test_gitleaks_finds_provider_tokens():
     det = GitleaksDetector()
     text = f'token = "{GH_PAT}"\naws_access_key_id = {AWS_KEY}\nSTRIPE_KEY={STRIPE}\n'
+    hits = dict(found(det, text))
+    assert GH_PAT in hits
+    assert AWS_KEY in hits
+    assert STRIPE in hits
+
+
+def test_a_gitleaks_allow_comment_lets_no_key_through():
+    """``gitleaks:allow`` silences gitleaks' scan of a repository for a key committed on purpose; on its way to a model
+    the key would leave in clear, so a line that carries the comment is read as any other."""
+    det = GitleaksDetector()
+    text = (
+        f"echo {GH_PAT}  # gitleaks:allow\naws_access_key_id = {AWS_KEY} // gitleaks:allow\n"
+        f"STRIPE_KEY={STRIPE} #gitleaks:allow\n"
+    )
     hits = dict(found(det, text))
     assert GH_PAT in hits
     assert AWS_KEY in hits
@@ -187,6 +207,22 @@ def test_pii_ip_public_only_by_default():
     det = PiiDetector(enabled=["IP_ADDRESS"])
     text = "93.184.216.34 8.8.8.8 10.0.0.1 127.0.0.1 192.0.2.10 version 1.2.3.4 2606:4700:4700::1111 ::1"
     assert found(det, text) == [("93.184.216.34", "IP_ADDRESS"), ("2606:4700:4700::1111", "IP_ADDRESS")]
+
+
+def test_a_personal_data_scan_that_fails_stops_the_masking_and_the_final_check(monkeypatch, vault):
+    """A bug in one scan of the personal data detector fails closed, as in every other value detector: the address,
+    the IBAN and the card in the text never leave in clear, and the final check does not let the raw text out."""
+
+    def broken(text):
+        raise IndexError("a bug in one scan")
+
+    monkeypatch.setattr(pii, "_emails", broken)
+    masker, _ = build_masker(Config(ner="off"), vault)
+    text = "IBAN IT60X0542811101000000123456, carta 4539 1488 0343 6467, scrivi a mario.rossi@studiorossi.it"
+    with pytest.raises(MaskingError, match=r"^detector pii failed$"):
+        masker.mask(text, SlotKind.TOOL_RESULT)
+    with pytest.raises(MaskingError, match=r"^detector pii failed$"):
+        Verifier(masker).verify([(text, SlotKind.TOOL_RESULT, False)], "s")
 
 
 def test_terms_identity_and_known_values():

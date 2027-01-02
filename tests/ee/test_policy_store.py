@@ -12,7 +12,8 @@ import pytest
 from latet.ee.policy import PolicyError
 from latet.ee.policy_server import CHANNEL, PgPolicyStore, PolicyUnavailable, ServerPolicy, StoredPolicy
 
-from ..server.support import listening, until
+from ..server.support import listening
+from ..waiting import until_async
 from .servers import services
 
 pytestmark = [pytest.mark.server, services]
@@ -93,7 +94,7 @@ async def test_an_instance_that_cannot_read_a_policy_stored_since_its_spaces_wer
         # Set by an instance of a newer release: sealed for this server, in a format this one cannot read.
         PgPolicyStore(server.db, server.master).save(_stored("latet_rules: 99\nprofile: max\n"))
         assert server.edition.policy.refresh() is True
-        await until(lambda: server.spaces.count() == 0)
+        await until_async(lambda: server.spaces.count() == 0, seconds=5.0)
         with pytest.raises(PolicyUnavailable, match="newer Latet"):
             await server.spaces.runtime(emily)
         assert server.edition.policy.summary()["problems"][0]["level"] == "fail"
@@ -109,7 +110,7 @@ async def test_a_policy_set_on_one_instance_raises_every_space_of_another_at_onc
         assert not runtime.in_use().locked_terms
         a.edition.policy.set(POLICY, actor="admin:t1")
         a.edition.policy.committed()  # told on ee:policy: b's listener reads it, b's spaces raise
-        await until(lambda: bool(runtime.in_use().locked_terms))
+        await until_async(lambda: bool(runtime.in_use().locked_terms), seconds=5.0)
         assert "Project Falcon" not in runtime.built.masker.mask("the Project Falcon plan").text
         assert b.edition.floor(None).etag == a.edition.floor(None).etag
 

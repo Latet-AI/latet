@@ -60,7 +60,7 @@ from latet.protocols.sse import MAX_DECODED
 from latet.server import egress
 
 if TYPE_CHECKING:
-    from latet.gateway.mediate import Prepared
+    from latet.gateway.prepared import Prepared
 
 Credentials = Literal["client", "aws"]  # the client's own (forwarded as they came), or Latet's AWS signature
 # At most: a second attempt only for AWS's expired token.

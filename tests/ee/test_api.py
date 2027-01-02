@@ -13,7 +13,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from latet.config import Config, IdentityConfig
-from latet.ee.api import license_routes, licensed_route, managing_route, serving_route
+from latet.ee.api import license_routes, managing_route, serving_route
 from latet.ee.license import Licensing
 from latet.gateway.app import create_app
 from latet.runtime import make_runtime
@@ -132,52 +132,6 @@ def test_on_a_server_a_person_sees_the_day_the_licenses_end_pauses_what_produces
         )  # fmt: skip
 
 
-def test_a_route_that_needs_a_feature_answers_403_until_a_license_switches_it_on(licensed):
-    licensing = _licensing(MemoryLicenses(), licensed)
-
-    async def report(request):
-        return JSONResponse({"report": True})
-
-    app = Starlette(routes=[Route("/report", licensed_route(licensing, "reports", report, run=asyncio.to_thread))])
-    with TestClient(app) as client:
-        refused = client.get("/report")
-        assert refused.status_code == 403 and refused.json()["feature"] == "reports"
-        assert "needs a Latet Enterprise license" in refused.json()["error"]
-        licensing.install(licensed.make(features=["locked-rules"], **LASTING))
-        assert client.get("/report").status_code == 403
-        licensing.install(licensed.make(features=["reports"], **LASTING))
-        assert client.get("/report").json() == {"report": True}
-
-
-def test_a_licensed_route_reads_and_never_changes_in_any_standing(licensed):
-    """L-A: ``licensed_route`` is for reading what protects, which answers whatever the standing (a trial that ended,
-    a pause, a file that cannot be used): any other method is refused, the handler never called; a change goes
-    through ``managing_route``."""
-    clock = Clock(at("2026-11-01"))
-    store = MemoryLicenses()
-    licensing = _licensing(store, licensed, clock)
-    seen = []
-
-    async def floor(request):
-        seen.append(request.method)
-        return JSONResponse({"level": 3})
-
-    route = licensed_route(licensing, "locked-rules", floor, run=asyncio.to_thread)
-    app = Starlette(routes=[Route("/floor", route, methods=["GET", "HEAD", "PUT", "POST", "DELETE"])])
-    with TestClient(app) as client:
-        licensing.install(licensed.make(**TRIAL))
-        for at_moment in (at("2026-11-01"), at("2026-12-03")):  # valid, then a trial that ended
-            clock.now = at_moment
-            assert client.get("/floor").json() == {"level": 3} and client.head("/floor").status_code == 200
-            for method in ("PUT", "POST", "DELETE"):
-                refused = client.request(method, "/floor")
-                assert refused.status_code == 405 and refused.headers["allow"] == "GET, HEAD"
-                assert "only reads" in refused.json()["error"]
-        store.data = b"not a license"  # licensed stays on (M1): still read-only
-        assert client.get("/floor").json() == {"level": 3} and client.put("/floor").status_code == 405
-    assert seen == ["GET", "HEAD", "GET", "HEAD", "GET"]
-
-
 @pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
 def test_a_body_holding_what_json_has_no_number_for_is_refused(constant):
     """M4: Python's json reads NaN and the infinities, which JSON has not: a body holding one is refused (400), as a
@@ -220,17 +174,16 @@ def test_the_gates_read_the_license_in_the_threads_they_are_given(licensed):
         return JSONResponse({"done": True})
 
     routes = [
-        Route("/report", licensed_route(licensing, "reports", answer, run=in_pool)),
         Route("/policy", managing_route(licensing, "locked-rules", answer, run=in_pool), methods=["PUT"]),
         Route("/decide", serving_route(licensing, "approvals", answer, run=in_pool), methods=["POST"]),
     ]
     with TestClient(Starlette(routes=routes)) as client:
-        for answered in (client.get("/report"), client.put("/policy"), client.post("/decide")):
+        for answered in (client.put("/policy"), client.post("/decide")):
             assert answered.json() == {"done": True}
-    assert ran == ["require", "require", "change_refused", "require_serving"]
+    assert ran == ["require", "change_refused", "require_serving"]
 
 
-@pytest.mark.parametrize("gate", [licensed_route, managing_route, serving_route])
+@pytest.mark.parametrize("gate", [managing_route, serving_route])
 def test_a_gate_is_never_made_without_the_threads_it_reads_in(gate):
     """No default: a later part's route on a server never falls back to the default executor without saying so."""
 
@@ -256,7 +209,7 @@ def test_a_route_that_decides_says_the_trial_ended_and_decides_nothing(licensed)
         ]
     )
     with TestClient(app) as client:
-        assert client.post("/decide").json()["feature"] == "approvals"  # no license: 403, as licensed_route
+        assert client.post("/decide").json()["feature"] == "approvals"  # no license: 403
         licensing.install(licensed.make(**TRIAL))
         assert client.post("/decide").json() == {"decided": True}
         clock.now = at("2026-12-03")
@@ -277,7 +230,7 @@ def test_a_route_that_manages_settings_still_reads_after_a_trial_ended_and_chang
     route = managing_route(licensing, "locked-rules", policy, run=asyncio.to_thread)
     app = Starlette(routes=[Route("/policy", route, methods=["GET", "PUT"])])
     with TestClient(app) as client:
-        assert client.get("/policy").json()["feature"] == "locked-rules"  # no license: 403, as licensed_route
+        assert client.get("/policy").json()["feature"] == "locked-rules"  # no license: 403
         licensing.install(licensed.make(**TRIAL))
         assert client.get("/policy").json() == {"level": 3} and client.put("/policy").json() == {"level": 3}
         clock.now = at("2026-12-03")
@@ -318,12 +271,25 @@ def test_a_route_that_manages_settings_reads_and_changes_nothing_while_the_licen
 def test_a_license_change_that_stops_something_says_each_thing_it_stops():
     """E6's R29: the dashboard's 409 names what the change stops, the policy, the synced terms or both, and asks for
     the same confirmation, `"policy_stops": true`, which covers each."""
-    from latet.ee.api import BOTH_STOP, STOPS, TERMS_STOP, stops_said
+    from latet.ee.api import stops_said
 
-    assert stops_said({"policy": "stops"}) == STOPS and "synced terms" not in STOPS
-    assert stops_said({"terms": "stop"}) == TERMS_STOP and "server's policy" not in TERMS_STOP
-    assert stops_said({"policy": "stops", "terms": "stop"}) == BOTH_STOP
-    assert all('"policy_stops": true' in words for words in (STOPS, TERMS_STOP, BOTH_STOP))
+    again = 'send it again with "policy_stops": true to make it'
+    policy = (
+        "not changed: the server's policy stops being in force with this change (the license left lists no locked"
+        f" rules): {again}"
+    )
+    terms = (
+        "not changed: the synced terms stop being masked with this change (the license left lists no term sync):"
+        f" {again}"
+    )
+    both = (
+        "not changed: the server's policy stops being in force and the synced terms stop being masked with this"
+        f" change (the license left lists neither locked rules nor term sync): {again}"
+    )
+    assert stops_said({"policy": "stops"}) == policy and "synced terms" not in policy
+    assert stops_said({"terms": "stop"}) == terms and "server's policy" not in terms
+    assert stops_said({"policy": "stops", "terms": "stop"}) == both
+    assert all('"policy_stops": true' in words for words in (policy, terms, both))
 
 
 def test_a_license_change_that_stops_central_approvals_says_so_beside_what_else_stops():

@@ -32,6 +32,7 @@ from latet.server import workers as workers_module
 from latet.server.settings import ServerSettings, load_server_settings, with_workers
 from latet.server.workers import WORKER_RESTART_SECONDS, WORKER_SILENT_BEATS, Supervisor, beat_checked
 
+from ..waiting import until
 from . import workers_fakes
 
 CANARY = "s3cr3t-Canary-Pw"
@@ -66,14 +67,6 @@ def _records(folder: Path, worker: int | None = None) -> list[dict]:
         with contextlib.suppress(ValueError, OSError):  # a file being written
             found.append(json.loads(path.read_text("utf-8")))
     return sorted(found, key=lambda record: (record["worker"], record["generation"]))
-
-
-def _until(check, seconds: float = 60.0, what: str = "the workers") -> None:
-    deadline = time.monotonic() + seconds
-    while not check():
-        if time.monotonic() > deadline:
-            raise AssertionError(f"{what}: not within {seconds} s")
-        time.sleep(0.05)
 
 
 @contextlib.contextmanager
@@ -125,7 +118,7 @@ def test_n_workers_answer_on_one_port(tmp_path):
     Elsewhere they share the supervisor's one socket, which deals them as it may."""
     settings = _settings()
     with _supervising(settings, 3, _fake(tmp_path, "serve")) as supervisor:
-        _until(lambda: len(_records(tmp_path)) == 3)
+        until(lambda: len(_records(tmp_path)) == 3, seconds=60.0, what="the workers")
         records = _records(tmp_path)
         assert [r["worker"] for r in records] == [0, 1, 2] and len({r["pid"] for r in records}) == 3
         assert {r["port"] for r in records} == {settings.port}  # one port, in every worker
@@ -143,10 +136,10 @@ def test_a_worker_started_again_answers_on_the_port_again(tmp_path, monkeypatch)
     monkeypatch.setattr(workers_module, "WORKER_RESTART_SECONDS", 0.5)
     settings = _settings()
     with _supervising(settings, 2, _fake(tmp_path, "serve")) as supervisor:
-        _until(lambda: len(_records(tmp_path)) == 2)
+        until(lambda: len(_records(tmp_path)) == 2, seconds=60.0, what="the workers")
         killed = supervisor.process(0)
         killed.kill()
-        _until(lambda: len(_records(tmp_path, 0)) == 2, what="worker 0 started again")
+        until(lambda: len(_records(tmp_path, 0)) == 2, seconds=60.0, what="worker 0 started again")
         answered: Counter[str] = Counter()
         deadline = time.monotonic() + 60
         while answered["0"] == 0 and time.monotonic() < deadline:
@@ -560,17 +553,19 @@ def test_a_dead_worker_is_started_again(tmp_path, monkeypatch, caplog):
         caplog.at_level(logging.INFO, logger="latet.server.workers"),
         _supervising(_settings(), 2, _fake(tmp_path, "die-once")) as supervisor,
     ):
-        _until(lambda: [r["generation"] for r in _records(tmp_path)] == [0, 1, 0, 1])
+        until(lambda: [r["generation"] for r in _records(tmp_path)] == [0, 1, 0, 1], seconds=60.0, what="the workers")
         records = _records(tmp_path)
         for worker in (0, 1):
             first, again = (r for r in records if r["worker"] == worker)
             assert first["pid"] != again["pid"] and _gone(first["pid"])
-            _until(
+            until(
                 lambda w=worker, pid=again["pid"]: (
                     supervisor.process(w) is not None and supervisor.process(w).pid == pid
-                )
+                ),
+                seconds=60.0,
+                what="the workers",
             )
-            _until(lambda w=worker: (supervisor.said(w) or {}).get("ready") is True, what="its beat")
+            until(lambda w=worker: (supervisor.said(w) or {}).get("ready") is True, seconds=60.0, what="its beat")
     said = caplog.text
     assert "worker 0 ended (exit code 3)" in said and "worker 1 ended (exit code 3)" in said
 
@@ -595,10 +590,14 @@ def test_a_silent_worker_is_ended_and_started_again(tmp_path, monkeypatch, caplo
         caplog.at_level(logging.INFO, logger="latet.server.workers"),
         _supervising(_settings(), 2, _fake(tmp_path, "silent-once")) as supervisor,
     ):
-        _until(lambda: len(_records(tmp_path, 0)) == 2)
+        until(lambda: len(_records(tmp_path, 0)) == 2, seconds=60.0, what="the workers")
         first, again = _records(tmp_path, 0)
-        _until(lambda: _gone(first["pid"]), what="the silent worker's end")
-        _until(lambda: (supervisor.said(0) or {}).get("instance") == f"{again['pid']:012x}"[-12:], what="its beat")
+        until(lambda: _gone(first["pid"]), seconds=60.0, what="the silent worker's end")
+        until(
+            lambda: (supervisor.said(0) or {}).get("instance") == f"{again['pid']:012x}"[-12:],
+            seconds=60.0,
+            what="its beat",
+        )
     assert not (tmp_path / f"0-{first['pid']}.stopped").exists()  # ended, not stopped
     assert "worker 0 sent no beat for" in caplog.text
 
@@ -609,15 +608,15 @@ def test_what_is_no_beat_ends_the_worker_and_is_never_said(tmp_path, monkeypatch
         caplog.at_level(logging.INFO, logger="latet.server.workers"),
         _supervising(_settings(), 2, _fake(tmp_path, "garbage-once")),
     ):
-        _until(lambda: len(_records(tmp_path, 0)) == 2)
+        until(lambda: len(_records(tmp_path, 0)) == 2, seconds=60.0, what="the workers")
         first, _ = _records(tmp_path, 0)
-        _until(lambda: _gone(first["pid"]), what="its end")
+        until(lambda: _gone(first["pid"]), seconds=60.0, what="its end")
     assert "worker 0 sent what is no beat" in caplog.text and "mario.rossi" not in caplog.text
 
 
 def test_a_stop_reaches_every_worker(tmp_path):
     with _supervising(_settings(), 3, _fake(tmp_path, "beat")) as supervisor:
-        _until(lambda: all(supervisor.said(worker) is not None for worker in range(3)), what="their beats")
+        until(lambda: all(supervisor.said(worker) is not None for worker in range(3)), seconds=60.0, what="their beats")
         processes = [supervisor.process(worker) for worker in range(3)]
         started = time.monotonic()
     assert time.monotonic() - started < instance.GRACEFUL_SECONDS
@@ -629,7 +628,7 @@ def test_a_stop_reaches_every_worker(tmp_path):
 def test_a_worker_that_does_not_stop_in_time_is_ended_once_the_shared_time_is_up(tmp_path, monkeypatch):
     monkeypatch.setattr(workers_module, "GRACEFUL_SECONDS", 1.0)
     with _supervising(_settings(), 2, _fake(tmp_path, "stubborn")) as supervisor:
-        _until(lambda: all(supervisor.said(worker) is not None for worker in range(2)), what="their beats")
+        until(lambda: all(supervisor.said(worker) is not None for worker in range(2)), seconds=60.0, what="their beats")
         processes = [supervisor.process(worker) for worker in range(2)]
         started = time.monotonic()
     assert time.monotonic() - started < 10  # one deadline for them all, not one each after the other
@@ -639,7 +638,7 @@ def test_a_worker_that_does_not_stop_in_time_is_ended_once_the_shared_time_is_up
 def test_each_worker_has_a_metrics_port_of_its_own(tmp_path):
     settings = _settings(metrics_port=17283)  # a stand-in binds none of them
     with _supervising(settings, 3, _fake(tmp_path, "beat")):
-        _until(lambda: len(_records(tmp_path)) == 3)
+        until(lambda: len(_records(tmp_path)) == 3, seconds=60.0, what="the workers")
     assert [r["metrics_port"] for r in _records(tmp_path)] == [settings.metrics_port + k for k in range(3)]
 
 
@@ -711,9 +710,9 @@ def test_a_workers_link_hands_its_beats_over_and_stops_it_when_told_or_when_its_
             supervisor_end.close()
         else:
             supervisor_end.send_bytes(b"stop")
-        _until(lambda u=uvicorn: u.should_exit, seconds=10, what="the stop")
+        until(lambda u=uvicorn: u.should_exit, what="the stop")
         if gone:
-            _until(lambda: ended == [1], seconds=10, what="its own end")
+            until(lambda: ended == [1], what="its own end")
         else:
             time.sleep(0.5)
             assert ended == []  # stopped: its own run ends it
@@ -799,9 +798,9 @@ def test_a_worker_with_no_first_beat_in_its_time_is_ended_and_started_again(tmp_
         caplog.at_level(logging.INFO, logger="latet.server.workers"),
         _supervising(_settings(), 2, _fake(tmp_path, "mute")) as supervisor,
     ):
-        _until(lambda: len(_records(tmp_path, 0)) >= 2, what="a second start")
+        until(lambda: len(_records(tmp_path, 0)) >= 2, seconds=60.0, what="a second start")
         first = _records(tmp_path, 0)[0]
-        _until(lambda: _gone(first["pid"]), what="the mute worker's end")
+        until(lambda: _gone(first["pid"]), seconds=60.0, what="the mute worker's end")
         assert supervisor.raised == []
     assert "worker 0 sent no beat within 5 seconds" in caplog.text
 
@@ -812,7 +811,7 @@ def test_a_worker_that_is_not_ready_is_never_started_again(tmp_path, monkeypatch
     monkeypatch.setattr(workers_module, "BEAT_SECONDS", 0.3)  # silent past 0.9 s: it beats far more often
     monkeypatch.setattr(workers_module, "WORKER_RESTART_SECONDS", 0.3)
     with _supervising(_settings(), 2, _fake(tmp_path, "unready")) as supervisor:
-        _until(lambda: all(supervisor.said(worker) is not None for worker in range(2)), what="their beats")
+        until(lambda: all(supervisor.said(worker) is not None for worker in range(2)), seconds=60.0, what="their beats")
         time.sleep(3.0)  # ten restart intervals
         assert [len(_starts(supervisor, worker)) for worker in range(2)] == [1, 1]
         assert supervisor.said(0)["ready"] is False
@@ -849,7 +848,7 @@ def test_a_start_that_fails_partway_ends_the_workers_started_and_lets_the_port_g
 def test_a_second_stop_ends_the_workers_at_once(tmp_path):
     """T10-S6: told twice to stop (a second Ctrl-C), the supervisor does not wait out the time to finish."""
     with _supervising(_settings(), 2, _fake(tmp_path, "stubborn")) as supervisor:
-        _until(lambda: all(supervisor.said(worker) is not None for worker in range(2)), what="their beats")
+        until(lambda: all(supervisor.said(worker) is not None for worker in range(2)), seconds=60.0, what="their beats")
         processes = [supervisor.process(worker) for worker in range(2)]
         started = time.monotonic()
         supervisor.stop()
@@ -1390,7 +1389,7 @@ def test_a_worker_that_fails_once_running_says_it_stopped_and_is_started_again(m
     assert CANARY not in said
     monkeypatch.setattr(workers_module, "WORKER_RESTART_SECONDS", 0.3)
     with _supervising(_settings(), 2, _fake(tmp_path, "fail")) as supervisor:
-        _until(lambda: len(_starts(supervisor, 0)) >= 5, what="five starts")
+        until(lambda: len(_starts(supervisor, 0)) >= 5, seconds=60.0, what="five starts")
         assert supervisor.thread.is_alive() and supervisor.raised == []
 
 

@@ -18,10 +18,12 @@ statements (``db.FORGET`` and ``FORGET_MARK``, ``exchanges.CLEARED`` and ``PRUNE
 brought to this version's schema (it exists to go back across a migration), and its digests are made again whenever
 its file changed. A copy whose database another process holds is tried again, then left as it is, and what was asked
 of it is kept beside the copies (``.asked-*.json``: ids, never a value) and done at the next pass, and before it is put
-back. A copy that cannot be opened for it, or whose vault this computer's key does not open, is deleted rather than
-left holding what was removed (or, where it cannot be deleted, set aside: its manifest says so, and it is never offered
-back), and the log says so. So putting a copy back brings back nothing forgotten. Latet's threads and processes work on
-the copies one at a time (``locked``).
+back; where that cannot be kept (a full disk), the copy is treated as one that cannot be opened. A copy that cannot be
+opened for it, or whose vault this computer's key does not open, is deleted rather than left holding what was removed
+(or, where it cannot be deleted, set aside: its manifest says so, and it is never offered back), and the log says so.
+So putting a copy back brings back nothing forgotten, but in one case: what was asked cannot be kept beside the copies
+while another of Latet's processes or threads holds them all past ``_FOLLOW_WAIT``, or while their folder cannot be
+reached; the log then says so. Latet's threads and processes work on the copies one at a time (``locked``).
 
 Going back to the version a copy was taken under (`latet upgrade --to VERSION`), the copy can be put back
 (``put_back``), once the daemon is stopped and the files as they are now are copied first: each of the copy's files,
@@ -33,6 +35,7 @@ from __future__ import annotations
 
 import calendar
 import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -47,7 +50,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from latet.storage.folders import make_private_folder
 
@@ -81,11 +84,21 @@ _LOCK_WAIT = 300.0  # seconds the CLI (`latet upgrade`) waits for another proces
 _FOLLOW_WAIT = 2.0
 _BUSY_SECONDS = 1.0  # how long SQLite waits, each try, on a copy's database another process holds
 _TRIES = 3
+# What the system answers where another holds a lock (Windows: the last two).
+_HELD_BY_ANOTHER = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK}
 _clock: Callable[[], float] = time.time
+# What a pass (``Follow``) may leave of what was removed: ``later``, in a copy in use, which loses it at the next pass
+# and before it is put back; ``kept``, in one that could not be cleaned nor deleted, or that nothing could be kept for:
+# the person deletes it. None: nothing.
+Left = Literal["later", "kept"]
 
 
 class CopyError(Exception):
     """A copy that cannot be made, read or put back, and why (never a value)."""
+
+
+class NoLocks(CopyError):
+    """The disk takes no locks, as some network disks: nobody holds one there, and no wait gives one."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,21 +138,30 @@ def locked(data: Path, wait: float | None = None) -> Iterator[None]:
             finally:
                 held[key] -= 1
             return
-        root = make_private_folder(data / FOLDER)
-        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        handle = os.open(root / LOCK, flags, 0o600)
-        try:
-            _hold(handle, wait)
+        with file_held(make_private_folder(data / FOLDER) / LOCK, wait):
             held[key] = 1
             try:
                 yield
             finally:
                 held.pop(key, None)
-                _release(handle)
-        finally:
-            os.close(handle)
     finally:
         _HERE.release()
+
+
+@contextlib.contextmanager
+def file_held(path: Path, wait: float) -> Iterator[None]:
+    """The lock file ``path`` held against every other holder, in this process or another. Raises CopyError when one
+    has held it for ``wait`` seconds, and NoLocks at once where the disk takes none."""
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    handle = os.open(path, flags, 0o600)
+    try:
+        _hold(handle, wait)
+        try:
+            yield
+        finally:
+            _release(handle)
+    finally:
+        os.close(handle)
 
 
 def _hold(handle: int, wait: float) -> None:
@@ -156,7 +178,12 @@ def _hold(handle: int, wait: float) -> None:
 
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return
-        except OSError:
+        except OSError as exc:
+            if exc.errno not in _HELD_BY_ANOTHER:
+                raise NoLocks(
+                    "the disk Latet's data folder is on takes no locks: move the folder to one of this computer's "
+                    "(LATET_DATA_DIR)"
+                ) from None
             if time.monotonic() >= deadline:
                 raise CopyError("the upgrade copies are in use by another Latet process") from None
             time.sleep(0.05)
@@ -363,6 +390,24 @@ def _set_aside_ones(root: Path) -> list[Path]:
     return found
 
 
+def _vault_left_aside(data: Path) -> bool:
+    """Whether a copy's folder that no pass cleans (``Follow``: set aside, without its manifest, cut off while it was
+    made, or one this account may not look in) has a vault in it, or may: what was forgotten since may be there too."""
+    listed = {copy.folder for copy in copies(data)}
+    for folder in (data / FOLDER).iterdir():
+        named = _NAME.fullmatch(folder.name) or _PARTIAL.fullmatch(folder.name)
+        if folder in listed or not named or not _plain_folder(folder):
+            continue
+        try:
+            (folder / "latet.db").lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:  # not looked in: it may
+            pass
+        return True
+    return False
+
+
 def prune(data: Path, keep: int = KEEP, spare: Copy | None = None) -> list[Path]:
     """Delete the copies older than the ``keep`` newest (``spare`` kept besides), and those alone, any copy cut off
     while it was made (a crash), and those set aside: the folders deleted."""
@@ -551,21 +596,19 @@ class Follow:
     upgrade copy's as well (``storage.db.Store`` and ``storage.exchanges.ExchangeStore`` call it once their own is
     done), one copy at a time and each opened once for all of it (``locked``). Plain statements, the live files' own:
     a copy keeps its schema, and its digests are made again whenever its file changed. A copy in use is left as it is
-    and what was asked of it kept for the next pass; one that cannot be opened for it, or whose vault this computer's
-    key does not open, is deleted, or set aside where it cannot be (``_set_aside``); the log says so in one line, by the
-    copy's versions and time."""
+    and what was asked of it kept for the next pass, or, where that cannot be kept, treated as one that cannot be
+    opened: one that cannot be opened for it, or whose vault this computer's key does not open, is deleted, or set
+    aside where it cannot be (``_set_aside``); the log says so in one line, by the copy's versions and time."""
 
     def __init__(self, data: Path, root_key: bytes) -> None:
         self.data = data
         self._key = root_key
 
-    def forget_entity(self, entity_id: str) -> None:
-        self.forget_entities([entity_id])
-
-    def forget_entities(self, entity_ids: Iterable[str]) -> None:
+    def forget_entities(self, entity_ids: Iterable[str]) -> Left | None:
+        """The values of ``entity_ids`` out of every copy: what of them one may still hold, which the Forget's answer
+        says."""
         ids = set(entity_ids)
-        if ids:
-            self._follow(_Work(forget=ids), "forget a value")
+        return self._follow(_Work(forget=ids), "forget a value") if ids else None
 
     def clear(self) -> None:
         self._follow(_Work(clear=True), "clear the history")
@@ -574,12 +617,13 @@ class Follow:
         cutoff = (now or time.time()) - retention_days * 86400  # as the live history's prune
         self._follow(_Work(cutoff=cutoff), "prune the history past its retention")
 
-    def _follow(self, work: _Work, doing: str) -> None:
+    def _follow(self, work: _Work, doing: str) -> Left | None:
         from latet.storage.db import sealer
 
         if not _plain_folder(self.data / FOLDER):
-            return  # no copy was ever taken here
+            return None  # no copy was ever taken here
         aead = sealer(self._key)
+        kept = False
         try:
             with locked(self.data, _FOLLOW_WAIT):
                 asked = _asked(self.data)
@@ -589,40 +633,69 @@ class Follow:
                     for _, entry in asked:
                         if _targets(entry, copy):
                             todo.add(entry)
-                    if not _one(copy, todo, aead, doing):
+                    left = _one(copy, todo, aead, doing)
+                    if left == "later":
                         busy.append(copy)
+                    kept = kept or left == "kept"
                 _answered(asked, busy)
                 if busy:
-                    _ask_later(self.data, work, [copy.folder.name for copy in busy])
+                    try:
+                        _ask_later(self.data, work, [copy.folder.name for copy in busy])
+                    except OSError as exc:  # nothing kept for later: a copy left in use would hold what was removed
+                        log.warning(
+                            "what was asked to %s could not be kept for the upgrade copies in use (%s)",
+                            doing, type(exc).__name__,
+                        )  # fmt: skip
+                        gone = [_set_aside(copy, doing, in_use=True) for copy in busy]
+                        kept = kept or not all(gone)
+                        busy = []
                 for copy in busy:
                     log.warning(
                         "the upgrade copy of %s taken before %s (%s) is in use by another process: what was asked to "
                         "%s is done to it the next time, and before it is put back",
                         copy.installed, copy.installing, copy.created, doing,
                     )  # fmt: skip
-        except CopyError:  # the copies held by another of Latet's processes (a `latet upgrade`) or threads, still
-            with contextlib.suppress(OSError):
+                # Looked at last: what cannot be read there never costs a copy in use what was asked of it.
+                if kept or _vault_left_aside(self.data):
+                    return "kept"
+                return "later" if busy else None
+        except CopyError as exc:  # held by another of Latet's processes (a `latet upgrade`) or threads, still
+            why, when = "are in use by another of Latet's processes or threads", "the next time"
+            if isinstance(exc, NoLocks):
+                with contextlib.suppress(OSError):  # what cannot be read there may be a copy
+                    if not copies(self.data) and not _vault_left_aside(self.data):
+                        return None  # nor is one being made: that takes the same lock
+                why, when = "are on a disk that takes no locks", "once their folder is on a disk that takes them"
+            try:
                 _ask_later(self.data, work, None)
+            except OSError as unkept:
+                log.warning(
+                    "the upgrade copies %s, and what was asked to %s could not be kept for them (%s): a copy put back "
+                    "may still hold it",
+                    why, doing, type(unkept).__name__,
+                )  # fmt: skip
+                return "kept"
             log.warning(
-                "the upgrade copies are in use by another of Latet's processes or threads: what was asked to %s is "
-                "done to them the next time, and before one is put back",
-                doing,
-            )
+                "the upgrade copies %s: what was asked to %s is done to them %s, and before one is put back",
+                why, doing, when,
+            )  # fmt: skip
+            return "kept" if isinstance(exc, NoLocks) else "later"
         except OSError as exc:  # the folder of the copies itself (the lock's file, what was asked)
             log.warning("the upgrade copies could not be reached to %s (%s)", doing, type(exc).__name__)
+            return "kept"
 
 
-def _one(copy: Copy, todo: _Work, aead: AESGCM | None, doing: str) -> bool:
-    """``todo`` done to ``copy``: True once done, or once the copy is gone (deleted or set aside, since it could not be
-    opened); False when it is in use, left as it is."""
+def _one(copy: Copy, todo: _Work, aead: AESGCM | None, doing: str) -> Left | None:
+    """``todo`` done to ``copy``: None once done, or once the copy is deleted, since it could not be opened; ``kept``
+    when it could not be deleted either; ``later`` when it is in use, left as it is."""
     try:
         _work_on(copy, todo, aead)
     except _InUse:
-        return False
+        return "later"
     except (sqlite3.Error, OSError, ValueError, CopyError):
-        if copy.folder.exists():  # not deleted meanwhile (an upgrade's prune)
-            _set_aside(copy, doing)
-    return True
+        if copy.folder.exists() and not _set_aside(copy, doing):  # not deleted meanwhile (an upgrade's prune)
+            return "kept"
+    return None
 
 
 def _work_on(copy: Copy, todo: _Work, aead: AESGCM | None) -> None:
@@ -684,17 +757,12 @@ def _stamp(path: Path) -> tuple[int, int]:
 
 def _deleted(db: sqlite3.Connection, statements: list[tuple[str, tuple]]) -> bool:
     """``statements`` in one transaction: whether they deleted anything."""
+    from latet.storage.db import transaction
+
     before = db.total_changes
-    db.execute("BEGIN IMMEDIATE")
-    try:
+    with transaction(db, immediate=True, quiet_rollback=True):  # a busy file's error reaches ``_retried``, as it is
         for statement, parameters in statements:
             db.execute(statement, parameters)
-        db.execute("COMMIT")
-    except BaseException:
-        if db.in_transaction:
-            with contextlib.suppress(sqlite3.Error):
-                db.execute("ROLLBACK")
-        raise
     return db.total_changes > before
 
 
@@ -763,29 +831,36 @@ def _history_in(path: Path, clear: bool, cutoff: float | None) -> bool:
     return _stamp(path) != before
 
 
-def _set_aside(copy: Copy, doing: str) -> None:
-    """A copy that cannot be opened to do what was asked: deleted, rather than left holding what was removed; where it
-    cannot be deleted, set aside first (its manifest says so: never offered back, and the next upgrade deletes it). The
-    log says which in one line, by the copy's versions and time, never its path (a folder can hold a person's name)."""
+def _set_aside(copy: Copy, doing: str, *, in_use: bool = False) -> bool:
+    """A copy that cannot be opened to do what was asked, or in use while what was asked cannot be kept for it: deleted,
+    rather than left holding what was removed; where it cannot be deleted, set aside first (its manifest says so: never
+    offered back, and the next upgrade deletes it). The log says which in one line, by the copy's versions and time,
+    never its path (a folder can hold a person's name). Whether it was deleted."""
     named = (copy.installed, copy.installing, copy.created)
+    why = (
+        f"is in use and what was asked to {doing} could not be kept for it"
+        if in_use
+        else f"could not be opened to {doing}"
+    )
     aside = _withdraw(copy.folder)
     try:
         shutil.rmtree(copy.folder)
     except OSError:
         if aside:
             log.warning(
-                "the upgrade copy of %s taken before %s (%s) could not be opened to %s, nor deleted: set aside, it is "
-                "never offered back, and the next upgrade deletes it",
-                *named, doing,
+                "the upgrade copy of %s taken before %s (%s) %s, nor deleted: set aside, it is never offered back, and "
+                "the next upgrade deletes it",
+                *named, why,
             )  # fmt: skip
         else:
             log.warning(
-                "the upgrade copy of %s taken before %s (%s) could not be opened to %s, nor deleted, nor set aside: "
-                "delete it from the data folder's backups yourself",
-                *named, doing,
+                "the upgrade copy of %s taken before %s (%s) %s, nor deleted, nor set aside: delete it from the data "
+                "folder's backups yourself",
+                *named, why,
             )  # fmt: skip
-        return
-    log.warning("the upgrade copy of %s taken before %s (%s) could not be opened to %s: deleted", *named, doing)
+        return False
+    log.warning("the upgrade copy of %s taken before %s (%s) %s: deleted", *named, why)
+    return True
 
 
 def _withdraw(folder: Path) -> bool:

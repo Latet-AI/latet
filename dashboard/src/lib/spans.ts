@@ -84,12 +84,6 @@ export function splitByRanges<R extends Range>(
   return segments
 }
 
-/** The substring a range covers, with the same offset conventions as `splitByRanges`. */
-export function sliceRange(text: string, range: Range, units: OffsetUnits = 'codepoint'): string {
-  const toUnits = units === 'codepoint' ? codePointMapper(text) : (offset: number) => offset
-  return text.slice(toUnits(range.start), toUnits(range.end))
-}
-
 /** Split a text into lines while keeping offsets, for collapsing long blocks. */
 export function lineCount(text: string): number {
   if (!text) return 0

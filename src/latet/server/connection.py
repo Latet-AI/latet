@@ -59,6 +59,7 @@ else:
             raise
         from click.exceptions import ClickException
 
+from latet import sudo
 from latet.config import data_dir, load_config, load_yaml, write_atomic, yaml_error_at
 from latet.fileio import FileReadError, read_regular_bytes
 from latet.integrations import base as records
@@ -409,12 +410,8 @@ def _load_connection(selected: _SelectedConnection, *, unchecked: bool = False) 
     raise NotConnected(f"{path} does not hold a connection ({problems}): {_AGAIN}")  # raised once pydantic's is handled
 
 
-def save_connection(connection: Connection) -> Path:
-    """connection.yaml written, private: it holds the person's name."""
-    return _save_connection(_selected_connection(), connection)
-
-
 def _save_connection(selected: _SelectedConnection, connection: Connection) -> Path:
+    """connection.yaml written, private: it holds the person's name."""
     _admit_connection(selected, create=True)
     path = selected.path
     text = yaml.safe_dump(connection.model_dump(mode="json", exclude_none=True), sort_keys=False, allow_unicode=True)
@@ -538,15 +535,6 @@ def _copies(data: Path) -> Iterator[KeptToken]:
         yield kept
 
 
-def kept_tokens(data: Path) -> list[KeptToken]:
-    """Every copy of this computer's token kept with its connection: the keyring's (unless LATET_KEYRING is off), then
-    the file's in ``data``. A copy that is not a record is left out. Raises NotConnected when the file is in a folder
-    that is not the person's alone, or is not theirs alone itself."""
-    selected = _selected_connection(data)
-    _admit_connection(selected)
-    return list(_copies(selected.data))
-
-
 def token_copies(data: Path) -> tuple[list[KeptToken], str | None]:
     """Every copy of this computer's token that can be read, each with the connection it was issued for, and why a copy
     could not be read, for what revokes or keeps the token whole (`latet disconnect`, `latet connect`'s check): the
@@ -594,19 +582,14 @@ def load_server_key(
     return None
 
 
-def save_server_token(
-    data: Path, connection: Connection, token: str, key: str | None = None
-) -> Literal["keyring", "file"]:
-    """``token``, and the computer ``key`` issued with it, kept in one record with ``connection``: in the keyring when
-    it gives the record back (keyring's null backend, for one, takes a record and keeps nothing), else in
-    ``<data>/server.token``, private, the keyring's entry then deleted. Raises NotConnected when ``data`` is not the
-    person's alone, and ValueError for a text that is not a personal token, or a key that is not a computer key."""
-    return _save_server_token(_selected_connection(data), connection, token, key)
-
-
 def _save_server_token(
     selected: _SelectedConnection, connection: Connection, token: str, key: str | None = None
 ) -> Literal["keyring", "file"]:
+    """``token``, and the computer ``key`` issued with it, kept in one record with ``connection``: in the keyring when
+    it gives the record back (keyring's null backend, for one, takes a record and keeps nothing), else in
+    ``server.token`` in ``selected``'s data folder, private, the keyring's entry then deleted. Raises NotConnected when
+    that folder is not the person's alone, and ValueError for a text that is not a personal token, or a key that is not
+    a computer key."""
     if not PERSONAL_TOKEN.fullmatch(token):
         raise ValueError("not a personal token of a Latet server")
     if key is not None and not COMPUTER_KEY.fullmatch(key):
@@ -800,21 +783,6 @@ def _prepare_output(folder: Path, refusal: str, *, create: bool = False) -> None
         raise NotConnected(f"{refusal} in {folder}: {exc.said or 'use a private folder (LATET_DATA_DIR)'}") from None
     if present and (problem := private_folder_problem(folder)) is not None:
         raise NotConnected(f"{refusal} in {folder}: {problem}")
-
-
-def server_certificate_file(connection: Connection) -> Path | None:
-    """The server's certificate this computer pinned, in the store it was pinned in: only while it is there as it was
-    pinned (its content hashed against the fingerprint) and is a server's own, never an authority. An agent is given a
-    copy of it (``agent_certificate``), never this file."""
-    from latet.engine.reviewer import certificate as certificates
-
-    if connection.fingerprint is None:
-        return None
-    data = data_dir()
-    pem = _server_pem(data, connection.fingerprint)
-    if pem is None or certificates.is_authority(pem):
-        return None
-    return data / "certificates" / f"{connection.fingerprint.removeprefix('sha256:')}.pem"
 
 
 def connection_dir() -> Path:
@@ -1022,12 +990,35 @@ def _agent_base(prepared: _PreparedConnection, config: Config | None = None) -> 
     return f"{connection.url}/u/{route_key(token)}"
 
 
+def _in_a_persons_home() -> bool:
+    """Whether Latet runs as root and the folders of its connection and certificates are in a person's home."""
+    if not sudo.in_a_persons_home() or (home := sudo.home_in_use()) is None:
+        return False
+    selected = _selected_connection()
+    return sudo.within(home, selected.data) or sudo.within(home, selected.path)
+
+
+def _needs_the_home(url: str | None, fingerprint: str | None) -> None:
+    """Refuse a server that root could ask only with what is in the person's home: the certificate of a fingerprint is
+    kept there, and the connection there says the address, or the fingerprint of the one given. Whether it is there is
+    asked, and nothing in it is read."""
+    pinned = fingerprint or os.environ.get("LATET_SERVER_FINGERPRINT")
+    if pinned or not (url or os.environ.get("LATET_SERVER_URL")) or connection_present():
+        raise NotConnected(
+            "with sudo, this computer's connection and the certificates it keeps in your own home are neither read nor "
+            "written: use `sudo -H`, or run this as yourself"
+        )
+
+
 def server_target(url: str | None = None, fingerprint: str | None = None) -> tuple[str, str | None]:
     """The server a command asks, and the fingerprint of its certificate when one is pinned: ``url``, else
     LATET_SERVER_URL, else this computer's connection; ``fingerprint``, else LATET_SERVER_FINGERPRINT, else the
     connection's when it is that server. Raises NotConnected when nothing names a server, or what names it is wrong:
-    naming where it came from, never repeating it (an address may hold a password)."""
-    connection = load_connection()
+    naming where it came from, never repeating it (an address may hold a password). As root in a person's home, only
+    an address that needs nothing kept there is asked (``_needs_the_home``)."""
+    if theirs := _in_a_persons_home():
+        _needs_the_home(url, fingerprint)
+    connection = None if theirs else load_connection()
     if url:
         chosen, source = url, "--server"
     elif os.environ.get("LATET_SERVER_URL"):

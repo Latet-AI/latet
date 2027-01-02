@@ -30,8 +30,9 @@ from latet.server.history import PgHistoryStore
 from latet.server.tokens import route_key
 
 from ..e2e.fake_upstream import FakeUpstream
+from ..waiting import until_async
 from .conftest import dump, valkey_dump
-from .support import URL, captured_logs, close_test_server, open_test_server, until
+from .support import URL, captured_logs, close_test_server, open_test_server
 
 pytestmark = pytest.mark.server
 
@@ -110,7 +111,7 @@ async def _live_reviewer_on(client, identity_id, *servers):
     assert (await client.put(f"{API}/config", json=on, headers=UI)).status_code == 200
     for server in servers:
         runtime = await server.spaces.runtime(server.identities.get(identity_id))
-        await until(lambda runtime=runtime: runtime.config.live_review.enabled)
+        await until_async(lambda runtime=runtime: runtime.config.live_review.enabled, seconds=5.0)
 
 
 def _send(client, secret, text, destination="llm"):
@@ -149,12 +150,13 @@ def _held_nothing(lines, *secrets):
 
 
 @contextlib.contextmanager
-def _on_uvicorn(app):
-    """``app`` served by uvicorn on a port of 127.0.0.1, in a thread with an event loop of its own, as `latet server
+def _on_uvicorn(app, sock=None):
+    """``app`` served by uvicorn on a port of 127.0.0.1 (``sock``'s, bound already, when given), in a thread with an event loop of its own, as `latet server
     run` serves it behind its proxy (E0c): uvicorn's logging left to configure_logging, the client's address and the
     scheme read from the proxy's headers. Its port."""
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
+    if sock is None:
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
     config = uvicorn.Config(app, log_config=None, log_level=None, proxy_headers=True, forwarded_allow_ips="127.0.0.1")
     served = uvicorn.Server(config)
     thread = threading.Thread(target=served.run, kwargs={"sockets": [sock]}, daemon=True)
@@ -225,6 +227,8 @@ async def test_each_identity_is_masked_in_its_own_space_whichever_instance_serve
                     assert found.status_code == 200
                     assert len(found.content) <= 16 * 1024
                     matched = found.json()
+                    sent = client.post(f"{API}/vault/search", json={"q": query}, headers=UI)  # as the page asks
+                    assert (await asyncio.wait_for(sent, 5)).json() == matched
                     assert matched["total"] == len(matched["items"]) == 1
                     [entry] = matched["items"]
                     assert entry["id"] == email_id
@@ -293,7 +297,7 @@ async def test_a_conversation_moving_between_instances_leaves_as_it_left_and_is_
         here = await a.spaces.runtime(a.identities.by_secret(emily))
         learnt = await asyncio.to_thread(here.built.vault.intern, "CLIENT", EntityClass.CUSTOM, "Emily Carter")
         there = await b.spaces.runtime(b.identities.by_secret(emily))
-        await until(lambda: there.built.vault.get(learnt.id) is not None)  # learnt since, everywhere
+        await until_async(lambda: there.built.vault.get(learnt.id) is not None, seconds=5.0)  # learnt since, everywhere
         [again] = (await two.post(f"{base}/mask", json=first, headers=token)).json()["items"]
         assert again["text"] == text  # as it left, on the other instance
         verdict = (await two.post(f"{base}/verify", json=check, headers=token)).json()
@@ -318,7 +322,9 @@ async def test_a_conversation_in_a_project_with_a_term_of_its_own_leaves_as_it_l
         etag = (await one.get(f"{API}/config")).json()["etag"]  # the page's, which a save sends (E0c's Task 11)
         terms = {"terms": [{"value": "Orion", "type": "PROJECT"}], "etag": etag}
         assert (await one.put(f"{API}/projects/{project}/personal", json=terms, headers=UI)).status_code == 200
-        await until(lambda: any(p.path == folder for p in there.config.projects))  # applied there while open
+        await until_async(
+            lambda: any(p.path == folder for p in there.config.projects), seconds=5.0
+        )  # applied there while open
         await a.spaces.drop(emily_id)
         here = await a.spaces.runtime(a.identities.get(emily_id))  # built on A with them
         assert here.built.engine.rules_tag == there.built.engine.rules_tag
@@ -330,7 +336,7 @@ async def test_a_conversation_in_a_project_with_a_term_of_its_own_leaves_as_it_l
         check = {"session": "s1", "cwd": folder, "slots": [{"text": left["text"], "kind": "user_text"}]}
         assert (await one.post(f"{base}/verify", json=check, headers=token)).json()["blocking"] == []
         learnt = await _learnt(a, emily, "Emily Carter")
-        await until(lambda: there.built.vault.get(learnt.id) is not None)
+        await until_async(lambda: there.built.vault.get(learnt.id) is not None, seconds=5.0)
         [again] = (await two.post(f"{base}/mask", json=first, headers=token)).json()["items"]
         assert again["text"] == left["text"]  # as it left, in its project, on the other instance
         verdict = (await two.post(f"{base}/verify", json=check, headers=token)).json()
@@ -402,10 +408,10 @@ async def test_a_value_let_through_on_one_instance_shows_in_clear_in_a_text_wait
         pending = (await one.post(f"{base}/mask", json=first, headers=token)).json()["pending"]
         read, reading = await _stream(app_two, two.cookies["latet_session"])
         try:
-            await until(lambda: "event: snapshot" in read[0])
+            await until_async(lambda: "event: snapshot" in read[0], seconds=5.0)
             assert f'"masked": "write to {EMILY_MAIL}' not in read[0]
             assert (await two.post(f"{API}/allow", json={"value": EMILY_MAIL}, headers=UI)).status_code == 200
-            await until(lambda: "event: updated" in read[0])
+            await until_async(lambda: "event: updated" in read[0], seconds=5.0)
         finally:
             reading.cancel()
         updated = read[0].split("event: updated", 1)[1].split("data: ", 1)[1].split("\n", 1)[0]
@@ -462,14 +468,16 @@ async def test_a_shared_change_reaches_every_space_and_disabling_a_person_stops_
         await _share(one, admin, upstream, "gateway")
         there = await b.spaces.runtime(b.identities.get(emily_id))
         his = await b.spaces.runtime(b.identities.get(daniel_id))
-        await until(lambda: all("gateway" in [d.name for d in s.config.upstreams] for s in (there, his)))
+        await until_async(
+            lambda: all("gateway" in [d.name for d in s.config.upstreams] for s in (there, his)), seconds=5.0
+        )
         for secret in (emily, daniel):
             sent = len(upstream.received)
             await _chat(two, secret, "the Falcon budget", "gateway")
             assert len(upstream.received) == sent + 1  # through the destination added
         await one.patch(f"{ADMIN}/identities/{emily_id}", json={"disabled": True}, headers=admin)
         assert (await _send(one, emily, "hello")).status_code == 403
-        await until(lambda: b.spaces.count() == 1)  # hers closed on the other instance, his open
+        await until_async(lambda: b.spaces.count() == 1, seconds=5.0)  # hers closed on the other instance, his open
         assert (await _send(two, emily, "hello")).status_code == 403
         assert await b.spaces.runtime(b.identities.get(daniel_id)) is his
     assert {"shared.changed", "person.disabled"} <= {e.action for e in a.audit.query()}
@@ -516,10 +524,10 @@ async def test_disabling_a_person_closes_their_websocket_on_the_other_instance_a
             }
             async with connect(where, host="127.0.0.1", port=second, proxy=None, additional_headers=headers) as ws:
                 await ws.send(json.dumps(FRAME))
-                await until(lambda: len(received) == 1)  # her turn reached her destination, masked
+                await until_async(lambda: len(received) == 1, seconds=5.0)  # her turn reached her destination, masked
                 disabled = await one.patch(f"{ADMIN}/identities/{emily_id}", json={"disabled": True}, headers=admin)
                 assert disabled.status_code == 200
-                await until(lambda: b.spaces.count() == 0)  # her space closed on the other instance
+                await until_async(lambda: b.spaces.count() == 0, seconds=5.0)  # her space closed on the other instance
                 with contextlib.suppress(ConnectionClosed):  # closed already, or about to be
                     await ws.send(b"\x00a binary frame, after the disabling")
                     await ws.send(json.dumps(FRAME))
@@ -540,12 +548,13 @@ async def test_disabling_a_person_ends_their_dashboards_streams_on_the_other_ins
         await _sign_in(two, emily)
         cookie = two.cookies["latet_session"]
         streams = [await _stream(app_two, cookie, path) for path in (f"{API}/approvals/stream", f"{API}/stream")]
-        await until(lambda: all("retry: 3000" in read[0] for read, _ in streams))  # both open
+        await until_async(lambda: all("retry: 3000" in read[0] for read, _ in streams), seconds=5.0)  # both open
         await one.patch(f"{ADMIN}/identities/{emily_id}", json={"disabled": True}, headers=admin)
         await asyncio.wait_for(asyncio.gather(*(task for _, task in streams)), 5)  # ended there, not cancelled here
     assert b.spaces.count() == 0
 
 
+@pytest.mark.timing
 async def test_an_instance_whose_ear_goes_silent_steps_aside_while_the_other_serves_and_misses_nothing(
     instances, upstream, monkeypatch
 ):
@@ -582,7 +591,7 @@ async def test_an_instance_whose_ear_goes_silent_steps_aside_while_the_other_ser
         assert a.spaces.count() == 2
         held.set()
         last = a.beat_heard  # when A last heard a beat of its own
-        await until(lambda: a.spaces.count() == 0 and not a.listening.is_set())
+        await until_async(lambda: a.spaces.count() == 0 and not a.listening.is_set(), seconds=5.0)
         # Silent past three beats: noticed at the third or the fourth beat after the last one heard, the beat's own time
         # and the clock's grain deciding which, so before 4.5.
         assert set(asked) == {3 * app_module.BEAT_SECONDS}
@@ -596,7 +605,7 @@ async def test_an_instance_whose_ear_goes_silent_steps_aside_while_the_other_ser
         await _chat(two, emily, "the Falcon budget", "gateway")
         assert len(upstream.received) == sent + 1
         held.clear()
-        await until(lambda: a.listening.is_set())
+        await until_async(lambda: a.listening.is_set(), seconds=5.0)
         for secret in (emily, daniel):
             sent = len(upstream.received)
             await _chat(one, secret, "the Falcon budget", "gateway")
@@ -775,7 +784,9 @@ async def test_another_identity_sees_nothing_of_someone_elses_live_reviewer_on_a
         hers, his = f"/u/{route_key(emily)}{ENGINE}", f"/u/{route_key(daniel)}{ENGINE}"
         sent = {"session": "s1", "items": [{"text": f"write to {EMILY_MAIL}", "kind": "user_text"}]}
         pending = (await one.post(f"{hers}/mask", json=sent, headers={"x-latet-token": emily})).json()["pending"]
-        await until(lambda: pending in hers_read[0])  # her dashboard on the other instance hears of it
+        await until_async(
+            lambda: pending in hers_read[0], seconds=5.0
+        )  # her dashboard on the other instance hears of it
         assert (await two.get(f"{API}/approvals")).json()["batches"] == []
         assert (await two.post(f"{API}/approvals/{pending}", json={"action": "approve"}, headers=UI)).status_code == 409
         theirs = await two.post(f"{his}/approvals/wait", json={"id": pending}, headers={"x-latet-token": daniel})

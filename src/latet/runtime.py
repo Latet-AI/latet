@@ -15,7 +15,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
 from latet import repository_io
 from latet.config import (
@@ -52,7 +52,7 @@ from latet.gateway.provenance import NoEchoes
 from latet.gateway.recorder import Recorder
 from latet.gateway.request_audit import RequestAudit as AuditOwner
 from latet.gateway.routes import Upstream, destination_upstream
-from latet.logline import Paced, described
+from latet.logline import Paced, described, since
 from latet.projects import (
     Projects,
     RepositoriesUnchecked,
@@ -98,6 +98,7 @@ from latet.vision.policy import image_policy
 
 if TYPE_CHECKING:
     from latet.engine.detectors.base import Detector
+    from latet.storage.upgrade_copies import Left
     from latet.vision.pool import ServerReading  # NumPy: the ocr extra
 
 log = logging.getLogger(__name__)
@@ -179,7 +180,7 @@ def _untold_later(error: BaseException) -> None:
         log.warning(
             "the company's record of approvals was not told (%s)%s",
             type(error).__name__,
-            f" ({count} times since the line before)" if count > 1 else "",
+            since(count),
         )
 
 
@@ -342,7 +343,7 @@ class Runtime:
     provided_name: str | None = field(default=None, repr=False)
     named_by_provider: str | None = field(default=None, repr=False)
     # What a hook handed to the work threads (``_later``): held until done, so that none is collected half-way.
-    _later_tasks: set[asyncio.Task[None]] = field(default_factory=set, repr=False)
+    _later_tasks: set[asyncio.Task[object]] = field(default_factory=set, repr=False)
     # The changes being opened, under the lock, as another asked again (``propose``'s ``route_of``): they keep the
     # route of the one they replace, which ``_route_change`` does not weigh anew.
     _carried: set[str] = field(default_factory=set, repr=False)
@@ -386,6 +387,7 @@ class Runtime:
         # them on the event loop.
         approvals = self.mediator.approvals
         approvals.publish_change = lambda summary, event: self._on_loop(approvals.broadcaster.publish, summary, event)
+        approvals.work = self._off_loop  # the dashboards' count and the changes waiting, read off the event loop
         self.wire_events()
         # What starts to wait is routed here (you, or someone else with Latet Enterprise), and how it ends is kept.
         approvals.route_change, approvals.route_batch = self._route_change, self._route_batch
@@ -446,8 +448,11 @@ class Runtime:
             event = exchange_event(summary, *who)
         except (KeyError, TypeError, ValueError) as exc:  # by its type: its words could quote what it was given
             if count := _UNREAD_SUMMARY.due():
-                many = f" ({count} since the line before)" if count > 1 else ""
-                log.error("an exchange's event could not be made: it is sent uncounted (%s)%s", described(exc), many)
+                log.error(
+                    "an exchange's event could not be made: it is sent uncounted (%s)%s",
+                    described(exc),
+                    since(count, times=False),
+                )
             event = exchange_event(summary | {"new_by_type": {}, "uncounted": True}, *who)
         self.edition.record(event)
 
@@ -464,9 +469,11 @@ class Runtime:
             held = holds_a_term(name, self._maskers_of(project.get("id")))
         except Exception as exc:  # by its type: its words could quote the name
             if count := _UNWEIGHED_PROJECT.due():
-                many = f" ({count} since the line before)" if count > 1 else ""
-                log.error("a project's name could not be weighed for the terms: it is hidden (%s)%s",
-                          described(exc), many)  # fmt: skip
+                log.error(
+                    "a project's name could not be weighed for the terms: it is hidden (%s)%s",
+                    described(exc),
+                    since(count, times=False),
+                )
             held = True
         return summary | {"project": {"name": self._hidden(name)}} if held else summary
 
@@ -479,9 +486,12 @@ class Runtime:
             given = self.edition.hidden_project(name)
         except Exception as exc:  # by its type: its words could quote the name
             if count := _UNNAMED_PROJECT.due():
-                many = f" ({count} since the line before)" if count > 1 else ""
-                log.error("a hidden project could not be named by the edition: it goes as %s (%s)%s", HIDDEN_PROJECT,
-                          described(exc), many)  # fmt: skip
+                log.error(
+                    "a hidden project could not be named by the edition: it goes as %s (%s)%s",
+                    HIDDEN_PROJECT,
+                    described(exc),
+                    since(count, times=False),
+                )
             return HIDDEN_PROJECT
         return given if isinstance(given, str) and HIDDEN_SHAPE.fullmatch(given) else HIDDEN_PROJECT
 
@@ -556,13 +566,13 @@ class Runtime:
 
         await self._off_loop(routed)
 
-    async def _off_loop(self, job: Callable[[], object]) -> None:
-        """``job`` in the server's work threads (``GatewayConfig.work``), else a worker thread: never the event loop."""
+    async def _off_loop[T](self, job: Callable[[], T]) -> T:
+        """What ``job`` answers, in the server's work threads (``GatewayConfig.work``, set once a server's space is
+        built), else a worker thread: never the event loop."""
         work = self.gateway.work
         if work is not None:
-            await work(job)
-        else:
-            await asyncio.to_thread(job)
+            return await work(job)
+        return await asyncio.to_thread(job)
 
     def _later(self, job: Callable[[], object]) -> None:
         """``job`` handed to the work threads and never waited for: from the event loop, or from a server's queue
@@ -583,7 +593,7 @@ class Runtime:
         with contextlib.suppress(RuntimeError):  # the loop closed meanwhile (shutdown)
             loop.call_soon_threadsafe(start)
 
-    def _ended_later(self, task: asyncio.Task[None]) -> None:
+    def _ended_later(self, task: asyncio.Task[object]) -> None:
         self._later_tasks.discard(task)
         if not task.cancelled() and (error := task.exception()) is not None:
             _untold_later(error)
@@ -605,7 +615,7 @@ class Runtime:
                 log.warning(
                     "a text that was never kept is still in the company's record of approvals (%s)%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
 
     def _whose(self) -> dict[str, Any]:
@@ -1048,7 +1058,7 @@ class Runtime:
                         log.warning(
                             "settings were kept but their pending change could not be refreshed (%s)%s",
                             described(exc),
-                            f" ({count} times since the line before)" if count > 1 else "",
+                            since(count),
                         )
                     raise SettingsSavedChangePending() from None
             return new
@@ -1524,7 +1534,7 @@ class Runtime:
                 if self.review_client is not None
                 else client_for(review, key_of=self.reviewer_key)
             )
-            mediator.reviewer = Reviewer(review, key, client, memory=self.store)
+            mediator.reviewer = Reviewer(review, key, client, memory=self.store, work=self._off_loop)
         if old is not None:
             mediator.retired.append(old)  # closed on the event loop, after what it is doing
 
@@ -1604,24 +1614,27 @@ class Runtime:
         if self.mediator.vision is not None and self.mediator.ocr:
             self.mediator.vision.start()
 
-    def forget(self, entity_id: str) -> Entity | None:
+    def forget(self, entity_id: str) -> Forgotten | None:
         """Remove a value from the vault (and so from the dashboard's history): from memory and the store together,
         no mark of it checked, written or held in between (``Vault.forgetting``); a computer's upgrade copies after
-        (``_forget_stored``); the marks' automata compiled again once the runtime's lock is let go of."""
+        (``_forget_stored``); the marks' automata compiled again once the runtime's lock is let go of. None for a
+        value the vault does not hold."""
         with self._lock:
             vault = self.built.vault
             copies = None
+            left = None
             with vault.forgetting(then_compile=False):
                 entity = vault.forget(entity_id)
                 if entity is not None:
                     copies = self._forget_stored([entity_id], one=True)
+                    self._forget_reviewed([entity])
             if entity is not None:
                 self.built.engine.rules_changed()  # cached masked blocks may hold its surrogate
                 self._forget_typed([entity_id])
             if copies is not None:
-                copies()
+                left = copies()
         vault.compile_marks()  # its parts that held the value's terms: a save does not wait for them
-        return entity
+        return Forgotten(entity, left) if entity is not None else None
 
     def forget_all(self, entity_ids: Iterable[str]) -> list[Entity]:
         """Remove values from the vault at once: the store asked once for all of them (a computer's upgrade copies
@@ -1635,6 +1648,7 @@ class Runtime:
                 gone = [entity for entity_id in entity_ids if (entity := vault.forget(entity_id)) is not None]
                 if gone:
                     copies = self._forget_stored([entity.id for entity in gone])
+                    self._forget_reviewed(gone)
             if gone:
                 self.built.engine.rules_changed()  # cached masked blocks may hold their surrogates
                 self._forget_typed([entity.id for entity in gone])
@@ -1642,6 +1656,14 @@ class Runtime:
                 copies()
         vault.compile_marks()  # their parts that held the values' terms: a save does not wait for them
         return gone
+
+    def _forget_reviewed(self, gone: list[Entity]) -> None:
+        """Forgotten values out of the answers the local reviewer remembers in memory; the store took those it keeps
+        (on a server, not a person's: nothing tells which of those sealed answers hold a value, and each goes once its
+        text has not been sent for 90 days). Inside ``Vault.forgetting``: a background answer applied right after it
+        knows them for forgotten (``Mediator.learn``)."""
+        if (reviewer := self.mediator.reviewer) is not None:
+            reviewer.forget_answers([entity.original for entity in gone])
 
     def _forget_typed(self, ids: list[str]) -> None:
         """Forgotten entries out of the ids the conversations this process holds say the person typed in clear
@@ -1654,7 +1676,7 @@ class Runtime:
         if forgotten is not None:
             forgotten(ids)
 
-    def _forget_stored(self, ids: list[str], *, one: bool = False) -> Callable[[], None] | None:
+    def _forget_stored(self, ids: list[str], *, one: bool = False) -> Callable[[], Left | None] | None:
         """The store's part of a Forget of ``ids`` (``one``: of a value, ``forget_entity``), done inside the vault's
         marks' lock (``Vault.forgetting``); and, of a computer's vault, its upgrade copies' part, returned to be done
         after it: a copy another process holds is waited for seconds, and an answer that gives a value back waits for
@@ -1690,6 +1712,13 @@ class Runtime:
         owns, self.owns_edition = self.owns_edition, False  # the edition it made, closed once
         if owns:
             self.edition.close()
+
+
+class Forgotten(NamedTuple):
+    """A value a Forget took out of the vault, and whether one of the vault's upgrade copies may still hold it."""
+
+    entity: Entity
+    copies: Left | None
 
 
 def _unstamped(row: Any) -> Any:

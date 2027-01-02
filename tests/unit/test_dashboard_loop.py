@@ -89,6 +89,7 @@ def _held(lock, seconds):
     return holder
 
 
+@pytest.mark.timing
 async def test_forgetting_a_value_waits_for_the_runtimes_lock_off_the_event_loop(runtime):
     """S2 (the final review's area 3, I1): the dashboard's ``forget`` takes the runtime's lock, which a save holds for
     seconds, in a worker thread as its twins do: the loop that serves every request takes its turns meanwhile."""
@@ -194,6 +195,31 @@ async def test_the_rules_page_reads_the_settings_made_and_rendered_off_the_event
         answer = await client.get(f"{API}/config")
     assert answer.status_code == 200 and answer.json()["profile"] == runtime.config.profile.value
     assert threads and all(thread is not threading.current_thread() for thread in threads)
+
+
+async def test_the_count_of_dashboards_watching_and_the_changes_waiting_are_read_off_the_event_loop(
+    runtime, monkeypatch
+):
+    """On a server the count of the dashboards watching the Live Reviewer is Valkey's and the changes to the settings
+    waiting are PostgreSQL's: ``GET /approvals`` and ``GET /changes`` read them in a worker thread."""
+    approvals, threads = runtime.mediator.approvals, []
+    counted, waiting = approvals.backend.viewers, approvals.waiting_changes
+
+    def viewers(delta=0):
+        threads.append(threading.current_thread())
+        return counted(delta)
+
+    def changes():
+        threads.append(threading.current_thread())
+        return waiting()
+
+    monkeypatch.setattr(approvals.backend, "viewers", viewers)
+    monkeypatch.setattr(approvals, "waiting_changes", changes)
+    async with _dashboard(runtime) as client:
+        listed = await client.get(f"{API}/approvals")
+        changed = await client.get(f"{API}/changes")
+    assert listed.json() == {"batches": [], "viewers": 0} and changed.json() == {"changes": []}
+    assert len(threads) == 2 and all(thread is not threading.current_thread() for thread in threads)
 
 
 async def test_a_body_past_a_few_kib_is_parsed_in_a_worker_thread_and_one_nested_too_deep_is_none(runtime, monkeypatch):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 from dataclasses import dataclass, fields, replace
@@ -15,6 +16,7 @@ from cryptography.exceptions import InvalidTag
 from psycopg import Error, sql
 
 from latet.gateway.launch_keys import BINDINGS, ENTRIES, IDENTITY_LIVE, MAX_GENERATION
+from latet.logline import PacedBy, described, since
 from latet.server.sealing import DERIVE, derived, version_of
 from latet.server.start_errors import DatabaseError
 
@@ -32,11 +34,27 @@ LIFETIME_US = 60_000_000
 _PURPOSE = b"launch-registry-v1"
 _MAGIC = b"latet-launch-registry-v1\0"
 ISSUER = re.compile(r"u_[a-z2-7]{10}")
+_FAILED = PacedBy()  # the operations that failed, by phrase
+
+log = logging.getLogger(__name__)
 
 
 class LaunchUnavailable(DatabaseError):
     def __init__(self) -> None:
         super().__init__("protected launch authority is unavailable")
+
+
+def log_failure(operation: str, error: BaseException) -> None:
+    """A launch's ``operation`` (a fixed phrase) failed with ``error``, which its caller answers as unavailable or
+    leaves to the sweep: said by the error's type, never its words, which can quote what a store holds; the first at
+    once, then once a minute for each operation."""
+    if count := _FAILED.due(operation):
+        log.warning(
+            "a launch's %s failed (%s)%s",
+            operation,
+            described(error),
+            since(count),
+        )
 
 
 class State(IntEnum):

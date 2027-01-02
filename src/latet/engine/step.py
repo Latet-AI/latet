@@ -1,6 +1,6 @@
 """The last step of masking (0.19.0's Task 7; design section 4, "Reading the marks"): what a text is read for, by where
-it sits, and how a marked value's fake is written in its place. ``Engine.given_back`` reads a text for the vault's marks
-(``Marks.find``) and leaves out what it never reads; this module says which kinds are read where, which of several
+it sits, and how a marked value's fake is written in its place. ``LastStep.given_back`` reads a text for the vault's
+marks (``Marks.find``) and leaves out what it never reads; this module says which kinds are read where, which of several
 entries of one place is written, and how its fake is laid out.
 
 Where (section 4's table, for the kinds 0.19.0's Task 7 owns):
@@ -28,14 +28,13 @@ from __future__ import annotations
 
 import re
 import threading
-import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from itertools import accumulate
 
 from latet.engine.detectors.base import DetectContext
 from latet.engine.detectors.terms import KnownValuesDetector, Term, _TermSet, forms
-from latet.engine.escapes import read_escaped, uncached
+from latet.engine.escapes import composed_or_not, read_escaped, uncached
 from latet.engine.loose import (
     loose_key,
     minus_before,
@@ -70,12 +69,12 @@ def kinds_read(
     unread: bool = False,
 ) -> tuple[frozenset[MarkKind], frozenset[MarkKind]]:
     """The kinds a text is read for, the vault's and the conversation's (section 4's table): ``gated``, whether the
-    step's gate is open (``Engine.step_open``: every kind but a phone's or a card's digits); ``digits``, whether those
+    step's gate is open (``LastStep.step_open``: every kind but a phone's or a card's digits); ``digits``, whether those
     are read (every project where the step reads at all); ``recalled``, a model's text whose exact bytes a record gave
     back (the rest is read where no record answers).
 
     What a person or a tool wrote: the vault's codes and phrases (none in a JSON number); and, where its request's calls
-    put numbers back (``both``: ``Engine.hides_numbers``, the (*) rule's side of the step), a tool's result's numbers
+    put numbers back (``both``: ``LastStep.hides_numbers``, the (*) rule's side of the step), a tool's result's numbers
     too, each hidden by the one test of both sides alone (``by_both_sides``): a phone's or a card's digits, the vault's;
     its amounts, the conversation's, the vault's where its history holds texts Latet has not read (``unread``:
     ``Session.history_unread``); its integers of 4 digits, the conversation's. A person's numbers stay, but in a known
@@ -174,14 +173,14 @@ def number_values(text: str) -> set[str]:
     return {number_value(reading) for reading in number_readings(text)}
 
 
-# A model's text is asked of the vault for a fake that holds a place (``Engine._adopted``): from a word's edge to a
+# A model's text is asked of the vault for a fake that holds a place (``LastStep._adopted``): from a word's edge to a
 # word's edge of the place's run, at most ``_STRETCH_EDGES`` edges and ``_STRETCH_REACH`` characters on each side.
 _STRETCH_EDGES = 8
 _STRETCH_REACH = 64
 
 
 def stretches(text: str, start: int, end: int) -> list[tuple[int, int]]:
-    """Where a fake as written that holds ``text[start:end]`` may stand around it (``Engine._adopted``): the place
+    """Where a fake as written that holds ``text[start:end]`` may stand around it (``LastStep._adopted``): the place
     itself first, then from a word's edge to a word's edge (where a letter or a digit meets another character) of the
     run of characters with no blank that holds it, at most ``_STRETCH_EDGES`` edges and ``_STRETCH_REACH`` characters
     away on each side; a fake drawn in its value's shape (`inv_QTP-9921-0047_v2` for `inv_BKR-4410-2981_v2`) holds a
@@ -220,7 +219,7 @@ _GROUPINGS = ("", ",", ".", " ", "'", "\u00a0", "\u202f", "\u2009")  # none, or 
 def number_layouts(value: str) -> list[str]:
     """How the fake of a `DATA` number (``vault.data_number``: drawn in its value's layout) whose number is ``value``
     (``loose.number_value``'s: `2145.1`) may be written, as the vault is asked for one where a model writes it in
-    another layout (``Engine._adopted``): its decimals as they are or ended with zeros up to two (`2145.1`,
+    another layout (``LastStep._adopted``): its decimals as they are or ended with zeros up to two (`2145.1`,
     `2145.10`), a point or a comma before them, its whole part as it is or grouped by threes (`2,145.10`, `2.145,10`,
     `2 145,10`)."""
     whole, _, decimals = value.partition(".")
@@ -361,7 +360,7 @@ def masked_places(replacements: Sequence[Replacement]) -> list[tuple[int, int]]:
 def masked_lines(
     replacements: Sequence[Replacement], lines: Sequence[tuple[int, int, frozenset[str]]]
 ) -> list[tuple[int, int, frozenset[str]]]:
-    """``lines`` (known lines of the original text, each with its entries: ``Engine.known_lines``) where they stand in
+    """``lines`` (known lines of the original text, each with its entries: ``LastStep.known_lines``) where they stand in
     the masked text (``replacements``: in the original text's places, none over another): a replacement that begins
     inside a line takes it to its end."""
     ordered = sorted(replacements, key=lambda r: r.start)
@@ -377,9 +376,9 @@ def masked_lines(
 
 def in_known_line(hit: Hit, lines: Sequence[tuple[int, int, frozenset[str]]], *, numbers: bool = False) -> bool:
     """Whether ``hit`` is of a known line's own (``masked_lines``), inside it: a word or a date of one of the line's
-    entries; and, ``numbers`` (``Engine.hides_numbers``: its request's calls put numbers back), an amount or an integer
-    of one of them, which the one test of both sides then decides (``by_both_sides``). A number of the rest stays
-    (design section 4: "numbers: stay")."""
+    entries; and, ``numbers`` (``LastStep.hides_numbers``: its request's calls put numbers back), an amount or an
+    integer of one of them, which the one test of both sides then decides (``by_both_sides``). A number of the rest
+    stays (design section 4: "numbers: stay")."""
     if not lines:
         return False
     if hit.kind == "other":
@@ -648,15 +647,9 @@ class Fakes:
         for a, b in windows:
             window = text[a:b]
             for span in read_escaped(window, read):
-                if not value_wins(_composed_or_not(window[span.start : span.end], span.value)):
+                if not value_wins(composed_or_not(window[span.start : span.end], span.value)):
                     spans.append((span.start + a, span.end + a))
         return Within(spans)
 
 
 _VALUE_BYTES = 160  # a fake kept in a tuple, a list and a set, and its place in two lists, beside its characters
-
-
-def _composed_or_not(found: str, reads: str | None) -> set[str]:
-    """How a text found as a fake is written and how it reads, each composed and decomposed too (``Masker``'s)."""
-    forms = {found} if reads is None else {found, reads}
-    return forms | {unicodedata.normalize(how, form) for form in forms if not form.isascii() for how in ("NFC", "NFD")}

@@ -18,7 +18,6 @@ from latet.server import vault as pg
 from latet.server.app import create_server_app
 
 from .support import URL, listening
-from .test_key_vault import upstream  # noqa: F401 - the stub model every space of a test reaches
 from .test_person_vault import (
     NAME,
     NAME_FAKE,
@@ -61,7 +60,7 @@ def _lookups(monkeypatch) -> list[str]:
 
 def test_a_small_persons_space_is_held_whole_and_masks_through_the_gateway_with_no_lookup(
     server,
-    upstream,  # noqa: F811
+    default_upstream,
     monkeypatch,
 ):
     """Its working set of 100 or not, a vault of 301 values is held whole: a name kept long ago is masked in a tool's
@@ -72,10 +71,10 @@ def test_a_small_persons_space_is_held_whole_and_masks_through_the_gateway_with_
     asked = _lookups(monkeypatch)
     text = f"2026-10-24 10:02:11 ticket 4411 closed, customer {NAME}, rating 5"
     with TestClient(create_server_app(server), base_url=URL) as client:
-        before = len(upstream.received)
+        before = len(default_upstream.received)
         _chat(client, token, _tool_output(text))
         said = _chat(client, token, [{"role": "user", "content": f"write to {NAME} about the invoice"}])
-        sent = b"".join(upstream.received[before:]).decode()
+        sent = b"".join(default_upstream.received[before:]).decode()
         vault = server.spaces._spaces[person.id].runtime.built.vault
         assert isinstance(vault, StoredVault) and vault.holds_all and vault.count == 301
     assert NAME not in sent and "Lanzavecchia" not in sent and sent.count(NAME_FAKE) == 2

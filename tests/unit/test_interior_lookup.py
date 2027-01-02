@@ -8,8 +8,9 @@ import pytest
 
 from latet.engine.detectors.pii import PiiDetector
 from latet.engine.masker import Masker
-from latet.engine.pipeline import Engine, Session
+from latet.engine.pipeline import Engine
 from latet.engine.rehydrate import restore_text, restores_for
+from latet.engine.session import Session
 from latet.engine.stored import StoredVault
 from latet.engine.types import EntityClass, Policy, SlotKind
 from latet.engine.vault import Vault

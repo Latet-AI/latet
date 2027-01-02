@@ -63,6 +63,20 @@ function text(html: string): string {
 
 const say = (key: string, options?: Record<string, unknown>) => i18n.t(key, options).replace(/\s+/g, ' ')
 
+describe('a request refused before its content was judged', () => {
+  test.each([
+    ['egress-refused', 'egress'],
+    ['no-route', 'route'],
+    ['no-signing-route', 'route'],
+    ['envelope-state-unavailable', 'state'],
+    ['conversation-unread', 'state'],
+    ['settings-changed', 'settings'],
+  ] as const)('%s says why, as %s', (code, category) => {
+    expect(refusalCategory(code)).toBe(category)
+    expect(text(render(blocked(code)))).toContain(say(`coverage.refusal.${category}`))
+  })
+})
+
 describe('each new code, by its category', () => {
   test.each([
     ['body-new-value', 'new-value'],

@@ -45,7 +45,9 @@ service runs one ([several instances on one machine](../../concepts/server-opera
 Or use `--admin-token-file FILE`: a private UTF-8 file holding the token alone, or a
 `{"url": "https://latet.acme.lan", "token": "<administration token>"}` record.
 A record is accepted only for its server. On POSIX use `chmod 600 FILE` (or `0400` for the
-account running a container), in a folder other users cannot write. On Windows the file and
+account running a container), in a folder of yours or root's that other users cannot write; on
+macOS a folder of yours must also be closed to them (`chmod 700`), and no entry of the folder's
+access list may let another account in. On Windows the file and
 its folder must allow only your account, SYSTEM and Administrators; follow the `icacls` fix
 the command prints. `--admin-token-file -` reads one line from standard input.
 

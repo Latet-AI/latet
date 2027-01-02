@@ -37,8 +37,9 @@ async def _feed():
             return queue
 
         def unwatch(self, queue):
-            unwatched.append(True)
-            super().unwatch(queue)
+            left = super().unwatch(queue)
+            unwatched.append(left)  # counted out in a worker thread
+            return left
 
     approvals = ObservedApprovals()
     batch = ObservedBatch(
@@ -143,14 +144,14 @@ async def test_real_approval_feed_bounds_each_send_and_releases_its_snapshot(mon
         healthy = asyncio.create_task(spaces._held(other, _scope("2.0"), colleague_receive, colleague_send))
         await original_wait_for(colleague_read.wait(), 2)
         await original_wait_for(healthy, 2)
-        assert colleague.viewers == 0 and colleague_unwatched == [True]
+        assert len(colleague_unwatched) == 1 and await colleague_unwatched[0] == 0 == colleague.viewers
         await _loop_checkpoint()
         assert blocked_bounds == [60], "the real held stream sent without the adopted 60-second send bound"
         before = list(attempted)
         deadline_ready.set()  # only after positive ownership and colleague observations; the send now expires
         await original_wait_for(call, 2)
         assert attempted == before, "a stalled stream attempted a further or final send"
-        assert approvals.viewers == 0 and unwatched == [True]
+        assert len(unwatched) == 1 and await unwatched[0] == 0 == approvals.viewers
         assert not space.long and not space.ended and not space.long_scopes
         gc.collect()
         assert summaries[0]() is None and queues[0]() is None

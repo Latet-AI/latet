@@ -24,7 +24,17 @@ import bisect
 import re
 from dataclasses import dataclass
 
-from latet.engine.detectors.fields import _MAX_TEXT, _MD_RULE, _NAMED, Cell, _lines, _pipe_tables, _split, cells
+from latet.engine.detectors.fields import (
+    _MAX_TEXT,
+    _MD_RULE,
+    _NAMED,
+    Cell,
+    _lines,
+    _pipe_tables,
+    _split,
+    cells,
+    whole_lines,
+)
 
 # The line-number prefix a read tool puts in front of every line it returns: Claude Code's "     12\t" or "12→",
 # OpenCode's "00012| ".
@@ -90,7 +100,7 @@ def file_cells(text: str, path: str, first: int = 1) -> list[Cell]:
     """Every value of the file at ``path`` whose text is ``text`` (from its line ``first``), found by its format, with
     the name of its field."""
     if len(text) > _MAX_TEXT:
-        return _whole_lines(text)
+        return whole_lines(text)
     name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
     extension = name.rsplit(".", 1)[-1] if "." in name.lstrip(".") else ""
     if name.startswith(".env") or extension in _ASSIGNMENTS:
@@ -107,16 +117,6 @@ def file_cells(text: str, path: str, first: int = 1) -> list[Cell]:
     if extension in _JSON:
         return _tokens(text) or cells(text)
     return cells(text)
-
-
-def _whole_lines(text: str) -> list[Cell]:
-    """Each line of ``text`` with something on it, whole, without the blanks around it."""
-    found: list[Cell] = []
-    for base, line in _lines(text):
-        start, end = len(line) - len(line.lstrip()), len(line.rstrip())
-        if end > start:
-            found.append(Cell(base + start, base + end, "line"))
-    return found
 
 
 # --- tables --------------------------------------------------------------------------------------------------

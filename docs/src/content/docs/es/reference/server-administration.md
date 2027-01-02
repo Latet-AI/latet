@@ -48,7 +48,9 @@ de Windows arranca uno
 O usa `--admin-token-file FILE`: un archivo UTF-8 privado que contenga solo el token, o un
 objeto `{"url": "https://latet.acme.lan", "token": "<administration token>"}`.
 Un objeto así solo se acepta para su servidor. En POSIX usa `chmod 600 FILE` (o `0400` para
-la cuenta que ejecuta un contenedor), en una carpeta que otros usuarios no puedan modificar.
+la cuenta que ejecuta un contenedor), en una carpeta tuya o de root que otros usuarios no puedan
+modificar; en macOS, una carpeta tuya también debe estar cerrada para los demás (`chmod 700`), y
+ninguna entrada de su lista de acceso puede dejar entrar a otra cuenta.
 En Windows, el archivo y su carpeta deben permitir el acceso solo a tu cuenta, SYSTEM y
 Administrators; sigue la corrección `icacls` que muestra el comando.
 `--admin-token-file -` lee una línea de la entrada estándar.

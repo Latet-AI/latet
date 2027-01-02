@@ -17,6 +17,460 @@ Was als Nächstes kommt, steht auf der [Roadmap](../roadmap/): eine klare Ablehn
 Auto-Modus, MCP-Tools maskiert, bevor Claude Code sie liest, ein signiertes Installationsprogramm
 für Windows, eigene Namensmodelle, weitere Agenten und die Dokumentation in weiteren Sprachen.
 
+## 0.20.0 (2027-01-02)
+
+Latet 0.20.0 bringt, was eine vollständige Durchsicht seines Codes ergeben hat. Text geht nicht mehr
+im Klartext hinaus, wenn die Erkennung personenbezogener Daten ausfällt oder eine Zeile einen
+`gitleaks:allow`-Kommentar trägt; Latet legt nie einen neuen Root-Schlüssel über einem Tresor an,
+den es nicht öffnen kann, und sagt, was zu tun ist; Einstellungsdateien werden ganz oder gar nicht
+geschrieben, und nach einem abgebrochenen Rückgängigmachen oder Wiederherstellen sind Ihre Dateien
+wieder wie zuvor; mit `sudo` ausgeführte Befehle hinterlassen keine Dateien von root mehr in Ihrem
+Home-Ordner; und ein Latet-Server gibt den Platz jedes beendeten Agenten wieder frei. Startet Latet
+nicht, sagt es jetzt, warum.
+
+- **Schlägt der Detektor für personenbezogene Daten fehl, hält Latet die Anfrage an.** Ein Fehler in
+  einer seiner Suchen ließ den Text durch, als enthielte er keine personenbezogenen Daten: Jede
+  E-Mail-Adresse, Telefonnummer, IBAN und Kartennummer darin ging im Klartext hinaus, und die
+  abschließende Prüfung ließ sie passieren. Jetzt hält Latet die Anfrage an, wie schon, wenn ein
+  anderer Detektor fehlschlug.
+- **Ein Kommentar `gitleaks:allow` lässt die Schlüssel in seiner Zeile nicht mehr im Klartext
+  hinaus.** Der Kommentar sagt einem Scan des Repositorys, einen absichtlich eingecheckten Schlüssel
+  zu übergehen, und Latet hielt sich ebenfalls daran: Ein solcher Kommentar in einer Datei, die ein
+  Agent las, oder in der Ausgabe eines Befehls genügte, um einen Schlüssel von GitHub, AWS oder
+  Stripe in derselben Zeile im Klartext an den Anbieter zu senden. Jetzt maskiert Latet diese
+  Schlüssel wie alle anderen.
+- **Der strikte Datenmodus maskiert einen Text von mehr als 2.000.000 Zeichen Zeile für Zeile.** Die
+  Ausgabe eines Werkzeugs oder ein JSON-Wert dieser Länge wird nicht nach Strukturen gelesen, und
+  der strikte Datenmodus maskierte darin nichts: Ein großer Export ging mit jedem Namen, jeder
+  Adresse und jedem Gehalt im Klartext hinaus. Jetzt wird jede seiner Zeilen ganz maskiert, wie
+  schon bei einer Datei, die eine Regel nennt
+  ([Produktionsdaten](../concepts/production-data/#die-strukturen-die-latet-liest)).
+- **Ein Text, der während einer Änderung Ihrer Einstellungen geprüft oder maskiert wird, wird unter
+  den neuen erneut geprüft und maskiert.** Trat eine Änderung Ihrer Einstellungen (etwa ein Begriff
+  oder eine Feldregel, die Sie hinzufügen) in Kraft, während eine Anfrage geprüft wurde, galt, was
+  diese Prüfung unter den alten Regeln als sauber befunden hatte, auch unter den neuen als sauber,
+  und derselbe Text wurde nicht erneut geprüft: In Claude Code, wo die abschließende Prüfung jede
+  Anfrage liest, bevor sie gesendet wird, konnte ein Wert, den die neuen Regeln anhalten, im
+  Klartext hinausgehen. Ein Text, der in diesem Moment unter den alten Regeln maskiert wurde, konnte
+  zudem unter den neuen wiederverwendet werden, mit dem, was diese maskieren, im Klartext. Was eine
+  Prüfung oder eine Maskierung findet, wird jetzt unter den Regeln festgehalten, mit denen sie lief.
+  Eine aus diesem Grund neu vorbereitete Anfrage wird nicht mehr abgelehnt, weil sie Elemente des
+  Anbieters zurückschickt (etwa Thinking-Signaturen oder verschlüsseltes Reasoning): Die erste
+  Vorbereitung behielt ihren Platz in dem Raum, den Latet für die Aufzeichnung solcher Elemente
+  vorhält, während die zweite sich ebenfalls einen nahm, und war dieser Raum fast voll, wurde die
+  Anfrage abgelehnt und nie gesendet.
+- **OpenCode bleibt unverändert, wenn einer seiner Anbieter schon eine eigene Adresse hat.** Eine
+  `baseURL` für Anthropic, OpenAI oder OpenRouter in der `opencode.json` von OpenCode, etwa die des
+  Gateways Ihres Unternehmens, wurde mit der von Latet überschrieben: Die Anfragen von OpenCode
+  gingen dann über Latet direkt an den Anbieter, am Gateway vorbei, mit dem Schlüssel des Gateways.
+  Wie bei Codex und einer Adresse, der Latet nicht vorgeschaltet werden kann, lassen
+  `latet agents apply opencode`, `latet global-install` und `latet upgrade` OpenCode jetzt
+  unverändert und nennen die Adresse, und OpenCode sendet seine Anfragen weiter dorthin, nicht über
+  Latet. Um es über Latet zu leiten, entfernen Sie diese `baseURL`. Auch wenn die Datei von OpenCode
+  einen Fehler enthält, der Latet am Lesen hindert, etwa aus einer Bearbeitung von Hand, bleibt
+  OpenCode unverändert, und dieselben Befehle sagen, die Datei zu korrigieren. Außerdem liest Latet
+  die Datei von OpenCode genau so, wie OpenCode sie liest: Ein Komma vor `]` oder `}` in einem
+  Textwert (`"a, ]b"`) fiel weg, und von diesem Lesen hängt ab, ob der Datei der Startschlüssel von
+  `latet opencode` anvertraut werden kann. Latet in OpenCode rückgängig zu machen, entfernt keine
+  `baseURL` mehr, die Sie nach dem Anwenden gesetzt haben. Hat eine frühere Version Ihre Adresse
+  überschrieben, stellt `latet agents revert opencode` sie wieder her, wenn Sie die Datei von
+  OpenCode seither nicht bearbeitet haben; sonst tragen Sie sie von Hand wieder ein
+  ([OpenCode](../agents/opencode/)).
+- **Ein Bild aus dem Verlauf öffnet sich, ohne dass etwas darin ausgeführt wird.** Mit
+  `history: full` öffnete sich ein Bild, das ein Agent gesendet hatte und das als SVG gespeichert
+  war, als eine Seite des Dashboards selbst: Ein Skript darin konnte die API des Dashboards mit
+  Ihrer Sitzung aufrufen. Solche Bilder werden jetzt mit dem Typ ausgeliefert, den ihre Bytes
+  wirklich haben (PNG, JPEG, WebP oder GIF), nie mit dem, den ihre Anfrage angab, und unter einer
+  Richtlinie, die nichts darin ausführen lässt, wie schon ein Bild, das im Live-Prüfer wartet; alles
+  andere wird als Datei zum Speichern angeboten.
+- **Eine Anfrage an das Dashboard, die Latet nicht lesen kann, wird abgelehnt, nie als leer
+  gelesen.** Eine Anfrage, deren Body kein JSON-Objekt war, abgeschnitten oder größer als 8 MB war,
+  wurde als leer gelesen: Alle wartenden Texte eines Projekts freizugeben, mit abgeschnittenem Body,
+  gab jeden im Live-Prüfer wartenden Text frei, aus allen Projekten, wie es eine leere Anfrage
+  absichtlich tut. Eine solche Anfrage wird jetzt abgelehnt, und nichts ändert sich.
+- **Ein Wert, den Latet findet, steht nie in einer Log-Zeile oder einem Traceback.** Eine Log-Zeile,
+  die Meldung eines Fehlers oder ein Traceback, die einen der von Latet gefundenen oder maskierten
+  Werte nannten, konnten den Wert selbst zeigen. Jetzt zeigen sie seinen Typ und seinen Ersatzwert,
+  nie den Wert.
+- **Eine Anfrage, die größer ist, als Latet liest, wird wegen ihrer Größe abgelehnt, auch wenn erst
+  die Maskierung sie vergrößert.** Über einen WebSocket, wie ihn Codex mit Anmeldung über ChatGPT
+  nutzt, wurde eine Runde, die größer war, als Latet liest (standardmäßig 32 MiB, auf einem Server
+  sein `max_request_mb`), als Textframe abgelehnt, der kein JSON ist, und eine, die ihre Ersatzwerte
+  vergrößerten, schloss die Verbindung. Über HTTP wie über einen WebSocket endete eine Anfrage, die
+  die Masken des lokalen Prüfers oder Ihre im Live-Prüfer vergrößerten, mit einem Serverfehler oder
+  schloss den WebSocket. Jetzt wird jede mit der Größe abgelehnt, die sie nicht überschreiten darf,
+  ohne dass etwas gesendet wird, wie schon eine Anfrage, die über HTTP zu groß ankam.
+- **Ein Doppelklick unter Unternehmensfreigaben entscheidet nicht mehr ungelesen über das nächste
+  Element, mit Latet Enterprise.** Verließ eine Änderung an Einstellungen oder ein Text des
+  Live-Prüfers nach der Entscheidung die Liste, rückte das nächste Element unter den Mauszeiger, und
+  der zweite Klick eines Doppelklicks gab es ungelesen frei; ebenso, wenn eine Änderung oberhalb
+  eines geöffneten Texts die Liste verließ und dessen *Freigeben* unter den Mauszeiger rückte. Eine
+  Entscheidung unter **Unternehmensfreigaben**, über eine Änderung, einen Text oder eine Karte unter
+  *Neu in Anfragen*, zählt jetzt erst, wenn die ganze Liste und der geöffnete Text 400 ms lang
+  unverändert zu sehen waren, wie schon unter **Freigaben**.
+- **Die Einstellungen von Latet und die Ihrer Agenten werden ganz oder gar nicht geschrieben.** Ein
+  Stromausfall oder ein Bluescreen direkt nachdem Latet `config.yaml` oder `config.reviewed.json`
+  geschrieben hatte, konnte die Datei leer oder voller Nullen hinterlassen: Jede ist jetzt auf der
+  Festplatte, bevor sie ihren Namen erhält. Die `config.toml` von Codex, die `opencode.json` von
+  OpenCode und die `settings.json` von Claude Code wurden beim Anwenden, Rückgängigmachen oder
+  Trennen (`latet disconnect`) direkt überschrieben, und eine volle Festplatte oder ein Absturz
+  konnte eine davon halb geschrieben hinterlassen, sodass weder der Agent noch das nächste
+  Rückgängigmachen sie lesen konnte. Jetzt werden auch sie ganz geschrieben, jede mit ihren
+  Berechtigungen, und ein Link auf eine davon, wie ihn Dotfile-Manager anlegen, bleibt ein Link.
+  Jetzt werden auch der Root-Schlüssel in `root.key`, der Schlüssel des lokalen Prüfers und das
+  Bridge-Token des Plugins von Claude Code ganz geschrieben, und nur für Sie lesbar, bevor der
+  Schlüssel darin steht: Ein Absturz zwischen dem Anlegen der Datei und dem Schreiben hinterließ ein
+  leeres Bridge-Token, das die Bridge des Plugins dauerhaft abschaltete, und der Schlüssel lag in
+  einer Datei mit den Berechtigungen jeder neuen Datei, bis Latet sie einen Moment später privat
+  machte, oder dauerhaft, wo das Dateisystem das nicht zulässt. Ein leeres Bridge-Token wird jetzt
+  neu angelegt.
+- **Latets, die im selben Moment zum ersten Mal starten, verwenden dieselben Schlüssel.** Der Daemon
+  bei der Anmeldung, der Wrapper eines Agenten und ein Plugin können gleichzeitig starten, und jeder
+  legte ein eigenes Bridge-Token und einen eigenen Root-Schlüssel an (in `root.key` oder im
+  Schlüsselbund des Systems). Der Daemon konnte dann `latet stop` und das Plugin von Claude Code
+  abweisen, bis Sie ihn neu starteten, oder den Tresor mit einem Schlüssel versiegeln, den er beim
+  nächsten Start nicht mehr fand. Jetzt verwenden alle die des ersten, auch auf einem
+  Netzlaufwerk, das keine Sperren zulässt. `latet server init` macht es mit der Datei des
+  Hauptschlüssels genauso.
+- **Ein abgebrochenes Anwenden lässt sich rückgängig machen.** `latet agents apply` hielt erst nach
+  dem Schreiben einer Datei fest, wie sie rückgängig zu machen ist: Brach es an einer Datei ab, die
+  es nicht schreiben konnte, oder an einer vollen Festplatte, blieb kein Eintrag, und die Adresse
+  von Latet konnte für immer in den Einstellungen eines Agenten stehen bleiben (etwa in der
+  `config.toml` von Codex), vom nächsten Anwenden als Ihre eigene gelesen. Jetzt wird das
+  Rückgängigmachen jeder Datei festgehalten, bevor sie geschrieben wird, und das von Claude Code,
+  bevor sein Plugin installiert wird; `latet agents apply` nennt dann die Datei, die es nicht
+  schreiben konnte, in einem Satz statt mit einem Traceback, und sagt, dass `latet agents revert`
+  rückgängig macht, was es geändert hat.
+- **Das Zurücksetzen eines Agenten sagt, was es nicht zurücksetzen konnte, und macht mit dem Rest
+  weiter.** `latet agents revert` und `latet global-uninstall` hielten bei der ersten
+  Einstellungsdatei an, die sie nicht lesen konnten, und meldeten `not applied` für einen Agenten,
+  dessen Einstellungen noch zu Latet führten, ohne dass Latet das verzeichnet hatte. Jetzt setzen sie
+  alle anderen Agenten zurück, nennen die Datei, sagen, wie es zu Ende geht, und enden mit 1, und auch
+  `latet disconnect` nennt den Grund. Und ein Agent, den ein Upgrade nicht erneut einrichten kann,
+  läuft weiter über Latet: Manche sendeten danach direkt an ihren Anbieter.
+- **`latet upgrade` wartet, bis der Daemon beendet ist, bevor es installiert.** Es machte weiter,
+  sobald der Port des Daemons geschlossen war, während der Daemon noch seinen Tresor und seinen
+  Verlauf schloss: Unter Windows konnte das Ersetzen der Dateien eines noch laufenden Latet die
+  Installation halb entfernt zurücklassen. Jetzt wartet es, bis der Prozess des Daemons beendet ist,
+  wie es `latet restore` schon tat, und kopiert erst dann Ihren Tresor, Ihren Verlauf und Ihre
+  Einstellungen; endet er nicht, kopiert es nichts, installiert nichts und sagt, es erneut zu
+  versuchen. Ein Update, das abbricht, nachdem es den Daemon angehalten hat, mit Strg+C oder wegen
+  eines Fehlers beim Kopieren, startet den Daemon wieder und sagt es, wenn er nicht wieder startet:
+  Der Daemon konnte angehalten bleiben, ohne dass etwas gemeldet wurde, und die Anfragen der Agenten
+  schlugen fehl, bis Sie `latet start` ausführten.
+- **Ein beschäftigtes Latet gilt nicht mehr als anderes Programm und nicht mehr als beendet.**
+  Antwortete Latet einige Sekunden lang nicht, verlegte `latet global-install` Ihre Agenten auf einen
+  zweiten Port, auf dem ein zweites Latet mit denselben Daten startete, und `latet upgrade` und `latet
+  restore` ersetzten Dateien, die es geöffnet hatte. Jetzt sagt jeder dieser Befehle, was im Weg
+  steht, und ändert nichts; und zwei gleichzeitig gestartete Latets verlieren das laufende nicht mehr
+  aus dem Blick.
+- **Latet legt keinen neuen Root-Schlüssel mehr über einem Tresor an, den es nicht öffnen kann.**
+  Antwortete der Schlüsselbund des Systems beim Start nicht (ein gesperrter Schlüsselbund oder eine
+  Sitzung ohne einen) oder hatte er den Schlüssel verloren (etwa weil er zurückgesetzt wurde), legte
+  Latet über dem vorhandenen Tresor einen neuen Root-Schlüssel an, sodass Tresor und Verlauf auf
+  zwei Schlüssel verteilt waren; und ein beschädigt aufbewahrter Root-Schlüssel (in
+  `LATET_ROOT_KEY`, in der Datei, die `LATET_ROOT_KEY_FILE` nennt, im Schlüsselbund oder in
+  `root.key`) wurde so verwendet, wie er war, oder hielt den Start an, ohne zu sagen, wo er
+  aufbewahrt wird, und eine leere `root.key` ergab einen leeren Schlüssel. Jetzt startet der Daemon
+  nicht und sagt, wo der Schlüssel aufbewahrt wird und dass er keine 32 Byte in Base64 enthält, oder
+  dass der Schlüsselbund nicht geantwortet hat oder keinen Schlüssel zeigt, und was dann zu tun ist.
+- **Was `latet restore` mit `LATET_KEYRING=off` wiederherstellt, lässt sich öffnen, sobald der
+  Schlüsselbund wieder verwendet wird.** Genau das empfiehlt der Befehl dort, wo er den Schlüsselbund
+  des Systems nicht erreicht (etwa über SSH). Lag im Schlüsselbund noch ein älterer Root-Schlüssel,
+  las das nächste Latet, das ihn erreichte, diesen, und die wiederhergestellten Werte ließen sich
+  nicht öffnen. Jetzt wird der in `root.key` wiederhergestellte Schlüssel gelesen.
+- **Ein Datenordner hat einen einzigen Root-Schlüssel, wie auch immer Latet gestartet wird.**
+  Erreichte ein Start den Schlüsselbund des Systems und ein anderer nicht (Ihr Desktop und eine
+  SSH-Sitzung, `LATET_KEYRING=off` in nur einer Shell oder ein Schlüsselbund, der nichts aufbewahrt,
+  für ein anderes Programm in `PYTHON_KEYRING_BACKEND` eingestellt), konnte jeder einen eigenen
+  Root-Schlüssel anlegen, und was mit dem einen versiegelt war, ließ sich mit dem anderen nicht
+  öffnen. Der erste Start hält jetzt im Datenordner in `root.key.first` fest, wo der Schlüssel
+  aufbewahrt wird. Ein Latet, das ihn dort nicht lesen kann, legt keinen weiteren mehr an: Es
+  startet nicht und sagt, was zu tun ist. `latet backup --vault` sichert dann nichts, während es
+  zuvor den Tresor mit einem Schlüssel sicherte, der ihn nicht öffnete.
+- **`latet restore --abort` stellt die Dateien dieses Rechners so wieder her, wie sie waren.** Auf
+  einem Rechner ohne `config.yaml`, etwa nach einer Neuinstallation, blieben nach dem
+  Rückgängigmachen die Einstellungen der Sicherung in Kraft, ohne dass etwas darauf hinwies: Stand
+  darin das Profil `secrets`, erreichten personenbezogene Daten den Anbieter. Und brach eine
+  Wiederherstellung ab, während sie den Tresor dieses Rechners beiseitelegte, oder brach ihr
+  Rückgängigmachen ab, konnte das Rückgängigmachen `latet.db-wal` löschen, die Datei, in der SQLite
+  aufbewahrt, was es gerade geschrieben hat, und mit ihr die zuletzt gefundenen Werte. Die
+  Einstellungen, der Tresor, der Verlauf und `root.key` kommen jetzt so zurück, wie sie waren.
+- **Ein vergessener Wert kommt nicht mehr aus einer Kopie zurück, die gerade verwendet wird.** Traf
+  *Vergessen* auf eine Kopie von `latet upgrade`, die ein anderes Programm hielt, und konnte es
+  neben den Kopien nicht festhalten, was später mit ihr zu tun ist (etwa bei voller Festplatte),
+  behielt die Kopie den Wert, und sie mit `latet upgrade --to` zurückzuspielen brachte den Wert
+  zurück; das Log konnte sogar melden, es werde beim nächsten Mal erledigt. Eine solche Kopie wird
+  jetzt gelöscht, oder beiseitegelegt und nie wieder angeboten, wo sie sich nicht löschen lässt, und
+  das Log sagt, warum ([Sicherheit und
+  Bedrohungsmodell](../security/#wie-latet-sich-selbst-schützt)).
+- **Ein unerwarteter Fehler des lokalen Prüfers zählt wie ein Server, der nicht antwortet.** Ein
+  Fehler, den keine Prüfung vorsieht (ein Server, dessen Modellliste kein JSON-Objekt ist, oder ein
+  Fehler in Latet), beendete die Anfrage mit einem Serverfehler; im Hintergrund (`background`) blieb
+  der Text ohne Antwort, und der Prüfer hielt an, bis der nächste Text kam, und ein lokaler Server,
+  dessen Zahl der Slots keine Zahl ist, hielt den Prüfer im Hintergrund beim ersten Text an, sodass
+  alle folgenden ungeprüft blieben. Eine solche Prüfung schlägt jetzt fehl wie eine, deren Server
+  nicht antwortet: Die Anfrage folgt `on_failure`, der Prüfer im Hintergrund macht mit dem nächsten
+  Text weiter, und eine Zahl der Slots, die er nicht lesen kann, zählt als eins.
+- **`latet stop` beendet nie ein anderes Programm als den Daemon von Latet.** Lehnte das, was auf
+  dem Port von Latet antwortete, das Token dieses Datenordners ab (das Latet eines anderen Ordners
+  oder ein anderes Programm), während `daemon.pid` noch die Nummer eines alten Prozesses enthielt,
+  beendete `latet stop` gewaltsam das Programm, das jetzt diese Nummer hatte; und ein
+  fehlgeschlagenes Anhalten löschte `daemon.pid`, das das nächste brauchte. Jetzt beendet es den
+  Prozess des Daemons nur, wenn dieser Daemon dem Anhalten zugestimmt hat und nicht rechtzeitig
+  beendet ist, behält `daemon.pid`, solange auf dem Port etwas antwortet, und sagt wie
+  `latet connect`, dass das, was dort antwortet, das Token dieses Ordners abgelehnt hat und nichts
+  angehalten wurde, statt zu melden, Latet laufe noch, und `latet stop` anzubieten. Ein anderes
+  Programm auf dem Port von Latet gilt nicht mehr als Latet.
+- **Das Latet eines anderen Kontos gilt nicht mehr als Ihres.** Auf einem Computer mit mehreren
+  Konten meldeten `latet start` und `latet status` ein laufendes Latet auch dann, wenn das Latet auf
+  dem Port einer anderen Person gehörte, und `latet reload`, `latet stop` und andere Befehle gaben ihm
+  Ihr Token. Jetzt melden sie, dass der Port `in use by another account's Latet` ist, und geben Ihr
+  Token keinem Programm eines anderen Kontos, `latet global-install` verlegt Ihres auf einen freien
+  Port, und `latet stop` meldet `Latet stopped.` nur, wenn ein Latet beendet wurde
+  ([Fehlerbehebung](../troubleshooting/#port-5283-ist-bereits-belegt)).
+- **Mit eingeschaltetem lokalem Prüfer hält *Vergessen* nicht mehr die Antworten aller Agenten
+  auf.** Der lokale Prüfer las und schrieb die Antworten, die er sich merkt und die im Tresor
+  liegen, in der Hauptschleife des Daemons: Solange *Vergessen* den Tresor hielt, manchmal
+  sekundenlang, wartete jede Antwort, die der Daemon gerade streamte. Jetzt geschieht das in einem
+  eigenen Thread; auf einem Server halten seine Schreibvorgänge in PostgreSQL die Anfragen aller auf
+  der Instanz nicht mehr auf.
+- **Ein Agent, dessen Einstellungsdatei einen Fehler enthält, wird als solcher angezeigt.** Enthielt
+  die Einstellungsdatei von Claude Code oder OpenCode einen Fehler (ein Komma am Ende oder ein `env`
+  oder einen Anbieter, der kein Objekt ist), brach `latet agents status` mit einem Traceback ab,
+  **Geschützte Agenten** konnte die Agenten nicht anzeigen, und `latet doctor` meldete jeden Agenten
+  als fehlerhaft. Ein solcher Agent steht jetzt im Dashboard als *Einstellungen unlesbar*, mit dem
+  Hinweis, die Datei zu korrigieren, und ohne `latet agents apply`, das sie ebenfalls nicht lesen
+  könnte; `latet agents status` zeigt ihn als unlesbar, und `latet doctor` sagt, seine
+  Einstellungsdatei zu korrigieren.
+- **Ein Fehler in einer Einstellungsdatei wird in einem Satz gemeldet, ohne die Datei zu zitieren.**
+  Waren `config.yaml`, eine Regeldatei oder ein Wert für `latet config set`, `latet config add` oder
+  `latet server config` kein gültiges YAML, endeten einige Befehle mit einem Traceback, mit dem bloßen
+  Namen eines Fehlers oder mit den Worten des YAML-Lesers, die die Zeile zitieren und ein Geheimnis
+  darin zeigen können. Jetzt sagt jeder Befehl, was nicht stimmt und in welcher Zeile, und nichts von
+  dem, was dort steht.
+- **Ein WebSocket, der scheitert, bevor sein Anbieter antwortet, steht im Log des Daemons.** Er
+  wurde geschlossen, als sei der Anbieter nicht erreichbar, ohne eine Zeile, die sagte, warum,
+  sodass ein Fehler in Latet wie ein Ausfall des Anbieters aussah. Das Log nennt den Fehler jetzt
+  nach seinem Typ, wie bei einer HTTP-Anfrage.
+- **Auf einem Server kann eine Person nicht mehr alle Starteinträge belegen.** Jeder Agent, den eine
+  Person über Latet gestartet hatte (etwa `latet claude`), behielt nach seinem Ende seinen Eintrag,
+  wenn sein Beenden nicht bestätigt war, und eine einzige Person konnte die 4.096 Einträge des
+  Servers füllen: Die Starts aller anderen wurden dann abgelehnt. Jetzt behält jede Person höchstens
+  256.
+- **Auf einem Server hält ein geöffnetes Dashboard die Anfragen aller nicht mehr auf.** Die Zahl der
+  geöffneten Dashboards, die der Live-Prüfer liest, und die wartenden Änderungen an Einstellungen
+  wurden in der Schleife, die die Anfragen aller Personen bedient, aus Valkey oder PostgreSQL
+  gelesen, und diese Anfragen warteten jeden Hin- und Rückweg ab; jetzt werden sie in einem eigenen
+  Thread gelesen.
+- **Das Log eines Servers sagt, wenn seine Datenbank oder Valkey bei einem Start versagen.** Ein
+  Fehler der Datenbank oder von Valkey bei der Arbeit eines Starts oder mit dem, was eine Anfrage in
+  Valkey ablegt, den Latet nicht vorsah, wurde als nicht verfügbar oder nicht vorhanden behandelt,
+  ohne etwas im Log, dem ein Betreiber hätte folgen können. Jetzt nennt das Log jeden nach dem Typ
+  des Fehlers, höchstens einmal pro Minute für jeden. Eine Zeile zu den Schreibvorgängen der Texte
+  des Modells, die Valkey nicht rechtzeitig angenommen hat, zählt jetzt jeden der gemeinsam
+  verworfenen Schreibvorgänge, wo sie sie als einen zählte und den Rest eine Minute später oder nie
+  meldete.
+- **Das Log eines Servers sagt, was folgte, wenn ein Schritt seiner Arbeit nicht fertig wurde.**
+  Wenn PostgreSQL oder Valkey nicht antwortete, endete die Zeile immer mit "the request was refused"
+  (die Anfrage wurde abgewiesen), auch wo keine Anfrage abgewiesen wurde: Ein Computer, der sein
+  Token zurückgab, bekam zum Beispiel seine Antwort, und das Beenden der Sitzungen der Person wurde
+  erneut versucht, sofort und dann alle zehn Sekunden. Die Zeile sagt jetzt nur noch dort, dass eine
+  Anfrage abgewiesen wurde, wo es so war.
+- **Ein beim Start von Latet neu gezogener Ersatzwert folgt den Regeln eines neuen.** Für einen
+  Wert, der so aufbewahrt wird, wie er in Escapes geschrieben ist (`Mario%20Rossi`, `Niccol&#242;`),
+  und dessen Ersatzwert ihn enthielt, entstand der an seiner Stelle gezogene Ersatzwert aus den
+  Escapes, wie sie geschrieben sind, nicht aus dem, wofür sie stehen: Er war nicht in den Escapes
+  des Werts geschrieben, konnte den Wert, wie er sich liest, noch enthalten, und die Domain einer
+  Adresse konnte einen anderen Ersatzwert bekommen als den, den sie anderswo hat. Jetzt wird er wie
+  der Ersatzwert eines neuen Werts gezogen und geprüft.
+- **Eine Anfrage macht ein zwischendurch ausgeführtes *Vergessen* nicht mehr rückgängig, und
+  umgekehrt.** Änderten *Vergessen* und eine Anfrage derselben Unterhaltung gleichzeitig die Werte,
+  von denen Latet sich merkt, dass Sie sie dort im Klartext geschrieben haben, und die es von da an
+  im Klartext lässt, konnte auf einem Computer oder einem Server die eine Änderung die andere
+  zunichtemachen: Ein vergessener Wert konnte in der Liste bleiben, oder die Werte, die die Anfrage
+  hinzufügte, konnten verloren gehen. Jetzt bleiben beide Änderungen erhalten.
+- **Der Start bei der Anmeldung funktioniert aus einem Ordner, dessen Pfad ein Leerzeichen, `&`,
+  `<`, `%` oder `$` enthält.** Unter macOS und Linux bekam ein Latet, das unter einem solchen Pfad
+  installiert war (etwa ein persönlicher Ordner mit einem Leerzeichen im Namen), einen
+  Autostart-Eintrag, den das System nicht lesen konnte oder der einen zerstückelten Pfad ausführte,
+  während `latet service install` meldete, er sei installiert: Der Daemon startete bei der Anmeldung
+  nicht. Führen Sie `latet service install` erneut aus.
+- **Unter macOS sagt `latet service install`, wenn launchd den Autostart-Eintrag von Latet nicht
+  geladen hat.** `latet service install` und `latet global-install` übergaben den Eintrag an
+  launchd, das unter macOS Programme bei der Anmeldung startet, und beachteten dessen Antwort nicht:
+  `latet service install` meldete ihn als installiert, auch wenn launchd ihn abgelehnt hatte. Jetzt
+  fragen beide bei launchd nach, ob der Eintrag geladen ist. Ist er es nicht und ist eine
+  Desktop-Sitzung von Ihnen offen, endet `latet service install` mit dem Exit-Code 1 und dem Grund,
+  den launchd nennt, und `latet global-install` nennt den Grund und macht mit dem Rest weiter. Ist
+  keine Desktop-Sitzung von Ihnen offen, etwa über SSH, sagen beide, dass Latet bei Ihrer nächsten
+  Anmeldung startet. Als root (mit `sudo`) brechen beide ab, bevor sie etwas schreiben, wie der
+  nächste Punkt erklärt.
+- **Latets Befehle laufen nicht mehr mit `sudo` in Ihrem persönlichen Ordner.** Unter macOS, und
+  unter Linux mit `sudo -E`, behält `sudo` Ihren persönlichen Ordner bei: Was `latet config set`,
+  `latet service install` oder ein anderer Befehl dort schrieb, gehörte root, und Ihr eigenes Latet
+  konnte es nicht mehr ändern oder startete gar nicht erst. Jeder Befehl bricht jetzt ab, bevor er
+  etwas tut, endet mit dem Exit-Code 2 und bittet Sie, ihn unter Ihrem eigenen Konto auszuführen,
+  ohne `sudo`; `latet claude` und die anderen Wrapper starten keinen Agenten. Nur `latet server`,
+  `latet stop`, `latet env`, `latet version` und, bei einem Latet, das root für den ganzen Computer
+  installiert hat, `latet upgrade` laufen weiterhin. `latet server` verlangt `sudo -H`, wenn es die
+  Verbindung oder ein Zertifikat aus Ihrem persönlichen Ordner bräuchte, und `latet upgrade` sagt
+  zuerst, dass es keine Kopie Ihres Tresors anlegt, und stoppt Ihren Daemon. Hat ein früheres `sudo`
+  eine Datei oder einen Ordner von root hinterlassen, nennt der Befehl ohne `sudo`, der darauf
+  stößt, den Pfad und den Befehl `sudo chown`, mit dem er wieder Ihnen gehört.
+- **Ein Daemon, den ein früheres `sudo` gestartet hat, macht Ihrem eigenen Platz.** Sobald sein
+  Ordner wieder Ihnen gehört, stoppen `latet start`, `latet claude` und die anderen Wrapper sowie
+  `latet dashboard` den Daemon von root, starten Ihren an seiner Stelle und sagen es Ihnen. In der
+  Zwischenzeit schlagen die Anfragen Ihrer Agenten an der Adresse von Latet fehl und gehen nirgendwo
+  anders hin. Könnte Ihr eigener nicht starten, schützt der von root Ihre Agenten weiter, und der
+  Befehl sagt, was zu tun ist. Läuft der von root neben Ihrem weiter, etwa weil Sie den Port
+  inzwischen geändert haben, oder belegt er den Port und antwortet nicht, nennt der Befehl das
+  `sudo kill`, das ihn beendet; kann Latet nicht erkennen, ob der von root den Port belegt, nennt
+  der Befehl den Aufruf, der es Ihnen zeigt. `latet status` zeigt an, wenn der Daemon root gehört.
+- **Ein fehlgeschlagenes `latet env` lässt die Agenten einer Shell nicht mehr ohne Latet.** Konnte
+  es `config.yaml` oder die Verbindung dieses Computers zu einem Server nicht lesen, gab es keine
+  Variable aus, und die Agenten aus einer Shell, deren Profil es ausführt, gingen direkt zu ihrem
+  Anbieter. Es schlägt weiterhin fehl und nennt den Grund, gibt jetzt aber die Adressen dieses
+  Computers aus, sodass diese Agenten Latet erreichen oder niemanden.
+- **`latet global-uninstall` nennt einen Agenten, der noch über Latet läuft.** Hatte Latet keinen
+  Eintrag darüber, dass es die Einstellungen eines Agenten geändert hat, weil Sie sie von Hand
+  zusammengeführt haben oder sie mit einem anderen Datenordner geschrieben wurden, meldete es "not
+  applied" und endete, als wäre alles erledigt. Jetzt nennt es die Datei, die noch zu Latet führt,
+  lässt sie unverändert und endet mit dem Exit-Code 1.
+- **Ein Eintrag im Verlauf, für den die Festplatte keinen Platz hat, meldet eine volle Festplatte.**
+  Bei voller Festplatte schlug das Schreiben eines Austauschs in den Verlauf mit dem Fehler "no
+  transaction is active" fehl, der die Ursache verbarg.
+- **Eine Anfrage steht im Verlauf, auch wenn Latet sich nicht darauf vorbereiten kann, ihre Antwort
+  zu lesen.** Hielt ein unerwarteter Fehler Latet an, während es sich darauf vorbereitete, eine
+  Antwort zu lesen (etwa um Ihre Werte anstelle ihrer Ersatzwerte wieder einzusetzen), hatte die
+  Anfrage den Anbieter zwar erreicht, fehlte aber im Verlauf, und die Antwort des Anbieters blieb
+  offen, bis Latet das nächste Mal seinen Speicher freigab. Jetzt wird die Antwort sofort
+  geschlossen, und die Anfrage steht im Verlauf mit dem Status des Anbieters, der Markierung
+  *Fehler* und ohne Antwort, da keine bei Ihrem Agenten ankam.
+- **`NaN`, `Infinity` und `-Infinity` in einer Anfrage an Latets eigene API werden abgelehnt.** Sie
+  sind kein JSON, doch die API des Dashboards, die Aufrufe der Plugins der Agenten, die API für
+  Anwendungen, das Tutorial und die Verwaltung eines Servers lasen sie als Zahlen, und eine Grenze,
+  die mit einer davon verglichen wird, begrenzt nichts. Jeder dieser Aufrufe antwortet jetzt mit
+  400, auch bei einer Zahl, die zu groß ist, um sie darzustellen, etwa `1e999`, wie es die Aufrufe
+  von Latet Enterprise schon taten. Was ein Agent an sein Modell sendet, wird wie bisher gelesen.
+- **Ein Hinweis auf einen Begriff, der sich nicht maskieren lässt, wiederholt den Begriff nie.**
+  Enthielt die `latet.yaml` eines Projekts oder seine Einstellungen einen Begriff ohne Buchstaben
+  und Ziffern, zitierte ihn der Hinweis auf der Seite des Projekts, und ein Begriff ist ein Wert von
+  Ihnen. Jetzt nennt er den Eintrag („entry 2 left out“), wie es die Hinweise auf zu lange Begriffe
+  und auf Muster schon taten. Ein Import sagt es mit denselben Worten. Ein Fehler im YAML einer
+  `latet.yaml` oder einer importierten Datei wird jetzt mit Zeile und Spalte genannt, nie mit seinem
+  Text: Ein Begriff ohne Anführungszeichen, der mit `!` beginnt, wurde ganz zitiert.
+- **Verhindert ein interner Fehler, dass ein Startschlüssel geöffnet wird, sagt es das Terminal.**
+  Der Agent startete ohne den Schlüssel, und das Terminal meldete, Latet habe nicht rechtzeitig
+  geantwortet, was nicht die Ursache war. Eine Zeile nennt jetzt den Typ des Fehlers, nie seinen
+  Wortlaut, der einen Ordner oder ein Token enthalten könnte, und der Satz danach gibt keine Ursache
+  mehr an, die er nicht kennt. Auch ein Schritt des Tutorials, der nicht ausgeführt werden konnte,
+  zeigt jetzt den Typ des Fehlers statt seines Wortlauts.
+- **Wonach Sie im Tresor suchen, bleibt aus der Adresse der Seite heraus.** Das Dashboard schrieb
+  die Suche, oft einen echten Wert, in die Adresse, und der Browser behielt sie in seinem Verlauf.
+  Die Adresse enthält jetzt nur noch den Typ, die Klasse und die Seite. Ein früher gespeicherter
+  Link mit einer Suche öffnet den Tresor ohne sie und entfernt sie aus der Adresse, doch beim Öffnen
+  hält Ihr Browser ihn noch einmal in seinem Verlauf fest; Einträge, die schon dort stehen, bleiben,
+  bis Sie sie löschen. Wenn Sie die Seite neu laden oder in einem neuen Tab öffnen, beginnt sie ohne
+  die Suche.
+- **Wonach Sie im Tresor suchen, steht auch in keiner Adresse mehr, die das Dashboard abfragt.** Die
+  Seite schickte die Suche in der Adresse ihrer Anfrage an Latet. Die Adresse einer Anfrage ist das,
+  was ein Proxy in sein Zugriffslog schreibt: Der Proxy eines Unternehmens vor einem Latet-Server
+  konnte so die echten Werte behalten, nach denen gesucht wurde. Das Dashboard schickt die Suche
+  jetzt im Inhalt der Anfrage. Einträge, die schon in einem solchen Log stehen, bleiben, bis Sie sie
+  löschen; laden Sie ein Dashboard neu, das während des Upgrades offen geblieben ist.
+- **Auf einem Server gibt ein auf halbem Weg stehen gebliebener Start seinen Platz zurück.** Ging
+  die Antwort von Valkey verloren, während Latet den Start eines Agenten öffnete oder erneuerte,
+  oder hielt die Instanz mittendrin an, behielt der Start seinen Platz für immer: einen der 64 der
+  Person und einen der 1.024 des Servers. Nur die Instanz, die den Schritt begonnen hatte, konnte
+  ihn freigeben, und eine angehaltene tat das nie. Jetzt beendet eine beliebige Instanz einen
+  solchen Start etwa sechs Minuten später und gibt seinen Platz frei. Eine Antwort, die erst danach
+  eintrifft, ändert nichts: Ein beendeter Start kommt nie zurück.
+- **Auf einem Server wird ein beendeter Start nach einem Tag vergessen, wie auf einem Rechner.**
+  Wurde das Ende eines Agenten nie bestätigt (etwa weil sein Terminal geschlossen wurde), hinterließ
+  sein Start für immer einen Eintrag auf dem Server, einen der 4.096, die er fasst (256 pro Person,
+  ab dieser Version). Jetzt entfernt eine beliebige Instanz den Eintrag einen Tag nach dem Ende des
+  Starts oder sobald das Ende des Agenten bestätigt ist. Beim nächsten Mal öffnet der Agent einen
+  eigenen Start mit einem neuen Schlüssel
+  ([Startschlüssel](../concepts/projects/#startschlüssel)).
+- **Auf einem Server hinterlässt ein Agent, der von selbst endet, keinen Eintrag mehr.** Der Befehl,
+  der den Agenten gestartet hat, meldet dessen Ende, während der Server den Start noch schließt, und
+  der Server nahm die Meldung nicht an. So hinterließ jedes gewöhnliche Ende dort für immer einen
+  Eintrag. Jetzt wartet der Server höchstens zwei Sekunden, bis der Start geschlossen ist, und
+  entfernt dann seinen Eintrag.
+- **Auf einem Server wird ein Startschlüssel, den Latet nicht kennt, abgelehnt.** Eine Anfrage mit
+  einem Startschlüssel, den der Server nicht kannte (von einem anderen Server oder von einem Start,
+  den er vergessen hatte), wurde als nur behauptet entschieden: Nannte sie keinen Ordner, ging sie
+  ohne die eigenen Begriffe ihres Projekts hinaus, sogar aus einem Projekt, in dem Latet
+  ausgeschaltet ist. Ein Server bewahrt seine offenen Starts in der Datenbank auf; ein Schlüssel,
+  den er nicht kennt, gehört also zu keinem von ihnen. Jetzt wird die Anfrage abgelehnt, wie kurz
+  nach dem Ende des Starts, und dem Agenten wird gesagt, dass er geschlossen und in einem neuen
+  Terminal neu gestartet werden muss. Eine Anfrage ohne Startschlüssel und Latet auf dem eigenen
+  Rechner verhalten sich wie bisher ([Startschlüssel](../concepts/projects/#startschlüssel)).
+- **Ein Agent, der sich nicht einrichten lässt, hält `latet global-install` nicht mehr auf.** Der
+  Befehl endete mit einem Traceback: die Einstellungen schon gespeichert, die anderen Agenten nicht
+  eingerichtet, der Daemon nicht gestartet. Jetzt macht er weiter, führt die übrigen Schritte zu
+  Ende, nennt am Schluss jeden gescheiterten Agenten mit dem Grund und dem Befehl für einen neuen
+  Versuch und endet mit dem Exit-Code 1. Er sagt auch, dass ein solcher Agent ohne Latet zu seinem
+  Anbieter gehen kann, bis er eingerichtet ist. Eine `settings.json` von Claude Code, die kein
+  gültiges JSON ist, wird genannt, und für diesen Agenten ändert sich nichts. `latet agents apply`
+  macht ebenso weiter.
+- **`latet global-install` verlegt den Port nicht mehr wegen eines Daemons von root.** Hielt ein von
+  einem früheren `sudo` gestartetes Latet den Port und antwortete einen Moment lang nicht, galt es
+  als anderes Programm, und Ihre Agenten wurden auf einen anderen Port umgestellt. Der Befehl hält
+  jetzt an, ohne etwas zu ändern, und nennt den Befehl, der diesen Daemon beendet.
+- **Was an Latets Stelle auf seinem Port antwortet, bringt keinen Befehl mehr zum Absturz.** Lauschte
+  dort ein anderes Programm und sendete etwas, das Latet nicht sendet, endeten einige Befehle mit
+  einem Traceback oder lasen die Antwort, solange sie dauerte. Jede Antwort wird jetzt nur bis zu
+  einer Grenze gelesen, und eine, die nicht von Latet ist, gilt als keine Antwort.
+- **Wenn Latet nicht startet, sagt es, warum.** `latet start`, `latet claude` und die anderen
+  Befehle, die es starten, meldeten nur, dass es beim Start beendet wurde, und `latet doctor` riet zu
+  `latet start`. Jetzt nennen sie den Grund, den Latet selbst angegeben hat, etwa einen
+  Root-Schlüssel, der sich nicht lesen lässt, und was zu tun ist; `latet doctor` sagt auch, wann das
+  war.
+- **`latet doctor` beschreibt, was Latet jetzt tut.** Was unter „Stops in 0.11“ stand, hat eigene
+  Titel: Projekte, in denen Latet aus ist, Aufrufe, die Latet nicht unterstützt, Agenten ohne
+  Startschlüssel. Gezählt werden jetzt, nach Ziel, die Anfragen in Ihrem Verlauf, die wegen eines
+  nicht unterstützten Aufrufs abgelehnt wurden: Bisher suchte der Befehl nach Pfaden, die der Verlauf
+  nicht aufbewahrt, und fand deshalb keine. Ein Bild, das niemand liest, wird nur einmal gemeldet,
+  unter *Text in images*. Der Daemon sucht beim ersten Start nicht mehr danach.
+- **Ein Dienst, der noch `latet serve --passthrough` ausführt, startet wieder.** Seit 0.11 endete er
+  sofort mit einer Meldung. Jetzt startet er wie ohne die Option, jede Anfrage wird maskiert, und er
+  sagt, dass die Option nichts bewirkt: Entfernen Sie sie.
+- **Unter macOS wird der Ordner des Administrationstokens eines Servers, und der eines mit `--out`
+  geschriebenen Schlüssels, wie jeder andere private Ordner geprüft.** Ein Ordner von Ihnen muss für
+  andere Benutzer geschlossen sein (`chmod 700`), und kein Eintrag seiner Zugriffsliste darf ein
+  anderes Konto einlassen. Ein Ordner von root, den nur root beschreiben kann, wird weiterhin
+  akzeptiert.
+- **Ein *Vergessen* geht dem vor, was der lokale Prüfer gerade liest.** Latet bewahrt auf, was der
+  lokale Prüfer geantwortet hat, um denselben Text nicht zweimal zu lesen, und lernt, was er im
+  Hintergrund findet. Eine Antwort, die genau dann eintraf, als Sie einen darin enthaltenen Wert
+  vergessen ließen, konnte den Wert in den Tresor zurückbringen. Jetzt bleibt der Wert draußen. Auf
+  einem Server kann eine solche Antwort noch aufbewahrt werden, wenn ihr Text in diesem Moment an
+  anderer Stelle gelesen wird, und die verschlüsselten Antworten, die für eine Person bereits
+  aufbewahrt sind, werden nicht durchsucht: Jede wird gelöscht, sobald ihr Text 90 Tage lang nicht
+  gesendet wurde. Der Zeitpunkt, zu dem eine Antwort zuletzt verwendet wurde, wird höchstens einmal
+  am Tag geschrieben, nicht mehr bei jedem Lesen.
+- **Jede Anfrage, die Latet nach dem Lesen ablehnt, steht im Verlauf**, über HTTP und über einen
+  WebSocket. Einige Ablehnungen hinterließen dort keine Spur: eine Anfrage an eine Adresse, an die
+  Latet nicht sendet, eine, die ankam, während die Einstellungen nicht lesbar waren, eine aus einer
+  Unterhaltung, die nicht lesbar war, und mehrere Ablehnungen über einen WebSocket. Jetzt hat jede
+  ihre Zeile, die sagt, warum sie abgelehnt wurde, und nichts von ihrem Text enthält. Die Adresse,
+  derentwegen eine Anfrage abgelehnt wurde, steht nie darin. Eine Anfrage über HTTP, deren
+  Unterhaltung nicht lesbar ist, wird jetzt mit dem Grund von Latet und dem Fehler 503 abgelehnt,
+  nicht mehr mit einem bloßen Fehler 500.
+- **Ein *Vergessen* sagt, wenn eine Kopie des Tresors den Wert noch enthalten kann.**
+  `latet upgrade` bewahrt Kopien des Tresors auf, und ein *Vergessen* bereinigt auch sie. War eine
+  Kopie in Benutzung oder ließ sie sich weder bereinigen noch löschen, sagte es nur das Protokoll.
+  Jetzt zeigt die Seite Tresor einen Hinweis, und die
+  [Seite zur Sicherheit](../security/#wie-latet-sich-selbst-schützt) sagt, was Sie tun können.
+- **Alle wartenden freigeben gibt nur die Anfragen frei, die die Rückfrage gezählt hat.** Im
+  Live-Prüfer wurde eine Anfrage, die vor Ihrer Bestätigung ankam, mit den anderen freigegeben,
+  selbst wenn die Rückfrage schon offen war. Jetzt werden die Anfragen freigegeben, die beim Klick
+  auf die Schaltfläche warten, so viele, wie die Rückfrage nennt. Eine, die später ankommt, wartet
+  weiter auf Sie. Ein Programm, das die API des Dashboards aufruft, ohne die Anfragen zu nennen,
+  gibt wie bisher alle wartenden frei.
+
 ## 0.19.7 (2026-12-29)
 
 Latet 0.19.7 behebt ein erneutes Anwenden, das Claude Code für eine von Latet abgelehnte Adresse

@@ -42,7 +42,7 @@ from ..request_recorder import RecordingClient, RecordingTransport
 from .test_mediate_new_parts import CHATGPT, CLAUDE_CODE, CODEX_PATH, NEW_MODEL, _effort, _mediator
 from .test_request_claude_code_body import claude_code_body
 from .test_request_codex_body import CODEX_HEADERS, codex_body
-from .test_request_transport import MODEL, TOKEN, _Answer, _Aws, _Provider, _route
+from .test_request_transport import MODEL, TOKEN, _Answer, _Aws, _Provider, _Recorder, _route
 
 ANTHROPIC = Upstream("anthropic", "/anthropic", "http://127.0.0.1:1")
 MESSAGES = "/anthropic/v1/messages"
@@ -509,7 +509,8 @@ def test_a_cloud_call_s_destination_is_the_origin_it_is_sent_to(tmp_path):
     the origin of the URL it is sent to; a destination of the identity's own is marked so (no company approval)."""
     from latet.gateway.capture import Capture
     from latet.gateway.cloud import BedrockUpstream
-    from latet.gateway.mediate import VERIFY, Prepared
+    from latet.gateway.mediate import VERIFY
+    from latet.gateway.prepared import Prepared
     from latet.gateway.routes import RouteTable
 
     store = Store(tmp_path / "latet.db", ROOT_KEY)
@@ -751,6 +752,19 @@ def test_a_person_renews_only_what_they_issued_while_their_approvals_count(tmp_p
         store.close()
 
 
+def test_a_request_whose_approvals_cannot_be_read_is_refused_and_has_its_row(site_of, monkeypatch):
+    recorder = _Recorder()
+    site = site_of("ask", recorder=recorder)
+
+    async def unread() -> None:
+        raise OSError("the store did not answer")
+
+    monkeypatch.setattr(site.parts, "ready", unread)
+    assert site.codex().status_code == 503 and site.sent() == 0
+    [row] = recorder.finished
+    assert (row.block_code, row.status, row.body_bytes) == ("envelope-state-unavailable", 503, len(_effort()))
+
+
 def test_a_renewal_of_one_s_own_reads_the_approvals_again_and_moves_no_epoch(tmp_path):
     clock = {"now": T0}
     store = Store(tmp_path / "latet.db", ROOT_KEY)
@@ -896,7 +910,8 @@ def test_a_bodyless_call_claiming_a_refusing_project_is_refused_though_approved(
     """A call with no body that names its project only by ``x-latet-project`` (no launch key) is read by that
     project's way: its ``refuse`` refuses the new model in its path, which an approval made for the same call without
     the header never admits."""
-    from latet.engine.pipeline import Scope, request_scope
+    from latet.engine.pipeline import request_scope
+    from latet.engine.session import Scope
 
     site = site_of("ask", upstreams=[Upstream("gemini", "/gemini", "http://127.0.0.1:1", refuses_unread=True)])
     path = "/gemini/v1beta/models/gemini-4-ultra"

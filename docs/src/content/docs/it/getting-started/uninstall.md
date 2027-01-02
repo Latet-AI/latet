@@ -40,7 +40,7 @@ Claude Code: restored
 Codex: restored
 OpenCode: not applied
 autostart: removed
-daemon: stopped
+daemon: Latet stopped.
 ```
 
 Poi riavvia i tuoi agenti. Per ripristinare invece un solo agente, esegui
@@ -84,7 +84,9 @@ Se hai impostato `LATET_DATA_DIR` o `LATET_CONFIG`, guarda invece lì. La cartel
   cambiato), `claude-marketplace/` (la copia del plugin di Claude Code), `tutorial.json` (i capitoli
   del [tutorial](../tutorial/) che hai completato), `repositories.json` (le cartelle dei repository con
   un `latet.yaml` che Latet ha visto), `port-reservations.json` (su Windows, le porte che Latet ha
-  riservato), e `root.key` se il tuo sistema non ha un archivio delle credenziali.
+  riservato), `root.key.first` (dove è tenuta la chiave della cassaforte, mai la chiave), e
+  `root.key`, cioè quella chiave, se il tuo sistema non ha un archivio delle credenziali, o se Latet
+  non ha potuto usarlo al suo primo avvio.
 
 La chiave che cifra la cassaforte sta nell'archivio delle credenziali del tuo sistema operativo
 (Gestione credenziali di Windows, il Portachiavi di macOS, o il portachiavi del desktop su Linux),

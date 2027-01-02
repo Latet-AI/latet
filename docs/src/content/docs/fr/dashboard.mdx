@@ -302,17 +302,20 @@ tels, si bien que ce qui est *nouveau* dans chaque requête ressort.
 
 ### Coffre-fort
 
-Chaque valeur que Latet connaît et sa valeur factice. Les originaux ne sont
-affichés que sur demande. *Oublier* retire une valeur du coffre-fort, et avec elle de tout
-l'historique, des réponses mémorisées par le relecteur local qui la contiennent (sur une machine) et, tant que Latet
-0.9.10 ou une version plus récente tourne, des copies du coffre-fort que garde `latet upgrade`. Depuis Latet 0.19.0, il
-retire aussi la marque de la valeur comme [rendue](../concepts/production-data/#une-fois-une-valeur-rendue),
-et les enregistrements que Latet garde des textes du modèle et des lignes qui la nommaient : les
-autres valeurs rendues dans ces textes ne sont plus trouvées que comme dans n'importe quel autre
-texte, si bien qu'une date rendue à côté de la valeur peut sortir en clair. Rien n'est gardé de la
-valeur, aussi une conversation qui continue peut-elle l'envoyer de nouveau en clair : commencez-en une
-nouvelle après un *Oublier*. Les valeurs s'affichent par pages de cinquante, les plus récentes
-d'abord, avec les liens vers les pages sous le tableau.
+Chaque valeur que Latet connaît et sa valeur factice. Les originaux ne sont affichés que sur
+demande. *Oublier* retire une valeur du coffre-fort, et avec elle de tout l'historique, des réponses
+mémorisées par le relecteur local qui la contiennent (sur une machine) et, tant que Latet 0.9.10 ou
+une version plus récente tourne, des copies du coffre-fort que garde `latet upgrade` : quand l'une
+d'elles peut encore contenir la valeur, un avis le dit, et la [page sur la
+sécurité](../security/#comment-latet-se-protège-lui-même) dit ce que vous pouvez faire. Depuis Latet
+0.19.0, il retire aussi la marque de la valeur comme
+[rendue](../concepts/production-data/#une-fois-une-valeur-rendue), et les enregistrements que Latet
+garde des textes du modèle et des lignes qui la nommaient : les autres valeurs rendues dans ces
+textes ne sont plus trouvées que comme dans n'importe quel autre texte, si bien qu'une date rendue à
+côté de la valeur peut sortir en clair. Rien n'est gardé de la valeur, aussi une conversation qui
+continue peut-elle l'envoyer de nouveau en clair : commencez-en une nouvelle après un *Oublier*. Les
+valeurs s'affichent par pages de cinquante, les plus récentes d'abord, avec les liens vers les pages
+sous le tableau.
 
 ### Règles d'un projet
 
@@ -434,7 +437,8 @@ d'un agent passent par Latet et partent masquées, En partie quand une partie se
 de Latet est en place, Non quand elles vont au fournisseur sans protection, Avec latet gemini quand
 Gemini CLI ne passe par Latet que lancé avec cette commande, et Non installé quand l'agent n'est pas
 sur cette machine ; pour En partie et Non, les notes de l'agent donnent la commande qui corrige
-cela. **Où vont les requêtes** liste vos
+cela. Réglages illisibles veut dire que le fichier de réglages de l'agent contient une erreur qui
+empêche Latet de le lire : corrigez le fichier. **Où vont les requêtes** liste vos
 [points de terminaison d'entreprise](../agents/company-endpoints/) : l'adresse de chaque
 destination, l'agent dont les réglages la mentionnaient et sa dernière utilisation. *Supprimer*
 retire cette seule destination et aucune autre. Une destination encore utilisée ne peut pas être

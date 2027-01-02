@@ -15,7 +15,7 @@ follows it, and is cut at ``LINE_LIMIT``.
 The level asked applies to Latet's own loggers (``latet`` and below), and to no other: uvicorn's are never open below
 INFO, nor any library's below WARNING, whatever is asked, since their DEBUG lines hold headers, the texts of frames and
 every request's scope. One line per request (``RequestLog``) replaces uvicorn's access lines, which are off, and its
-WebSocket lines, which are dropped; it reads at most ``PATH_LIMIT`` of a path. What anyone can make happen at will is
+WebSocket lines, which are dropped; it writes only the fixed area of a path. What anyone can make happen at will is
 said once a minute with how many times it happened, each kind on its own, and what was counted and not said yet is said
 when ``flush`` is called (the beat, once a minute). Warnings, an exception that ends a thread or the process and one
 that cannot be raised go to the same lines. A thread of its own writes them: no thread that logs, the event loop least
@@ -45,7 +45,7 @@ from typing import Any, Literal, TextIO
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from latet.logline import Paced, redacted, safe_method, safe_request_path
+from latet.logline import Paced, redacted, safe_method, safe_request_path, since
 
 log = logging.getLogger("latet.server.requests")
 _log = logging.getLogger(__name__)  # what the hooks say, and a record that could not be written
@@ -62,10 +62,6 @@ LINE_LIMIT = 8192  # bytes of a line at most: a record's in JSON, each of a reco
 QUEUE_LINES = 1000
 QUEUE_BYTES = 4 * 1024 * 1024
 CLOSE_SECONDS = 5.0  # what the writer is waited for when it is closed (another configure_logging, the process's end)
-# Bytes of a request's path a line reads at most, as it was sent: Latet's longest route, a Bedrock call naming a model
-# by its ARN, is a few hundred. Past it, the path is cut, before it is decoded or redacted.
-PATH_LIMIT = 1024
-_METHOD_LIMIT = 32  # characters of a request's method a line writes at most: an HTTP method is a short word
 # Where Task 14's gate marks, in a request's scope, a request it answered itself (its limits, its refusals): what it
 # gives is paced, whatever its status (a sign-in link that opens nothing is a 303), and apart from what an upstream gave
 # an identity's agent.
@@ -120,26 +116,11 @@ _WORDS_KEPT = frozenset(
 _CAUSE = "The above exception was the direct cause of the following exception:"
 _CONTEXT = "During handling of the above exception, another exception occurred:"
 _GROUP_WIDTH, _GROUP_DEPTH = 15, 10  # as Python shows a group: its first 15 members, 10 groups deep
-# A route key wherever a path places it (``//u//<key>``, ``/u;x/<key>``, right after an escape, a byte that is no text,
-# a letter or a digit): every run of 26 characters or more of its alphabet, in either case, read in the path as the
-# router reads it (its escapes decoded), before what a line cannot hold is escaped again, whose hex digits would sit
-# against the key. A line loses no word it needs: none of Latet's paths holds such a run.
-_KEY_RUN = re.compile(rb"(?i)[a-z2-7]{26,}")
-# The bridge token and the one-time code, taken out of a path whole in the same way (``_SECRET_IN_PATH``).
-_LOCAL_SECRET_IN_PATH = re.compile(
-    rb"(latet_(?:brg|code)_)(?:(?<=brg_)[A-Za-z0-9_-]{43}|(?<=code_)[A-Za-z0-9_-]{32})(?![A-Za-z0-9_-])"
-)
-# A secret of Latet's written in a path (a base URL pasted wrong, say), taken out whole before the route keys' runs are:
-# a run of 26 letters of their alphabet inside its body would cut it there, and the rest of it be written.
-_SECRET_IN_PATH = re.compile(rb"(latet_(?:pat|key|adm|ck|scim)_)[A-Za-z0-9_-]+")
-# What a path, as a line writes it, keeps as it is: printable ASCII, but the sign of an escape and those of a query and
-# of a fragment. Anything else (a control, a space, what is not ASCII) is written escaped, as a URL writes it.
-_PLAIN_IN_PATH = "".join(chr(code) for code in range(0x21, 0x7F) if chr(code) not in "%?#")
 # An address's password that runs to the end of a text cut before it was redacted: its last @, by which the redaction
 # knows where it ends, was cut away with the rest (an @ the password holds may be left before the cut).
 _UNENDED = re.compile(r"(://[^\s:/@]*:)[^\s/]*\Z")
-# A request's line as RequestLog makes it (its path cut, read and redacted, its method cut and redacted): the formatter
-# does not redact those twice.
+# A request's line as RequestLog makes it (its path's fixed area and its method's category: ``safe_request_path``,
+# ``safe_method``): the formatter does not redact those twice.
 _MADE = object()
 
 
@@ -507,7 +488,7 @@ class _Gate(logging.Filter):
         if count < 2:
             return count == 1
         said = logging.makeLogRecord(record.__dict__)  # the record other handlers see stays as it was
-        said.msg, said.args = f"{record.msg} ({count} since the line before)", None
+        said.msg, said.args = f"{record.msg}{since(count, times=False)}", None
         return said
 
     def flush(self) -> None:
@@ -753,14 +734,6 @@ def saved() -> Iterator[None]:
 # --- one line per request --------------------------------------------------------------------------------------------
 
 
-def _within_limit(path: bytes) -> tuple[bytes, bool]:
-    """At most PATH_LIMIT bytes of a path, and whether it was cut: cut after its last ``/`` within them, so that no
-    segment is left in part (part of a route key is too short for the redaction to know it)."""
-    if len(path) <= PATH_LIMIT:
-        return path, False
-    return path[: path.rfind(b"/", 0, PATH_LIMIT) + 1], True
-
-
 def _path(scope: Scope) -> str:
     """A fixed reporting area, determined before routing without copying target text."""
     return safe_request_path(scope.get("raw_path", scope.get("path")))
@@ -807,8 +780,8 @@ class RequestLog:
     (``REFUSED``: a sign-in link that opens nothing, a store that did not answer), which anyone can make at will, are
     said once a minute with how many, each status and kind on its own (the path's area, and whether the gate refused it
     itself), so that a flood of one kind never hides the first line of another; what was counted since is said by
-    ``flush``. It never writes the client's address, its headers, its query or its body, and reads no more of a path
-    than its line holds (``PATH_LIMIT``). The path is the one sent, kept as the request starts: an app that rewrites it
+    ``flush``. It never writes the client's address, its headers, its query or its body, and of its path only the
+    fixed area it falls in (``_path``). The path is the one sent, kept as the request starts: an app that rewrites it
     in its scope (a computer's launch ingress takes ``/_k/<key>`` out) leaves the line as a server's would be."""
 
     def __init__(self, app: ASGIApp, *, clock: Callable[[], float] = time.monotonic) -> None:

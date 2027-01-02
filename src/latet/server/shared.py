@@ -28,7 +28,6 @@ without an etag replace it, nothing of it read."""
 from __future__ import annotations
 
 import contextlib
-import functools
 import hmac
 import ipaddress
 import json
@@ -52,9 +51,10 @@ from latet.config import (
     Policy,
     Profile,
     TermConfig,
+    place_of,
 )
 from latet.engine.detectors.terms import TERM_LONGEST
-from latet.logline import Paced
+from latet.logline import Paced, since
 from latet.protection import folders_let_through, found_type, keeps_in_clear, lets_through, loosened
 from latet.server import egress
 from latet.server.master import MasterKeyError
@@ -235,29 +235,12 @@ class SharedTooLarge(ValueError):
         )
 
 
-@functools.cache
-def _field_names() -> frozenset[str]:
-    """The name of every field of the settings, at any depth: what the path of an error shows. A name that is none of
-    them is the key of a mapping, which is what was given, and is shown as ``*``."""
-    schema = Config.model_json_schema()
-    found = set(schema.get("properties", {}))
-    for model in schema.get("$defs", {}).values():
-        found |= set(model.get("properties", {}))
-    return frozenset(found)
-
-
-def field_path(loc: tuple[int | str, ...]) -> str:
-    """Where an error of settings is: each field by its name, each place in a list by its number, and a mapping's key,
-    which is what was given, as ``*``."""
-    return ".".join(str(p) if isinstance(p, int) or p in _field_names() else "*" for p in loc) or "(the settings)"
-
-
 def wrong_fields(exc: ValidationError) -> list[str]:
-    """What is wrong with settings given: each field by its path (``field_path``) and pydantic's kind of error, never
+    """What is wrong with settings given: each field by its place (``place_of``) and pydantic's kind of error, never
     what it holds (a value may be a customer's name, and pydantic's words quote it); ``_SHOWN`` of them at most, then
     how many more."""
     errors = exc.errors(include_url=False, include_context=False, include_input=False)
-    wrong = [f"{field_path(error['loc'])} ({error['type']})" for error in errors]
+    wrong = [f"{place_of(error['loc'])} ({error['type']})" for error in errors]
     return wrong[:_SHOWN] + ([f"and {len(wrong) - _SHOWN} more"] if len(wrong) > _SHOWN else [])
 
 
@@ -914,7 +897,7 @@ def composed(found: Config, approved: Config, shared: Config) -> Config:
         if count := _UNCOMPOSED.due():
             log.warning(
                 "the settings in use could not be composed without lowering protection: the approved ones apply%s",
-                f" ({count} times since the line before)" if count > 1 else "",
+                since(count),
             )
         return base
     return result
@@ -933,7 +916,7 @@ def _laid_back(key: str, mine: Any, theirs: Any, kept: Any, shared: Any = ()) ->
     same mark (a field rule's, a term's, a recognizer's or a destination's content): one whose mark ``shared``, the
     shared settings' list, does not hold, a shared item keeping the shared version. A project gets each entry she
     changed; a policy, each type she changed; any other setting she changed is hers whole."""
-    if key in (*UNION_KEYS, "upstreams"):
+    if key in _LISTS:
         ours = {_identity_of(key, item) for item in theirs}
         hers = {_identity_of(key, item) for item in mine}
         common = {_identity_of(key, item) for item in shared}

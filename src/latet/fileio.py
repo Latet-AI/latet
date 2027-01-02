@@ -109,10 +109,12 @@ def _no_follow_opener() -> Callable[[str | os.PathLike[str]], int] | None:
 
 
 class FileReadError(RuntimeError):
-    """A fixed failure category, retaining neither a path nor an underlying exception."""
+    """A fixed failure category, retaining neither a path nor an underlying exception, and whether the file had been
+    opened."""
 
-    def __init__(self, reason: ReadFailure, limit: int) -> None:
+    def __init__(self, reason: ReadFailure, limit: int, opened: bool = False) -> None:
         self.reason: ReadFailure = reason
+        self.opened = opened
         words = {
             "missing": "cannot be read",
             "nonregular": "cannot be read: it is not a regular file",
@@ -203,7 +205,7 @@ def read_regular_snapshot(path: str | os.PathLike[str], *, limit: int, follow: b
             except OSError:
                 problem = "unavailable"
     if problem or opened is None:
-        raise FileReadError(problem or "unavailable", limit)
+        raise FileReadError(problem or "unavailable", limit, opened=descriptor is not None)
     return bytes(content), opened
 
 

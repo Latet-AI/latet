@@ -1,5 +1,5 @@
 """A conversation that lost entries and was shown others as many (0.19.0's security review, carried 264): what the step
-read of a model's text is kept under the conversation's marked entries (``Engine.step_conversation``), which counted
+read of a model's text is kept under the conversation's marked entries (``LastStep.step_conversation``), which counted
 them. A conversation let go from memory (``LocalConversations``' LRU, a record Valkey lost, a Forget that takes its
 entries out), then shown another marked value, held as many marked entries as before: the reading kept while it held
 the first (nothing written) was used for a text that holds the second's integer, which left in clear. The entries are
@@ -60,19 +60,19 @@ def test_the_name_of_a_conversations_marked_entries_is_what_they_are():
     plain = _learn(engine, "DATA", EntityClass.STRUCT, "ORD-2291-7740", "QWE-1182-6620")  # never marked
     session = engine.session("mine")
     session.add([a.id, plain.id])
-    first = engine.step_conversation(session)
+    first = engine.last_step.step_conversation(session)
     engine.conversations._sessions.discard("mine")
     again = engine.session("mine")
     again.add([a.id])
-    assert engine.step_conversation(again) == first  # the same marked entries, the same name
+    assert engine.last_step.step_conversation(again) == first  # the same marked entries, the same name
     engine.conversations._sessions.discard("mine")
     other = engine.session("mine")
     other.add([b.id, plain.id])
-    assert engine.step_conversation(other) != first
+    assert engine.last_step.step_conversation(other) != first
     # Taken out where it stands, then shown the first again: as many entries, as many marked.
     other.drop([b.id])
     other.add([a.id])
-    assert engine.step_conversation(other) == first
+    assert engine.last_step.step_conversation(other) == first
     other.drop([a.id])
     other.add([b.id])
-    assert engine.step_conversation(other) != first
+    assert engine.last_step.step_conversation(other) != first

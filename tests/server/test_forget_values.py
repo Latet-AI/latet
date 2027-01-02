@@ -326,6 +326,95 @@ def test_an_answer_is_kept_with_its_values_keyed_hashes_and_found_by_them(keys, 
     assert mine.load_review(holding) is None and mine.load_review(other) is not None
 
 
+@pytest.mark.parametrize("lands", ["before it is written", "while it is written", "after it"])
+def test_an_answer_being_saved_as_its_value_is_forgotten_is_not_kept(keys, lands):
+    """The local reviewer saves an answer in a work thread, its text read a moment before: a forget of this instance
+    that lands meanwhile wins, whichever comes first, and an answer that found other values is kept."""
+    mine, _, _ = keys
+    answer = {"findings": [[LAURA, "email"]], "block": False}
+    reading, done = mine.forgets.begin(), []
+
+    def write() -> None:
+        if lands == "while it is written":
+            forgetting = threading.Thread(target=lambda: done.append(mine.forget_values([LAURA])))
+            forgetting.start()
+            forgetting.join(0.5)  # over before the write, unless it waits for it
+            write.forgetting = forgetting
+        mine.save_review(b"one", answer)
+
+    if lands == "before it is written":
+        mine.forget_values([LAURA])
+    mine.forgets.save(reading, {LAURA}, write)
+    mine.forgets.save(reading, {"Paolo Conti"}, lambda: _review(mine, "two", [["Paolo Conti", "person"]]))
+    if lands == "while it is written":
+        write.forgetting.join(30)
+        assert len(done) == 1
+    if lands == "after it":
+        mine.forget_values([LAURA])
+    assert mine.load_review(b"one") is None
+    assert _rows(mine, "reviews") == 1
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["a value of the vault", "one the reviewer alone found"])
+def test_an_answer_another_store_saves_while_the_forget_is_under_way_goes_too(keys, held):
+    """A forget of `latet server keys forget` has a store of its own, and another instance has its own too: neither
+    knows of it until it is told, and the answer it saves before then would keep the value."""
+    mine, _, told = keys
+    if held:
+        mine.save_entity(_entity(1, LAURA, "g.rossi@posta.it"))
+    theirs = PgVaultStore(mine.db, mine.identity, ROOT_KEY)
+    answer, other = {"findings": [[LAURA, "email"]], "block": False}, [["Paolo Conti", "person"]]
+    reading = theirs.forgets.begin()
+
+    def saving(*args) -> None:  # on a connection of its own, the forget's answers deleted and not committed yet
+        saves = [lambda: theirs.save_review(b"one", answer), lambda: _review(theirs, "two", other)]
+        for value, save in zip([LAURA, "Paolo Conti"], saves, strict=True):
+            thread = threading.Thread(target=theirs.forgets.save, args=(reading, {value}, save))
+            thread.start()
+            thread.join(30)
+        assert _rows(mine, "reviews") == 2
+
+    told.clear()
+    assert len(mine.forget_values([LAURA], last=saving).ids) == held == len(told)
+    assert mine.load_review(b"one") is None and _rows(mine, "reviews") == 1
+
+
+def test_a_forget_made_stays_made_when_the_answers_cannot_be_looked_for_again(keys, monkeypatch, caplog):
+    mine, _, told = keys
+    mine.save_entity(_entity(1, LAURA, "g.rossi@posta.it"))
+    told.clear()
+    real = mine.db.transaction
+
+    def transaction():
+        if told:  # committed, and every instance told
+            raise psycopg.OperationalError(f"the connection was lost at {LAURA}")
+        return real()
+
+    monkeypatch.setattr(mine.db, "transaction", transaction)
+    assert len(mine.forget_values([LAURA]).ids) == 1 and len(told) == 1 and _rows(mine, "vault_entities") == 0
+    [line] = [record.getMessage() for record in caplog.records if record.name == "latet.server.vault"]
+    assert "OperationalError" in line and LAURA not in line
+
+
+def test_an_answer_read_again_is_written_once_a_day_at_most(keys):
+    """As on a computer (tests/unit/state/test_local.py): its time moves once it is a day old."""
+    mine, theirs, _ = keys
+    _review(mine, "one", [])
+    key = _review(theirs, "one", [])
+
+    def moved(ago: float) -> bool:
+        with mine.db.connection() as conn:
+            conn.execute("UPDATE reviews SET ts = %s", (time.time() - ago,))
+        assert mine.load_review(key) is not None
+        with mine.db.connection() as conn:
+            rows = conn.execute("SELECT identity_id, ts FROM reviews").fetchall()
+        ages = {identity: time.time() - ts for identity, ts in rows}
+        assert ages[theirs.identity] > ago - 1  # another key's, for the same text, keeps its own
+        return ages[mine.identity] < 60
+
+    assert not moved(23 * 3600) and moved(25 * 3600)
+
+
 def test_answers_kept_before_are_indexed_before_the_forget_a_part_at_a_time(keys, monkeypatch):
     """The answers an older release kept have no keyed hashes: a forget gives them theirs first, a part at a time
     (``ROWS_AT_ONCE``), before its own transaction begins, then finds them as every other; an answer that does not

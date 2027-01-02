@@ -9,8 +9,9 @@ from latet.config import Config
 from latet.engine import pipeline
 from latet.engine.build import build, build_masker
 from latet.engine.masker import MaskReport
-from latet.engine.pipeline import Engine, Scope, Session
+from latet.engine.pipeline import Engine
 from latet.engine.rehydrate import StreamRehydrator, restore_text, restores_for
+from latet.engine.session import Scope, Session
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Entity, Vault
 from latet.gateway.mediate import LiveItem, Mediator
@@ -121,6 +122,8 @@ def test_unmask_keeps_the_vaults_restores_until_it_moves(engine, monkeypatch):
 
 class _Narrowing(Vault):
     """A vault that gives, for a text, only the entities whose fake is in it (as a key's vault on a server will)."""
+
+    reads_store = True
 
     def candidates_in(self, text: str) -> list[Entity]:
         return [e for e in self.entities() if e.surrogate in text]

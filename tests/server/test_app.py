@@ -31,7 +31,7 @@ from starlette.websockets import WebSocketDisconnect
 from latet import __version__
 from latet.gateway.forward import cookieless
 from latet.gateway.security import BodyLimit
-from latet.logline import Paced
+from latet.logline import Paced, PacedBy
 from latet.server import admin as admin_module
 from latet.server import app as app_module
 from latet.server import identities as identities_module
@@ -47,8 +47,9 @@ from latet.server.shared import SharedItemsError
 from latet.server.spaces import IdentityUnavailable, NotListening, SpaceUnavailable
 from latet.server.tokens import route_key
 
+from ..waiting import until, until_async
 from .conftest import drop_listeners
-from .support import URL, listening, until
+from .support import URL, listening
 
 pytestmark = pytest.mark.server
 
@@ -710,6 +711,17 @@ def test_each_computer_adds_its_names_to_its_persons_identity_and_takes_none_awa
     assert len(client.portal.call(server.spaces.runtime, person).config.identity.usernames) == machines.NAMES_KEPT
 
 
+def test_an_enrolment_whose_body_is_not_json_is_refused_and_spends_no_code(server, client):
+    """NaN and the infinities are not JSON, though Python's parser reads them: 400, as any other body that is not a
+    JSON object. An empty body names no code, as before (401)."""
+    _, code = server.identities.add_person("Emily Carter")
+    for body in (f'{{"code": "{code}", "label": NaN}}', f'{{"code": "{code}", "more": -Infinity}}', "[1]", "{"):
+        refused = client.post(f"{SERVER}/enrol", content=body)
+        assert refused.status_code == 400 and code not in refused.text, body
+    assert client.post(f"{SERVER}/enrol", content=b"").status_code == 401
+    assert client.post(f"{SERVER}/enrol", json={"code": code, "label": "laptop"}).status_code == 200
+
+
 def test_a_body_larger_than_a_machines_call_takes_is_refused_unparsed(server, client, monkeypatch):
     """A code and a label, an identity: small by nature, and parsed on the event loop every identity shares. Past what
     they take, refused whatever max_request_mb lets through."""
@@ -868,6 +880,7 @@ def _held_up(server, client, monkeypatch, target, name, request):
         return pending.result(15).status_code
 
 
+@pytest.mark.timing
 def test_a_slow_store_holds_up_no_other_request(server, client, monkeypatch):
     _, token = _enrolled(server, client)
     _signed_in(client, token)
@@ -900,7 +913,7 @@ def test_a_store_that_does_not_answer_fails_the_request_closed_and_is_named_by_i
     def unanswered(*args, **kwargs):
         raise redis.TimeoutError("Timeout reading from 127.0.0.1:56379")
 
-    monkeypatch.setattr(machines, "UNANSWERED", Paced())  # said once a minute: whatever an earlier test made happen
+    monkeypatch.setattr(machines, "UNANSWERED", PacedBy())  # said once a minute: whatever an earlier test made happen
     monkeypatch.setattr(server.bus, "slot", unanswered)
     monkeypatch.setattr(server.identities, "_owner", unanswered)  # the token was found good: looked up past the limit
     with caplog.at_level(logging.WARNING, logger="latet"):
@@ -910,9 +923,57 @@ def test_a_store_that_does_not_answer_fails_the_request_closed_and_is_named_by_i
         client.cookies.set("latet_session", "s" * 43, domain="latet.acme.lan", path="/_latet")
         assert client.get(f"{API}/me").status_code == 503
     said = [record.getMessage() for record in caplog.records]
-    assert any("TimeoutError" in line for line in said)
+    assert "server work did not finish (TimeoutError): the request was refused" in said
     assert not any("56379" in line or "Timeout reading" in line for line in said)
     assert all(record.exc_info is None for record in caplog.records)
+
+
+def _work_said(caplog):
+    return [r.getMessage() for r in caplog.records if "server work did not finish" in r.getMessage()]
+
+
+@pytest.mark.parametrize("fails", ["its entry in the log", "what it writes after"])
+async def test_what_a_starting_server_cannot_write_is_said_as_no_request_refused(server, monkeypatch, caplog, fails):
+    """Without the entry of its start the instance does not start; without the two writes after it, it does."""
+
+    def unanswered(*args, **kwargs):
+        raise redis.TimeoutError("Timeout reading from 127.0.0.1:56379")
+
+    monkeypatch.setattr(machines, "UNANSWERED", PacedBy())  # whatever an earlier test made happen
+    app = create_server_app(server)
+    with caplog.at_level(logging.WARNING, logger="latet"):
+        if fails == "its entry in the log":
+            monkeypatch.setattr(server.audit, "record", unanswered)
+            with pytest.raises(machines.StoresUnavailable):
+                async with app.router.lifespan_context(app):
+                    pass
+            outcome = "this instance does not start"
+        else:
+            monkeypatch.setattr(app_module, "move_shared_to_ask", unanswered)
+            monkeypatch.setattr(app_module, "note_new_parts_default", unanswered)
+            async with app.router.lifespan_context(app):
+                pass
+            outcome = "this instance starts all the same"
+    assert _work_said(caplog) == [f"server work did not finish (TimeoutError): {outcome}"]
+
+
+async def test_a_spaces_own_work_that_does_not_finish_is_said_as_no_request_refused(server, monkeypatch, caplog):
+    """A page that stops watching the Live Reviewer is counted out in the server's threads, with no request
+    waiting: the line says that the work did not finish, and the one after it what was left undone."""
+    person, _code = server.identities.add_person("Emily Carter")
+    monkeypatch.setattr(machines, "UNANSWERED", PacedBy())  # whatever an earlier test made happen
+
+    def unanswered(*args, **kwargs):
+        raise redis.TimeoutError("Timeout reading from 127.0.0.1:56379")
+
+    async with listening(server):
+        approvals = (await server.spaces.runtime(person)).mediator.approvals
+        queue = await approvals.watch()
+        monkeypatch.setattr(approvals.backend, "viewers", unanswered)
+        with caplog.at_level(logging.WARNING, logger="latet"):
+            assert await approvals.unwatch(queue) is None
+        monkeypatch.undo()
+    assert _work_said(caplog) == ["server work did not finish (TimeoutError)"]
 
 
 # --- the shared limiter, the two pools (fix round 1: Importants 2 and 3, Task 15's ruling) ---------------------------
@@ -975,6 +1036,7 @@ async def test_an_ipv6_address_is_counted_by_its_64_and_its_48_and_a_mapped_one_
         assert await guess("198.51.100.7") == 429  # the same address, written as an IPv4 one
 
 
+@pytest.mark.timing
 async def test_lookups_held_up_hold_no_other_thread_of_the_process(server, monkeypatch):
     """The work done before a credential is known runs in threads of its own: with every one of them waiting on a
     store, the rest of the process (the spaces' builds, ``asyncio.to_thread``) is held up by none."""
@@ -992,7 +1054,7 @@ async def test_lookups_held_up_hold_no_other_thread_of_the_process(server, monke
         tokens = [(b"x-latet-token", f"latet_pat_{n:043d}".encode()) for n in range(machines.CREDENTIAL_THREADS + 2)]
         calls = [asyncio.create_task(_asgi(app, f"{SERVER}/whoami", headers=[token])) for token in tokens]
         try:
-            await until(lambda: len(entered) == machines.CREDENTIAL_THREADS)
+            await until_async(lambda: len(entered) == machines.CREDENTIAL_THREADS, seconds=5.0)
             started = time.monotonic()
             assert await asyncio.to_thread(lambda: 7) == 7
             assert time.monotonic() - started < 1.0
@@ -1009,6 +1071,7 @@ async def test_lookups_held_up_hold_no_other_thread_of_the_process(server, monke
 FLOOD_BOUND = 0.5
 
 
+@pytest.mark.timing
 async def test_a_flood_of_refused_credentials_from_one_address_holds_up_neither_readiness_nor_another_address(
     server, monkeypatch
 ):
@@ -1028,11 +1091,11 @@ async def test_a_flood_of_refused_credentials_from_one_address_holds_up_neither_
         return slot(key, limit, window)
 
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         monkeypatch.setattr(server.bus, "slot", far)
         sent = [asyncio.create_task(_asgi(app, f"/u/{route}/x", client=flooding)) for route in _route_keys(flood)]
         try:
-            await until(lambda: sum(task.done() for task in sent) > machines.LOOKUP_LIMIT, 20)
+            await until_async(lambda: sum(task.done() for task in sent) > machines.LOOKUP_LIMIT, seconds=20)
             started = time.monotonic()
             ready, _ = await asyncio.wait_for(_asgi(app, "/_latet/ready", client="10.0.3.7"), 10)
             readied = time.monotonic() - started
@@ -1049,6 +1112,7 @@ async def test_a_flood_of_refused_credentials_from_one_address_holds_up_neither_
     assert len(flooded) <= machines.LOOKUP_LIMIT + machines.CREDENTIAL_THREADS + 1, len(flooded)
 
 
+@pytest.mark.timing
 async def test_a_flood_of_junk_sign_in_codes_from_one_address_holds_up_no_other_address(server, monkeypatch):
     """R1 (the re-review's open route of S1, its probe): junk codes from one address on the dashboard's sign-in, through
     a Valkey 20 ms away. Each takes a slot of its address's window first (``miss_key``), given back when a code opens
@@ -1071,7 +1135,7 @@ async def test_a_flood_of_junk_sign_in_codes_from_one_address_holds_up_no_other_
         return redeemed(code)
 
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         monkeypatch.setattr(server.bus, "slot", far)
         monkeypatch.setattr(server.sign_ins, "redeemed", far_redeemed)
         codes = [secrets.token_urlsafe(24) for _ in range(flood)]
@@ -1083,7 +1147,7 @@ async def test_a_flood_of_junk_sign_in_codes_from_one_address_holds_up_no_other_
             for i, code in enumerate(codes)
         ]
         try:
-            await until(lambda: sum(task.done() for task in sent) > machines.LOOKUP_LIMIT, 20)
+            await until_async(lambda: sum(task.done() for task in sent) > machines.LOOKUP_LIMIT, seconds=20)
             started = time.monotonic()
             other, _ = await asyncio.wait_for(_asgi(app, f"/u/{_route_keys(1)[0]}/x", client="198.51.100.20"), 10)
             looked = time.monotonic() - started
@@ -1116,6 +1180,7 @@ def _dashboard_of(app, sid, client="10.0.3.9"):
     return _asgi(app, f"{API}/me", headers=[(b"cookie", f"latet_session={sid}".encode())], client=client)
 
 
+@pytest.mark.timing
 async def test_one_sessions_flood_of_dashboard_requests_holds_up_neither_another_person_nor_readiness(
     server, monkeypatch
 ):
@@ -1139,13 +1204,13 @@ async def test_one_sessions_flood_of_dashboard_requests_holds_up_neither_another
     daniel, _ = server.identities.add_person("Daniel Okafor")
     hers, his = server.sign_ins.open(emily.id), server.sign_ins.open(daniel.id)
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         monkeypatch.setattr(server.spaces, "app", _space_answering_at_once)
         monkeypatch.setattr(server.sign_ins, "session_of", far)
         assert (await _dashboard_of(app, hers, "203.0.113.9"))[0] == 200  # looked up, held from now on
         sent = [asyncio.create_task(_dashboard_of(app, hers, "203.0.113.9")) for _ in range(flood)]
         try:
-            await until(lambda: sum(task.done() for task in sent) > flood // 4, 20)
+            await until_async(lambda: sum(task.done() for task in sent) > flood // 4, seconds=20)
             started = time.monotonic()
             other, _ = await asyncio.wait_for(_dashboard_of(app, his, "198.51.100.20"), 10)
             looked_up = time.monotonic() - started
@@ -1160,6 +1225,7 @@ async def test_one_sessions_flood_of_dashboard_requests_holds_up_neither_another
     assert looked == [hers, his]  # her first request alone was looked up, and his
 
 
+@pytest.mark.timing
 async def test_one_sessions_flood_past_its_few_seconds_in_memory_takes_one_lookup(server, monkeypatch):
     """A3: once the few seconds a session is held in memory are over, a flood of its requests under way is looked up
     once, the others waiting for that lookup's answer on the event loop: one session's flood takes one credentials'
@@ -1180,7 +1246,7 @@ async def test_one_sessions_flood_past_its_few_seconds_in_memory_takes_one_looku
     daniel, _ = server.identities.add_person("Daniel Okafor")
     hers, his = server.sign_ins.open(emily.id), server.sign_ins.open(daniel.id)
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         monkeypatch.setattr(server.spaces, "app", _space_answering_at_once)
         monkeypatch.setattr(server.sign_ins, "session_of", far)
         assert (await _dashboard_of(app, hers, "203.0.113.9"))[0] == 200
@@ -1188,7 +1254,7 @@ async def test_one_sessions_flood_past_its_few_seconds_in_memory_takes_one_looku
         looked.clear()
         sent = [asyncio.create_task(_dashboard_of(app, hers, "203.0.113.9")) for _ in range(flood)]
         try:
-            await until(lambda: sum(task.done() for task in sent) > flood // 4, 20)
+            await until_async(lambda: sum(task.done() for task in sent) > flood // 4, seconds=20)
             started = time.monotonic()
             other, _ = await asyncio.wait_for(_dashboard_of(app, his, "198.51.100.20"), 10)
             looked_up = time.monotonic() - started
@@ -1214,12 +1280,12 @@ async def test_a_sessions_lookup_runs_on_for_the_others_when_the_request_that_be
     emily, _ = server.identities.add_person("Emily Carter")
     hers = server.sign_ins.open(emily.id)
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         monkeypatch.setattr(server.spaces, "app", _space_answering_at_once)
         monkeypatch.setattr(server.sign_ins, "session_of", held_up)
         first = asyncio.create_task(_dashboard_of(app, hers))
         try:
-            await until(entered.is_set)
+            await until_async(entered.is_set, seconds=5.0)
             second = asyncio.create_task(_dashboard_of(app, hers))
             await asyncio.sleep(0.05)  # waiting for the first one's lookup
             first.cancel()
@@ -1247,12 +1313,12 @@ async def test_a_request_after_a_sessions_end_waits_for_no_lookup_begun_before_i
     emily, _ = server.identities.add_person("Emily Carter")
     hers = server.sign_ins.open(emily.id)
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         monkeypatch.setattr(server.spaces, "app", _space_answering_at_once)
         monkeypatch.setattr(server.sign_ins, "session_of", held_up)
         first = asyncio.create_task(_dashboard_of(app, hers))
         try:
-            await until(entered.is_set)
+            await until_async(entered.is_set, seconds=5.0)
             server.sign_ins.end(sid=hers)  # signed out, the lookup under way
             after = asyncio.create_task(_dashboard_of(app, hers))
             await asyncio.sleep(0.05)
@@ -1290,6 +1356,7 @@ def _known_name(known, credential):
     return known._name(known.hashed(credential))
 
 
+@pytest.mark.timing
 async def test_one_tokens_flood_past_its_few_seconds_in_memory_takes_one_lookup(server, monkeypatch):
     """B2 (the check's "fix before main"): once the few seconds a token's identity is held in memory are over
     (``identities.CACHE_SECONDS``), a flood of its requests under way is looked up once, the others waiting for that
@@ -1304,7 +1371,7 @@ async def test_one_tokens_flood_past_its_few_seconds_in_memory_takes_one_lookup(
     his = await _enrolled_here(server, "Daniel Okafor")
     mine, theirs = [(b"x-latet-token", hers.encode())], [(b"x-latet-token", his.encode())]
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         looked, kept = _far_stores(server, monkeypatch)
         assert (await _asgi(app, f"{SERVER}/whoami", headers=mine, client="203.0.113.9"))[0] == 200
         await asyncio.sleep(0.35)  # its few seconds in memory over
@@ -1316,7 +1383,7 @@ async def test_one_tokens_flood_past_its_few_seconds_in_memory_takes_one_lookup(
         ]
         answered: list[dict] = []
         try:
-            await until(lambda: sum(task.done() for task in sent) > flood // 4, 20)
+            await until_async(lambda: sum(task.done() for task in sent) > flood // 4, seconds=20)
             started = time.monotonic()
             other, _ = await asyncio.wait_for(
                 _asgi(app, f"{SERVER}/whoami", headers=theirs, client="198.51.100.20", sent=answered), 10
@@ -1353,11 +1420,11 @@ async def test_a_request_after_a_tokens_revocation_waits_for_no_lookup_begun_bef
     token = await _enrolled_here(server, "Emily Carter")
     mine = [(b"x-latet-token", token.encode())]
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         monkeypatch.setattr(server.identities, "_owner", held_up)
         first = asyncio.create_task(_asgi(app, f"{SERVER}/whoami", headers=mine))
         try:
-            await until(entered.is_set)
+            await until_async(entered.is_set, seconds=5.0)
             await asyncio.to_thread(server.identities.revoke_secret, token)  # revoked, the lookup under way
             after = asyncio.create_task(_asgi(app, f"{SERVER}/whoami", headers=mine))
             await asyncio.sleep(0.05)
@@ -1384,12 +1451,12 @@ async def test_a_tokens_lookup_is_joined_by_requests_of_the_same_token_alone(ser
     hers = await _enrolled_here(server, "Emily Carter")
     his = await _enrolled_here(server, "Daniel Okafor")
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         monkeypatch.setattr(server.identities, "_owner", held_up)
         first = asyncio.create_task(_asgi(app, f"{SERVER}/whoami", headers=[(b"x-latet-token", hers.encode())]))
         answered: list[dict] = []
         try:
-            await until(entered.is_set)
+            await until_async(entered.is_set, seconds=5.0)
             other, _ = await asyncio.wait_for(
                 _asgi(app, f"{SERVER}/whoami", headers=[(b"x-latet-token", his.encode())], sent=answered), 2
             )
@@ -1400,6 +1467,7 @@ async def test_a_tokens_lookup_is_joined_by_requests_of_the_same_token_alone(ser
     assert (status, other) == (200, 200) and json.loads(body)["name"] == "Daniel Okafor"
 
 
+@pytest.mark.timing
 async def test_one_addresss_flood_past_its_few_seconds_in_memory_takes_one_lookup(server, monkeypatch):
     """B2: an identity's address alike: once the few seconds it is held in memory are over, a flood of requests to it
     under way is looked up once (the cap of requests in flight, raised here so that it refuses none of them, counts a
@@ -1416,7 +1484,7 @@ async def test_one_addresss_flood_past_its_few_seconds_in_memory_takes_one_looku
         return _asgi(app, f"/u/{route_key(token)}/anthropic/v1/messages", method="POST", body=b"{}", client=client)
 
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         monkeypatch.setattr(server.spaces, "app", _space_answering_at_once)
         looked, kept = _far_stores(server, monkeypatch)
         assert (await proxied(hers, "203.0.113.9"))[0] == 200
@@ -1425,7 +1493,7 @@ async def test_one_addresss_flood_past_its_few_seconds_in_memory_takes_one_looku
         kept.clear()
         sent = [asyncio.create_task(proxied(hers, "203.0.113.9")) for _ in range(flood)]
         try:
-            await until(lambda: sum(task.done() for task in sent) > flood // 4, 20)
+            await until_async(lambda: sum(task.done() for task in sent) > flood // 4, seconds=20)
             started = time.monotonic()
             other, _ = await asyncio.wait_for(proxied(his, "198.51.100.20"), 10)
             looked_up = time.monotonic() - started
@@ -1441,6 +1509,7 @@ async def test_one_addresss_flood_past_its_few_seconds_in_memory_takes_one_looku
     assert 1 <= keeps <= 2 and looked.count("Emily Carter") <= 2 and looked.count("Daniel Okafor") == 1, keeps
 
 
+@pytest.mark.timing
 async def test_a_session_ended_on_another_instance_is_refused_here_at_once(instances, monkeypatch):
     """A3: what an instance's memory holds of a dashboard's session (``live.SESSION_HELD``) is dropped the moment the
     session ends on any instance, told on the bus as a token's revocation is: a sign-out on one instance, and the end of
@@ -1456,16 +1525,16 @@ async def test_a_session_ended_on_another_instance_is_refused_here_at_once(insta
         assert b.sign_ins.held(signed_out) == emily.id == b.sign_ins.held(revoked)  # held in b's memory from now on
         started = time.monotonic()
         a.sign_ins.end(sid=signed_out)  # signed out on a
-        await until(lambda: b.sign_ins.held(signed_out) is None, 1)
+        await until_async(lambda: b.sign_ins.held(signed_out) is None, seconds=1)
         assert [(await _dashboard_of(app, sid))[0] for sid in (signed_out, revoked)] == [401, 200]
         a.sign_ins.end(subject=emily.id)  # her every session ended on a
-        await until(lambda: b.sign_ins.held(revoked) is None, 1)
+        await until_async(lambda: b.sign_ins.held(revoked) is None, seconds=1)
         assert (await _dashboard_of(app, revoked))[0] == 401
         assert time.monotonic() - started < live_module.SESSION_HELD
         later = a.sign_ins.open(emily.id)
         assert (await _dashboard_of(app, later))[0] == 200
         a.identities.disable(emily.id)  # disabled on a: her person dropped from b's memory, her session with it
-        await until(lambda: b.identities.held(emily.id) is None and b.sign_ins.held(later) is None, 1)
+        await until_async(lambda: b.identities.held(emily.id) is None and b.sign_ins.held(later) is None, seconds=1)
         assert (await _dashboard_of(app, later))[0] == 401
 
 
@@ -1486,7 +1555,7 @@ async def test_past_a_number_of_waiting_calls_a_lookup_is_refused_at_once_and_re
         return real(*args)
 
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         monkeypatch.setattr(server.identities, "_owner", slow)
         tokens = [(b"x-latet-token", f"latet_pat_{n:043d}".encode()) for n in range(machines.CREDENTIALS_WAITING)]
         calls = [
@@ -1494,7 +1563,10 @@ async def test_past_a_number_of_waiting_calls_a_lookup_is_refused_at_once_and_re
             for n, token in enumerate(tokens)
         ]
         try:
-            await until(lambda: len(entered) == machines.CREDENTIAL_THREADS and machines._WAITING.count == len(tokens))
+            await until_async(
+                lambda: len(entered) == machines.CREDENTIAL_THREADS and machines._WAITING.count == len(tokens),
+                seconds=5.0,
+            )
             one_more, sent = [(b"x-latet-token", ("latet_pat_" + "9" * 43).encode())], []
             asked = _asgi(app, f"{SERVER}/whoami", headers=one_more, client="10.0.5.1", sent=sent)
             status, _ = await asyncio.wait_for(asked, 2)  # at once, while the threads are held
@@ -1509,6 +1581,7 @@ async def test_past_a_number_of_waiting_calls_a_lookup_is_refused_at_once_and_re
     assert machines._WAITING.count == 0
 
 
+@pytest.mark.timing
 def test_a_use_is_noted_in_a_thread_of_its_own_and_a_held_row_holds_up_no_lookup(server, client):
     """A token's, an address's and an administration token's use is written in a thread of its own (``Notes``): with
     their rows held by a long transaction (a removal's cascade over a large space, say), their lookups are answered at
@@ -1547,6 +1620,7 @@ def test_a_use_is_noted_in_a_thread_of_its_own_and_a_held_row_holds_up_no_lookup
     assert server.identities.current(person.id).last_seen is not None
 
 
+@pytest.mark.timing
 def test_a_persons_held_lock_holds_up_no_other_persons_lookup(server, client):
     """Important 2: a person's runtime lock held (a resync, a settings save) and their computer's PUT identity calls
     waiting on it: another person's lookup, their dashboard and readiness are answered all the same, and a person has
@@ -1598,6 +1672,7 @@ def test_a_persons_held_lock_holds_up_no_other_persons_lookup(server, client):
     assert len(applied) == 1 and applied[0].startswith("latet-work")  # in the threads of the work that may wait
 
 
+@pytest.mark.timing
 def test_the_logs_writes_held_up_hold_no_lookup(server, client, monkeypatch):
     """Important 2: the administration log's writes (its chain is written one at a time for the server) wait in
     threads of their own: with every one of them held, a computer's lookup is answered all the same."""
@@ -1616,7 +1691,7 @@ def test_the_logs_writes_held_up_hold_no_lookup(server, client, monkeypatch):
     with concurrent.futures.ThreadPoolExecutor(len(codes)) as pool:
         enrolled = [pool.submit(client.post, f"{SERVER}/enrol", json={"code": c, "label": "laptop"}) for c in codes]
         try:
-            _until(lambda: len(entered) == machines.STORE_THREADS)
+            until(lambda: len(entered) == machines.STORE_THREADS)
             server.identities.forget()  # nothing held: the lookup needs a thread
             started = time.monotonic()
             assert client.get(f"{SERVER}/whoami", headers={"x-latet-token": other}).status_code == 200
@@ -1627,6 +1702,7 @@ def test_the_logs_writes_held_up_hold_no_lookup(server, client, monkeypatch):
     assert all(name.startswith("latet-store") for name in entered)
 
 
+@pytest.mark.timing
 def test_an_enrolment_and_its_entry_wait_behind_no_persons_settings(server, client):
     """A-19: what waits on the chain's lock or a row has threads of its own: with every thread of the people's work
     held (eight people's settings applied under their locks, say), a computer still enrols, its entry written."""
@@ -1717,7 +1793,7 @@ async def test_three_hundred_addresses_at_a_pace_the_threads_absorb_are_each_loo
     app = create_server_app(server)
     statuses: list[int] = []
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         for _ in range(4):  # four addresses no one has from each
             for wave in range(3):  # a hundred addresses at a time
                 calls = (
@@ -1753,7 +1829,7 @@ async def test_a_flood_that_outpaces_the_credentials_threads_sheds_what_no_insta
         return real(*args)
 
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         cached, here, elsewhere = [await _enrolled_here(server, name) for name in ("Emily", "Daniel", "Priya")]
         server.identities.forget()
         assert (await _asgi(app, f"{SERVER}/whoami", headers=[(b"x-latet-token", cached.encode())]))[0] == 200
@@ -1784,7 +1860,7 @@ async def test_a_flood_that_outpaces_the_credentials_threads_sheds_what_no_insta
         ]
         waiting: list[asyncio.Task] = []
         try:
-            await until(lambda: machines._WAITING.count >= machines.CREDENTIALS_BUSY)
+            await until_async(lambda: machines._WAITING.count >= machines.CREDENTIALS_BUSY, seconds=5.0)
             admitted = len(admissions)
             assert admitted == len(junk)
 
@@ -1847,7 +1923,7 @@ async def test_a_flood_at_an_address_costs_a_few_reads_and_shuts_out_none_of_its
     refused, nothing of it looked up."""
     app = create_server_app(server)
     async with app.router.lifespan_context(app):
-        await until(server.listening.is_set)
+        await until_async(server.listening.is_set, seconds=5.0)
         _, code = server.identities.add_person("Emily Carter")
         with server.identities.changing() as changes:
             found = server.identities.enrol(code, "laptop", within=changes)
@@ -2114,13 +2190,6 @@ def _held_provider(monkeypatch):
     return release, arrived, modes
 
 
-def _until(check, seconds=10.0):
-    deadline = time.monotonic() + seconds
-    while not check():
-        assert time.monotonic() < deadline, "not within the time"
-        time.sleep(0.01)
-
-
 def test_the_requests_one_identity_has_in_flight_are_capped_and_another_identitys_go_on(server, monkeypatch, caplog):
     release, arrived, _ = _held_provider(monkeypatch)
     server.settings = server.settings.model_copy(update={"requests_in_flight": 2})
@@ -2135,13 +2204,13 @@ def test_the_requests_one_identity_has_in_flight_are_capped_and_another_identity
 
         with concurrent.futures.ThreadPoolExecutor(3) as pool, caplog.at_level(logging.WARNING, logger="latet"):
             held = [pool.submit(ask, mine) for _ in range(2)]
-            _until(lambda: len(arrived) == 2)
+            until(lambda: len(arrived) == 2)
             crowded = [ask(mine), ask(mine)]
             assert [answer.status_code for answer in crowded] == [429, 429]
             assert {answer.headers["retry-after"] for answer in crowded} == {str(app_module.CROWDED_RETRY_AFTER)}
             assert "requests in flight" in crowded[0].json()["error"] and len(arrived) == 2  # nothing more reached it
             other = pool.submit(ask, theirs)  # another identity: its own cap
-            _until(lambda: len(arrived) == 3)
+            until(lambda: len(arrived) == 3)
             # The plugin's bridge and the dashboard are no requests to a destination: never held up by them.
             assert client.get(f"/u/{route_key(mine)}{ENGINE}/ping", headers={"x-latet-token": mine}).status_code == 200
             assert client.get(f"{API}/me").status_code == 200
@@ -2186,7 +2255,7 @@ async def test_a_request_gives_its_place_back_however_it_ends(server, monkeypatc
         release.clear()
         before = len(arrived)
         pending = asyncio.create_task(ask())
-        await until(lambda: len(arrived) > before)
+        await until_async(lambda: len(arrived) > before, seconds=5.0)
         assert (await _asgi(app, path, headers=headers, method="POST", body=body))[0] == 429  # it holds the one place
         pending.cancel()  # its client gone
         with contextlib.suppress(asyncio.CancelledError):
@@ -2241,10 +2310,10 @@ async def test_a_websocket_holds_a_place_while_a_turn_is_answered_and_sockets_ha
         await asyncio.wait_for(steps["asked"].wait(), 5)
         assert begun == [None] and await ask() == 429  # a turn being answered holds the identity's one place
         second = asyncio.create_task(_websocket(app, sockets))  # another socket: within the sockets' cap
-        await until(lambda: len(begun) == 2)
+        await until_async(lambda: len(begun) == 2, seconds=5.0)
         assert "requests in flight" in begun[1]  # its turn is refused: the one place is the first turn's
         steps["answered"].set()
-        await until(lambda: not turn_held)
+        await until_async(lambda: not turn_held, seconds=5.0)
         assert await ask() == 200  # the turn answered: its place given back, the socket still open
         denied = await asyncio.wait_for(_websocket(app, sockets, answers=True), 5)  # a third: past the sockets' cap
         assert denied[0] == {"type": "websocket.http.response.start", "status": 429, "headers": denied[0]["headers"]}
@@ -2378,17 +2447,17 @@ def test_a_computer_that_forgets_its_token_ends_its_persons_sign_ins_off_the_eve
     person, token = _enrolled(server, client)
     sid = server.sign_ins.open(person.id)
     ended = []
-    real = server._ended
+    real = server._end
 
-    def recorded(identity_id):
+    def recorded(identity_id, removed):
         ended.append((identity_id, threading.current_thread().name))
-        real(identity_id)
+        return real(identity_id, removed)
 
-    monkeypatch.setattr(server, "_ended", recorded)
+    monkeypatch.setattr(server, "_end", recorded)
     assert client.delete(f"{SERVER}/token", headers={"x-latet-token": token}).json() == {"ok": True}
     # In the threads of what waits on a row or on Valkey (never the lookups', nor behind a person's lock), whatever the
-    # revocation's message becomes.
-    assert [identity for identity, _ in ended] == [person.id] and ended[0][1].startswith("latet-store")
+    # revocation's message becomes (this instance hears it too, and ends them again in threads of its own).
+    assert [identity for identity, thread in ended if thread.startswith("latet-store")] == [person.id]
     assert server.sign_ins.subject_of(sid) is None
     other = _another_computer(server, client, person)
     cleaned = []
@@ -2400,7 +2469,7 @@ def test_a_computer_that_forgets_its_token_ends_its_persons_sign_ins_off_the_eve
         publish(channel, message)
 
     monkeypatch.setattr(server.bus, "publish", lost)
-    monkeypatch.setattr(server, "_ended", lambda identity_id: (_ for _ in ()).throw(redis.TimeoutError("down")))
+    monkeypatch.setattr(server, "_end", lambda identity_id, removed: (False, [redis.TimeoutError("down")]))
     monkeypatch.setattr(server, "_clean", lambda identity_id, *, removed: cleaned.append((identity_id, removed)))
     assert client.delete(f"{SERVER}/token", headers={"x-latet-token": other}).json() == {"ok": True}
     assert cleaned == [(person.id, False)]  # what could not be ended now, the beat's check tries again
@@ -2410,10 +2479,12 @@ def test_a_computer_that_forgets_its_token_ends_its_persons_sign_ins_off_the_eve
 
 
 def _quiet_beat(server, monkeypatch, seconds):
-    """The beat at ``seconds``, its steps doing nothing: no Valkey, no job."""
+    """The beat at ``seconds``, its steps doing nothing: no Valkey, no job, no sweep of the launches (one under way as
+    the test ends would hold the server's close)."""
     monkeypatch.setattr(app_module, "BEAT_SECONDS", seconds)
     monkeypatch.setattr(app_module, "_alive", lambda _server: None)
     monkeypatch.setattr(app_module, "_audit", lambda _server: None)
+    monkeypatch.setattr(type(server.launch_sweep), "tick", lambda sweep, authority, spaces: None)
 
     async def nothing():
         return None
@@ -2438,7 +2509,7 @@ async def test_a_beat_held_with_the_event_loop_judges_the_ears_silence_a_beat_la
             await asyncio.sleep(0.05)  # the beat wakes, late
             assert silenced == []  # not judged at once
             woke = time.monotonic()
-            await until(lambda: silenced, seconds=5)  # judged a beat later: the ear still silent
+            await until_async(lambda: silenced, seconds=5)  # judged a beat later: the ear still silent
             assert silenced[0] - woke >= 0.05
         finally:
             beating.cancel()
@@ -2462,7 +2533,7 @@ async def test_a_round_of_the_beat_that_fails_ends_no_beat(server, monkeypatch, 
     with caplog.at_level(logging.WARNING, logger="latet.server.app"):
         beating = asyncio.create_task(app_module.beat(server))
         try:
-            await until(lambda: len(calls) >= 5, seconds=5)
+            await until_async(lambda: len(calls) >= 5, seconds=5)
             assert not beating.done()
         finally:
             beating.cancel()
@@ -2538,7 +2609,7 @@ async def test_an_identity_enabled_again_drops_the_clean_up_still_pending_from_b
     person, _ = await asyncio.to_thread(server.identities.add_person, "Emily Carter")
     monkeypatch.setattr(server, "_end", lambda identity_id, removed: (False, ["TimeoutError"]))  # it keeps failing
     await server.heard("identities", {"id": person.id, "event": "disabled"})
-    await until(lambda: server._cleaning is not None and server._cleaning.done())
+    await until_async(lambda: server._cleaning is not None and server._cleaning.done(), seconds=5.0)
     assert server._cleanups == {person.id: False}  # pending: the beat's check tries it again
     await server.heard("identities", {"id": person.id, "event": "enabled"})
     assert person.id not in server._cleanups
@@ -2547,6 +2618,7 @@ async def test_an_identity_enabled_again_drops_the_clean_up_still_pending_from_b
     assert server._cleanups == {person.id: True}
 
 
+@pytest.mark.timing
 def test_the_beat_says_the_instance_lives_checks_its_spaces_and_writes_the_logs_counts_once_a_minute(
     server, monkeypatch
 ):
@@ -2647,6 +2719,7 @@ def test_a_chain_verdict_older_than_one_read_is_never_believed_again(server, mon
     assert fresh.read() == "ok"  # an instance that never read the newer one is told the older (the limit, said)
 
 
+@pytest.mark.timing
 def test_a_slow_job_holds_up_no_beat(server, monkeypatch):
     monkeypatch.setattr(app_module, "BEAT_SECONDS", 0.1)
     release = threading.Event()
@@ -2662,6 +2735,7 @@ def test_a_slow_job_holds_up_no_beat(server, monkeypatch):
     assert heard < 0.5 and not server.ear_silent(3 * app_module.BEAT_SECONDS)
 
 
+@pytest.mark.timing
 def test_an_ear_that_hears_nothing_is_cancelled_within_three_beats_and_the_instance_is_not_ready(server, monkeypatch):
     monkeypatch.setattr(app_module, "BEAT_SECONDS", 0.2)
     held = threading.Event()

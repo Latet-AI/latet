@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import ipaddress
 import logging
 import os
 import re
+import secrets
+import shutil
 import socket
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -118,8 +122,27 @@ def yaml_error_at(exc: yaml.YAMLError, text: str) -> str:
     return ""
 
 
-def write_atomic(path: Path, text: str, private: bool = False) -> None:
-    """Write ``path`` whole or not at all: a reader, a crash or a full disk never leaves half of it.
+# What reading a text as YAML may raise: a mistake in it, one nested past what Python reads, a file that is not UTF-8.
+NOT_YAML = (yaml.YAMLError, RecursionError, UnicodeDecodeError)
+
+
+def yaml_mistake(exc: yaml.YAMLError | RecursionError | UnicodeDecodeError, text: str = "") -> str:
+    """What follows "not valid YAML" for a mistake in ``text`` (``NOT_YAML``): its place (``yaml_error_at``), after the
+    loader's reason when that is Latet's own (``NO_ALIASES``, ``OUT_OF_RANGE``). Never PyYAML's words, which can quote
+    the file: a tag or an anchor whole (a term written without quotes that starts with ``!`` is a tag), a character."""
+    if isinstance(exc, RecursionError):
+        return ": nested too deep"
+    if isinstance(exc, UnicodeDecodeError):
+        line = exc.object[: exc.start].count(b"\n") + 1
+        return f": not UTF-8 text (line {line})"
+    problem = getattr(exc, "problem", None)
+    why = f": {problem}" if problem in (NO_ALIASES, OUT_OF_RANGE) else ""
+    return f"{why}{yaml_error_at(exc, text)}"
+
+
+def write_atomic(path: Path, text: str | bytes, private: bool = False) -> None:
+    """Write ``path`` whole or not at all: a reader, a crash or a full disk never leaves half of it. ``text`` in UTF-8,
+    or bytes as they are.
     ``private``: readable by you alone, from the moment the file exists; the write fails where the system refuses that
     (``chmod`` on a mount that shows files as another owner's). On Windows a file's access follows its folder's, and
     ``private`` only makes the file new (CREATE_NEW: no file someone else made at its name, with their access, is
@@ -132,6 +155,115 @@ def write_private_where_allowed(path: Path, text: str) -> None:
     system refuses ``chmod`` it is written all the same, with the permissions the system gives it, and the log says so,
     once for each file and naming it."""
     _write_atomic(path, text, True, tolerate_chmod=True)
+
+
+def write_private_once(path: Path, text: str, tolerate_chmod: bool = True) -> str:
+    """``text``, a secret, in ``path`` for its owner alone, unless the file holds one already; and the one it holds
+    then. Processes that make it at the same moment all go on with the same one, and so do those that find the file
+    empty, with no lock and no hard link, which some network disks do not take.
+
+    Each writes its own whole, in a file of a name of its own, in a folder; and only the first folder gets the name
+    ``path.made``: a system refuses to give a folder the name of one with something in it. Whoever finds nothing in
+    ``path`` after having looked in there moves that file to ``path``: it is the only one there has been, as the name
+    is free again only once the file has moved, or is deleted. A start cut off leaves its own to the next.
+    ``tolerate_chmod`` false: as ``write_atomic`` with ``private``."""
+    made, mine = path.with_name(f"{path.name}.made"), _beside(path)
+    until = time.monotonic() + _MADE_IN
+    try:
+        while True:
+            if not mine.exists():  # or its turn has come and gone, and ``path`` was deleted since (root.key.whose)
+                # On Windows that mode gives an access list of its own, which the file would keep, and not the folder's.
+                mine.mkdir(mode=0o777 if os.name == "nt" else 0o700)
+                _private_file(mine / mine.name, text.encode("utf-8"), path, tolerate_chmod)
+            refused: OSError | None = None
+            try:
+                os.rename(mine, made)
+            except OSError as exc:  # another's has the name; or Windows refuses for a moment, or the disk for good
+                refused = exc
+            first = _draft_in(made, path)
+            if not (kept := kept_text(path)) and first is not None:
+                try:
+                    os.replace(first, path)
+                    _sync_folder(path.parent)
+                except FileNotFoundError:  # another process moved it
+                    pass
+                except OSError as exc:
+                    # Windows refuses it while another program has one of the two open; macOS says EINVAL, and not that
+                    # the file is gone, to one of two processes that move it at the same moment.
+                    if exc.errno != errno.EINVAL and not (os.name == "nt" and isinstance(exc, PermissionError)):
+                        raise
+                    refused = exc
+                kept = kept_text(path)
+            if kept:
+                _taken_away(made)
+                return kept
+            if first is None:  # left by a start cut off, empty or with another program's file: it would keep the name
+                _taken_away(made)
+            if refused is not None and time.monotonic() > until:
+                raise refused
+            time.sleep(0.01)
+    finally:
+        _taken_away(mine)
+
+
+_MADE_IN = 5.0  # seconds ``write_private_once`` tries again what the system refuses
+_HELD = 0.5  # seconds a file that Windows refuses, as another process has it open or moves it, is tried again
+
+
+def kept_text(path: Path) -> str | None:
+    """What the file of a secret holds, without the blanks around it; None where there is no file."""
+    until = time.monotonic() + _HELD
+    while True:
+        try:
+            return path.read_bytes().decode("utf-8", "replace").strip()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() > until:
+                raise
+        time.sleep(0.01)
+
+
+def _beside(path: Path) -> Path:
+    """A temporary name beside ``path`` that no other process has: two containers may both be process 1."""
+    return path.with_name(f".{path.name}.{secrets.randbelow(10**15)}.tmp")
+
+
+def _private_file(path: Path, text: bytes, named: Path, tolerate_chmod: bool) -> None:
+    """``path``, new, with ``text`` whole and on disk, for its owner alone from the moment it exists; where the system
+    refuses ``chmod``, and that is tolerated, the log names ``named``."""
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+        out.write(text)
+        out.flush()
+        os.fsync(out.fileno())
+    try:
+        path.chmod(0o600)
+    except OSError as exc:
+        if not tolerate_chmod:
+            raise
+        _say_not_made_private(named, exc)
+
+
+def _draft_in(folder: Path, path: Path) -> Path | None:
+    """The file of a name that ``_beside`` gives: macOS may put another beside it (``._`` and its name)."""
+    with contextlib.suppress(OSError):  # no such folder; or Windows is deleting it
+        for name in os.listdir(folder):
+            if name.startswith(f".{path.name}."):
+                return folder / name
+    return None
+
+
+def _taken_away(folder: Path) -> None:
+    """``folder``, of ``write_private_once``, deleted with what is in it; on Windows once no other program has that
+    open, as an antivirus has a new file for a moment. What cannot be deleted stays: nobody reads it."""
+    until = time.monotonic() + (_HELD if os.name == "nt" else 0)
+    while folder.exists():
+        try:
+            shutil.rmtree(folder)
+        except OSError:
+            if time.monotonic() > until:
+                return
+            time.sleep(0.01)
 
 
 # The files said to be written without being made private: said once each, not at every start and change.
@@ -161,7 +293,20 @@ def _kept_mode(path: Path) -> int | None:
         return None
 
 
-def _write_atomic(path: Path, text: str, private: bool, tolerate_chmod: bool) -> None:
+def _sync_folder(folder: Path) -> None:
+    """The rename in ``folder`` on disk too, on POSIX: Windows cannot open a folder to sync it. A file system that
+    refuses to sync a folder leaves the file written all the same."""
+    if os.name == "nt":
+        return
+    with contextlib.suppress(OSError):
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _write_atomic(path: Path, text: str | bytes, private: bool, tolerate_chmod: bool) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     kept = None if private else _kept_mode(path)
     try:
@@ -172,13 +317,16 @@ def _write_atomic(path: Path, text: str, private: bool, tolerate_chmod: bool) ->
             # written through; what a run that died left there is taken away first.
             tmp.unlink(missing_ok=True)
             mode = 0o600 if kept is None else kept
-            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb") as out:
-                out.write(text.encode("utf-8"))
-            if kept is not None:
-                with contextlib.suppress(OSError):  # past the umask, as the file had them; refused: the umask's
-                    tmp.chmod(kept)
+            out = os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb")
         else:
-            tmp.write_bytes(text.encode("utf-8"))
+            out = tmp.open("wb")
+        with out:
+            out.write(text.encode("utf-8") if isinstance(text, str) else text)
+            out.flush()
+            os.fsync(out.fileno())  # on disk before it takes the name: a crash never leaves the name empty
+        if kept is not None:
+            with contextlib.suppress(OSError):  # past the umask, as the file had them; refused: the umask's
+                tmp.chmod(kept)
         if private:
             try:
                 tmp.chmod(0o600)
@@ -187,6 +335,7 @@ def _write_atomic(path: Path, text: str, private: bool, tolerate_chmod: bool) ->
                     raise
                 _say_not_made_private(path, exc)
         os.replace(tmp, path)
+        _sync_folder(path.parent)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -221,8 +370,9 @@ TERM_TOO_LONG = (
 )
 
 
-def _unmaskable(value: str) -> str | None:
-    """Why Latet cannot mask a term, or None: no letter or digit, or more characters than a term holds."""
+def term_problem(value: str) -> str | None:
+    """Why Latet cannot mask a term, or None: no letter or digit, or more characters than a term holds. The one rule
+    for a usable term, in words that never quote it: who says them names the term by its place."""
     from latet.engine.detectors.terms import has_letter_or_digit
 
     if not has_letter_or_digit(value):
@@ -242,7 +392,7 @@ def term_errors(
     return [
         {"loc": [*where, i, "value"], "msg": why, "type": "value_error"}
         for i, value in enumerate(values)
-        if value not in kept and (why := _unmaskable(value)) is not None
+        if value not in kept and (why := term_problem(value)) is not None
     ]
 
 
@@ -593,15 +743,22 @@ def _known_regions(regions: list[str]) -> list[str]:
     return list(dict.fromkeys(r.strip().upper() for r in regions if r.strip()))
 
 
-def _compiles(pattern: str) -> str:
-    """An allow pattern RE2 compiles. One that does not is refused here, where settings are read, in words that name no
-    pattern (its place in the list says which: an allow list's pattern is made of the values it lets through), and
-    never written to the standard error (``quiet_options``); where settings holding one anyway are applied, it is left
-    out (``AllowList``, ``projects``)."""
+def pattern_problem(pattern: str) -> str | None:
+    """Why an allow pattern cannot be used, or None: RE2 does not compile it. The one rule for a usable pattern, in
+    words that name no pattern (its place in the list says which: an allow list's pattern is made of the values it lets
+    through), and never written to the standard error (``quiet_options``)."""
     try:
         re2.compile(pattern, quiet_options())
     except re2.error:
-        raise ValueError("not a valid RE2 pattern") from None
+        return "not a valid RE2 pattern"
+    return None
+
+
+def _compiles(pattern: str) -> str:
+    """An allow pattern that can be used. One that cannot is refused here, where settings are read; where settings
+    holding one anyway are applied, it is left out (``AllowList``, ``projects``)."""
+    if (why := pattern_problem(pattern)) is not None:
+        raise ValueError(why)
     return pattern
 
 
@@ -1497,13 +1654,14 @@ def load_config(path: Path | None = None, notices: list[str] | None = None) -> C
     path = path or config_path()
     data = None
     if path.exists():
-        text = path.read_text("utf-8")
+        text = ""
         try:
+            text = path.read_text("utf-8")
             data = load_yaml(text)
-        except yaml.YAMLError as exc:
+        except NOT_YAML as exc:
             # Where, never what: PyYAML's message quotes the line, which can be a term, your identity or a value you
             # let through, and a log, a reload's answer or a traceback would carry it. `from None`: not chained either.
-            raise ConfigError(f"{path} is not valid YAML{yaml_error_at(exc, text)}") from None
+            raise ConfigError(f"{path} is not valid YAML{yaml_mistake(exc, text)}") from None
     for notice in left_out(data):
         log.warning("%s: %s", path.name, notice)
         if notices is not None:

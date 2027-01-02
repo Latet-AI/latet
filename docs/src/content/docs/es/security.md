@@ -143,8 +143,8 @@ Consulta [Proyectos](../concepts/projects/#de-confianza-y-declarados).
   errores, no un candado. Un agente se ejecuta con tu usuario, así que uno empeñado en esquivarla, o
   engañado por una inyección de prompts, puede leer lo que lee Latet y, a través de la interfaz local
   del daemon, abrir una sesión del panel y aprobar su propio cambio, o la tarjeta que abrió su propia
-  petición. Un límite real requiere que Latet se ejecute como otro usuario, o en otro equipo
-  ([Latet en un servidor](../concepts/server/)), donde una tarjeta solo se aprueba en la sesión con la
+  petición. Un límite real requiere [Latet en un servidor](../concepts/server/), con otro usuario o en
+  otro equipo, donde una tarjeta solo se aprueba en la sesión con la
   que la persona inició sesión. Consulta [Los agentes y tus ajustes](../concepts/agents-and-settings/).
 - **Algo nuevo, una vez aprobado.** Con `unknown_members: ask`, una persona decide sobre lo que envía
   una nueva versión de un agente y Latet aún no conoce, y quedan estos riesgos:
@@ -296,10 +296,24 @@ en un único archivo:
 ([Actualizar](../getting-started/installation/#actualizar)):
 - **Selladas como la caja fuerte.** Las bases de datos se copian tal cual, sus valores sellados con
   la clave de este equipo, que no se copia; la carpeta es legible solo por ti.
-- **Siguen lo que quitas**, mientras funciona Latet 0.9.10 o una versión posterior.
-  *Olvidar* quita un valor de cada copia, borrar el historial borra
-  también el suyo, y su historial no se conserva más tiempo que el tuyo. Una copia que no se puede
-  limpiar se borra, o se aparta y no se vuelve a ofrecer.
+- **Siguen lo que quitas**, mientras funciona Latet 0.9.10 o una versión posterior. *Olvidar* quita
+  un valor de cada copia, borrar el historial borra también el suyo, y su historial no se conserva
+  más tiempo que el tuyo. De una copia que otro programa está usando, lo que quitaste desaparece
+  unas horas después de quedar libre, mientras funciona Latet, y siempre antes de que esa copia se
+  restaure. Una copia que no se puede limpiar se borra, o se aparta y no se vuelve a ofrecer. Una
+  copia solo puede conservar lo que se quitó cuando Latet no puede ni limpiarla ni borrarla, cuando
+  no se puede leer o alcanzar, cuando un cierre inesperado la interrumpió mientras se hacía (la
+  borra la siguiente actualización), o cuando no se puede escribir nada junto a las copias (con el
+  disco lleno, por ejemplo) mientras otra tarea de Latet trabaja en ellas. daemon.log nombra las
+  copias que Latet no pudo limpiar.
+- **El panel dice cuándo una copia puede contener todavía un valor olvidado.** Tras un *Olvidar*,
+  aparece entonces un aviso en la página Caja fuerte. Si la copia está en uso, cierra el programa
+  que la está usando, o espera: Latet la limpia la próxima vez que trabaja con las copias. Si una
+  copia puede conservar el valor, borra de `backups`, en la carpeta de datos de Latet, las carpetas
+  `before-<versión>-<hora>` que no necesites, y las que tengan un nombre que empiece por `.before-`:
+  cada una es una copia, que `latet upgrade` ya no podrá restaurar. Las demás carpetas que hay allí
+  son los ajustes de tus agentes de antes de Latet: déjalas, porque `latet global-uninstall` y
+  `latet disconnect` las necesitan.
 - **Tres como máximo, y volver atrás es cosa tuya.** Restaurar una copia solo se ofrece en un
   terminal tuyo, y un agente no puede ejecutar `latet upgrade --to` hacia una versión más antigua.
 

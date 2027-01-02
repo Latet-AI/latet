@@ -6,8 +6,8 @@ description: Deja que tu agente consulte y cambie los ajustes de Latet. Lo que a
 :::caution[Una barrera de protección, no una cerradura]
 Esto permite que un agente te ayude a configurar Latet y tus proyectos sin reducir la protección por
 error. No resiste a un agente empeñado en saltárselo, ni a uno engañado por una inyección de
-prompts: el agente se ejecuta con tu usuario. Un límite de seguridad real requiere más, como que
-Latet se ejecute con otro usuario o en otro equipo: consulta
+prompts: el agente se ejecuta con tu usuario. Un límite de seguridad real requiere más: Latet en un
+servidor, con otro usuario o en otro equipo. Consulta
 [qué valor tiene esto](#cómo-lo-reconoce-latet-y-qué-valor-tiene).
 :::
 
@@ -100,8 +100,8 @@ Son protecciones contra los errores, no cerraduras:
 - **Un agente se ejecuta con tu usuario.** Uno que se lo proponga, o que esté engañado por un texto
   que ha leído (una inyección de prompts), puede quitar sus variables, leer los archivos que lee
   Latet y aprobar su propio cambio a través de la interfaz local del daemon. Latet no puede impedir
-  lo que puede hacer tu propia cuenta de usuario: para eso hace falta que Latet se ejecute con otro
-  usuario, o en otro equipo ([Latet en un servidor](../server/)).
+  lo que puede hacer tu propia cuenta de usuario: para eso hace falta
+  [Latet en un servidor](../server/), con otro usuario o en otro equipo.
 
 Para un agente que supervisas, esto basta: no puede debilitar Latet por error, y ves cada cambio
 que reduce la protección antes de que se aplique. Consulta [Seguridad](../../security/) para el

@@ -44,7 +44,7 @@ from latet.ee.secrets import Secrets
 from latet.ee.settings import EnterpriseSettings, EnterpriseSettingsStore
 from latet.events import HIDDEN_PROJECT, make_event
 from latet.floor import TERMS_UNAVAILABLE, AccountUnavailable, TermsUnavailable
-from latet.logline import Paced
+from latet.logline import Paced, since
 from latet.server.identities import IDENTITY_ID
 
 if TYPE_CHECKING:
@@ -445,7 +445,7 @@ class EnterpriseEdition:
                 log.warning(
                     "a person's account could not be read (%s): nothing is built or changed for them now%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             raise AccountUnavailable("a person's account could not be read") from None
         if account is None or not (account.subject is not None or account.scim_managed):
@@ -600,7 +600,7 @@ class EnterpriseEdition:
     def named_by_id(self) -> frozenset[str]:
         """The people SCIM manages (``Account.scim_managed``, deleted at the provider or not: it is never taken back),
         whatever the license says: a value a leaked token set before a trial ended still names the impostor after."""
-        people = getattr(self, "people", None)  # none on a computer
+        people = self.people
         if people is None:
             return frozenset()
         return frozenset(person for person, account in people.accounts().items() if account.scim_managed)
@@ -653,7 +653,7 @@ class EnterpriseEdition:
         its threads stop. Closing again does nothing more. People first: what still reads someone's roles or groups
         while the rest closes (E4's events written as they close) reads PostgreSQL alone, and creates nothing in Valkey
         (E3's release gates, fix round 2)."""
-        people: People | None = getattr(self, "people", None)  # none on a computer, or when making it failed
+        people = self.people  # None when it was never made
         if people is not None:
             try:
                 people.close()
@@ -718,7 +718,7 @@ class EnterpriseEdition:
                 log.warning(
                     "%s: said as one that cannot be used%s",
                     reason,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             return Standing(
                 state=State.INVALID,
@@ -824,7 +824,7 @@ class EnterpriseEdition:
                 log.warning(
                     "who decides on approvals could not be read for /me (%s): nothing is said of it%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             return
         answer["approvals"] = routes
@@ -874,7 +874,7 @@ class EnterpriseEdition:
                     "whether a person is linked to the company's sign-in could not be read for /me (%s): nothing is "
                     "offered for it%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             return None
         return account is not None and account.subject is not None
@@ -897,7 +897,7 @@ class EnterpriseEdition:
                     "the computers connected and the codes made for a person could not be read for their visit (%s): "
                     "told at a later one%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             return None
 
@@ -919,7 +919,7 @@ class EnterpriseEdition:
                     "the computers connected to a person's account could not be read for their visit (%s): listed at "
                     "a later one%s",
                     type(exc).__name__,
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
             return None
 
@@ -966,7 +966,7 @@ class EnterpriseEdition:
             log.warning(
                 "the people's roles could not be read (%s): no role, no action and no page of a role is told%s",
                 type(exc).__name__,
-                f" ({count} times since the line before)" if count > 1 else "",
+                since(count),
             )
 
     def _license_page(self, standing: Standing) -> bool:

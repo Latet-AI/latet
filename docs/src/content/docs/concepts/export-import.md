@@ -162,7 +162,9 @@ settings lowers protection compared with yours, and asks you. Then:
   first folder under the second. Folders that are not here are listed.
 - **A vault here already:** if this machine's vault has values of its own, it is replaced only with
   `--replace`. They are saved first in `before-restore-<date>.latet` next to the vault, with the
-  same passphrase, so `latet restore` can bring them back.
+  same passphrase, so `latet restore` can bring them back. Where the key of the vault here cannot be
+  read, that vault cannot be saved, and nothing is replaced: the command says what to do, which is to
+  try again once the key can be read or, if it is lost, to move that vault out of Latet's data folder.
 - **The daemon** is stopped and started again around it, and nothing starts it while a restore is
   under way. A restore cut off (a crash, a power cut) leaves it stopped until `latet restore
   --abort` puts things back.

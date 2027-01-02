@@ -65,6 +65,7 @@ def _gif_of(frames: int) -> str:
     return base64.b64encode(head + frame * frames + b"\x3b").decode()
 
 
+@pytest.mark.timing
 def test_an_animation_is_refused_at_once_however_many_frames_it_has():
     """T22.9: counting a GIF's frames walks every one of them in Python (the pre-read's GIF of 19 MB was refused in 1.96
     s, in the space's thread before any budget); looking for a frame past the first is enough."""

@@ -135,16 +135,6 @@ export function recognizerRows(sources: Partial<Record<RuleSource, RecognizerEnt
   )
 }
 
-/** The values, then the patterns, of each source. */
-export function allowRows(sources: Partial<Record<RuleSource, { values: string[]; patterns: string[] }>>): RuleRow<AllowItem>[] {
-  const items: Partial<Record<RuleSource, AllowItem[]>> = {}
-  for (const source of SOURCES) {
-    const lists = sources[source]
-    if (lists) items[source] = allowItems(lists.values, lists.patterns)
-  }
-  return allowItemRows(items)
-}
-
 /** The values and patterns of each source, a row each in their order. */
 export function allowItemRows(sources: Partial<Record<RuleSource, AllowItem[]>>): RuleRow<AllowItem>[] {
   return rowsOf((item) => item.kind, (item) => item.value, sources)
@@ -155,28 +145,7 @@ export function allowItems(values: readonly string[], patterns: readonly string[
   return [...values.map((value) => ({ kind: 'value' as const, value })), ...patterns.map((value) => ({ kind: 'pattern' as const, value }))]
 }
 
-export function policyRows(sources: Partial<Record<RuleSource, Record<string, Policy>>>): RuleRow<PolicyItem>[] {
-  const items: Partial<Record<RuleSource, PolicyItem[]>> = {}
-  for (const source of SOURCES) {
-    const policies = sources[source]
-    if (policies) items[source] = Object.entries(policies).map(([type, policy]) => ({ type, policy }))
-  }
-  return policyItemRows(items)
-}
-
 /** The policies of each source, a row each in their order. */
 export function policyItemRows(sources: Partial<Record<RuleSource, PolicyItem[]>>): RuleRow<PolicyItem>[] {
   return rowsOf(() => 'policy', (item) => item.type, sources)
-}
-
-/**
- * The items of `source` without the rows of `keys`, in their order: `rows` are rows made from these items (and maybe
- * other sources'), so the rows of `source` follow its items one by one.
- */
-export function withoutKeys<T>(items: T[], rows: RuleRow<T>[], keys: ReadonlySet<string>, source: RuleSource): T[] {
-  const own = rows.filter((row) => row.source === source)
-  return items.filter((_, index) => {
-    const row = own[index]
-    return row === undefined || !keys.has(row.key)
-  })
 }

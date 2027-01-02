@@ -25,14 +25,13 @@ from latet.ee.events.reports import (
     build_report,
     export_file,
     export_rows,
-    reads_audit,
     report_viewer,
 )
 from latet.ee.events.schema import checked
-from latet.ee.events.store import MemoryEvents
-from latet.ee.roles import Role
+from latet.ee.roles import Role, can
 from latet.events import make_event
 
+from ..memory_stores import MemoryEvents
 from .fakes import Entry
 
 DAY = 1_789_948_800.0  # 2026-09-21T00:00:00Z, a Monday
@@ -284,8 +283,8 @@ def test_who_sees_what():
         frozenset({"g_paymentsxx"}), "named", None
     )
     assert viewer(Role.USER, Role.GROUP_LEAD) is None and viewer(Role.USER) is None and viewer(Role.ADMIN) is None
-    assert all(reads_audit({role}) for role in (Role.ADMIN, Role.AUDITOR, Role.SECURITY))
-    assert not reads_audit({Role.GROUP_LEAD}) and not reads_audit({Role.USER})
+    assert all(can({role}, "audit.read") for role in (Role.ADMIN, Role.AUDITOR, Role.SECURITY))
+    assert not can({Role.GROUP_LEAD}, "audit.read") and not can({Role.USER}, "audit.read")
 
 
 @pytest.mark.parametrize(

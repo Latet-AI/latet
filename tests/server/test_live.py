@@ -25,10 +25,11 @@ import redis
 from cryptography.exceptions import InvalidTag
 
 from latet.config import Config, Profile, ProjectEntry, TermConfig
-from latet.engine import pipeline
 from latet.engine.build import build
+from latet.engine.last_step import LastStep
 from latet.engine.masker import ExtraValue, MaskReport
-from latet.engine.pipeline import Engine, Session, personal_values
+from latet.engine.pipeline import personal_values
+from latet.engine.session import Session
 from latet.engine.types import EntityClass, Policy, Replacement, SlotKind
 from latet.engine.vault import Vault
 from latet.gateway.aws import AwsError
@@ -60,6 +61,7 @@ from latet.server.sealing import Sealer
 from latet.state import CODE_TTL, SESSION_TTL, Left
 from latet.storage.exchanges import ExchangeRecord, ExchangeStore
 
+from .. import engine_oracles
 from ..conftest import ROOT_KEY
 from ..unit.state.contracts import (
     AwsSessionsContract,
@@ -71,6 +73,7 @@ from ..unit.state.contracts import (
     SignInsContract,
 )
 from ..unit.test_unmask_checked import _learn
+from ..waiting import until
 from .conftest import deliver, valkey_dump
 
 pytestmark = pytest.mark.server
@@ -224,21 +227,23 @@ def test_a_live_note_still_reads_the_gate_open(buses):
     assert vault.mark(codes) == codes
     session = one.session("cc:s1")
     one.attach(session, OSS)
-    assert not one.step_open(session)  # strict data mode off: shut until the conversation is shown a strict value
+    assert not one.last_step.step_open(
+        session
+    )  # strict data mode off: shut until the conversation is shown a strict value
     one.show(session, codes[:1])
     one.show(session, codes[1:2])  # the count stopped at the first
-    assert session.strict_shown == 1 and one.step_open(session)
+    assert session.strict_shown == 1 and one.last_step.step_open(session)
     mine, theirs = one.conversations, other.conversations
     assert isinstance(mine, ValkeyConversations) and isinstance(theirs, ValkeyConversations)
     name = mine._name("cc:s1")
     there = other.session("cc:s1")  # the next request, on another instance: its note made now
     note = theirs._notes.get(name)
     assert note is not None and note.strict == 1
-    assert there.strict_shown == 1 and other.step_open(there)
+    assert there.strict_shown == 1 and other.last_step.step_open(there)
     other.show(there, codes[2:])
     assert there.strict_shown == 1 and mine._strict(name, a.client.hget(mine._conv(name), "s")) == 1
     again = _engine(a, vault, config)
-    assert again.session("cc:s1").strict_shown == 1 and again.step_open(again.session("cc:s1"))
+    assert again.session("cc:s1").strict_shown == 1 and again.last_step.step_open(again.session("cc:s1"))
 
 
 @pytest.mark.parametrize("value", ["strict", "personal"])
@@ -265,17 +270,17 @@ def test_a_conversation_valkey_lost_mid_request_still_reads_the_gate_open_elsewh
     assert isinstance(mine, ValkeyConversations)
     a.client.delete(mine._conv(mine._name("cc:s1")))  # lost before that request writes
     one.show(session, [later])
-    assert session.strict_shown == 1  # counted no more (``READ_WHOLE`` off)
+    assert session.strict_shown == 1  # counted no more
     there = _engine(b, vault, config)
     seen = there.session("cc:s1")
-    assert seen.strict_shown == 1 and there.step_open(seen)
+    assert seen.strict_shown == 1 and there.last_step.step_open(seen)
 
 
 def _two_instances_read(buses, whole: bool, key: str) -> tuple[list[str], list[int]]:
     """A model's text masked by one instance three times: as the conversation's first, once another instance over the
     same vault showed the conversation a marked code the text does not hold, and once that instance marked a word the
     text holds and showed it to the conversation. Each time the text as masked, and how many readings of the last step
-    of masking it took (``Engine.given_back_many``)."""
+    of masking it took (``LastStep.given_back_many``)."""
     a, b = buses
     config = Config(profile=Profile.MAX, ner="off", data="strict")
     vault = Vault(ROOT_KEY)
@@ -290,9 +295,9 @@ def _two_instances_read(buses, whole: bool, key: str) -> tuple[list[str], list[i
     word = _learn(one.engine, "DATA", EntityClass.STRUCT, "pending", "qorvex")
     assert vault.mark([code.id]) == [code.id]
     text, done, readings = "Status pending, 12 rows.", [], []
-    real = Engine.given_back_many
+    real = LastStep.given_back_many
 
-    def counted(self: Engine, *args, **kwargs):
+    def counted(self: LastStep, *args, **kwargs):
         readings[-1] += 1
         return real(self, *args, **kwargs)
 
@@ -308,9 +313,8 @@ def _two_instances_read(buses, whole: bool, key: str) -> tuple[list[str], list[i
         other.engine.conversations.update(there)
 
     try:
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(pipeline, "READ_WHOLE", whole)
-            patch.setattr(Engine, "given_back_many", counted)
+        with engine_oracles.read_whole(whole), pytest.MonkeyPatch.context() as patch:
+            patch.setattr(LastStep, "given_back_many", counted)
             masked()
             shown(code.id)
             masked()
@@ -329,7 +333,7 @@ def test_another_instance_adding_marks_reads_whole(buses):
     text. Two instances over one vault: another instance shows the conversation a code the text does not hold, and the
     text stands, unread; then it marks a word the text holds and shows it to the conversation, and the text is read
     whole (another count of the marks) and leaves with the word's fake. Each time as a whole read leaves it
-    (``READ_WHOLE``)."""
+    (``read_whole``)."""
     done, readings = _two_instances_read(buses, whole=False, key="cc:kept")
     assert done == _two_instances_read(buses, whole=True, key="cc:whole")[0]
     assert done == ["Status pending, 12 rows.", "Status pending, 12 rows.", "Status qorvex, 12 rows."]
@@ -606,7 +610,7 @@ def test_a_response_written_by_hand_or_copied_from_another_names_no_conversation
     mine.name("resp_1", "cc:one")
     mine.name("resp_2", "cc:two")
     assert mine.flush(5)
-    first, second = mine._response_key("resp_1"), mine._response_key("resp_2")
+    first, second = (mine._response(mine._response_member(one)) for one in ("resp_1", "resp_2"))
     a.client.set(first, a.client.get(second))  # copied from another response
     assert theirs.named("resp_1") is None and theirs.named("resp_2") == "cc:two"
     a.client.set(first, "cc:the-writers-choice")  # written by hand
@@ -1085,7 +1089,7 @@ async def test_what_does_not_open_counts_as_absent_and_is_said_once_for_its_fami
     conversations.name("resp_1", "cc:s1")
     assert conversations.flush(5)
     a.client.set(conversations._reverse((b"R" * 32).hex()), b"junk")
-    a.client.set(conversations._response_key("resp_1"), b"\xff")
+    a.client.set(conversations._response(conversations._response_member("resp_1")), b"\xff")
     given = ValkeyGiven(a, EMILY, ROOT_KEY)
     given.keep(b"g" * 32, Left("write to EMAIL_1", (), True))
     a.client.set(given._record((b"g" * 32).hex()), b"junk")
@@ -1875,13 +1879,7 @@ def _writes_paused(bus, ms: int = 3000):
         bus.client.client_unpause()
 
 
-def _until(done, within: float = 5.0) -> None:
-    deadline = time.monotonic() + within
-    while not done() and time.monotonic() < deadline:
-        time.sleep(0.005)
-    assert done()
-
-
+@pytest.mark.timing
 async def test_a_restore_on_the_event_loop_never_waits_on_valkey_and_its_writes_land_once_it_answers(buses):
     """A small restore runs on the event loop, and writes the response's conversation and what the model wrote. With
     Valkey holding its writes, it returns in a few milliseconds; both land once Valkey answers again, and another
@@ -1938,7 +1936,7 @@ def test_writes_waiting_for_valkey_are_bounded_and_the_oldest_dropped_is_counted
 
     with _writes_paused(a):
         conversations.remember(bytes([0]) * 32, said(0))
-        _until(lambda: writer.queued == 0)  # the writer took it, and waits on Valkey with it
+        until(lambda: writer.queued == 0, seconds=5.0)  # the writer took it, and waits on Valkey with it
         for n in range(1, 5):
             conversations.remember(bytes([n]) * 32, said(n))
         assert (writer.queued, writer.dropped) == (3, 1) and conversations.cached_bytes > 30_000
@@ -1947,6 +1945,24 @@ def test_writes_waiting_for_valkey_are_bounded_and_the_oldest_dropped_is_counted
     assert [theirs.recall(bytes([n]) * 32) == said(n) for n in range(5)] == [True, False, True, True, True]
     lines = [record.getMessage() for record in caplog.records if "dropped" in record.getMessage()]
     assert len(lines) == 1 and "You said" not in lines[0]
+
+
+def test_writes_dropped_together_as_the_space_closes_are_said_by_their_number(buses, monkeypatch, caplog):
+    """Valkey holding its writes past ``WRITER_CLOSE``, what still waits as the space closes is dropped together: the
+    line says how many went, not one."""
+    a, _ = buses
+    caplog.set_level(logging.WARNING, logger="latet.server.live")
+    monkeypatch.setattr(live, "WRITER_CLOSE", 0.2)
+    conversations = ValkeyConversations(a, EMILY, ROOT_KEY)
+    writer = conversations._writer
+    with _writes_paused(a):
+        conversations.remember(bytes([0]) * 32, "You said: 0")
+        until(lambda: writer.queued == 0, seconds=5.0)  # the writer took it, and waits on Valkey with it
+        for n in range(1, 4):
+            conversations.remember(bytes([n]) * 32, f"You said: {n}")
+        writer.close()
+    lines = [record.getMessage() for record in caplog.records if "did not take" in record.getMessage()]
+    assert len(lines) == 1 and "did not take 3 of" in lines[0], lines
 
 
 def test_writes_of_one_record_are_one_and_what_waits_goes_in_one_round_trip(buses, monkeypatch):
@@ -1958,7 +1974,7 @@ def test_writes_of_one_record_are_one_and_what_waits_goes_in_one_round_trip(buse
     monkeypatch.setattr(writer, "_send", lambda batch: batches.append(len(batch)) or send(batch))
     with _writes_paused(a):
         conversations.name("resp_0", "cc:0")
-        _until(lambda: writer.queued == 0)
+        until(lambda: writer.queued == 0, seconds=5.0)
         conversations.name("resp_1", "cc:a")
         conversations.name("resp_1", "cc:b")  # the same response again: one write, the latest
         for n in range(2, 12):
@@ -1976,12 +1992,12 @@ def test_a_round_trip_valkey_fails_is_tried_again_a_moment_later_and_said_by_its
     caplog.set_level(logging.WARNING, logger="latet.server.live")
     monkeypatch.setattr(live, "WRITER_RETRY", 0.05)
     conversations = ValkeyConversations(a, EMILY, ROOT_KEY)
-    writer, attempts, until = conversations._writer, [], time.monotonic() + 0.25
+    writer, attempts, till = conversations._writer, [], time.monotonic() + 0.25
     send = writer._send
 
     def flaky(batch):
         attempts.append(len(batch))
-        if time.monotonic() < until:
+        if time.monotonic() < till:
             raise ConnectionError("Valkey at 10.0.0.5 went away")
         send(batch)
 
@@ -1993,6 +2009,7 @@ def test_a_round_trip_valkey_fails_is_tried_again_a_moment_later_and_said_by_its
     assert len(tried) == 1 and "10.0.0.5" not in tried[0]
 
 
+@pytest.mark.timing
 def test_closing_sends_what_waits_and_drops_what_valkey_cannot_take_in_time(buses, monkeypatch, caplog):
     """The space closes while Valkey holds its writes a moment: what waits lands before ``close`` returns. When Valkey
     takes longer than ``WRITER_CLOSE``, what still waits then is dropped (what is under way lands still); and once
@@ -2004,7 +2021,7 @@ def test_closing_sends_what_waits_and_drops_what_valkey_cannot_take_in_time(buse
     a.client.client_pause(300, all=False)  # Valkey answers again by itself, 0.3 s from now
     try:
         conversations.name("resp_1", "cc:s1")
-        _until(lambda: writer.queued == 0)  # taken: the writer waits on Valkey with it
+        until(lambda: writer.queued == 0, seconds=5.0)  # taken: the writer waits on Valkey with it
         conversations.name("resp_2", "cc:s2")  # waits in the queue
         conversations.close()
     finally:
@@ -2019,7 +2036,7 @@ def test_closing_sends_what_waits_and_drops_what_valkey_cannot_take_in_time(buse
 
     monkeypatch.setattr(writer, "_send", slow)
     conversations.name("resp_3", "cc:s3")
-    _until(lambda: writer.queued == 0)  # under way, slowly
+    until(lambda: writer.queued == 0, seconds=5.0)  # under way, slowly
     conversations.name("resp_4", "cc:s4")
     start = time.monotonic()
     conversations.close()
@@ -2031,7 +2048,7 @@ def test_closing_sends_what_waits_and_drops_what_valkey_cannot_take_in_time(buse
 
     monkeypatch.setattr(writer, "_send", gone)
     conversations.name("resp_5", "cc:s5")
-    _until(lambda: (writer.queued, writer.dropped) == (0, 2))
+    until(lambda: (writer.queued, writer.dropped) == (0, 2), seconds=5.0)
     assert conversations.flush(5) and theirs.named("resp_5") is None
     assert len([record for record in caplog.records if "dropped" in record.getMessage()]) == 1  # once a minute
 
@@ -2045,7 +2062,7 @@ def test_the_writer_ends_with_nothing_to_write_and_starts_again_at_the_next_writ
     assert writer._thread is None
     conversations.name("resp_1", "cc:s1")
     assert conversations.flush(5)
-    _until(lambda: writer._thread is None)
+    until(lambda: writer._thread is None, seconds=5.0)
     conversations.name("resp_2", "cc:s2")
     assert conversations.flush(5)
     theirs = ValkeyConversations(b, EMILY, ROOT_KEY)

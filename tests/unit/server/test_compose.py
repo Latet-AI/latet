@@ -292,6 +292,7 @@ def test_a_check_at_the_projects_cap_weighs_the_folders_that_changed_and_answers
         assert took < 1.0, f"{name}: {took:.2f} s"  # 3.4 s when every folder was weighed; 0.46 s on GitHub's runner
 
 
+@pytest.mark.timing
 def test_a_composition_under_thirty_thousand_terms_with_a_change_waiting_takes_a_fraction_of_a_second():
     # Each list was compared item by item against the other: 17.6 s at 30,000 terms, at each re-application of a space.
     # In proportion to the terms now: about 0.1 s alone, two or three times that in a whole run of the tests.

@@ -11,7 +11,15 @@ import pytest
 import yaml
 from starlette.testclient import TestClient
 
-from latet.config import Config, IdentityConfig, ProjectEntry, TermConfig, load_config, term_errors
+from latet.config import (
+    TERM_TOO_LONG,
+    Config,
+    IdentityConfig,
+    ProjectEntry,
+    TermConfig,
+    load_config,
+    term_errors,
+)
 from latet.engine.detectors.terms import TERM_LONGEST
 from latet.engine.types import SlotKind
 from latet.gateway.app import create_app
@@ -135,14 +143,14 @@ def test_a_repositorys_term_too_long_is_left_out_with_a_notice_by_its_place(tmp_
     (root / "latet.yaml").write_text(yaml.safe_dump({"terms": [{"value": LONG}, {"value": "Heron Labs"}]}))
     project = Projects(Config(identity=IdentityConfig(enabled=False)), _vault()).resolve(str(root))
     [notice] = [n for n in project.notices if n.key == "terms"]
-    assert notice.message == f"entry 1 holds more than {TERM_LONGEST} characters: left out"
+    assert notice.message == f"entry 1 left out: {TERM_TOO_LONG}" and _said(notice.message)
     assert [t.value for t in project.config.terms] == ["Heron Labs"] and project.scope is not None
 
 
 def test_an_imported_term_too_long_is_left_out_with_a_notice_by_its_place():
     settings, notices = read_rules(yaml.safe_dump({"terms": [{"value": "Heron Labs"}, {"value": LONG}]}))
     assert [t.value for t in settings.terms] == ["Heron Labs"]
-    assert notices == [f"terms: entry 2 holds more than {TERM_LONGEST} characters, left out"]
+    assert notices == [f"terms: entry 2 left out: {TERM_TOO_LONG}"] and _said(notices[0])
 
 
 def _vault():

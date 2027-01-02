@@ -31,6 +31,7 @@ from latet.server.tokens import route_key
 from latet.storage import folders, keys
 
 from . import test_agents_connected as existing
+from .connection_support import save_connection
 from .test_task6_connection_admission import _forbid_content, _published_helper
 
 _agents_here = existing._agents_here
@@ -409,7 +410,7 @@ def test_helper_valid_positive_precedes_invalid_binding_zero_network_and_zero_cr
             "identity": ("user", "u_abcdefghij"),
             "pin": ("fingerprint", "sha256:" + "f" * 64),
         }[changed]
-        connection.save_connection(helper_bound.checked.model_copy(update={field: value}))
+        save_connection(helper_bound.checked.model_copy(update={field: value}))
     elif changed == "digest":
         value = {**helper_bound.metadata, "space_sha256": "0" * 64}
         helper_bound.descriptor.write_text(json.dumps(value), "utf-8")
@@ -880,11 +881,11 @@ def test_helper_unsafe_cleanup_root_is_retained_without_traversal(quiet, helper_
         return recursive(path, *args, **kwargs)
 
     monkeypatch.setattr(folders, "folder_grants", unsafe)
-    monkeypatch.setattr(Path, "iterdir", no_traversal)
-    monkeypatch.setattr(os, "scandir", no_scan)
-    monkeypatch.setattr(Path, "rglob", no_recursive_scan)
     monkeypatch.setattr(connect, "_revoked", lambda *_args: (True, None))
-    with helper_bound.diagnostic_credentials():
+    with helper_bound.diagnostic_credentials(), monkeypatch.context() as during:  # pytest scans its folders afterwards
+        during.setattr(Path, "iterdir", no_traversal)
+        during.setattr(os, "scandir", no_scan)
+        during.setattr(Path, "rglob", no_recursive_scan)
         done = run_cli("disconnect", "--yes")
     assert done.exit_code == 1 and "retained" in done.output.lower(), done.output
     assert helper_bound.descriptor.read_bytes() == before

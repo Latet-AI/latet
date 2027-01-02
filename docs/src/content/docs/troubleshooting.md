@@ -32,7 +32,8 @@ latet start
 ```
 
 `latet status` prints `running: Latet 0.10.3 on 127.0.0.1:5283 (masking), pid 12345`, or
-`not running`. If you want to stop using Latet instead, run `latet global-uninstall` first: it reverts your
+`not running`. Where it says that Latet `does not answer: it may be busy`, Latet runs: ask again in a
+moment. If you want to stop using Latet instead, run `latet global-uninstall` first: it reverts your
 agents. See [Uninstall](../getting-started/uninstall/).
 
 ### Claude Code says Latet withheld content
@@ -534,6 +535,12 @@ it asks names `latet reserve-port`. To choose a port yourself, run
 `latet global-install --port 6655`. `latet serve --port <port>` changes the port of a single
 foreground run only.
 
+**The Latet of another account uses the port.** Each account of a computer has a Latet of its own,
+with its own vault and rules, and a port takes only one of them. `latet start` and `latet status`
+then say that the port is `in use by another account's Latet`, and `latet global-install` moves
+yours to a free port in the same way. Until then your agents may reach the other account's Latet
+in place of yours, and that account can then read what they send: do not use them before the move.
+
 ### Latet runs in Docker and the agents cannot reach it
 
 Run `docker exec latet latet status`, then check that the port is published on `127.0.0.1` and
@@ -650,7 +657,7 @@ start Latet. A copy opens only with this computer's key, which stays where it is
 
 `latet upgrade` copies the vault, the history and the settings before it changes anything. When
 that copy cannot be made, or the disk has no room for it and for the install beside it (it says how
-much room it needs), it says why and stops: nothing was installed and the daemon was not stopped. Make room, or delete older copies in `backups` in Latet's data
+much room it needs), it says why and stops: nothing was installed, and the daemon, if it was running, is started again. Make room, or delete older copies in `backups` in Latet's data
 folder, and run it again.
 
 ### The latest release cannot be looked up

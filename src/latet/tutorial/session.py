@@ -34,7 +34,7 @@ from pydantic import ValidationError
 from starlette.types import ASGIApp
 
 from latet.api.rest import restore_detail
-from latet.config import Config, load_config, load_yaml, save_config
+from latet.config import NOT_YAML, Config, load_config, load_yaml, save_config, yaml_mistake
 from latet.engine.detectors.fields import FieldDetector
 from latet.gateway.approvals import lowered_lines, waiting_lines
 from latet.tutorial.agent import AGENT, PaneLine, StepRun, resumed
@@ -305,7 +305,7 @@ class TutorialSession:
                 await asyncio.to_thread(self.progress.mark, chapter.id)
         except Exception as exc:
             log.error("the tutorial's step %d of %s could not run: %s", index + 1, chapter.id, type(exc).__name__)
-            self.error = f"step {index + 1} could not run: {exc}"
+            self.error = f"step {index + 1} could not run: {type(exc).__name__}"  # an error's words can hold a value
         finally:
             self._watch()
             if self._events is not None:
@@ -578,8 +578,8 @@ class TutorialSession:
         else:
             try:
                 node[last] = load_yaml(value)
-            except yaml.YAMLError as exc:
-                return f"Error: not valid YAML: {exc}"
+            except NOT_YAML as exc:
+                return f"Error: not valid YAML{yaml_mistake(exc, value)}"
         try:
             config = Config.model_validate(data)
         except ValidationError as exc:

@@ -1230,7 +1230,11 @@
       "consequence": "Er verschwindet aus dem gesamten Verlauf: Frühere Anfragen zeigen stattdessen den Ersatzwert, und in Antworten, die den Ersatzwert enthalten, wird der echte Wert nicht mehr wieder eingesetzt. Taucht der Wert erneut auf, wird er wieder maskiert, mit demselben Ersatzwert, außer dieser steht bereits in der Unterhaltung.",
       "consequenceKey": "Im Bereich eines API-Schlüssels wird er vergessen, wie `latet server keys forget` ihn vergisst: Er verschwindet aus dem Tresor des Schlüssels, aus den Anfragen seines Verlaufs, die ihn enthalten, und aus den gespeicherten Antworten des lokalen Prüfers, und das Administrationsprotokoll hält fest, dass Sie ihn vergessen haben. Taucht der Wert erneut auf, bekommt er einen neuen Ersatzwert.",
       "confirm": "Vergessen",
-      "done": "{{type}} vergessen."
+      "done": "{{type}} vergessen.",
+      "copies": {
+        "later": "Eine Kopie des Tresors, die `latet upgrade` angelegt hat, ist in Benutzung und enthält möglicherweise noch einen vergessenen Wert. Sobald sie frei ist, entfernt Latet ihn innerhalb weniger Stunden daraus, in jedem Fall aber, bevor diese Kopie zurückgespielt wird.",
+        "kept": "Eine Kopie des Tresors, die `latet upgrade` angelegt hat, enthält möglicherweise noch einen vergessenen Wert: Latet konnte sie weder bereinigen noch löschen. Löschen Sie im Datenordner von Latet unter `backups` die Ordner `before-...` und `.before-...`, die Sie nicht brauchen, und lassen Sie die anderen dort."
+      }
     },
     "empty": {
       "title": "Der Tresor ist leer",
@@ -1752,12 +1756,14 @@
       "installed": "Installiert",
       "version": "Version",
       "status": "Über Latet",
-      "statusHelp": "Über Latet: Ja heißt, die Anfragen des Agenten laufen über Latet und gehen maskiert hinaus; Teilweise heißt, nur ein Teil der Einstellungen von Latet ist vorhanden, sodass manche Anfragen ungeschützt an den Anbieter gehen können; Nein heißt, das tun sie alle. Bei Teilweise und Nein nennen die Hinweise des Agenten den Befehl, der das richtet; Nicht installiert heißt, der Agent ist nicht auf diesem Rechner. Mit latet gemini heißt, seine Anfragen laufen über Latet, wenn er mit diesem Befehl gestartet wird, dem einzigen Weg, auf dem Gemini CLI die Adresse von Latet übernimmt.",
+      "statusHelp": "Über Latet: Ja heißt, die Anfragen des Agenten laufen über Latet und gehen maskiert hinaus; Teilweise heißt, nur ein Teil der Einstellungen von Latet ist vorhanden, sodass manche Anfragen ungeschützt an den Anbieter gehen können; Nein heißt, das tun sie alle. Bei Teilweise und Nein nennen die Hinweise des Agenten den Befehl, der das richtet; Nicht installiert heißt, der Agent ist nicht auf diesem Rechner. Mit latet gemini heißt, seine Anfragen laufen über Latet, wenn er mit diesem Befehl gestartet wird, dem einzigen Weg, auf dem Gemini CLI die Adresse von Latet übernimmt. Einstellungen unlesbar heißt, die Einstellungsdatei des Agenten enthält einen Fehler, der Latet am Lesen hindert, etwa nach einer Änderung von Hand: Korrigieren Sie die Datei.",
       "notes": "Hinweise",
       "applied": "Ja",
       "partial": "Teilweise",
       "wrapper": "Mit latet gemini",
       "notApplied": "Nein",
+      "unreadable": "Einstellungen unlesbar",
+      "unreadableFix": "Seine Einstellungsdatei enthält einen Fehler, der Latet am Lesen hindert, etwa ein überzähliges Komma: Korrigieren Sie die Datei.",
       "notInstalled": "Nicht installiert",
       "fix": "Um ihn über Latet zu leiten, führen Sie aus:",
       "empty": "Auf diesem Rechner wurden keine Agenten gefunden.",
@@ -1833,6 +1839,7 @@
       "portUnusable": "{{port}} ist {{reason}}: `latet global-install` verlegt Latet auf einen freien Port",
       "portReserved": "von Windows reserviert ({{start}}-{{end}})",
       "portInUse": "von einem anderen Programm belegt",
+      "portAnothersLatet": "vom Latet eines anderen Kontos belegt",
       "portNotAllowed": "vom System gesperrt",
       "checkMasking": "Selbsttest der Maskierung",
       "engineOk": "maskierte und wiederhergestellte Werte: {{count}} (Profil {{profile}})",

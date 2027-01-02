@@ -29,13 +29,14 @@ import math
 import re
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_for
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 from latet import __version__, observe
-from latet.logline import Paced, described
+from latet.logline import Paced, PacedBy, described, since
 from latet.waiting import shielded
 
 if TYPE_CHECKING:
@@ -385,6 +386,30 @@ class _Probe:
         self._pool.shutdown(wait=False, cancel_futures=True)
 
 
+class PerRegistry:
+    """Metrics registered once a registry: ``of`` gives the instance made for ``registry``, made at the first ask, so
+    that a server's edition made again on the same server (each name registers once) binds the one made before. Each
+    subclass keeps its own."""
+
+    _made: ClassVar[weakref.WeakKeyDictionary[Metrics, Any]]
+    _making: ClassVar[threading.Lock]
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        cls._made, cls._making = weakref.WeakKeyDictionary(), threading.Lock()
+
+    def __init__(self, registry: Metrics) -> None:
+        """Where a subclass registers its metrics in ``registry``, once (``of``)."""
+
+    @classmethod
+    def of(cls, registry: Metrics) -> Self:
+        with cls._making:
+            found = cls._made.get(registry)
+            if found is None:
+                found = cls._made[registry] = cls(registry)
+            return found
+
+
 class Metrics:
     """One instance's metrics: what ``Operations`` serves, and what `latet.observe` reports to once ``watch`` has begun.
     A later part adds its own with ``counter``, ``histogram`` or ``gauge``, named ``latet_<area>_<what>``, each label
@@ -407,7 +432,7 @@ class Metrics:
         self._render: asyncio.Task[str] | None = None
         self._served: tuple[float, str] | None = None  # the latest text, and when it was rendered
         self._now = clock()  # when the render under way began: what readings are aged against
-        self._left: dict[str, Paced] = {}  # metrics left out of a scrape, by name: said once a minute each
+        self._left = PacedBy()  # metrics left out of a scrape, by name: said once a minute each
         self._waiting = 0
         self._waiting_lock = threading.Lock()
         self._watching = False
@@ -650,7 +675,7 @@ class Metrics:
                 log.warning(
                     "could not count an unread OCR occurrence: %s%s",
                     described(exc),
-                    f" ({count} times since the line before)" if count > 1 else "",
+                    since(count),
                 )
 
     # what latet.observe reports
@@ -734,13 +759,12 @@ class Metrics:
     def _said(self, name: str, error: BaseException) -> None:
         """A metric left out of a scrape, or a read of a store that failed: said once a minute for each, by its name (a
         fixed one) and the error's type."""
-        paced = self._left.get(name) or self._left.setdefault(name, Paced())
-        if count := paced.due():
+        if count := self._left.due(name):
             log.warning(
                 "the metric %s could not be read (%s)%s",
                 name,
                 described(error),
-                f" ({count} times since the line before)" if count > 1 else "",
+                since(count),
             )
 
     def close(self) -> None:

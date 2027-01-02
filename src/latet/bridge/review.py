@@ -7,8 +7,8 @@ from __future__ import annotations
 from typing import Any
 
 from latet.engine.masker import MaskReport
-from latet.engine.pipeline import Session
 from latet.engine.reviewer import Answer
+from latet.engine.session import Session
 from latet.gateway.mediate import Mediator, ReviewItem, still_in_clear
 from latet.vision.masking import ImageWork
 
@@ -78,7 +78,7 @@ def _apply_review(
     """In the bridge's thread: what the reviewer answered, applied to the items of ``out`` (``limit``: the time the
     review was given, in words, when it was not ``llm_review.budget_ms``), their known lines asked at once
     (``Mediator.lines_of``)."""
-    with mediator.engine.reading_lines(mediator.lines_of(reviews)):
+    with mediator.engine.last_step.reading_lines(mediator.lines_of(reviews)):
         return _applied_review(mediator, session, config, reviews, answers, out, degraded, background, limit)
 
 

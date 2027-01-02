@@ -14,7 +14,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 
 from latet.api import rest
-from latet.logline import Paced
+from latet.logline import Paced, PacedBy
 from latet.server import admin, machines
 
 READERS = [(rest._within, bytearray), (machines._within, bytes)]
@@ -121,7 +121,7 @@ async def test_direct_worker_faults_are_paced_type_only_and_answered_without_the
 
 async def test_the_normal_worker_logs_a_fault_once_without_claiming_nothing_happened(space, monkeypatch, caplog):
     rt, _ = space
-    monkeypatch.setattr(machines, "UNANSWERED", Paced())
+    monkeypatch.setattr(machines, "UNANSWERED", PacedBy())
     monkeypatch.setattr(rt.gateway, "work", machines.in_work)
     dashboard = cast(rest.Dashboard, rt.gateway.dashboard)
 

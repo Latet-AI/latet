@@ -305,6 +305,52 @@ def test_quiet():
 
 
 @pytest.mark.skipif(os.name != "nt", reason="the bounded runner uses Windows Job Objects")
+def test_every_case_marked_timing_runs_in_the_quiet_lane_without_a_selector(synthetic_suite):
+    root, output, write, run = synthetic_suite
+    (root / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\ntestpaths = ["tests"]\nmarkers = ["timing: bounds on time"]\n', encoding="utf-8"
+    )
+    write(
+        "test_mixed.py",
+        """
+        import pytest
+
+        def test_ordinary():
+            pass
+
+        @pytest.mark.timing
+        @pytest.mark.parametrize("value", [1, 2])
+        def test_bound(value):
+            pass
+    """,
+    )
+    write(
+        "test_timed.py",
+        """
+        import pytest
+
+        pytestmark = pytest.mark.timing
+
+        def test_whole_module():
+            pass
+    """,
+    )
+    result, summary = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert summary["counts"] == {"passed": 4}
+    plan = json.loads((output / "plan.json").read_text(encoding="utf-8"))
+    quiet = [lane["nodeids"] for lane in plan if lane["label"] == "quiet"]
+    assert quiet == [
+        [
+            "tests/test_mixed.py::test_bound[1]",
+            "tests/test_mixed.py::test_bound[2]",
+            "tests/test_timed.py::test_whole_module",
+        ]
+    ]
+    assert [lane["nodeids"] for lane in plan if lane["label"] != "quiet"] == [["tests/test_mixed.py::test_ordinary"]]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the bounded runner uses Windows Job Objects")
 def test_real_setup_and_collection_skips_are_reconciled(synthetic_suite):
     _, _, write, run = synthetic_suite
     write(

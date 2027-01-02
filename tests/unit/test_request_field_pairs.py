@@ -26,7 +26,8 @@ from latet.engine.build import Built, build
 from latet.engine.types import EntityClass, SlotKind
 from latet.engine.vault import Vault
 from latet.gateway.app import GatewayConfig, create_app
-from latet.gateway.mediate import REWRITE, Mediator, Prepared
+from latet.gateway.mediate import REWRITE, Mediator
+from latet.gateway.prepared import Prepared
 from latet.gateway.routes import Upstream
 from latet.projects import effective_config
 

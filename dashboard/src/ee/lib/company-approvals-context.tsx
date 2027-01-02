@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 import { enterpriseView } from '../../lib/edition'
 import { useMe } from '../../lib/me'
+import { notifyInBackground } from '../../lib/notify'
 import { approvalsApi } from '../api'
 import type { CompanyQueue } from '../types'
 import { arrivals, companyReads, companyWaiting, countDelay, menuCount, pollDelay, withoutItem } from './company-approvals'
@@ -41,6 +42,49 @@ export function useCompanyApprovals(): CompanyApprovalsState {
   return useContext(CompanyApprovalsContext)
 }
 
+/** What a read that repeats is: what it asks, what is done with an answer and with a failure, and how long it waits
+ * after each answer before it asks again (in milliseconds). */
+interface Poll<T> {
+  ask: (signal: AbortSignal) => Promise<T>
+  answered: (answer: T) => void
+  failed: (error: unknown) => void
+  delay: () => number
+}
+
+/** While `active`, `poll` asks at once and again `delay()` after each answer, until `active` turns false or the provider
+ * goes; a new `round` asks again at once. An answer or a failure that comes once it stopped is not handed on: a
+ * queue answered as the page closes sets nothing and notifies of nothing. */
+export function usePollEvery<T>(active: boolean, round: number, poll: Poll<T>): void {
+  const ask = useEffectEvent(poll.ask)
+  const answered = useEffectEvent(poll.answered)
+  const failed = useEffectEvent(poll.failed)
+  const delay = useEffectEvent(poll.delay)
+  useEffect(() => {
+    if (!active) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const next = () => {
+      ask(controller.signal)
+        .then(
+          (answer) => {
+            if (!controller.signal.aborted) answered(answer)
+          },
+          (error: unknown) => {
+            if (!controller.signal.aborted) failed(error)
+          },
+        )
+        .finally(() => {
+          if (!controller.signal.aborted) timer = setTimeout(next, delay())
+        })
+    }
+    next()
+    return () => {
+      controller.abort()
+      if (timer) clearTimeout(timer)
+    }
+  }, [active, round])
+}
+
 export function CompanyApprovalsProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -61,98 +105,55 @@ export function CompanyApprovalsProvider({ children }: { children: ReactNode }) 
   const lastCount = useRef<number | null>(null)
 
   /** While the page is closed, a browser notification when the count grows in a background tab: how many, no name. */
-  const notifyCount = useEffectEvent((next: number) => {
+  const notifyCount = (next: number) => {
     const before = lastCount.current
     lastCount.current = next
-    if (before === null || next <= before || !document.hidden) return
-    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+    if (before === null || next <= before) return
     const body = t('nav.ee.companyWaiting', { count: next })
-    const notice = new Notification(t('ee.companyApprovals.notification.title'), { body, tag: COMPANY_PAGE })
-    notice.onclick = () => {
-      window.focus()
-      navigate('/company-approvals')
-      notice.close()
-    }
-  })
+    notifyInBackground(t('ee.companyApprovals.notification.title'), body, COMPANY_PAGE, () => navigate('/company-approvals'))
+  }
 
   // The menu's count while the page is closed: one small read every half minute (a minute in a background tab).
-  useEffect(() => {
-    if (!counting) return
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const ask = () => {
-      approvalsApi
-        .count(controller.signal)
-        .then(
-          ({ waiting }) => {
-            setCounted(waiting)
-            notifyCount(waiting)
-          },
-          () => undefined, // the count stays as it was; the page says why when opened
-        )
-        .finally(() => {
-          if (!controller.signal.aborted) timer = setTimeout(ask, countDelay(document.hidden))
-        })
-    }
-    ask()
-    return () => {
-      controller.abort()
-      if (timer) clearTimeout(timer)
-    }
-  }, [counting, round])
+  usePollEvery(counting, round, {
+    ask: (signal) => approvalsApi.count(signal),
+    answered: ({ waiting }) => {
+      setCounted(waiting)
+      notifyCount(waiting)
+    },
+    failed: () => undefined, // the count stays as it was; the page says why when opened
+    delay: () => countDelay(document.hidden),
+  })
 
   /** A browser notification for what arrived, when this tab is in the background and you allowed them: who asked, and
    * whether it is a change or a text; never what it holds. */
-  const notify = useEffectEvent((next: CompanyQueue) => {
+  const notify = (next: CompanyQueue) => {
     const fresh = arrivals(seen.current, next)
     seen.current = new Set([...next.changes, ...next.batches].map((item) => item.id))
     const first = fresh[0]
-    if (!deciding || !first || !document.hidden || typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+    if (!deciding || !first) return
     const body =
       'loosened' in first
         ? t('ee.companyApprovals.notification.change', { name: first.identity.name })
         : t('ee.companyApprovals.notification.batch', { name: first.identity.name })
-    const notice = new Notification(t('ee.companyApprovals.notification.title'), { body, tag: first.id })
-    notice.onclick = () => {
-      window.focus()
-      navigate('/company-approvals')
-      notice.close()
-    }
-  })
+    notifyInBackground(t('ee.companyApprovals.notification.title'), body, first.id, () => navigate('/company-approvals'))
+  }
 
   // The queue, only while the page is open (what it read while last open is cleared as it opens again: `watch`).
   useEffect(() => {
-    if (!watching) {
-      seen.current = null
-      return
-    }
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const ask = () => {
-      approvalsApi
-        .queue(controller.signal)
-        .then(
-          (next) => {
-            setQueue(next)
-            setError(undefined)
-            notify(next)
-            lastCount.current = companyWaiting(next)
-            setCounted(lastCount.current) // the menu's count as the page closes, until the next count
-          },
-          (err: unknown) => {
-            if (!controller.signal.aborted) setError(err)
-          },
-        )
-        .finally(() => {
-          if (!controller.signal.aborted) timer = setTimeout(ask, pollDelay(document.hidden))
-        })
-    }
-    ask()
-    return () => {
-      controller.abort()
-      if (timer) clearTimeout(timer)
-    }
+    if (!watching) seen.current = null
   }, [watching, round])
+  usePollEvery(watching, round, {
+    ask: (signal) => approvalsApi.queue(signal),
+    answered: (next) => {
+      setQueue(next)
+      setError(undefined)
+      notify(next)
+      lastCount.current = companyWaiting(next)
+      setCounted(lastCount.current) // the menu's count as the page closes, until the next count
+    },
+    failed: (err) => setError(err),
+    delay: () => pollDelay(document.hidden),
+  })
 
   const reload = useCallback(() => setRound((n) => n + 1), [])
   const remove = useCallback((id: string) => setQueue((current) => (current ? withoutItem(current, id) : current)), [])

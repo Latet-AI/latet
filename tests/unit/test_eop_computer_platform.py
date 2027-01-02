@@ -350,11 +350,12 @@ def test_native_quarantine_collision_created_at_rename_keeps_both_versions(compu
             created.append(path)
         return rename(path, target)
 
-    monkeypatch.setattr(Path, "rename", collision)
-    monkeypatch.setattr(Path, "rglob", _forbidden)
-    monkeypatch.setattr(shutil, "rmtree", _forbidden)
-    monkeypatch.setattr(shutil, "copytree", _forbidden)
-    retained = command._quarantine_records()
+    with monkeypatch.context() as scoped:  # pytest clears its folders afterwards
+        scoped.setattr(Path, "rename", collision)
+        scoped.setattr(Path, "rglob", _forbidden)
+        scoped.setattr(shutil, "rmtree", _forbidden)
+        scoped.setattr(shutil, "copytree", _forbidden)
+        retained = command._quarantine_records()
     assert created == [source]
     assert source in retained
     if name == "backups":
