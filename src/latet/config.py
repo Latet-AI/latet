@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import ipaddress
 import logging
@@ -186,8 +187,10 @@ def write_private_once(path: Path, text: str, tolerate_chmod: bool = True) -> st
                     _sync_folder(path.parent)
                 except FileNotFoundError:  # another process moved it
                     pass
-                except PermissionError as exc:  # on Windows, where another program has one of the two open
-                    if os.name != "nt":
+                except OSError as exc:
+                    # Windows refuses it while another program has one of the two open; macOS says EINVAL, and not that
+                    # the file is gone, to one of two processes that move it at the same moment.
+                    if exc.errno != errno.EINVAL and not (os.name == "nt" and isinstance(exc, PermissionError)):
                         raise
                     refused = exc
                 kept = kept_text(path)

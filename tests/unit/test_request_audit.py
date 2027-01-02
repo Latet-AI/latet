@@ -6096,8 +6096,9 @@ async def test_terminal_handle_retains_sweep_charge_context_and_closed_base(audi
     original, retained = loop.call_soon_threadsafe, []
 
     def scheduled(callback, *args, context=None):
+        last = type(callback) is _StatusSweep and callback._remaining == 0  # asked first: the loop may run it at once
         handle = original(callback, *args, context=context)
-        if type(callback) is _StatusSweep and callback._remaining == 0:
+        if last:
             retained.append(handle)
         return handle
 

@@ -656,6 +656,35 @@ def test_a_keyring_that_stops_answering_halfway_stops_the_start_and_the_next_one
     assert [path.name for path in tmp_path.glob("root.key*")] == ["root.key.first"]
 
 
+@pytest.mark.parametrize("moved", ["by-another", "by-nobody"])
+def test_a_secret_macos_says_it_cannot_move_is_the_one_another_start_moved(tmp_path, monkeypatch, moved):
+    """Of two processes that move one file at the same moment, macOS answers the second EINVAL, and not that the file is
+    gone: that start ended with an error, though the other had put the secret in its place."""
+    path, move, refused = tmp_path / "secret", os.replace, []
+
+    def refusing(source, target):
+        if Path(target) == path and not refused:
+            refused.append(source)
+            if moved == "by-another":
+                move(source, target)
+            raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), str(source), None, str(target))
+        move(source, target)
+
+    monkeypatch.setattr(os, "replace", refusing)
+    assert write_private_once(path, "the first") == "the first" == path.read_text()
+    assert refused and [each.name for each in tmp_path.iterdir()] == ["secret"]
+
+
+def test_a_secret_no_start_can_move_is_said(tmp_path, monkeypatch):
+    def refusing(source, target):
+        raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), str(source), None, str(target))
+
+    monkeypatch.setattr("latet.config._MADE_IN", 0.05)
+    monkeypatch.setattr(os, "replace", refusing)
+    with pytest.raises(OSError, match="Invalid argument"):
+        write_private_once(tmp_path / "secret", "the first")
+
+
 @pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to move or delete a file that is open")
 @pytest.mark.parametrize("when", ["at-once", "a-moment-later"])
 def test_another_program_that_opens_each_new_file_for_a_moment_stops_no_start(tmp_path, monkeypatch, when):

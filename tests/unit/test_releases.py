@@ -295,6 +295,8 @@ def upgrade(monkeypatch, tmp_path):
             if not said.exists():
                 return subprocess.CompletedProcess(argv, 2, stdout="", stderr="error: no tool folder")
             return subprocess.CompletedProcess(argv, 0, stdout=said.read_text(encoding="utf-8") + "\n", stderr="")
+        if argv[0] == "/usr/sbin/lsof":  # macOS is asked whose the port is: nothing listens there
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="")
         calls.append([str(a) for a in argv])
         return subprocess.CompletedProcess(argv, 1 if argv[-1] in failing else 0)
 

@@ -30,7 +30,7 @@ from latet.service import daemon
 # unless it is told otherwise: "stays" takes the shutdown and goes on, "busy=N" answers nothing for N seconds from it
 # and takes it a second after, "lingers=N" closes its port at once and ends N seconds later. Says it ended.
 _DAEMON = """
-import contextlib, json, os, pathlib, sys, threading, time
+import contextlib, json, os, pathlib, socketserver, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 data, port = pathlib.Path(sys.argv[1]), int(sys.argv[2])
 how, _, seconds = (sys.argv[3:] or [""])[0].partition("=")
@@ -72,6 +72,8 @@ class Answer(BaseHTTPRequestHandler):
         pass
 class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
+    def server_bind(self):  # HTTPServer's asks for the address's name too, for which macOS may take 35 seconds
+        socketserver.TCPServer.server_bind(self)
 server = Server(("127.0.0.1", port), Answer)
 (data / "daemon.pid").write_text(str(os.getpid()))
 server.serve_forever(0.05)

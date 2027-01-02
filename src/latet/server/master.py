@@ -38,13 +38,14 @@ _REFUSED = 0.5  # seconds the key's file is tried again on Windows, which refuse
 
 
 def _key_file(path: Path) -> bytes:
-    """The bytes of the key's file, which another `latet server init` may be putting in its place."""
+    """The bytes of the key's file, which another `latet server init` may be putting in its place: refused its
+    opening, it is tried again; one that opens and cannot be read is not."""
     until = time.monotonic() + (_REFUSED if os.name == "nt" else 0)
     while True:
         try:
             return read_regular_bytes(path, limit=MASTER_FILE_BYTES, follow=True)
         except FileReadError as failure:
-            if failure.reason != "unavailable" or time.monotonic() >= until:
+            if failure.opened or failure.reason != "unavailable" or time.monotonic() >= until:
                 raise
         time.sleep(0.01)
 

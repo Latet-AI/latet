@@ -2479,10 +2479,12 @@ def test_a_computer_that_forgets_its_token_ends_its_persons_sign_ins_off_the_eve
 
 
 def _quiet_beat(server, monkeypatch, seconds):
-    """The beat at ``seconds``, its steps doing nothing: no Valkey, no job."""
+    """The beat at ``seconds``, its steps doing nothing: no Valkey, no job, no sweep of the launches (one under way as
+    the test ends would hold the server's close)."""
     monkeypatch.setattr(app_module, "BEAT_SECONDS", seconds)
     monkeypatch.setattr(app_module, "_alive", lambda _server: None)
     monkeypatch.setattr(app_module, "_audit", lambda _server: None)
+    monkeypatch.setattr(type(server.launch_sweep), "tick", lambda sweep, authority, spaces: None)
 
     async def nothing():
         return None

@@ -78,7 +78,7 @@ def test_no_other_line_and_no_older_start_s_is_said(data, monkeypatch, wrote):
     _writes(monkeypatch, wrote)
     code, said = _said("start")
     assert code == 1 and "it stopped while starting (exit code 1). See daemon.log and daemon.out in" in said
-    assert "older" not in said and "hunter2" not in said and "ValueError" not in said
+    assert "older start" not in said and "hunter2" not in said and "ValueError" not in said
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "cp1252"])

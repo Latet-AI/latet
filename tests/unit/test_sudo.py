@@ -87,6 +87,8 @@ def test_a_link_of_roots_is_never_given_back(home, tmp_path_factory, monkeypatch
 
 
 def _linked(link: Path, target: Path) -> Path:
+    if os.name == "nt":  # a link there is read back in a form of its own (\\?\), and nothing is root's
+        pytest.skip("links as POSIX reads them")
     try:
         link.symlink_to(target, target_is_directory=True)
     except OSError:

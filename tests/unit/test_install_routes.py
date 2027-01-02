@@ -273,7 +273,7 @@ def test_agents_apply_names_the_file_a_refused_temporary_file_was_to_become(home
     data, opened = home / "data", os.open
 
     def folder_refused(path, flags, *args, **kwargs):  # Latet's data folder takes no new file
-        if Path(path).parent == data:
+        if flags & os.O_CREAT and Path(path).parent == data:
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
         return opened(path, flags, *args, **kwargs)
 
